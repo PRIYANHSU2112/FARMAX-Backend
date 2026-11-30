@@ -403,3 +403,8 @@ export const productIdsSchema = {
 /** `?brandId=a&brandId=b` and `?brandId=a` both become arrays. */
 export const toArray = <T>(value: T | T[] | undefined): T[] | undefined =>
   value === undefined ? undefined : Array.isArray(value) ? value : [value];
+
+/** D-63 internal: one variant id in the path. */
+export const variantIdParamsSchema = {
+  params: Joi.object({ id: ID.required() }),
+};

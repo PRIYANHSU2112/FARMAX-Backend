@@ -38,6 +38,7 @@ x-env: &env
   SUPPORT_SERVICE_URL: http://support-service:3013
   WAREHOUSE_SERVICE_URL: http://warehouse-service:3014
   QUALITY_SERVICE_URL: http://quality-service:3015
+  VET_SERVICE_URL: http://vet-service:3016
 
 x-app: &app
   restart: unless-stopped
@@ -245,6 +246,13 @@ services:
     environment: { <<: *env, PORT: 3015, QUALITY_SERVICE_PORT: 3015 }
     depends_on: *deps
 
+  vet-service:
+    <<: *app
+    container_name: farmx-vet-service
+    build: { context: ., dockerfile: Dockerfile, args: { SERVICE_NAME: vet-service } }
+    environment: { <<: *env, PORT: 3016, VET_SERVICE_PORT: 3016 }
+    depends_on: *deps
+
   # ── Public API Gateway (host port ${HOST_PORT:-3090} → 3000) ──
   # depends_on = "started", not "healthy": one broken service must not take the whole API down.
   api-gateway:
@@ -270,6 +278,7 @@ services:
       - support-service
       - warehouse-service
       - quality-service
+      - vet-service
 
 volumes:
   postgres-data:

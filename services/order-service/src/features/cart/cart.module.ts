@@ -2,7 +2,7 @@ import { defineModule } from '@farmx/common/server';
 import { asClass } from 'awilix';
 
 import { CartRepository } from './cart.repository.js';
-import { cartRoutes } from './cart.routes.js';
+import { cartInternalRoutes, cartRoutes } from './cart.routes.js';
 import { CartService } from './cart.service.js';
 
 declare module '@fastify/awilix' {
@@ -23,4 +23,11 @@ export const cartModule = defineModule({
     });
   },
   routes: cartRoutes,
+});
+
+/** D-63: `/internal/cart` (vet-service adds prescription lines). */
+export const cartInternalModule = defineModule({
+  name: 'cart-internal',
+  prefix: '/internal/cart',
+  routes: cartInternalRoutes,
 });

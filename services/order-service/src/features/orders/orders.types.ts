@@ -227,6 +227,24 @@ export interface CheckoutInput {
   customerPoRef?: string | null;
 }
 
+/** One line placed by a checkout (from the cart, or explicit for a D-63 direct order). */
+export interface CheckoutLine {
+  variantId: string;
+  qty: number;
+  rxId?: string | null;
+  rxItemId?: string | null;
+}
+
+/** D-63 internal direct order body. */
+export interface DirectOrderInput {
+  userId: string;
+  farmId: string;
+  addressId: string;
+  key: string;
+  billToGst?: boolean;
+  lines: CheckoutLine[];
+}
+
 export type OrderTab = 'active' | 'completed' | 'cancelled';
 
 export interface OrderListQuery {

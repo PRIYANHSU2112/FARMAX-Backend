@@ -61,6 +61,18 @@ export const createTopupPaymentSchema = {
   }),
 };
 
+export const createVetPaymentSchema = {
+  body: Joi.object({
+    referenceType: Joi.string().valid('CONSULTATION', 'LAB_BOOKING').required(),
+    referenceId: ID.required(),
+    userId: ID.required(),
+    /** Integer paise (₹1 … ₹1 lakh; vet-service applies the fee rules). */
+    amountPaise: Joi.number().integer().min(100).max(10_000_000).required(),
+    currency: Joi.string().valid('INR').default('INR'),
+    expiresAt: Joi.date().iso().required(),
+  }),
+};
+
 export const cancelSchema = {
   ...idParams,
   body: Joi.object({ reason: Joi.string().trim().min(3).max(300).required() }),

@@ -24,13 +24,18 @@ export type ScanStatus = 'CLEAN' | 'REENCODED' | 'UNSCANNED';
 
 /**
  * Private upload purposes: support = ticket evidence; staff_document = warehouse staff ID /
- * address proof and photo (D-56, verified by warehouse-service). Each has its own folder.
+ * address proof and photo (D-56, verified by warehouse-service); vet_document = vet registration /
+ * degree certificates and freelance-application files (D-63, vet-service); vet_clinical = photos,
+ * MP4 video and PDFs a farmer shares with a vet for a consultation (D-63 phase 3; the only private
+ * purpose that accepts video). Each has its own folder.
  */
 export const PRIVATE_PURPOSES = [
   'support',
   'staff_document',
   'wms_document',
   'gate_document',
+  'vet_document',
+  'vet_clinical',
 ] as const;
 export type PrivatePurpose = (typeof PRIVATE_PURPOSES)[number];
 const FOLDER: Record<PrivatePurpose, string> = {
@@ -38,15 +43,25 @@ const FOLDER: Record<PrivatePurpose, string> = {
   staff_document: 'staff',
   wms_document: 'wms',
   gate_document: 'gate',
+  vet_document: 'vet',
+  vet_clinical: 'vet-clinical',
 };
 
+/** Private purposes that accept MP4 video (stored as uploaded; transcoding is Future). */
+const VIDEO_PURPOSES: ReadonlySet<PrivatePurpose> = new Set(['vet_clinical']);
+const PRIVATE_VIDEO_MAX_BYTES = 50 * 1024 * 1024;
+
 /** Size limit of one private purpose (gate scans may be large TIFF / multi-page PDF). */
-export const privateMaxBytes = (purpose: PrivatePurpose): number =>
-  purpose === 'gate_document' ? GATE_DOCUMENT_MAX_BYTES : SUPPORT_MAX_BYTES;
+export const privateMaxBytes = (purpose: PrivatePurpose, kind?: string): number =>
+  kind === 'video'
+    ? PRIVATE_VIDEO_MAX_BYTES
+    : purpose === 'gate_document'
+      ? GATE_DOCUMENT_MAX_BYTES
+      : SUPPORT_MAX_BYTES;
 
 export interface SupportUpload {
   key: string;
-  kind: 'image' | 'document';
+  kind: 'image' | 'document' | 'video';
   contentType: string;
   size: number;
   fileName: string | null;
@@ -93,13 +108,20 @@ export class SupportUploads {
     if (secret === undefined)
       throw new ServiceUnavailableError('Support uploads are not configured');
     const allowed = resolveAllowedType({ ...file, head: await readHead(file.path) }, purpose);
-    if (allowed.kind !== 'image' && allowed.kind !== 'document')
+    const videoOk = allowed.kind === 'video' && VIDEO_PURPOSES.has(purpose);
+    if (allowed.kind !== 'image' && allowed.kind !== 'document' && !videoOk)
       throw new ValidationError([
-        { path: 'file', message: 'Support evidence must be a photo or a PDF' },
+        {
+          path: 'file',
+          message: VIDEO_PURPOSES.has(purpose)
+            ? 'Files must be a photo, an MP4 video or a PDF'
+            : 'Support evidence must be a photo or a PDF',
+        },
       ]);
-    if (file.size > privateMaxBytes(purpose))
+    const maxBytes = privateMaxBytes(purpose, allowed.kind);
+    if (file.size > maxBytes)
       throw new PayloadTooLargeError(
-        `Files must be at most ${String(privateMaxBytes(purpose) / (1024 * 1024))} MB`,
+        `Files must be at most ${String(maxBytes / (1024 * 1024))} MB`,
       );
 
     let body: Buffer;
@@ -110,6 +132,11 @@ export class SupportUploads {
       const image = await compressImage(file.path);
       ({ body, contentType, extension } = image);
       scanStatus = 'REENCODED';
+    } else if (allowed.kind === 'video') {
+      body = await readFile(file.path);
+      contentType = 'video/mp4';
+      extension = 'mp4';
+      scanStatus = 'UNSCANNED';
     } else {
       body = await readFile(file.path);
       contentType = 'application/pdf';

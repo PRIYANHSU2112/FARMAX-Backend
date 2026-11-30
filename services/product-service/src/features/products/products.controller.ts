@@ -275,6 +275,14 @@ export class ProductsController {
     return reply.code(204).send();
   }
 
+  async equivalents(request: Req<{ Params: { id: string } }>) {
+    return ok(await this.productsService.equivalents(request.params.id));
+  }
+
+  async clinicalFacts(request: Req<{ Querystring: { ids: string | string[] } }>) {
+    return ok(await this.productsService.clinicalFacts(toArray(request.query.ids) ?? []));
+  }
+
   async variantFacts(request: Req<{ Querystring: { ids: string | string[] } }>) {
     return ok(await this.productsService.variantFacts(toArray(request.query.ids) ?? []));
   }

@@ -25,6 +25,7 @@ describe('route map', () => {
         SUPPORT_SERVICE_URL: 'http://support:3013',
         WAREHOUSE_SERVICE_URL: 'http://warehouse:3014',
         QUALITY_SERVICE_URL: 'http://quality:3015',
+        VET_SERVICE_URL: 'http://vet:3016',
       }),
     ).toEqual([
       { prefix: '/v1/auth', upstream: 'http://auth:3001', rewritePrefix: '' },
@@ -189,6 +190,19 @@ describe('route map', () => {
       {
         prefix: '/v1/quality-service/health',
         upstream: 'http://quality:3015',
+        rewritePrefix: '/health',
+      },
+      { prefix: '/v1/admin/vet', upstream: 'http://vet:3016', rewritePrefix: '/admin/vet' },
+      {
+        prefix: '/v1/vet/chat',
+        upstream: 'http://vet:3016',
+        rewritePrefix: '/vet/chat',
+        websocket: true,
+      },
+      { prefix: '/v1/vet', upstream: 'http://vet:3016', rewritePrefix: '/vet' },
+      {
+        prefix: '/v1/vet-service/health',
+        upstream: 'http://vet:3016',
         rewritePrefix: '/health',
       },
     ]);

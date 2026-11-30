@@ -8,6 +8,7 @@ import {
   AddressClient,
   InventoryClient,
   PaymentClient,
+  VetClient,
   WalletClient,
 } from '../../adapters/internal-clients.js';
 import { ordersAdminRoutes } from './orders.admin.routes.js';
@@ -31,6 +32,7 @@ declare module '@fastify/awilix' {
     paymentClient: PaymentClient;
     walletClient: WalletClient;
     addressClient: AddressClient;
+    vetClient: VetClient;
   }
 }
 
@@ -52,6 +54,7 @@ export const ordersModule = defineModule({
       paymentClient: client(PaymentClient),
       walletClient: client(WalletClient),
       addressClient: client(AddressClient),
+      vetClient: client(VetClient),
     });
   },
   routes: ordersRoutes,

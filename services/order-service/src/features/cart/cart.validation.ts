@@ -22,3 +22,22 @@ export const removeItemSchema = {
 export const couponSchema = {
   body: Joi.object({ code: Joi.string().trim().min(1).max(40).required() }),
 };
+
+/** D-63 internal: prescription lines added by vet-service (`POST /internal/cart/rx-lines`). */
+export const rxLinesSchema = {
+  body: Joi.object({
+    userId: Joi.string().guid().required(),
+    lines: Joi.array()
+      .items(
+        Joi.object({
+          variantId: Joi.string().guid().required(),
+          qty: Joi.number().integer().min(1).max(9999).required(),
+          rxId: Joi.string().guid().required(),
+          rxItemId: Joi.string().guid().required(),
+        }),
+      )
+      .min(1)
+      .max(20)
+      .required(),
+  }),
+};

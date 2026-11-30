@@ -109,7 +109,12 @@ export class CartService {
           cartId: cart.id,
           version: cart.version,
           couponCode: cart.couponCode,
-          lines: cart.lines.map((l) => ({ variantId: l.variantId, qty: l.qty })),
+          lines: cart.lines.map((l) => ({
+            variantId: l.variantId,
+            qty: l.qty,
+            rxId: l.rxId ?? null,
+            rxItemId: l.rxItemId ?? null,
+          })),
         };
   }
 
@@ -139,6 +144,26 @@ export class CartService {
       },
       v.variantId,
     );
+  }
+
+  /**
+   * D-63 internal (vet-service "Add all to cart"): sets each line to the rounded pack count and
+   * links it to its prescription line (checkout then reserves it against the Rx cap).
+   */
+  async addRxLines(
+    userId: string,
+    lines: readonly { variantId: string; qty: number; rxId: string; rxItemId: string }[],
+  ) {
+    let last: CartWriteView | null = null;
+    for (const l of lines) {
+      last = await this.setItem({ userId }, l.variantId, { qty: l.qty });
+      await this.deps.cartRepository.linkRx(userId, l.variantId, l.rxId, l.rxItemId);
+    }
+    return {
+      cartId: last?.cartId ?? null,
+      cartVersion: last?.cartVersion ?? null,
+      lines: lines.length,
+    };
   }
 
   /** Stepper / quantity box: absolute quantity, 0 removes the line. Optional optimistic version. */

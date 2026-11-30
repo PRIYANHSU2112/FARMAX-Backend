@@ -1,0 +1,186 @@
+// vet-service feature: consultations (D-63 Phase 3). Holds → payment → booked / instant queue →
+// session → completed. Raw SQL in the migration adds:
+//  - EXCLUDE USING gist ("vetId" =, tsrange("slotStart","blockedUntil",'[)') &&) WHERE live + slotStart
+//    NOT NULL (blockedUntil = slotEnd + buffer is written with the row, so the expression is immutable);
+//  - row-shape CHECKs (scheduled always has slots; instant has slots only from ASSIGNED on);
+//  - partial uniques: one HOLD per farmer, one open instant request per farmer, one live consult per vet;
+//  - append-only triggers on events / consents; the transition trigger (vet_guard_transition).
+
+enum ConsultationStatus {
+  HOLD
+  PENDING_PAYMENT
+  BOOKED
+  WAITING
+  ASSIGNED
+  IN_PROGRESS
+  COMPLETED
+  EXPIRED
+  PAYMENT_FAILED
+  TIMED_OUT
+  CANCELLED_BY_FARMER
+  CANCELLED_BY_VET
+  NO_SHOW_FARMER
+  NO_SHOW_VET
+}
+
+enum BookingType {
+  SCHEDULED
+  INSTANT
+}
+
+/// What the farmer agreed to share with the vet (append-only rows; the latest per type wins).
+enum ConsentType {
+  PURCHASES_AND_RX
+  RX_HISTORY
+}
+
+enum ConsultRefundStatus {
+  REQUESTED
+  PROCESSED
+  FAILED
+}
+
+enum ConsultEventType {
+  CREATED
+  STATUS_CHANGED
+  PREPARED
+  RESCHEDULED
+  MODE_CHANGED
+  REASSIGNED
+  REFUND_REQUESTED
+  REFUND_PROCESSED
+  REFUND_FAILED
+  PAYMENT_MISMATCH
+}
+
+enum AttachmentKind {
+  IMAGE
+  VIDEO
+  PDF
+}
+
+/// Per-year document counters: VC-26-0618, RX-26-2296, LT-26-0042 (gap-free, restart each IST year).
+enum VetDocKind {
+  VC
+  RX
+  LT
+}
+
+model VetDocCounter {
+  kind   VetDocKind
+  year   Int
+  lastNo Int        @default(0)
+
+  @@id([kind, year])
+  @@map("vet_doc_counters")
+}
+
+model Consultation {
+  id                String              @id @default(uuid(7)) @db.Uuid
+  /// VC-yy-NNNN (per-year counter).
+  consultNo         String              @unique @db.VarChar(16)
+  farmerUserId      String              @db.Uuid
+  farmId            String              @db.Uuid
+  shedId            String?             @db.Uuid
+  flockId           String?             @db.Uuid
+  /// Frozen at booking: {shedName, birdType, currentCount, ageDays}.
+  flockSnapshot     Json?
+  /// null while an instant request waits for a vet ("Any vet" holds always pick one).
+  vetId             String?             @db.Uuid
+  bookingType       BookingType
+  mode              ConsultMode
+  slotStart         DateTime?
+  slotEnd           DateTime?
+  /// slotEnd + buffer (settings, read at write time). The EXCLUDE range end.
+  blockedUntil      DateTime?
+  /// Previous slot start of the last reschedule.
+  prevSlotStart     DateTime?
+  status            ConsultationStatus
+  prevStatus        ConsultationStatus?
+  statusReason      String?             @db.VarChar(300)
+  fee               Decimal             @db.Decimal(14, 2)
+  /// The fee quote the farmer saw (vet.version at hold time); confirm must send it back.
+  feeQuoteVersion   Int
+  paymentId         String?             @unique @db.Uuid
+  holdExpiresAt     DateTime?
+  paymentExpiresAt  DateTime?
+  /// Set in the same UPDATE that moves to PAYMENT_FAILED (late-capture rebook check, #53).
+  failedAt          DateTime?
+  /// Instant only: the first WAITING time; never changed by re-queues (#56).
+  firstQueuedAt     DateTime?
+  assignedAt        DateTime?
+  assignAttempts    Int                 @default(0)
+  startedAt         DateTime?
+  endedAt           DateTime?
+  autoEnded         Boolean             @default(false)
+  /// Last vet action in the session (start, call connected, chat message — Phase 4).
+  lastVetActivityAt DateTime?
+  /// {orderId?, consignmentNo?, variantId?, batchNo?, rxId?, repeatPlanId?} — every id checked
+  /// against the guarded farm at write time.
+  context           Json?
+  /// Instant question / "Help the vet prepare" observation.
+  observation       String?             @db.VarChar(2000)
+  whatsappReminder  Boolean             @default(false)
+  reminderSentAt    DateTime?
+  refundStatus      ConsultRefundStatus?
+  refundAmount      Decimal?            @db.Decimal(14, 2)
+  cancelledBy       String?             @db.Uuid
+  version           Int                 @default(0)
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @default(now()) @updatedAt
+
+  @@index([farmerUserId, createdAt])
+  @@index([farmId, createdAt])
+  @@index([vetId, slotStart])
+  @@index([status, holdExpiresAt])
+  @@index([status, paymentExpiresAt])
+  @@index([status, firstQueuedAt])
+  @@index([status, slotStart])
+  @@map("consultations")
+}
+
+/// Append-only history of a consultation (DB trigger blocks UPDATE / DELETE).
+model ConsultationEvent {
+  id             String              @id @default(uuid(7)) @db.Uuid
+  consultationId String              @db.Uuid
+  type           ConsultEventType
+  fromStatus     ConsultationStatus?
+  toStatus       ConsultationStatus?
+  actorType      VetActorType
+  actorId        String?             @db.Uuid
+  data           Json?
+  createdAt      DateTime            @default(now())
+
+  @@index([consultationId, createdAt])
+  @@map("consultation_events")
+}
+
+/// Append-only consent rows (the latest per type is the current answer).
+model ConsultationConsent {
+  id             String      @id @default(uuid(7)) @db.Uuid
+  consultationId String      @db.Uuid
+  type           ConsentType
+  granted        Boolean
+  actorUserId    String      @db.Uuid
+  createdAt      DateTime    @default(now())
+
+  @@index([consultationId, type, createdAt])
+  @@map("consultation_consents")
+}
+
+/// Photos / video / PDF the farmer shared for the vet (media-service purpose vet_clinical).
+model ConsultAttachment {
+  id             String         @id @default(uuid(7)) @db.Uuid
+  consultationId String         @db.Uuid
+  kind           AttachmentKind
+  mediaKey       String         @db.VarChar(300)
+  mime           String         @db.VarChar(100)
+  sizeBytes      Int
+  fileName       String?        @db.VarChar(200)
+  uploadedBy     String         @db.Uuid
+  removedAt      DateTime?
+  createdAt      DateTime       @default(now())
+
+  @@index([consultationId])
+  @@map("consult_attachments")
+}

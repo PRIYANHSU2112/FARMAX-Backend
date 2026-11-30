@@ -11,11 +11,19 @@ import { linesHash } from '../invoices/index.js';
 import { fromPaise } from '../pricing/index.js';
 import { ORDER_DOCS, ORDERS_TAG } from './orders.docs.js';
 import { ledgerDocs } from './orders.ledger.docs.js';
-import type { CancelInput, CheckoutInput, DeliveryInput, OrderListQuery } from './orders.types.js';
+import type {
+  CancelInput,
+  CheckoutInput,
+  DeliveryInput,
+  DirectOrderInput,
+  OrderListQuery,
+} from './orders.types.js';
 import {
   buyerCancelSchema,
   checkoutSchema,
   complianceRejectSchema,
+  cancelUnpaidSchema,
+  directOrderSchema,
   shortageRefundSchema,
   cancelLinesSchema,
   internalDeliverySchema,
@@ -24,6 +32,7 @@ import {
   quoteSchema,
   shipmentInvoiceSchema,
   shipmentPdfSchema,
+  rxLineCancelSchema,
   statusesSchema,
 } from './orders.validation.js';
 
@@ -140,6 +149,26 @@ export const ordersInternalRoutes: FastifyPluginAsync = async (app) => {
     '/:id',
     { schema: { hide: true, ...orderIdSchema }, onRequest: [guard] },
     async (req) => ok(await svc(req).getInternal(req.params.id)),
+  );
+  // D-63 vet-service: an auto-repeat cycle order (explicit lines; idempotent per cycle key).
+  app.post<{ Body: DirectOrderInput }>(
+    '/direct',
+    { schema: { hide: true, ...directOrderSchema }, onRequest: [guard] },
+    async (req) => ok(await svc(req).placeDirect(req.body, ctx(req))),
+  );
+  // D-63: stop an unpaid cycle order; refund a prescription line that may not ship.
+  app.post<{ Params: IdParams; Body: { userId: string; reasonCode: string } }>(
+    '/:id/cancel-unpaid',
+    { schema: { hide: true, ...cancelUnpaidSchema }, onRequest: [guard] },
+    async (req) => ok(await svc(req).cancelUnpaid(req.params.id, req.body, ctx(req))),
+  );
+  app.post<{
+    Params: IdParams;
+    Body: { lines: { variantId: string; qty: number }[]; sourceRef: string; reasonCode: string };
+  }>(
+    '/:id/rx-line-cancel',
+    { schema: { hide: true, ...rxLineCancelSchema }, onRequest: [guard] },
+    async (req) => ok(await svc(req).cancelRxLine(req.params.id, req.body, ctx(req))),
   );
   // F1 / D-57 (warehouse-service): orders per status, fulfilment facts, compliance rejection.
   app.get('/counts', { schema: { hide: true }, onRequest: [guard] }, async (req) =>

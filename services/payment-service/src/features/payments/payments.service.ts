@@ -24,6 +24,8 @@ import {
   type CheckoutView,
   type CreatePaymentInput,
   type CreateTopupPaymentInput,
+  type CreateVetPaymentInput,
+  type PaymentReferenceType,
   type MockPayInput,
   OPEN_STATUSES,
   type PaymentListQuery,
@@ -65,6 +67,12 @@ const orderOf = (p: PaymentRow): { orderId: string; orderNo: string } => {
 const refOf = (p: PaymentRow): string => {
   if (p.referenceId === null) throw new Error(`payment ${p.id} (${p.purpose}) has no reference`);
   return p.referenceId;
+};
+/** The reference type of a VET_SERVICE payment (the DB CHECK guarantees it is set). */
+const vetRefOf = (p: PaymentRow): PaymentReferenceType => {
+  if (p.referenceType === null)
+    throw new Error(`payment ${p.id} (${p.purpose}) has no reference type`);
+  return p.referenceType;
 };
 const isCaptured = (p: PaymentRow) => CAPTURED_STATUSES.includes(p.status);
 
@@ -162,13 +170,52 @@ export class PaymentsService {
    * topupId (unique referenceId). Its outcome is published as payment.topup_*.v1 only.
    */
   async createForTopup(input: CreateTopupPaymentInput): Promise<CheckoutView> {
+    return this.createReferenced(
+      {
+        purpose: 'WALLET_TOPUP',
+        referenceId: input.topupId,
+        referenceType: null,
+        userId: input.userId,
+        amountPaise: input.amountPaise,
+        currency: input.currency,
+        expiresAt: input.expiresAt,
+      },
+      'TOPUP_MISMATCH',
+    );
+  }
+
+  /**
+   * Internal (vet-service, D-63): the ONE payment of a consultation / lab booking fee, idempotent
+   * per referenceId. Its outcome is published as payment.vet_service_*.v1 only.
+   */
+  async createForVet(input: CreateVetPaymentInput): Promise<CheckoutView> {
+    return this.createReferenced({ ...input, purpose: 'VET_SERVICE' }, 'REFERENCE_MISMATCH');
+  }
+
+  /** One payment per referenceId (unique): a repeat call reuses it, a different amount → 409. */
+  private async createReferenced(
+    input: {
+      purpose: 'WALLET_TOPUP' | 'VET_SERVICE';
+      referenceId: string;
+      referenceType: PaymentReferenceType | null;
+      userId: string;
+      amountPaise: number;
+      currency: string;
+      expiresAt: string;
+    },
+    mismatch: string,
+  ): Promise<CheckoutView> {
     const expiresAt = new Date(input.expiresAt);
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const existing = await this.deps.paymentsRepository.byReference(input.topupId);
+      const existing = await this.deps.paymentsRepository.byReference(input.referenceId);
       if (existing !== null) {
-        if (existing.userId !== input.userId || existing.amountPaise !== BigInt(input.amountPaise))
-          throw new ConflictError('The top-up differs from its payment', {
-            details: { reason: 'TOPUP_MISMATCH', paymentId: existing.id },
+        if (
+          existing.purpose !== input.purpose ||
+          existing.userId !== input.userId ||
+          existing.amountPaise !== BigInt(input.amountPaise)
+        )
+          throw new ConflictError('The reference differs from its payment', {
+            details: { reason: mismatch, paymentId: existing.id },
           });
         return this.checkoutView(
           isOpen(existing) ? await this.ensureGatewayOrder(existing) : existing,
@@ -178,8 +225,9 @@ export class PaymentsService {
         throw new ValidationError([{ path: 'body.expiresAt', message: 'must be in the future' }]);
       const created = await this.deps.paymentsRepository.create({
         paymentNo: newNumber('TXN'),
-        purpose: 'WALLET_TOPUP',
-        referenceId: input.topupId,
+        purpose: input.purpose,
+        referenceId: input.referenceId,
+        referenceType: input.referenceType,
         userId: input.userId,
         amountPaise: BigInt(input.amountPaise),
         currency: input.currency,
@@ -187,7 +235,7 @@ export class PaymentsService {
         expiresAt,
       });
       if (created !== null) return this.checkoutView(await this.ensureGatewayOrder(created));
-      // A concurrent create for the same top-up won (unique referenceId): loop and reuse it.
+      // A concurrent create for the same reference won (unique referenceId): loop and reuse it.
     }
     throw new ConflictError('Concurrent payment creation; retry', {
       details: { reason: 'CONCURRENT_CREATE' },
@@ -268,7 +316,14 @@ export class PaymentsService {
         notes:
           p.purpose === 'WALLET_TOPUP'
             ? { purpose: 'wallet_topup', topupId: p.referenceId ?? '', paymentId: p.id }
-            : { orderId: p.orderId ?? '', orderNo: p.orderNo ?? '', paymentId: p.id },
+            : p.purpose === 'VET_SERVICE'
+              ? {
+                  purpose: 'vet_service',
+                  referenceType: p.referenceType ?? '',
+                  referenceId: p.referenceId ?? '',
+                  paymentId: p.id,
+                }
+              : { orderId: p.orderId ?? '', orderNo: p.orderNo ?? '', paymentId: p.id },
       });
     } catch (err) {
       throw gatewayFailure(err);
@@ -454,7 +509,22 @@ export class PaymentsService {
           },
           tx,
         );
-        if (p.purpose === 'WALLET_TOPUP')
+        if (p.purpose === 'VET_SERVICE')
+          await emitPaymentEvent(
+            tx,
+            PAYMENT_EVENTS.vetServiceFailed,
+            {
+              paymentId,
+              referenceType: vetRefOf(p),
+              referenceId: refOf(p),
+              userId: p.userId,
+              final: false,
+              errorCode: gp.errorCode,
+              errorReason: gp.errorReason,
+            },
+            ctx,
+          );
+        else if (p.purpose === 'WALLET_TOPUP')
           await emitPaymentEvent(
             tx,
             PAYMENT_EVENTS.topupFailed,
@@ -485,8 +555,31 @@ export class PaymentsService {
     });
   }
 
-  /** Order payments → payment.captured.v1 (order-service); top-ups → payment.topup_captured.v1. */
+  /**
+   * Order payments → payment.captured.v1 (order-service); top-ups → payment.topup_captured.v1;
+   * vet fees → payment.vet_service_captured.v1 (D-63).
+   */
   private async emitCaptured(tx: Tx, p: PaymentRow, gp: GatewayPayment, ctx: string) {
+    if (p.purpose === 'VET_SERVICE') {
+      await emitPaymentEvent(
+        tx,
+        PAYMENT_EVENTS.vetServiceCaptured,
+        {
+          paymentId: p.id,
+          paymentNo: p.paymentNo,
+          referenceType: vetRefOf(p),
+          referenceId: refOf(p),
+          userId: p.userId,
+          amountPaise: gp.amountPaise,
+          expectedPaise: Number(p.amountPaise),
+          currency: gp.currency,
+          method: gp.method,
+          providerPaymentId: gp.id,
+        },
+        ctx,
+      );
+      return;
+    }
     if (p.purpose === 'WALLET_TOPUP') {
       await emitPaymentEvent(
         tx,
@@ -621,7 +714,22 @@ export class PaymentsService {
           { status: 'EXPIRED', expiredAt: new Date() },
           tx,
         );
-        if (p.purpose === 'WALLET_TOPUP')
+        if (p.purpose === 'VET_SERVICE')
+          await emitPaymentEvent(
+            tx,
+            PAYMENT_EVENTS.vetServiceFailed,
+            {
+              paymentId: p.id,
+              referenceType: vetRefOf(p),
+              referenceId: refOf(p),
+              userId: p.userId,
+              final: true,
+              errorCode: 'EXPIRED',
+              errorReason: null,
+            },
+            `payment:${p.id}`,
+          );
+        else if (p.purpose === 'WALLET_TOPUP')
           await emitPaymentEvent(
             tx,
             PAYMENT_EVENTS.topupExpired,

@@ -108,6 +108,13 @@ export const createDocsSources = (config: GatewayConfig): DocsSource[] => [
     summary:
       'Sampling & COA (D-60, W16): labs, SKU specification limits, samples, certificates of analysis, quality release / quarantine / recall, customer certificates and public verification',
   },
+  {
+    service: 'vet-service',
+    baseUrl: config.VET_SERVICE_URL,
+    publicPrefix: '/v1',
+    summary:
+      'Vet consults, chat, prescriptions and lab tests (D-63): sheds, flocks and the bird-count ledger (phase 1)',
+  },
 ];
 
 /**

@@ -1,0 +1,114 @@
+// vet-service feature: chat (D-63 phase 4). PostgreSQL is the permanent chat store; Redis Streams
+// are transport only. One conversation per (farm, vet); messages get a gap-free per-conversation
+// seq (`lastSeq + 1` under the conversation row lock), are immutable (append-only trigger) and are
+// idempotent per (conversation, sender, clientMessageId). Clients sync with `afterSeq`.
+
+enum MessageKind {
+  TEXT
+  MEDIA
+  SYSTEM_CARD
+}
+
+enum SystemCardType {
+  RX_ISSUED
+  CALL_ENDED
+  LAB_UPDATE
+  CONSULT_BOOKED
+}
+
+enum ChatRole {
+  FARMER
+  VET
+}
+
+model Conversation {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  farmId        String    @db.Uuid
+  vetId         String    @db.Uuid
+  lastSeq       Int       @default(0)
+  lastMessageAt DateTime?
+  createdAt     DateTime  @default(now())
+  /// Bumped by every message AND receipt (GET /me/chat/sync keyset).
+  updatedAt     DateTime  @default(now()) @updatedAt
+
+  @@unique([farmId, vetId])
+  @@index([vetId, lastMessageAt])
+  @@index([updatedAt, id])
+  @@map("vet_conversations")
+}
+
+model ConversationParticipant {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  conversationId   String    @db.Uuid
+  userId           String    @db.Uuid
+  role             ChatRole
+  /// Monotonic (GREATEST): ✓✓ delivered / read up to this seq.
+  lastDeliveredSeq Int       @default(0)
+  lastReadSeq      Int       @default(0)
+  /// Access removed (farm access revoked, vet unlinked): no frames, history or pushes.
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @default(now()) @updatedAt
+
+  @@unique([conversationId, userId])
+  @@index([userId, updatedAt])
+  @@map("vet_conversation_participants")
+}
+
+model ChatMessage {
+  id              String          @id @default(uuid(7)) @db.Uuid
+  conversationId  String          @db.Uuid
+  seq             Int
+  /// null for system cards.
+  senderUserId    String?         @db.Uuid
+  senderRole      ChatRole?
+  kind            MessageKind
+  body            String?         @db.VarChar(4000)
+  cardType        SystemCardType?
+  /// System card fields, e.g. CALL_ENDED {connectedSec, consultationId}.
+  card            Json?
+  consultationId  String?         @db.Uuid
+  clientMessageId String?         @db.VarChar(64)
+  createdAt       DateTime        @default(now())
+
+  @@unique([conversationId, seq])
+  @@unique([conversationId, senderUserId, clientMessageId])
+  @@map("vet_chat_messages")
+}
+
+model ChatAttachment {
+  id             String         @id @default(uuid(7)) @db.Uuid
+  messageId      String         @db.Uuid
+  conversationId String         @db.Uuid
+  kind           AttachmentKind
+  mediaKey       String         @db.VarChar(300)
+  mime           String         @db.VarChar(100)
+  sizeBytes      Int
+  fileName       String?        @db.VarChar(200)
+  createdAt      DateTime       @default(now())
+
+  @@index([messageId])
+  @@map("vet_chat_attachments")
+}
+
+/// Transactional realtime outbox (D-63 #4): written in the business transaction, relayed after
+/// commit (REALTIME → Redis Stream fan-out, OFFLINE_PUSH → BullMQ delayed job). Claimed with FOR
+/// UPDATE SKIP LOCKED; at-least-once (clients dedupe by (conversationId, seq)).
+enum OutboxTarget {
+  REALTIME
+  OFFLINE_PUSH
+}
+
+model VetOutbox {
+  id            String       @id @default(uuid(7)) @db.Uuid
+  target        OutboxTarget
+  payload       Json
+  attempts      Int          @default(0)
+  lastError     String?      @db.VarChar(300)
+  nextAttemptAt DateTime     @default(now())
+  publishedAt   DateTime?
+  createdAt     DateTime     @default(now())
+
+  @@index([publishedAt, nextAttemptAt])
+  @@map("vet_outbox")
+}

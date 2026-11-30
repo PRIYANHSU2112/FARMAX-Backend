@@ -40,6 +40,7 @@ x-env: &env
   SUPPORT_SERVICE_URL: http://support-service:3013
   WAREHOUSE_SERVICE_URL: http://warehouse-service:3014
   QUALITY_SERVICE_URL: http://quality-service:3015
+  VET_SERVICE_URL: http://vet-service:3016
 
 x-service: &service
   env_file: ../../.env
@@ -223,6 +224,7 @@ services:
       support-service: { condition: service_healthy }
       warehouse-service: { condition: service_healthy }
       quality-service: { condition: service_healthy }
+      vet-service: { condition: service_healthy }
     healthcheck:
       <<: *health
       test:
@@ -399,4 +401,25 @@ services:
           'node',
           '-e',
           "fetch('http://127.0.0.1:3015/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
+        ]
+
+  vet-service:
+    <<: *service
+    build: { <<: *build, args: { SERVICE: vet-service } }
+    image: farmx/vet-service:local
+    environment: { <<: *env, VET_SERVICE_PORT: 3016 }
+    # Vet consults, chat, prescriptions, lab tests (D-63). Phases 1–3: flocks, vets, booking;
+    # BullMQ jobs (consult timeouts, reconcile); outbox relay + payment outcome consumer (RabbitMQ).
+    depends_on:
+      <<: *db-deps
+      redis-queue: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    healthcheck:
+      <<: *health
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3016/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
         ]

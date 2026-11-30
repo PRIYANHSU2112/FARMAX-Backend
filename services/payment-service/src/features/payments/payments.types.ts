@@ -18,7 +18,9 @@ export const CAPTURED_STATUSES: readonly PaymentStatus[] = [
 ];
 
 /** Row shape inside the service (money in paise as bigint). */
-export type PaymentPurpose = 'ORDER' | 'WALLET_TOPUP';
+export type PaymentPurpose = 'ORDER' | 'WALLET_TOPUP' | 'VET_SERVICE';
+/** VET_SERVICE only (D-63): what referenceId points at. */
+export type PaymentReferenceType = 'CONSULTATION' | 'LAB_BOOKING';
 
 export interface PaymentRow {
   id: string;
@@ -27,8 +29,9 @@ export interface PaymentRow {
   /** ORDER payments only (CHECK). */
   orderId: string | null;
   orderNo: string | null;
-  /** WALLET_TOPUP payments only: the wallet-service top-up id. */
+  /** WALLET_TOPUP: the wallet-service top-up id. VET_SERVICE: the consultation / lab booking id. */
   referenceId: string | null;
+  referenceType: PaymentReferenceType | null;
   userId: string;
   amountPaise: bigint;
   currency: string;
@@ -65,6 +68,7 @@ export interface PaymentView {
   orderId: string | null;
   orderNo: string | null;
   referenceId: string | null;
+  referenceType: PaymentReferenceType | null;
   status: PaymentStatus;
   provider: 'RAZORPAY' | 'MOCK' | 'WALLET';
   amountPaise: number;
@@ -127,6 +131,17 @@ export interface CreateTopupPaymentInput {
   expiresAt: string;
 }
 
+/** vet-service (D-63): the payment of one consultation / lab booking fee (idempotent per referenceId). */
+export interface CreateVetPaymentInput {
+  referenceType: PaymentReferenceType;
+  referenceId: string;
+  userId: string;
+  amountPaise: number;
+  currency: string;
+  /** End of the vet-service payment window. */
+  expiresAt: string;
+}
+
 export interface VerifyInput {
   providerOrderId: string;
   providerPaymentId: string;
@@ -170,6 +185,7 @@ export const toPaymentView = (p: PaymentRow): PaymentView => ({
   orderId: p.orderId,
   orderNo: p.orderNo,
   referenceId: p.referenceId,
+  referenceType: p.referenceType,
   status: p.status,
   provider: p.provider,
   amountPaise: Number(p.amountPaise),

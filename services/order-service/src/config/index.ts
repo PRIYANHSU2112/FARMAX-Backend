@@ -26,6 +26,8 @@ export interface OrderConfig extends BaseConfig {
   JOBS_ENABLED: boolean;
   /** Internal service base URLs (service token; never through the gateway). */
   INVENTORY_SERVICE_URL: string;
+  /** vet-service (D-63): prescription reservations at checkout. */
+  VET_SERVICE_URL: string;
   PAYMENT_SERVICE_URL: string;
   /** wallet-service `/internal/wallet/*` (wallet checkout balance pre-check). */
   WALLET_SERVICE_URL: string;
@@ -113,6 +115,9 @@ const schema = Joi.object<OrderConfig>({
   INVENTORY_SERVICE_URL: Joi.string()
     .uri({ scheme: ['http', 'https'] })
     .default('http://localhost:3008'),
+  VET_SERVICE_URL: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .default('http://localhost:3016'),
   PAYMENT_SERVICE_URL: Joi.string()
     .uri({ scheme: ['http', 'https'] })
     .default('http://localhost:3009'),

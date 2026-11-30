@@ -5,6 +5,8 @@ import { ok } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 
+import { internalAuth } from '@farmx/common/middleware';
+
 import { optionalCustomer, rateLimit, requireAuth } from '../../middleware/guards.js';
 import { CART_DOCS } from './cart.docs.js';
 import type {
@@ -19,6 +21,7 @@ import {
   couponSchema,
   getCartSchema,
   removeItemSchema,
+  rxLinesSchema,
   setItemSchema,
 } from './cart.validation.js';
 
@@ -151,4 +154,28 @@ export const cartRoutes: FastifyPluginAsync = async (app) => {
     const merged = await svc(req).mergeGuest(userId(req), token);
     return ok(merged ?? { merged: false, guestLines: 0, mergedLines: 0 });
   });
+};
+
+/** D-63: `/internal/cart` (service token; never routed by the gateway; not in Swagger). */
+export const cartInternalRoutes: FastifyPluginAsync = async (app) => {
+  const token = app.diContainer.resolve('config').INTERNAL_SERVICE_TOKEN;
+  if (token === undefined) return;
+  const guard = internalAuth(token);
+  app.post<{
+    Body: {
+      userId: string;
+      lines: { variantId: string; qty: number; rxId: string; rxItemId: string }[];
+    };
+  }>(
+    '/rx-lines',
+    {
+      schema: {
+        hide: true,
+        ...rxLinesSchema,
+      },
+      onRequest: [guard],
+    },
+    async (req) =>
+      ok(await req.diScope.resolve('cartService').addRxLines(req.body.userId, req.body.lines)),
+  );
 };

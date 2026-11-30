@@ -97,7 +97,17 @@ export class OrderCancelService {
     orderId: string,
     input: CancelInput,
     actor: Actor,
-    o: { ctx: Ctx; expectedVersion?: number; key?: string; hash?: string; audit?: AuditActor },
+    o: {
+      ctx: Ctx;
+      expectedVersion?: number;
+      key?: string;
+      hash?: string;
+      audit?: AuditActor;
+      /** Checked under the order lock: a payment that landed meanwhile wins (409 ORDER_PAID). */
+      onlyUnpaid?: boolean;
+      /** A system-decided refund (skips manual approval), e.g. a prescription line that may not ship. */
+      refundIsSystem?: boolean;
+    },
   ): Promise<OrderRow> {
     const settings = await this.deps.settingsService.current();
     return this.deps.runInTransaction(async (tx) => {
@@ -115,6 +125,8 @@ export class OrderCancelService {
         throw new ConflictError(why, {
           details: { reason: 'NOT_CANCELLABLE', status: order.status },
         });
+      if (o.onlyUnpaid === true && this.paid(order))
+        throw new ConflictError('The order is already paid', { details: { reason: 'ORDER_PAID' } });
       const plan = planCancellation(linesOf(order), input.lines);
       if (!plan.ok) throw new ValidationError(plan.issues, 'Nothing valid to cancel');
       if (!plan.full && !this.paid(order))
@@ -146,7 +158,7 @@ export class OrderCancelService {
         refundPaise: refund.net,
         refundSourceRef: `cancel:${cancellationId}`,
         // Buyer cancellations within policy refund automatically; staff ones may need approval.
-        refundIsSystem: actor.type === 'CUSTOMER',
+        refundIsSystem: o.refundIsSystem ?? actor.type === 'CUSTOMER',
         ctx: o.ctx,
       };
       const after = plan.full

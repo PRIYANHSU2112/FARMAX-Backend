@@ -1,0 +1,45 @@
+// vet-service (D-63) feature "applications": freelance vets apply (signed in), staff approve
+// (creates the vet profile, approver ≠ applicant) or reject. SUBMITTED → APPROVED | REJECTED.
+
+enum VetApplicationStatus {
+  SUBMITTED
+  APPROVED
+  REJECTED
+}
+
+model VetApplication {
+  id                    String               @id @default(uuid(7)) @db.Uuid
+  applicantUserId       String               @db.Uuid
+  /// Verified phone of the applicant, copied from auth (never typed by the client).
+  phone                 String               @db.VarChar(20)
+  name                  String               @db.VarChar(80)
+  email                 String?              @db.VarChar(254)
+  degrees               String[]
+  title                 String?              @db.VarChar(80)
+  about                 String?              @db.VarChar(1000)
+  specialities          String[]
+  languages             String[]
+  territoryCodes        String[]
+  modes                 ConsultMode[]
+  practiceSince         Int?                 @db.SmallInt
+  clinicName            String?              @db.VarChar(120)
+  clinicAddress         String?              @db.VarChar(300)
+  registrationNo        String               @db.VarChar(40)
+  council               String               @db.VarChar(80)
+  registrationValidTill DateTime             @db.Date
+  /// [{ type, title, key, mime, size }]: private media keys from verified upload receipts.
+  documents             Json
+  status                VetApplicationStatus @default(SUBMITTED)
+  decidedBy             String?              @db.Uuid
+  decidedAt             DateTime?
+  rejectReason          String?              @db.VarChar(500)
+  vetId                 String?              @db.Uuid
+  version               Int                  @default(0)
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @default(now()) @updatedAt
+
+  // Partial uniques (one SUBMITTED per applicant and per phone): raw SQL in the migration.
+  @@index([status, createdAt])
+  @@index([applicantUserId, createdAt])
+  @@map("vet_applications")
+}

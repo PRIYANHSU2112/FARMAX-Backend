@@ -50,7 +50,8 @@ export class CartRepository {
         SELECT c."id", c."userId", c."guestToken", c."couponCode", c."version",
           COALESCE(
             json_agg(json_build_object(
-              'variantId', i."variantId", 'qty', i."qty", 'unitPriceSnapshot', i."unitPriceSnapshot"::text
+              'variantId', i."variantId", 'qty', i."qty", 'unitPriceSnapshot', i."unitPriceSnapshot"::text,
+              'rxId', i."rxId", 'rxItemId', i."rxItemId"
             ) ORDER BY i."addedAt", i."variantId") FILTER (WHERE i."variantId" IS NOT NULL),
             '[]'::json) AS "lines"
         FROM "carts" c
@@ -180,6 +181,17 @@ export class CartRepository {
              (SELECT "qty" FROM w) AS "qty",
              (SELECT "version" FROM v) AS "version"`;
     return this.one(rows);
+  }
+
+  /** D-63: mark a customer's cart line as dispensing a prescription line. */
+  async linkRx(userId: string, variantId: string, rxId: string, rxItemId: string): Promise<number> {
+    return withPrismaErrors(
+      () => this.db.$executeRaw`
+        UPDATE "cart_items" i SET "rxId" = ${rxId}::uuid, "rxItemId" = ${rxItemId}::uuid, "updatedAt" = now()
+        FROM "carts" c
+        WHERE i."cartId" = c."id" AND c."userId" = ${userId}::uuid AND c."status" = 'ACTIVE'
+          AND i."variantId" = ${variantId}::uuid`,
+    );
   }
 
   /** Removes one line (no-op when absent: the version does not move). */

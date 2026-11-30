@@ -37,6 +37,7 @@ import {
   updateVariantSchema,
   productIdsSchema,
   variantActionSchema,
+  variantIdParamsSchema,
   variantIdsSchema,
 } from './products.validation.js';
 
@@ -216,6 +217,18 @@ export const productsInternalRoutes: FastifyPluginAsync = async (app) => {
     '/variants',
     { schema: { hide: true, ...variantIdsSchema }, preHandler: guard },
     (req) => c(req).variantFacts(req),
+  );
+  // D-63 vet-service: same actives + form (other packs of the product, other makers).
+  app.get<{ Params: { id: string } }>(
+    '/clinical/:id/equivalents',
+    { schema: { hide: true, ...variantIdParamsSchema }, preHandler: guard },
+    (req) => c(req).equivalents(req),
+  );
+  // D-63 vet-service prescriptions: actives, withdrawal, antimicrobial, form, routes, species.
+  app.get<{ Querystring: { ids: string | string[] } }>(
+    '/clinical',
+    { schema: { hide: true, ...variantIdsSchema }, preHandler: guard },
+    (req) => c(req).clinicalFacts(req),
   );
   app.get<{ Querystring: { ids: string | string[] } }>(
     '/cards',

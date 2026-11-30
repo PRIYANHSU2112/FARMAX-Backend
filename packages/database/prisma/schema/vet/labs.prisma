@@ -1,0 +1,217 @@
+// vet-service (D-63 phase 7): lab tests — catalog (labs, categories, tests), pickup slots with
+// capacity, farmer- and vet-requested bookings (consent → payment → pickup → lab → result),
+// structured results (maker ≠ checker), event history. Raw SQL in the migration: CHECKs, the
+// transition trigger, append-only events.
+
+enum LabBookingStatus {
+  AWAITING_FARMER_CONSENT
+  PENDING_PAYMENT
+  PICKUP_SCHEDULED
+  SAMPLE_COLLECTED
+  AT_LAB
+  TESTING
+  RESULT_READY
+  COMPLETED
+  DECLINED
+  PAYMENT_FAILED
+  CANCELLED
+  SAMPLE_REJECTED
+}
+
+enum LabRequestedBy {
+  FARMER
+  VET
+}
+
+enum SampleType {
+  BLOOD_SERUM
+  LIVE_BIRDS
+  CARCASS
+  FEED
+  WATER
+  SWAB
+  DROPPINGS
+  EGGS
+  OTHER
+}
+
+enum LabResultTemplate {
+  TITRE_DISTRIBUTION
+  LIMIT_PASS_FAIL
+  AST_TABLE
+  TEXT
+}
+
+enum LabResultStatus {
+  ENTERED
+  RELEASED
+}
+
+model Lab {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  name      String   @db.VarChar(120)
+  address   String   @db.VarChar(300)
+  /// Warehouse nodes it serves (pickup routing); empty = every node.
+  nodeIds   String[] @db.Uuid
+  active    Boolean  @default(true)
+  version   Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@map("vet_labs")
+}
+
+/// The chips of the catalog: All Tests, Serology, Feed Aflatoxin, Water …
+model LabTestCategory {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  code      String   @unique @db.VarChar(40)
+  name      String   @db.VarChar(60)
+  sortOrder Int      @default(0)
+  active    Boolean  @default(true)
+  version   Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@map("vet_lab_test_categories")
+}
+
+model LabTest {
+  id                 String            @id @default(uuid(7)) @db.Uuid
+  labId              String            @db.Uuid
+  categoryId         String            @db.Uuid
+  name               String            @db.VarChar(120)
+  sampleType         SampleType
+  price              Decimal           @db.Decimal(14, 2)
+  tatDays            Int
+  /// "2 ml serum from 10 birds".
+  sampleGuide        String            @db.VarChar(300)
+  /// "Keep 2 fresh birds chilled at 4 °C, not frozen".
+  pickupInstructions String?           @db.VarChar(500)
+  /// [{key, title, description}] in order; keys are booking statuses.
+  timelineSteps      Json?
+  resultTemplate     LabResultTemplate
+  /// Titre: {bins?, target, bands:[{min, label}]}; limit: {limit, unit}; AST: {antibiotics?}.
+  resultConfig       Json?
+  active             Boolean           @default(true)
+  version            Int               @default(0)
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @default(now()) @updatedAt
+
+  @@index([categoryId, active])
+  @@index([labId])
+  @@map("vet_lab_tests")
+}
+
+model LabPickupSlot {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  labId         String   @db.Uuid
+  /// Farm territory served (null = every territory).
+  territoryCode String?  @db.VarChar(40)
+  startsAt      DateTime
+  endsAt        DateTime
+  capacity      Int
+  booked        Int      @default(0)
+  active        Boolean  @default(true)
+  version       Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @default(now()) @updatedAt
+
+  @@index([startsAt, active])
+  @@map("vet_lab_pickup_slots")
+}
+
+model LabBooking {
+  id                String           @id @default(uuid(7)) @db.Uuid
+  /// LT-yy-NNNN (per-year counter).
+  bookingNo         String           @unique @db.VarChar(16)
+  farmId            String           @db.Uuid
+  farmerUserId      String           @db.Uuid
+  shedId            String           @db.Uuid
+  flockId           String           @db.Uuid
+  shedName          String           @db.VarChar(60)
+  birdType          String           @db.VarChar(20)
+  labId             String           @db.Uuid
+  labName           String           @db.VarChar(120)
+  pickupSlotId      String           @db.Uuid
+  requestedBy       LabRequestedBy
+  requestedByUserId String           @db.Uuid
+  vetId             String?          @db.Uuid
+  consultationId    String?          @db.Uuid
+  note              String?          @db.VarChar(500)
+  amount            Decimal          @db.Decimal(14, 2)
+  status            LabBookingStatus
+  prevStatus        LabBookingStatus?
+  statusReason      String?          @db.VarChar(300)
+  accessionNo       String?          @db.VarChar(40)
+  paymentId         String?          @db.Uuid
+  paymentExpiresAt  DateTime?
+  consentExpiresAt  DateTime?
+  /// Set once when the pickup capacity is given back (never twice, #32).
+  slotReleasedAt    DateTime?
+  failedAt          DateTime?
+  kitDispatchedAt   DateTime?
+  scheduledAt       DateTime?
+  collectedAt       DateTime?
+  atLabAt           DateTime?
+  testingAt         DateTime?
+  resultReadyAt     DateTime?
+  resultViewedAt    DateTime?
+  refundStatus      ConsultRefundStatus?
+  refundAmount      Decimal?         @db.Decimal(14, 2)
+  version           Int              @default(0)
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @default(now()) @updatedAt
+
+  @@index([farmId, createdAt])
+  @@index([status, paymentExpiresAt])
+  @@index([status, consentExpiresAt])
+  @@index([labId, status])
+  @@map("vet_lab_bookings")
+}
+
+model LabBookingItem {
+  id             String            @id @default(uuid(7)) @db.Uuid
+  bookingId      String            @db.Uuid
+  testId         String            @db.Uuid
+  testName       String            @db.VarChar(120)
+  categoryName   String            @db.VarChar(60)
+  sampleType     SampleType
+  price          Decimal           @db.Decimal(14, 2)
+  tatDays        Int
+  resultTemplate LabResultTemplate
+  resultConfig   Json?
+
+  @@unique([bookingId, testId])
+  @@map("vet_lab_booking_items")
+}
+
+model LabResult {
+  id         String          @id @default(uuid(7)) @db.Uuid
+  bookingId  String          @db.Uuid
+  itemId     String          @unique @db.Uuid
+  status     LabResultStatus @default(ENTERED)
+  /// Computed at entry from the template (titre stats, pass / fail …).
+  data       Json
+  remarks    String?         @db.VarChar(1000)
+  enteredBy  String          @db.Uuid
+  enteredAt  DateTime        @default(now())
+  releasedBy String?         @db.Uuid
+  releasedAt DateTime?
+  version    Int             @default(0)
+
+  @@index([bookingId])
+  @@map("vet_lab_results")
+}
+
+/// Append-only history of a lab booking (status changes, kit dispatch, result entry / release).
+model LabEvent {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  bookingId   String   @db.Uuid
+  type        String   @db.VarChar(40)
+  actorUserId String?  @db.Uuid
+  data        Json?
+  createdAt   DateTime @default(now())
+
+  @@index([bookingId, createdAt])
+  @@map("vet_lab_events")
+}

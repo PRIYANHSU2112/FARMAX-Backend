@@ -792,6 +792,59 @@ export class ProductsService {
   }
 
   /** Internal: facts of variants for inventory / order / logistics. */
+  /**
+   * vet-service (D-63): what a prescription needs of a variant — actives (molecule + strength),
+   * form, routes, species, withdrawal days (null = not stated, never 0), antimicrobial flag, pack.
+   */
+  async clinicalFacts(ids: readonly string[]) {
+    const rows = await this.repo.clinicalFacts(ids);
+    return rows.map((v) => ({
+      variantId: v.id,
+      productId: v.productId,
+      productName: v.product.name,
+      variantName: v.name,
+      genericName: v.product.genericName,
+      manufacturerName: v.product.manufacturerName,
+      packSize: v.packSize.toString(),
+      packUnit: v.packUnit.code,
+      dosageForm: v.product.dosageForm?.code ?? null,
+      routes: v.product.routes.map((r) => r.lookup.code),
+      species: v.product.species.map((s) => s.lookup.code),
+      ingredients: v.product.ingredients.map((i) => ({
+        name: i.name,
+        strength: i.strength.toString(),
+        unit: i.unit.code,
+        perQuantity: i.perQuantity?.toString() ?? null,
+        perUnit: i.perUnit?.code ?? null,
+      })),
+      withdrawalMeatDays: v.product.withdrawalMeatDays,
+      withdrawalEggDays: v.product.withdrawalEggDays,
+      isAntimicrobial: v.product.isAntimicrobial,
+      isPrescriptionRequired: v.product.isPrescriptionRequired,
+      imageUrl: v.media[0]?.url ?? v.product.media[0]?.url ?? null,
+      isActive: v.isActive && v.deletedAt === null,
+    }));
+  }
+
+  /**
+   * D-63 substitution / pack rounding: live variants with exactly the same actives (name, strength,
+   * unit) and dosage form — the same product's other packs (`sameProduct`) and other makers.
+   */
+  async equivalents(variantId: string) {
+    const { source, candidates } = await this.repo.equivalentCandidates(variantId);
+    if (source === null) return [];
+    const key = (list: { name: string; strength: { toString(): string }; unitId: string }[]) =>
+      list
+        .map((i) => `${i.name.toLowerCase()}|${i.strength.toString()}|${i.unitId}`)
+        .sort()
+        .join(';');
+    const want = key(source.ingredients);
+    const same = candidates.filter((p) => key(p.ingredients) === want);
+    const ids = same.flatMap((p) => p.variants.map((x) => x.id));
+    const facts = await this.clinicalFacts(ids);
+    return facts.map((f) => ({ ...f, sameProduct: f.productId === source.id }));
+  }
+
   async variantFacts(ids: readonly string[]): Promise<(VariantFactsV1 & { deleted: boolean })[]> {
     const rows = await this.repo.variantFacts(ids);
     const paths = new Map<string, string[]>();

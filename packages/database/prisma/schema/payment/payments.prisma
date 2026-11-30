@@ -2,6 +2,7 @@
 // gateway attempt is a PaymentAttempt. Money is integer PAISE. Only masked instrument data.
 // D-54: a payment is either for an ORDER (orderId / orderNo) or a WALLET_TOPUP (referenceId =
 // the wallet-service top-up id); a CHECK keeps exactly one of them set.
+// D-63: VET_SERVICE = a vet-service fee (referenceType CONSULTATION | LAB_BOOKING + referenceId).
 
 enum PaymentStatus {
   /// Gateway order not created yet (crash window).
@@ -23,6 +24,14 @@ enum PaymentStatus {
 enum PaymentPurpose {
   ORDER
   WALLET_TOPUP
+  /// vet-service fee (D-63); outcomes are published as payment.vet_service_*.v1.
+  VET_SERVICE
+}
+
+/// VET_SERVICE only: what referenceId points at (vet-service routes the outcome on it).
+enum PaymentReferenceType {
+  CONSULTATION
+  LAB_BOOKING
 }
 
 enum PaymentProvider {
@@ -39,8 +48,10 @@ model Payment {
   purpose           PaymentPurpose  @default(ORDER)
   orderId           String?         @db.Uuid
   orderNo           String?         @db.VarChar(24)
-  /// WALLET_TOPUP: the wallet-service top-up id (one payment per top-up).
+  /// WALLET_TOPUP: the wallet-service top-up id (one payment per top-up). VET_SERVICE: the
+  /// consultation / lab booking id.
   referenceId       String?         @unique @db.Uuid
+  referenceType     PaymentReferenceType?
   userId            String          @db.Uuid
   amountPaise       BigInt
   currency          String          @default("INR") @db.Char(3)

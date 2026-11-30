@@ -930,6 +930,107 @@ export class ProductsRepository {
     await tx.product.update({ where: { id }, data, select: { id: true } });
   }
 
+  /**
+   * D-63: live variants of products with the same first active (name + strength + unit) and the
+   * same dosage form as this variant's product (the caller compares the full active set).
+   */
+  async equivalentCandidates(variantId: string) {
+    const v = await this.db.productVariant.findUnique({
+      where: { id: variantId },
+      select: {
+        product: {
+          select: {
+            id: true,
+            dosageFormId: true,
+            ingredients: {
+              orderBy: { sortOrder: 'asc' },
+              select: { name: true, strength: true, unitId: true },
+            },
+          },
+        },
+      },
+    });
+    const first = v?.product.ingredients[0];
+    if (v === null || first === undefined) return { source: null, candidates: [] };
+    const candidates = await this.db.product.findMany({
+      where: {
+        deletedAt: null,
+        dosageFormId: v.product.dosageFormId,
+        ingredients: {
+          some: {
+            name: { equals: first.name, mode: 'insensitive' },
+            strength: first.strength,
+            unitId: first.unitId,
+          },
+        },
+      },
+      select: {
+        id: true,
+        ingredients: {
+          orderBy: { sortOrder: 'asc' },
+          select: { name: true, strength: true, unitId: true },
+        },
+        variants: { where: { isActive: true, deletedAt: null }, select: { id: true } },
+      },
+      take: 50,
+    });
+    return { source: v.product, candidates };
+  }
+
+  /** Clinical facts of variants for vet-service prescriptions (D-63; internal API). */
+  clinicalFacts(ids: readonly string[]) {
+    return withPrismaErrors(() =>
+      this.db.productVariant.findMany({
+        where: { id: { in: [...ids] } },
+        select: {
+          id: true,
+          productId: true,
+          name: true,
+          packSize: true,
+          packUnit: { select: { code: true } },
+          isActive: true,
+          deletedAt: true,
+          media: {
+            where: { kind: 'IMAGE' },
+            orderBy: { sortOrder: 'asc' },
+            take: 1,
+            select: { url: true },
+          },
+          product: {
+            select: {
+              name: true,
+              genericName: true,
+              manufacturerName: true,
+              withdrawalMeatDays: true,
+              withdrawalEggDays: true,
+              isAntimicrobial: true,
+              isPrescriptionRequired: true,
+              dosageForm: { select: { code: true } },
+              routes: { select: { lookup: { select: { code: true } } } },
+              species: { select: { lookup: { select: { code: true } } } },
+              ingredients: {
+                orderBy: { sortOrder: 'asc' },
+                select: {
+                  name: true,
+                  strength: true,
+                  perQuantity: true,
+                  unit: { select: { code: true } },
+                  perUnit: { select: { code: true } },
+                },
+              },
+              media: {
+                where: { kind: 'IMAGE', variantId: null },
+                orderBy: { sortOrder: 'asc' },
+                take: 1,
+                select: { url: true },
+              },
+            },
+          },
+        },
+      }),
+    );
+  }
+
   /** Variant facts for inventory / order / logistics (internal API). */
   variantFacts(ids: readonly string[]) {
     return withPrismaErrors(() =>

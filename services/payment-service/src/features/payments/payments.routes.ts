@@ -16,6 +16,7 @@ import { PAYMENT_DOCS } from './payments.docs.js';
 import {
   type CreatePaymentInput,
   type CreateTopupPaymentInput,
+  type CreateVetPaymentInput,
   type MockPayInput,
   type PaymentListQuery,
   type VerifyInput,
@@ -25,6 +26,7 @@ import {
   cancelSchema,
   createPaymentSchema,
   createTopupPaymentSchema,
+  createVetPaymentSchema,
   getPaymentSchema,
   listPaymentsSchema,
   mockPaySchema,
@@ -121,7 +123,7 @@ export const paymentsAdminRoutes: FastifyPluginAsync = async (app) => {
 /**
  * Mounted at `/internal/payments` (service token; never routed by the gateway; not in Swagger).
  * Called by order-service checkout ("create / reuse"), order timeout ("live status") and cancel,
- * and by wallet-service (top-up payment, live status).
+ * by wallet-service (top-up payment, live status) and vet-service (vet fees, cancel).
  */
 export const paymentsInternalRoutes: FastifyPluginAsync = async (app) => {
   const guard = internalGuard(app);
@@ -136,6 +138,12 @@ export const paymentsInternalRoutes: FastifyPluginAsync = async (app) => {
     '/topups',
     { schema: { hide: true, ...createTopupPaymentSchema }, onRequest: [guard] },
     async (req) => ok(await svc(req).createForTopup(req.body)),
+  );
+  // D-63: vet-service consultation / lab booking fee (idempotent per referenceId).
+  app.post<{ Body: CreateVetPaymentInput }>(
+    '/vet',
+    { schema: { hide: true, ...createVetPaymentSchema }, onRequest: [guard] },
+    async (req) => ok(await svc(req).createForVet(req.body)),
   );
   // D-57b W3.18 (warehouse-service payments view): capture clearance SLA for a period.
   app.get<{ Querystring: { from?: string; to?: string } }>(

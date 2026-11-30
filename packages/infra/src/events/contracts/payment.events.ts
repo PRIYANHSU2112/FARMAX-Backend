@@ -1,6 +1,7 @@
 /**
  * Event contracts PUBLISHED by payment-service (D-37, D-45; docs/oms/06-events.md).
- * Consumers: order-service (paymentStatus, refund lifecycle), notifications (future).
+ * Consumers: order-service (paymentStatus, refund lifecycle), wallet-service (top-ups), vet-service
+ * (vet fees, D-63), notifications (future).
  * Money is integer PAISE. Only masked instrument data; never card / bank details or secrets.
  */
 import type { EventEnvelope } from '../envelope.js';
@@ -17,6 +18,9 @@ export const PAYMENT_EVENTS = {
   topupCaptured: 'payment.topup_captured.v1',
   topupFailed: 'payment.topup_failed.v1',
   topupExpired: 'payment.topup_expired.v1',
+  vetServiceCaptured: 'payment.vet_service_captured.v1',
+  vetServiceFailed: 'payment.vet_service_failed.v1',
+  vetServiceRefunded: 'payment.vet_service_refunded.v1',
 } as const;
 
 export type PaymentEventType = (typeof PAYMENT_EVENTS)[keyof typeof PAYMENT_EVENTS];
@@ -121,6 +125,54 @@ export interface PaymentTopupExpiredV1 {
   userId: string;
 }
 
+// ── vet-service fees (purpose VET_SERVICE, D-63). Consumer: vet-service. Never order events. ──
+
+/** What a VET_SERVICE payment pays for (vet-service routes on it). */
+export type VetPaymentReferenceType = 'CONSULTATION' | 'LAB_BOOKING';
+
+/** A vet fee was captured (once per payment, even after the consult / booking timed out). */
+export interface PaymentVetServiceCapturedV1 {
+  paymentId: string;
+  paymentNo: string;
+  referenceType: VetPaymentReferenceType;
+  /** The consultation / lab booking id (payment referenceId). */
+  referenceId: string;
+  userId: string;
+  /** Actually captured (compare with expectedPaise). */
+  amountPaise: number;
+  expectedPaise: number;
+  currency: string;
+  method: string | null;
+  providerPaymentId: string;
+}
+
+/**
+ * An attempt failed (final = false: the farmer may retry) or the payment expired / was never
+ * paid (final = true, after a live gateway check).
+ */
+export interface PaymentVetServiceFailedV1 {
+  paymentId: string;
+  referenceType: VetPaymentReferenceType;
+  referenceId: string;
+  userId: string;
+  final: boolean;
+  errorCode: string | null;
+  errorReason: string | null;
+}
+
+/** Outcome of a vet.refund_requested.v1 (PROCESSED, or FAILED for good: needs a person). */
+export interface PaymentVetServiceRefundedV1 {
+  refundId: string;
+  sourceRef: string;
+  paymentId: string;
+  referenceType: VetPaymentReferenceType;
+  referenceId: string;
+  amountPaise: number;
+  status: 'PROCESSED' | 'FAILED';
+  arn: string | null;
+  reason: string | null;
+}
+
 export interface PaymentEventMap {
   'payment.captured.v1': PaymentCapturedV1;
   'payment.failed.v1': PaymentFailedV1;
@@ -131,6 +183,9 @@ export interface PaymentEventMap {
   'payment.topup_captured.v1': PaymentTopupCapturedV1;
   'payment.topup_failed.v1': PaymentTopupFailedV1;
   'payment.topup_expired.v1': PaymentTopupExpiredV1;
+  'payment.vet_service_captured.v1': PaymentVetServiceCapturedV1;
+  'payment.vet_service_failed.v1': PaymentVetServiceFailedV1;
+  'payment.vet_service_refunded.v1': PaymentVetServiceRefundedV1;
 }
 
 export type PaymentEvent<T extends PaymentEventType = PaymentEventType> = EventEnvelope<

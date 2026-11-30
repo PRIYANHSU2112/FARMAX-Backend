@@ -1,7 +1,11 @@
 import { ConflictError, ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import type { Paginated } from '@farmx/common/types';
 import type { Tx } from '@farmx/database';
-import { type OrderRefundRequestedV1, PAYMENT_EVENTS } from '@farmx/infra/events';
+import {
+  type OrderRefundRequestedV1,
+  PAYMENT_EVENTS,
+  type VetRefundRequestedV1,
+} from '@farmx/infra/events';
 import type { Cradle } from '@fastify/awilix';
 
 import { emitPaymentEvent } from '../../adapters/events.js';
@@ -93,6 +97,49 @@ export class RefundsService {
       status: needsApproval ? 'PENDING_APPROVAL' : 'APPROVED',
       nextRetryAt: needsApproval ? null : new Date(),
     });
+  }
+
+  /**
+   * D-63: vet-service refund decision (vet.refund_requested.v1) for a captured VET_SERVICE payment.
+   * Always a system decision (timeout, no-show, cancel window), so no manual approval step; the
+   * amount guard and the sourceRef dedup are the same as for orders.
+   */
+  async requestVetInTx(tx: Tx, d: VetRefundRequestedV1, correlationId: string): Promise<void> {
+    const repo = this.deps.refundsRepository;
+    const existing = await repo.bySourceRef(d.sourceRef, tx);
+    if (existing !== null) return this.answerRepeat(tx, existing, correlationId);
+
+    const p = await this.deps.paymentsService.lockInTx(tx, d.paymentId);
+    const base = {
+      refundNo: newNumber('RF'),
+      sourceRef: d.sourceRef,
+      paymentId: d.paymentId,
+      referenceType: d.referenceType,
+      referenceId: d.referenceId,
+      amountPaise: BigInt(d.amountPaise),
+      reason: d.reason.slice(0, 300),
+      isSystem: true,
+      requestedBy: d.requestedBy,
+    };
+    const matches =
+      p?.purpose === 'VET_SERVICE' &&
+      p.referenceId === d.referenceId &&
+      p.referenceType === d.referenceType;
+    let why: string | null = null;
+    if (!matches) why = 'PAYMENT_NOT_FOUND_FOR_REFERENCE';
+    else if (!CAPTURED.has(p.status)) why = 'PAYMENT_NOT_CAPTURED';
+    else if ((await repo.committedPaise(tx, p.id)) + BigInt(d.amountPaise) > p.capturedPaise)
+      why = 'EXCEEDS_CAPTURED';
+    if (why !== null) {
+      const r = await repo.create(tx, {
+        ...base,
+        status: 'FAILED_FINAL',
+        lastError: why,
+        failedAt: new Date(),
+      });
+      return this.emitFailed(tx, r, why, correlationId);
+    }
+    await repo.create(tx, { ...base, status: 'APPROVED', nextRetryAt: new Date() });
   }
 
   /** Same sourceRef again: a retry of a failed refund, or a re-ask → answer with the state. */
@@ -384,8 +431,10 @@ export class RefundsService {
     return r;
   }
 
-  private emitInitiated(tx: Tx, r: RefundRow, ctx: string): Promise<void> {
-    return emitPaymentEvent(
+  private async emitInitiated(tx: Tx, r: RefundRow, ctx: string): Promise<void> {
+    // vet-service refunds report only the outcome (payment.vet_service_refunded.v1).
+    if (r.orderId === null) return;
+    await emitPaymentEvent(
       tx,
       PAYMENT_EVENTS.refundInitiated,
       {
@@ -407,6 +456,7 @@ export class RefundsService {
     ctx: string,
     totals?: { refundedPaise: bigint; capturedPaise: bigint },
   ): Promise<void> {
+    if (r.orderId === null) return this.emitVetOutcome(tx, r, 'PROCESSED', null, ctx);
     const t = totals ?? (await this.deps.paymentsService.get(r.paymentId));
     await emitPaymentEvent(
       tx,
@@ -425,8 +475,9 @@ export class RefundsService {
     );
   }
 
-  private emitFailed(tx: Tx, r: RefundRow, reason: string, ctx: string): Promise<void> {
-    return emitPaymentEvent(
+  private async emitFailed(tx: Tx, r: RefundRow, reason: string, ctx: string): Promise<void> {
+    if (r.orderId === null) return this.emitVetOutcome(tx, r, 'FAILED', reason, ctx);
+    await emitPaymentEvent(
       tx,
       PAYMENT_EVENTS.refundFailed,
       {
@@ -436,6 +487,34 @@ export class RefundsService {
         orderId: r.orderId,
         amountPaise: Number(r.amountPaise),
         reason: reason.slice(0, 300),
+      },
+      ctx,
+    );
+  }
+
+  /** D-63: the outcome of a vet-service refund (vet-service records it on the consult / booking). */
+  private emitVetOutcome(
+    tx: Tx,
+    r: RefundRow,
+    status: 'PROCESSED' | 'FAILED',
+    reason: string | null,
+    ctx: string,
+  ): Promise<void> {
+    if (r.referenceType === null || r.referenceId === null)
+      throw new Error(`refund ${r.id} has neither an order nor a reference`);
+    return emitPaymentEvent(
+      tx,
+      PAYMENT_EVENTS.vetServiceRefunded,
+      {
+        refundId: r.id,
+        sourceRef: r.sourceRef,
+        paymentId: r.paymentId,
+        referenceType: r.referenceType,
+        referenceId: r.referenceId,
+        amountPaise: Number(r.amountPaise),
+        status,
+        arn: r.arn,
+        reason: reason?.slice(0, 300) ?? null,
       },
       ctx,
     );

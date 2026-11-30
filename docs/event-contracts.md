@@ -183,6 +183,14 @@ Built in W2 (2026-11-21, D-54) — wallet top-ups only (purpose WALLET_TOPUP; ne
 
 Wallet checkout (W3, D-54): a WALLET payment (order paid in full from the wallet) publishes the same `payment.captured.v1` / `payment.failed.v1` / `payment.expired.v1` with `method: "wallet"` (failure `errorCode` `INSUFFICIENT_WALLET_BALANCE` / `WALLET_FROZEN`); its refunds publish `payment.refund_*` with `arn` = wallet journal number.
 
+Built 2026-11-28 (D-63 phase 3) — vet-service fees (purpose `VET_SERVICE`, `referenceType` CONSULTATION | LAB_BOOKING; never sent as the order or top-up events). Consumer: vet-service.
+
+| Type                              | When                                                                   | Data                                                                                                                                          |
+| --------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `payment.vet_service_captured.v1` | Fee captured (once per payment, also after the consult timed out)      | `paymentId`, `paymentNo`, `referenceType`, `referenceId`, `userId`, `amountPaise`, `expectedPaise`, `currency`, `method`, `providerPaymentId` |
+| `payment.vet_service_failed.v1`   | An attempt failed (`final: false`) or not paid in time (`final: true`) | `paymentId`, `referenceType`, `referenceId`, `userId`, `final`, `errorCode`, `errorReason`                                                    |
+| `payment.vet_service_refunded.v1` | Outcome of a `vet.refund_requested.v1` (PROCESSED, or FAILED for good) | `refundId`, `sourceRef`, `paymentId`, `referenceType`, `referenceId`, `amountPaise`, `status`, `arn`, `reason`                                |
+
 ### Consumed by payment-service
 
 Queue `payment-service.events`: `order.refund_requested.v1` → refund (unique `sourceRef`; FAILED_FINAL + same sourceRef = retry); `order.rejected.v1` / `order.cancelled.v1` / `order.failed.v1` (scope FULL) → void the open payment.
@@ -276,7 +284,7 @@ records order → buyer in `notification_order_projections`), `order.confirmed.v
 `order.rejected.v1`, `order.failed.v1` (`ORDER_CLOSED` re-sends notify nobody),
 `order.cancelled.v1`, `order.review_overdue.v1`, `payment.captured.v1`, `payment.failed.v1`,
 `payment.refund_initiated.v1`, `payment.refund_processed.v1`, `payment.refund_failed.v1`,
-`inventory.low_stock.v1`, and the five `support.*.v1` events (D-55). Business dedupe keys absorb recovery re-sends; buyer events need the
+`inventory.low_stock.v1`, the five `support.*.v1` events (D-55) and the eight farmer / vet `vet.*.v1` events (D-63). Business dedupe keys absorb recovery re-sends; buyer events need the
 order projection (an event before its `order.placed` is retried, then dead-lettered). Rules,
 audiences and channels: [`notifications/README.md`](notifications/README.md#consumed-events).
 
@@ -369,6 +377,33 @@ Contracts: `packages/infra/src/events/contracts/quality.events.ts`. Ids, codes a
 New warehouse-service events for D-60 (`warehouse.events.ts`): `warehouse.receipt_created.v1` (CN + batch lines with variant facts and initial status, written in the receipt transaction), `warehouse.shipment_batches.v1` (gate-out: `customerUserId`, `orderNo`, `lines[{variantId, batchId, qty}]`), `warehouse.quality_tasks_planned.v1` (`decisionId`, `warehouseIds`), `warehouse.quality_task_updated.v1` (`status` DONE / NO_STOCK / FAILED / SUPERSEDED, `qtyMoved`, `attempts`, `error`).
 
 quality-service consumes (queue `quality-service.events`): `warehouse.receipt_created|shipment_batches|quality_tasks_planned|quality_task_updated.v1`. warehouse-service now also consumes `quality.spec_changed|batch_state_changed|decision_requested|decision_retry_requested.v1`; notification-service consumes `quality.coa_published|batch_recalled.v1`.
+
+### Published by vet-service (D-63; phases 3–8, 2026-11-28 / 29)
+
+Transactional outbox (shared `outbox_events` + relay). Ids, codes and statuses only — no names, phones or clinical text.
+
+| Type                                 | When                                                                       | Data                                                                                                                                     |
+| ------------------------------------ | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `vet.refund_requested.v1`            | A paid consult reached a refunding terminal state (once per consult)       | `sourceRef` (`consult:<id>:refund`), `paymentId`, `referenceType`, `referenceId`, `amountPaise`, `reason`, `requestedBy` (null = system) |
+| `vet.consultation_status_changed.v1` | BOOKED, WAITING, ASSIGNED, IN_PROGRESS, COMPLETED and every terminal state | `consultationId`, `consultNo`, `farmId`, `farmerUserId`, `vetId`, `bookingType`, `mode`, `from`, `to`, `slotStart`, `reason`             |
+| `vet.consultation_reminder.v1`       | `reminderMinutesBefore` before a BOOKED slot (once)                        | `consultationId`, `consultNo`, `farmerUserId`, `vetId`, `slotStart`, `mode`, `minutesBefore`, `whatsapp`                                 |
+
+| `vet.chat_message_unread.v1` | 20 s after chat messages a user has not received (collapsed) | `conversationId`, `userId`, `role`, `unread`, `lastSeq` |
+| `vet.notes_reminder.v1` | Clinical notes not final 12 h / 20 h / 24 h (overdue) after the consult | `consultationId`, `vetId`, `vetUserId?`, `stage`, `overdue`, `hoursSinceEnd` |
+| `vet.prescription_issued.v1` | A prescription was signed | `rxId`, `rxNo`, `farmId`, `farmerUserId`, `vetId`, `consultationId`, `itemCount`, `isAntimicrobial`, `validTill` |
+| `vet.rx_reminder.v1` | An issued Rx is not bought after 6 h / 24 h / 48 h (once per stage) | `rxId`, `rxNo`, `farmId`, `farmerUserId`, `stage` |
+| `vet.repeat_cycle_due.v1` | An auto-repeat cycle opened for payment (once per cycle) | `planId`, `cycleId`, `cycleNo`, `rxId`, `farmerUserId`, `dueOn`, `cutoffAt` |
+| `vet.lab_booking_status_changed.v1` | A lab booking changed status | `bookingId`, `bookingNo`, `farmId`, `farmerUserId`, `vetId`, `from`, `to`, `reasonCode`, `by` (FARMER / STAFF / SYSTEM) |
+
+Consumers: payment-service (`vet.refund_requested.v1` → refund; `sourceRef` dedups; system decision, no manual approval; consult `consult:<id>:refund`, lab `lab:<id>:refund`). notification-service (every other event; push / in-app; templates `vet.*`; a farmer is never told about their own lab action; WhatsApp is Future).
+
+### Consumed by vet-service (D-63)
+
+Queue `vet-service.events` (inbox dedup): `payment.vet_service_captured.v1` → PENDING_PAYMENT → BOOKED / WAITING; after PAYMENT_FAILED the late-capture path books the slot again (savepoint + EXCLUDE, vet still offers it, farmer has not rebooked) or refunds; a capture on a cancelled / expired consult or a wrong amount → refund. `payment.vet_service_failed.v1` with `final: true` → PAYMENT_FAILED. `payment.vet_service_refunded.v1` → the consult's refund status. `referenceType` LAB_BOOKING goes to the lab handlers instead (capture → PICKUP_SCHEDULED; after PAYMENT_FAILED only if the pickup place is still free, else refund).
+
+`order.confirmed.v1` → Rx dispense commit (late commit re-checks the cap; a cancelled / superseded / expired Rx → automatic line refund). `order.cancelled|failed|rejected.v1` → release before confirmation, reversal (once per event) after it; an unpaid cycle order that died → cycle SKIPPED (CANCELLED while the plan is being stopped). `order.paid.v1` / `order.delivered.v1` → auto-repeat cycle PAID / DELIVERED. `farm.facts_changed.v1` → forget cached farm access at once and kick sockets of users who may have lost it.
+
+vet-service calls order-service `/internal/orders/:id/cancel-unpaid` (a stopped plan; PAID wins under the order lock) and `/internal/orders/:id/rx-line-cancel` (refund one Rx line; idempotent per `sourceRef`).
 
 ### Pending design
 

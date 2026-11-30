@@ -11,7 +11,11 @@ export interface RefundRow {
   id: string;
   refundNo: string;
   paymentId: string;
-  orderId: string;
+  /** Order refunds only (CHECK: exactly one of orderId / referenceId). */
+  orderId: string | null;
+  /** vet-service refunds (D-63): CONSULTATION | LAB_BOOKING + its id. */
+  referenceType: 'CONSULTATION' | 'LAB_BOOKING' | null;
+  referenceId: string | null;
   sourceRef: string;
   amountPaise: bigint;
   reason: string;

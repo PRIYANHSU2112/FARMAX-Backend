@@ -17,7 +17,7 @@ import {
   type Reservation,
   UpstreamRefusal,
 } from '../../adapters/internal-clients.js';
-import { uuidv7 } from '../../adapters/uuid.js';
+import { CHECKOUT_NS, uuidv5, uuidv7 } from '../../adapters/uuid.js';
 import { requestHash } from '../../middleware/http.js';
 import { fromBasisPoints, fromPaise, toPaise } from '../pricing/index.js';
 import type { IssuedDocument, ShipmentRequest } from '../invoices/index.js';
@@ -28,12 +28,15 @@ import type { Ctx } from './orders.lifecycle.js';
 import {
   type CancelInput,
   type CheckoutInput,
+  type CheckoutLine,
   type OrderListQuery,
   type OrderRow,
   type OrderWithLines,
   SERVICE,
   type ShipmentStates,
   SYSTEM,
+  PAID_STATUSES,
+  TERMINAL,
   UNPAID_STATUSES,
 } from './orders.types.js';
 import {
@@ -54,6 +57,7 @@ type Deps = Pick<
   | 'promotionsService'
   | 'settingsService'
   | 'inventoryClient'
+  | 'vetClient'
   | 'paymentClient'
   | 'walletClient'
   | 'transactionsService'
@@ -102,13 +106,18 @@ export class OrdersService {
     key: string,
     input: CheckoutInput,
     ctx: Ctx,
+    direct?: { lines: CheckoutLine[] },
   ): Promise<CheckoutResult> {
-    const hash = requestHash(input);
+    const hash = requestHash(direct === undefined ? input : { ...input, lines: direct.lines });
     const earlier = await this.deps.ordersRepository.findByKey(key);
     if (earlier !== null) return this.replay(user, earlier, hash, ctx);
 
     const settings = await this.deps.settingsService.current();
-    const cart = await this.deps.cartService.checkoutSnapshot(user.id);
+    // A direct order (D-63 repeat cycle) brings its own lines and never touches the cart.
+    const cart =
+      direct === undefined
+        ? await this.deps.cartService.checkoutSnapshot(user.id)
+        : { cartId: '', version: input.cartVersion, couponCode: null, lines: direct.lines };
     if (cart === null || cart.lines.length === 0)
       throw new ValidationError([{ path: 'cart', message: 'is empty' }], 'Your cart is empty');
     if (cart.version !== input.cartVersion)
@@ -147,7 +156,18 @@ export class OrdersService {
 
     const inv = result.invoice;
     if (input.paymentMethod === 'WALLET') await this.checkWallet(user.id, inv.finalPayable);
-    const orderId = uuidv7();
+    // D-63: prescription lines are reserved against their Rx cap BEFORE the order exists, under a
+    // checkoutRef derived from the Idempotency-Key — the order then gets that id, so a retry after
+    // a crash replays the same reservation instead of counting twice (#31).
+    const rxLines = (cart.lines as CheckoutLine[]).flatMap((l) =>
+      l.rxId != null && l.rxItemId != null
+        ? [{ variantId: l.variantId, qty: l.qty, rxId: l.rxId, rxItemId: l.rxItemId }]
+        : [],
+    );
+    const orderId = rxLines.length > 0 ? uuidv5(`${user.id}:${key}`, CHECKOUT_NS) : uuidv7();
+    const rxOf = new Map(rxLines.map((l) => [l.variantId, l]));
+    if (rxLines.length > 0)
+      await this.reserveRx(orderId, input.farmId, user.id, rxLines, settings.paymentWindowMinutes);
     const lineIds = result.lines.map(() => uuidv7());
     const factsById = new Map(variants.map((v) => [v.variantId, v]));
     const now = new Date();
@@ -156,14 +176,16 @@ export class OrdersService {
 
     try {
       await this.deps.runInTransaction(async (tx) => {
-        // Same lock order as every cart write: cart → items → promotions.
-        const { cartId } = await this.deps.cartService.lockForCheckoutInTx(
-          tx,
-          user.id,
-          input.cartVersion,
-        );
-        // A second checkout of the same cart version now fails (no double order from one cart).
-        await this.deps.cartService.touchInTx(tx, cartId);
+        if (direct === undefined) {
+          // Same lock order as every cart write: cart → items → promotions.
+          const { cartId } = await this.deps.cartService.lockForCheckoutInTx(
+            tx,
+            user.id,
+            input.cartVersion,
+          );
+          // A second checkout of the same cart version now fails (no double order from one cart).
+          await this.deps.cartService.touchInTx(tx, cartId);
+        }
         const orderNo = await this.deps.ordersRepository.nextOrderNo(tx, now);
         await this.deps.ordersRepository.create(
           tx,
@@ -232,6 +254,8 @@ export class OrdersService {
               promotionId: a.promotionId,
               amount: fromPaise(a.amount),
             })),
+            rxId: rxOf.get(l.variantId)?.rxId ?? null,
+            rxItemId: rxOf.get(l.variantId)?.rxItemId ?? null,
           })),
         );
         await this.deps.promotionsService.redeemInTx(tx, {
@@ -281,13 +305,94 @@ export class OrdersService {
       });
     } catch (error) {
       // Same key raced in from a double tap: the other request owns the order now.
-      if (!isUniqueViolation(error)) throw error;
+      if (!isUniqueViolation(error)) {
+        if (rxLines.length > 0)
+          await this.deps.vetClient.release(orderId, 'CHECKOUT_FAILED').catch((err: unknown) => {
+            this.deps.logger.warn(
+              { err, orderId },
+              'rx reservation release failed; the sweep frees it',
+            );
+          });
+        throw error;
+      }
       const raced = await this.deps.ordersRepository.findByKey(key);
       if (raced === null) throw error;
       return this.replay(user, raced, hash, ctx);
     }
     const order = await this.mustFind(orderId);
     return { ...(await this.advance(order, ctx)), replayed: false };
+  }
+
+  /**
+   * D-63 internal: an order with explicit lines (an auto-repeat cycle), priced and placed exactly
+   * like a checkout but without the cart. Idempotent per key (the cycle id).
+   */
+  async placeDirect(
+    input: {
+      userId: string;
+      farmId: string;
+      addressId: string;
+      key: string;
+      lines: CheckoutLine[];
+      billToGst?: boolean;
+    },
+    ctx: Ctx,
+  ): Promise<CheckoutResult> {
+    const user = {
+      id: input.userId,
+      userType: 'CUSTOMER',
+      roles: [],
+      scope: 'full',
+      sessionId: 'direct',
+      jti: 'direct',
+      expiresAt: 0,
+    } as unknown as AuthUser;
+    return this.checkout(
+      user,
+      `direct:${input.key}`,
+      {
+        farmId: input.farmId,
+        addressId: input.addressId,
+        cartVersion: 0,
+        billToGst: input.billToGst ?? false,
+        paymentMethod: 'ONLINE',
+      },
+      ctx,
+      { lines: input.lines },
+    );
+  }
+
+  private async reserveRx(
+    orderId: string,
+    farmId: string,
+    userId: string,
+    lines: readonly { variantId: string; qty: number; rxId: string; rxItemId: string }[],
+    paymentWindowMinutes: number,
+  ): Promise<void> {
+    try {
+      await this.deps.vetClient.reserve({
+        checkoutRef: orderId,
+        farmId,
+        userId,
+        ttlSeconds: paymentWindowMinutes * 60,
+        lines: lines.map((l) => ({
+          rxId: l.rxId,
+          rxItemId: l.rxItemId,
+          variantId: l.variantId,
+          packs: l.qty,
+        })),
+      });
+    } catch (err) {
+      if (err instanceof UpstreamRefusal)
+        throw refusal(
+          err.message,
+          (err.details as { reason?: string } | undefined)?.reason ?? 'RX_REFUSED',
+          {
+            details: err.details,
+          },
+        );
+      throw err;
+    }
   }
 
   /** Same Idempotency-Key: same buyer + same body → continue where it stopped. */
@@ -421,6 +526,69 @@ export class OrdersService {
       if (!isUniqueViolation(error)) throw error; // a double tap with the same key won the race
     }
     return this.detail(await this.mustFind(orderId));
+  }
+
+  /**
+   * D-63 internal: cancel a still-unpaid order (a stopped auto-repeat plan). PAID is decided under
+   * the order lock, so a payment in flight either wins (PAID, left alone) or finds it cancelled (the
+   * late-payment refund path). Safe to repeat.
+   */
+  async cancelUnpaid(
+    orderId: string,
+    input: { userId: string; reasonCode: string },
+    ctx: Ctx,
+  ): Promise<{ result: 'CANCELLED' | 'CLOSED' | 'PAID' | 'ABSENT' }> {
+    const state = (o: OrderWithLines | null) => {
+      if (o?.userId !== input.userId) return 'ABSENT' as const;
+      if (TERMINAL.includes(o.status)) return 'CLOSED' as const;
+      return PAID_STATUSES.includes(o.paymentStatus) ? ('PAID' as const) : null;
+    };
+    const before = state(await this.deps.ordersRepository.find(orderId));
+    if (before !== null) return { result: before };
+    try {
+      await this.deps.orderCancelService.cancel(
+        orderId,
+        { reasonCode: input.reasonCode, note: 'Cancelled before payment' },
+        { type: 'SERVICE', id: null },
+        { ctx, onlyUnpaid: true },
+      );
+      return { result: 'CANCELLED' };
+    } catch (error) {
+      const after = state(await this.deps.ordersRepository.find(orderId));
+      if (after === null) throw error;
+      return { result: after };
+    }
+  }
+
+  /**
+   * D-63 internal: refund one prescription line whose prescription ended or ran out before the order
+   * was confirmed. Idempotent per `sourceRef` (checkoutRef + Rx line); 409 NOT_CANCELLABLE once it
+   * left the warehouse (the vet admin queue handles it).
+   */
+  async cancelRxLine(
+    orderId: string,
+    input: { lines: { variantId: string; qty: number }[]; sourceRef: string; reasonCode: string },
+    ctx: Ctx,
+  ): Promise<{ replayed: boolean }> {
+    const key = `rxl:${requestHash({ sourceRef: input.sourceRef }).slice(0, 56)}`;
+    if ((await this.deps.ordersRepository.cancellationByKey(key)) !== null)
+      return { replayed: true };
+    try {
+      await this.deps.orderCancelService.cancel(
+        orderId,
+        {
+          lines: input.lines,
+          reasonCode: input.reasonCode,
+          note: 'Prescription no longer allows this medicine',
+        },
+        { type: 'SERVICE', id: null },
+        { ctx, key, refundIsSystem: true },
+      );
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error; // a parallel retry won
+      return { replayed: true };
+    }
+    return { replayed: false };
   }
 
   // ── Reads ──
@@ -867,7 +1035,9 @@ export class OrdersService {
         { code: r.split === true ? 'SPLIT_ALLOCATION' : null },
         { reservationId: r.id },
       );
-      const cart = await this.deps.cartService.checkoutSnapshot(order.userId);
+      const cart = order.idempotencyKey.startsWith('direct:')
+        ? null
+        : await this.deps.cartService.checkoutSnapshot(order.userId);
       if (cart !== null)
         await this.deps.cartService.removeOrderedInTx(
           tx,

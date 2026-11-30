@@ -26,6 +26,7 @@ import type { ContentAudienceScope } from '../../adapters/farm-directory.js';
 import type { NotificationDraft } from '../notifications/index.js';
 import { QUALITY_RULES } from './events.quality.js';
 import { SUPPORT_RULES } from './events.support.js';
+import { VET_RULES } from './events.vet.js';
 
 /**
  * Event → notification rules (pure). Only events that are PUBLISHED today are bound
@@ -445,6 +446,7 @@ export const RULES: Readonly<Record<string, Rule>> = {
   ...CONTENT_RULES,
   ...SUPPORT_RULES,
   ...QUALITY_RULES,
+  ...VET_RULES,
 };
 
 /** Routing keys the consumer queue binds. */

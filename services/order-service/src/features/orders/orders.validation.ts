@@ -295,3 +295,57 @@ export const internalDeliverySchema = {
     by: ID.required(),
   }).or(...Object.keys(DELIVERY_FIELDS)),
 };
+
+/** D-63 internal: a direct order (auto-repeat cycle). */
+export const directOrderSchema = {
+  body: Joi.object({
+    userId: Joi.string().guid().required(),
+    farmId: Joi.string().guid().required(),
+    addressId: Joi.string().guid().required(),
+    key: Joi.string()
+      .pattern(/^[A-Za-z0-9_.:-]{8,64}$/)
+      .required(),
+    billToGst: Joi.boolean().default(false),
+    lines: Joi.array()
+      .items(
+        Joi.object({
+          variantId: Joi.string().guid().required(),
+          qty: Joi.number().integer().min(1).max(9999).required(),
+          rxId: Joi.string().guid(),
+          rxItemId: Joi.string().guid(),
+        }),
+      )
+      .min(1)
+      .max(20)
+      .required(),
+  }),
+};
+
+/** D-63 internal: cancel an unpaid order / refund one prescription line. */
+const serviceReason = Joi.string()
+  .pattern(/^[A-Z_]{3,40}$/)
+  .required();
+const orderIdParam = Joi.object({ id: Joi.string().guid().required() });
+
+export const cancelUnpaidSchema = {
+  params: orderIdParam,
+  body: Joi.object({ userId: Joi.string().guid().required(), reasonCode: serviceReason }),
+};
+
+export const rxLineCancelSchema = {
+  params: orderIdParam,
+  body: Joi.object({
+    lines: Joi.array()
+      .items(
+        Joi.object({
+          variantId: Joi.string().guid().required(),
+          qty: Joi.number().integer().min(1).max(9999).required(),
+        }),
+      )
+      .min(1)
+      .max(20)
+      .required(),
+    sourceRef: Joi.string().min(8).max(100).required(),
+    reasonCode: serviceReason,
+  }),
+};

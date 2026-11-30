@@ -98,3 +98,44 @@ describe('realtime hub', () => {
     expect(slow.closed).toEqual([1013]);
   });
 });
+
+describe('realtime hub transports (D-63)', () => {
+  it('local delivers in-process without Redis', async () => {
+    const hub = new RealtimeHub({
+      redis: () => ({}) as never,
+      channel: 'c',
+      logger,
+      transport: 'local',
+    });
+    await hub.ready();
+    const a = fakeConn(hub, []);
+    a.conn.join('conv:1');
+    hub.publish('conv:1', 'message.new', { seq: 1 });
+    expect(a.sent).toEqual([{ type: 'message.new', data: { seq: 1 }, room: 'conv:1' }]);
+  });
+
+  it('streams publishes with XADD MAXLEN ~ and one JSON field', () => {
+    const calls: unknown[][] = [];
+    const redis = {
+      xadd: (...args: unknown[]) => {
+        calls.push(args);
+        return Promise.resolve('1-0');
+      },
+    };
+    const hub = new RealtimeHub({
+      redis: () => redis as never,
+      channel: 'rt:vet',
+      logger,
+      transport: 'streams',
+      streamMaxLen: 500,
+    });
+    hub.publish('conv:1', 'message.new', { seq: 2 }, { except: 'c1' });
+    expect(calls[0]?.slice(0, 6)).toEqual(['rt:vet', 'MAXLEN', '~', '500', '*', 'm']);
+    expect(JSON.parse(calls[0]?.[6] as string)).toMatchObject({
+      kind: 'push',
+      room: 'conv:1',
+      event: 'message.new',
+      except: 'c1',
+    });
+  });
+});

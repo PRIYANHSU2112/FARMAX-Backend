@@ -166,11 +166,15 @@ model OrderLine {
   lineTotal        Decimal @db.Decimal(14, 2)
   /// Exact share of every promotion on this line (rupee strings).
   allocations      Json
+  /// D-63: the prescription line this order line dispenses ("the order stays linked to RX-2296").
+  rxId             String? @db.Uuid
+  rxItemId         String? @db.Uuid
 
   order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
 
   @@unique([orderId, lineNo])
   @@index([variantId])
+  @@index([rxId])
   @@map("order_lines")
 }
 

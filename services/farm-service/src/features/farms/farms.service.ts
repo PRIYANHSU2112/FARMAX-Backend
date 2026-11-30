@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 
-import { ConflictError, NotFoundError, ValidationError } from '@farmx/common/errors';
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from '@farmx/common/errors';
 import { toGstStateCode } from '@farmx/common/gst';
 import type { Paginated } from '@farmx/common/types';
 import type { Tx } from '@farmx/database';

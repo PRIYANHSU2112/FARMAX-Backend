@@ -16,6 +16,7 @@ import { uuidv7 } from './uuid.js';
 export const PAYMENT_QUEUE = 'payment-service.events';
 export const PAYMENT_BINDINGS = [
   'order.refund_requested.v1',
+  'vet.refund_requested.v1',
   'order.rejected.v1',
   'order.cancelled.v1',
   'order.failed.v1',

@@ -1,5 +1,7 @@
 // payment-service feature: refunds (D-45). Executes refund DECISIONS made by order-service
 // (order.refund_requested.v1). `sourceRef` is unique: a repeated request never refunds twice.
+// D-63: vet-service refunds (vet.refund_requested.v1) carry referenceType + referenceId instead of
+// orderId (a CHECK keeps exactly one set).
 
 enum RefundStatus {
   CREATED
@@ -19,7 +21,9 @@ model Refund {
   /// RF-yymmdd-xxxxxx
   refundNo         String       @unique @db.VarChar(24)
   paymentId        String       @db.Uuid
-  orderId          String       @db.Uuid
+  orderId          String?      @db.Uuid
+  referenceType    PaymentReferenceType?
+  referenceId      String?      @db.Uuid
   sourceRef        String       @unique @db.VarChar(80)
   amountPaise      BigInt
   reason           String       @db.VarChar(300)
@@ -45,6 +49,7 @@ model Refund {
 
   @@index([paymentId])
   @@index([orderId])
+  @@index([referenceId])
   @@index([status, nextRetryAt])
   @@map("refunds")
 }

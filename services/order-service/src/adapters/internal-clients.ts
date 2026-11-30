@@ -141,6 +141,36 @@ export class InventoryClient {
   }
 }
 
+// ── vet-service (D-63) ──
+
+/**
+ * vet-service prescription reservations. Called BEFORE the checkout transaction (idempotent per
+ * checkoutRef + Rx line there): a refusal (RX_NOT_ACTIVE, RX_CAP_EXCEEDED) reaches the buyer as 409.
+ */
+export class VetClient {
+  private readonly http: InternalHttp;
+
+  constructor(deps: { config: OrderConfig; logger: Logger }) {
+    this.http = new InternalHttp(deps.config.VET_SERVICE_URL, 'vet-service', deps);
+  }
+
+  reserve(input: {
+    checkoutRef: string;
+    farmId: string;
+    userId: string;
+    ttlSeconds: number;
+    lines: { rxId: string; rxItemId: string; variantId: string; packs: number }[];
+  }): Promise<{ checkoutRef: string; reserved: number }> {
+    return this.http.call('POST', '/internal/vet/rx/reservations', { body: input });
+  }
+
+  release(checkoutRef: string, reason: string): Promise<{ released: number }> {
+    return this.http.call('POST', `/internal/vet/rx/reservations/${checkoutRef}/release`, {
+      body: { reason },
+    });
+  }
+}
+
 // ── payment-service ──
 
 export interface PaymentCheckout {

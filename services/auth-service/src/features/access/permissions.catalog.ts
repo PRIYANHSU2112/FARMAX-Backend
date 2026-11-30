@@ -919,6 +919,46 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
       },
     ],
   },
+  {
+    // D-63 vet-service. A warehouse-scoped grant covers the vets of that warehouse only;
+    // freelance vets need a GLOBAL grant.
+    module: 'vets',
+    label: 'Vets & consultations',
+    permissions: [
+      {
+        key: 'vets.view',
+        description: 'View vet profiles, freelance applications and availability',
+        scopes: GW,
+      },
+      {
+        key: 'vets.manage',
+        description:
+          'Create and edit vet profiles, documents and availability; approve or reject applications; block vets',
+        sensitive: true,
+        scopes: GW,
+      },
+      {
+        key: 'vets.consult',
+        description:
+          'Work as a vet: own profile, presence, availability, consultations, chat and prescriptions',
+        sensitive: true,
+        scopes: ['OWN'],
+      },
+      {
+        key: 'vets.configure',
+        description: 'Vet settings and option lists (languages, specialities, tags)',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'vets.labs',
+        description:
+          'Lab catalog, pickup slots and lab bookings: status updates, results entry and release',
+        sensitive: true,
+        scopes: G,
+      },
+    ],
+  },
 ];
 
 export interface FlatPermission {

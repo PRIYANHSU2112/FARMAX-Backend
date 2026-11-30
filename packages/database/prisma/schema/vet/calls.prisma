@@ -1,0 +1,54 @@
+// vet-service feature: calls (D-63 Phase 3). Masked voice bridge: neither side sees the other's
+// number. The provider is called OUTSIDE any transaction (INSERT INITIATING → bridge → UPDATE
+// providerCallId). Webhook events are idempotent per (providerCallId, event) and only move a
+// session forward (out-of-order guard by status rank). Recording is off.
+
+enum CallProvider {
+  /// Dev / test only (refused in prod; prod has no vendor yet → VOICE unavailable).
+  MOCK
+}
+
+enum CallStatus {
+  INITIATING
+  RINGING
+  IN_PROGRESS
+  COMPLETED
+  NO_ANSWER
+  BUSY
+  FAILED
+}
+
+model CallSession {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  consultationId String       @db.Uuid
+  provider       CallProvider
+  providerCallId String?      @unique @db.VarChar(80)
+  status         CallStatus   @default(INITIATING)
+  /// 1-based attempt number within the consultation.
+  attempt        Int
+  requestedBy    VetActorType
+  requestedById  String       @db.Uuid
+  connectedSec   Int          @default(0)
+  answeredAt     DateTime?
+  endedAt        DateTime?
+  failureReason  String?      @db.VarChar(300)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @default(now()) @updatedAt
+
+  @@unique([consultationId, attempt])
+  @@index([consultationId, createdAt])
+  @@map("vet_call_sessions")
+}
+
+/// Telephony webhook log: one row per (providerCallId, event) → duplicates are ignored.
+model CallWebhookEvent {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  providerCallId String   @db.VarChar(80)
+  event          String   @db.VarChar(30)
+  occurredAt     DateTime
+  payload        Json
+  createdAt      DateTime @default(now())
+
+  @@unique([providerCallId, event])
+  @@map("vet_call_webhook_events")
+}

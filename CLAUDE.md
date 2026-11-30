@@ -84,6 +84,7 @@ services/<svc>/tests/{unit,integration}     services/_template = copy for a new 
                     · order-service :3007 · inventory-service :3008 · payment-service :3009
                     · notification-service :3010 · call-service :3011 · wallet-service :3012
                     · support-service :3013 · warehouse-service :3014 · quality-service :3015
+                    · vet-service :3016
 infra/docker        compose.yml (+ compose.prod.yml)     docs/ · implementation-plan/
 ```
 

@@ -196,6 +196,21 @@ export const createRouteMap = (config: ServiceUrls): ProxyRoute[] => [
     upstream: config.QUALITY_SERVICE_URL,
     rewritePrefix: '/health',
   },
+  // vet-service (D-63): /vet = farmer app + /vet/doctor (vets), /admin/vet = admin panel.
+  { prefix: '/v1/admin/vet', upstream: config.VET_SERVICE_URL, rewritePrefix: '/admin/vet' },
+  // The vet chat socket (/v1/vet/chat/ws) is the second WebSocket-enabled proxy.
+  {
+    prefix: '/v1/vet/chat',
+    upstream: config.VET_SERVICE_URL,
+    rewritePrefix: '/vet/chat',
+    websocket: true,
+  },
+  { prefix: '/v1/vet', upstream: config.VET_SERVICE_URL, rewritePrefix: '/vet' },
+  {
+    prefix: '/v1/vet-service/health',
+    upstream: config.VET_SERVICE_URL,
+    rewritePrefix: '/health',
+  },
 ];
 
 /**

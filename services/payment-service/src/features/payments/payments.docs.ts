@@ -11,11 +11,14 @@ const paymentSchema = Joi.object({
   id: Joi.string().guid(),
   paymentNo: Joi.string().example('TXN-261121-9F3A21C4'),
   purpose: Joi.string()
-    .valid('ORDER', 'WALLET_TOPUP')
-    .description('ORDER (orderId / orderNo set) or WALLET_TOPUP (referenceId = wallet top-up id)'),
+    .valid('ORDER', 'WALLET_TOPUP', 'VET_SERVICE')
+    .description(
+      'ORDER (orderId / orderNo set), WALLET_TOPUP (referenceId = wallet top-up id) or VET_SERVICE (referenceType + referenceId = vet consultation / lab booking, D-63)',
+    ),
   orderId: Joi.string().guid().allow(null),
   orderNo: Joi.string().allow(null).example('ORD-26-0091842'),
   referenceId: Joi.string().guid().allow(null),
+  referenceType: Joi.string().valid('CONSULTATION', 'LAB_BOOKING').allow(null),
   status: Joi.string()
     .valid(...PAYMENT_STATUSES)
     .description(
@@ -53,6 +56,7 @@ const example = {
   orderId: IDS.order,
   orderNo: 'ORD-26-0091842',
   referenceId: null,
+  referenceType: null,
   status: 'CAPTURED',
   provider: 'RAZORPAY',
   amountPaise: 2782100,

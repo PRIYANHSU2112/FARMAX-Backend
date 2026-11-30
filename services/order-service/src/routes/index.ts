@@ -8,7 +8,7 @@ import {
   invoicesAdminModule,
   invoicesModule,
 } from '../features/invoices/index.js';
-import { CART_TAG, cartModule } from '../features/cart/index.js';
+import { CART_TAG, cartInternalModule, cartModule } from '../features/cart/index.js';
 import { OFFERS_TAG, offersModule } from '../features/offers/index.js';
 import {
   ADMIN_ORDERS_TAG,
@@ -38,6 +38,7 @@ export const features: readonly ServiceModule[] = [
   promotionsModule,
   offersModule,
   cartModule,
+  cartInternalModule,
   settingsModule,
   transactionsModule,
   invoicesModule,

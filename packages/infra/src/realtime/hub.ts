@@ -25,7 +25,16 @@ export interface PublishOptions {
 }
 
 /**
- * Cross-replica rooms over ONE Redis pub/sub channel. Each replica holds an index
+ * How messages reach every replica:
+ *  - `pubsub` (default): one Redis pub/sub channel (support-service);
+ *  - `streams`: one Redis Stream (XADD, trimmed with MAXLEN ~), each replica runs an XREAD BLOCK
+ *    loop from the newest id it has seen (vet-service, fed by its transactional outbox relay);
+ *  - `local`: this process only (tests, single-process dev).
+ */
+export type HubTransport = 'pubsub' | 'streams' | 'local';
+
+/**
+ * Cross-replica rooms over ONE Redis channel (pub/sub or a stream, see HubTransport). Each replica holds an index
  * room → connections and delivers what it owns. Delivery is best effort by design: every
  * realtime event also lives in Postgres, and clients resync on (re)connect (`afterSeq`).
  * Publish only AFTER the database transaction commits.
@@ -34,12 +43,57 @@ export class RealtimeHub {
   private readonly rooms = new Map<string, Set<RealtimeConnection>>();
   private subscriber: Redis | undefined;
   private subscribing: Promise<void> | undefined;
+  private reading = false;
 
-  constructor(private readonly deps: { redis: () => Redis; channel: string; logger: Logger }) {}
+  constructor(
+    private readonly deps: {
+      redis: () => Redis;
+      channel: string;
+      logger: Logger;
+      transport?: HubTransport;
+      /** `streams` only: approximate stream length kept (MAXLEN ~). Default 10 000. */
+      streamMaxLen?: number;
+    },
+  ) {}
+
+  private get transport(): HubTransport {
+    return this.deps.transport ?? 'pubsub';
+  }
 
   /** Fire-and-forget; never throws. */
   publish(room: string, event: string, data: unknown, options: PublishOptions = {}): void {
     this.send({ kind: 'push', room, event, data, ...options });
+  }
+
+  /**
+   * Awaitable publish for an outbox relay: resolves once Redis accepted the message and REJECTS on
+   * failure, so the relay can retry the row (at-least-once). `local` dispatches in-process.
+   */
+  async deliver(
+    room: string,
+    event: string,
+    data: unknown,
+    options: PublishOptions = {},
+  ): Promise<void> {
+    const message: HubMessage = { kind: 'push', room, event, data, ...options };
+    if (this.transport === 'local') {
+      this.dispatch(message);
+      return;
+    }
+    const raw = JSON.stringify(message);
+    if (this.transport === 'streams')
+      await this.deps
+        .redis()
+        .xadd(
+          this.deps.channel,
+          'MAXLEN',
+          '~',
+          String(this.deps.streamMaxLen ?? 10_000),
+          '*',
+          'm',
+          raw,
+        );
+    else await this.deps.redis().publish(this.deps.channel, raw);
   }
 
   /** Closes every socket of a user on every replica (logout, suspension, account deletion). */
@@ -49,6 +103,14 @@ export class RealtimeHub {
 
   /** Resolves once this replica listens on the channel (awaited before accepting sockets). */
   ready(): Promise<void> {
+    if (this.transport === 'local') return Promise.resolve();
+    if (this.transport === 'streams') {
+      this.subscribing ??= this.startStreamReader().catch((err: unknown) => {
+        this.subscribing = undefined;
+        throw err;
+      });
+      return this.subscribing;
+    }
     this.subscribing ??= (async () => {
       const subscriber = this.deps.redis().duplicate();
       this.subscriber = subscriber;
@@ -102,12 +164,79 @@ export class RealtimeHub {
   }
 
   async close(): Promise<void> {
-    await this.subscriber?.quit().catch(() => undefined);
+    this.reading = false;
+    if (this.transport === 'streams') this.subscriber?.disconnect();
+    else await this.subscriber?.quit().catch(() => undefined);
     this.subscriber = undefined;
     this.subscribing = undefined;
   }
 
+  /**
+   * Streams reader: starts after the newest entry (no replay of old pushes: clients resync from
+   * Postgres), then XREAD BLOCK in a loop on a dedicated connection. Errors back off 1 s.
+   */
+  private async startStreamReader(): Promise<void> {
+    // XREAD BLOCK 5 s must outlive the cache client's 2 s command timeout; 10 s still catches a
+    // half-open connection.
+    const reader = this.deps.redis().duplicate({ commandTimeout: 10_000 });
+    this.subscriber = reader;
+    const newest = (await reader.xrevrange(this.deps.channel, '+', '-', 'COUNT', 1)) as [
+      string,
+      string[],
+    ][];
+    let lastId = newest[0]?.[0] ?? '0-0';
+    this.reading = true;
+    void (async () => {
+      while (this.reading) {
+        try {
+          const res = await reader.xread('BLOCK', 5000, 'STREAMS', this.deps.channel, lastId);
+          for (const [, entries] of res ?? [])
+            for (const [id, fields] of entries) {
+              lastId = id;
+              const raw = fields[fields.indexOf('m') + 1];
+              if (raw === undefined) continue;
+              try {
+                this.dispatch(JSON.parse(raw) as HubMessage);
+              } catch (err) {
+                this.deps.logger.warn({ err }, 'bad realtime stream entry');
+              }
+            }
+        } catch (err) {
+          if (this.stopped()) return;
+          this.deps.logger.warn({ err }, 'realtime stream read failed; retrying');
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+      }
+    })();
+  }
+
+  /** Read through a method: the loop condition narrows the field, a close() can flip it. */
+  private stopped(): boolean {
+    return !this.reading;
+  }
+
   private send(message: HubMessage): void {
+    if (this.transport === 'local') {
+      this.dispatch(message);
+      return;
+    }
+    if (this.transport === 'streams') {
+      this.deps
+        .redis()
+        .xadd(
+          this.deps.channel,
+          'MAXLEN',
+          '~',
+          String(this.deps.streamMaxLen ?? 10_000),
+          '*',
+          'm',
+          JSON.stringify(message),
+        )
+        .catch((err: unknown) => {
+          this.deps.logger.warn({ err, room: message.room }, 'realtime stream publish failed');
+        });
+      return;
+    }
     this.deps
       .redis()
       .publish(this.deps.channel, JSON.stringify(message))

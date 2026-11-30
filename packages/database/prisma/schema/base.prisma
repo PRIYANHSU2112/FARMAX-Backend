@@ -38,6 +38,19 @@
 //                             SupportTicket, SupportTicketMessage, SupportTicketParticipant, SupportTicketEvent,
 //                             SupportAttachment, SupportAgent, SupportCannedReply, SupportAuditLog
 //   auth/deletion.prisma      auth-service "deletion" AccountDeletionRequest (D-55)
+//   vet/*.prisma              vet-service (D-63): VetStateTransition, VetIdempotency, VetAuditLog (append-only),
+//                             Shed, Flock, FlockAdjustment (append-only bird-count ledger), FlockProductionLog
+//                             Vet, VetDocument, VetAvailabilityRule, VetAvailabilityVersion, VetTimeOff, VetHoliday,
+//                             VetApplication, VetOption, VetSetting, VetFavorite,
+//                             Consultation (EXCLUDE no-overlap), ConsultationEvent, ConsultationConsent,
+//                             ConsultAttachment, VetDocCounter, CallSession, CallWebhookEvent
+//                             Conversation, ConversationParticipant, ChatMessage, ChatAttachment, VetOutbox,
+//                             ClinicalNote, ClinicalNoteAddendum, FollowUp, Prescription, RxItem, PrescriptionFlock, RxWarning,
+//                             RxTemplate, RxTemplateItem, OutsidePrescription, RxOutcome, ShareToken,
+//                             RxDispense, RxDispenseReversal, RxDispenseException, RxSubstitution, RepeatPlan, RepeatCycle,
+//                             WithdrawalCourse, DoseLog, NudgeDismissal,
+//                             Lab, LabTestCategory, LabTest, LabPickupSlot, LabBooking, LabBookingItem, LabResult, LabEvent,
+//                             VetReview
 //   <service>/…          add a folder per new service
 
 generator client {

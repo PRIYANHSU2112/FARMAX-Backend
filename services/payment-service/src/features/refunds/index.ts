@@ -1,6 +1,6 @@
 // Public API of the refunds feature.
 import { defineModule } from '@farmx/common/server';
-import type { OrderRefundRequestedV1 } from '@farmx/infra/events';
+import type { OrderRefundRequestedV1, VetRefundRequestedV1 } from '@farmx/infra/events';
 import type { Cradle } from '@fastify/awilix';
 import { asClass, asFunction } from 'awilix';
 
@@ -17,12 +17,17 @@ declare module '@fastify/awilix' {
   }
 }
 
-/** order.refund_requested.v1 → a refund (inside the inbox transaction; sourceRef dedups). */
+/**
+ * order.refund_requested.v1 / vet.refund_requested.v1 (D-63) → a refund (inside the inbox
+ * transaction; sourceRef dedups).
+ */
 const createRefundEventHandlers = ({
   refundsService,
 }: Pick<Cradle, 'refundsService'>): EventHandlerMap => ({
   'order.refund_requested.v1': (event, tx) =>
     refundsService.requestInTx(tx, event.data as OrderRefundRequestedV1, event.correlationId),
+  'vet.refund_requested.v1': (event, tx) =>
+    refundsService.requestVetInTx(tx, event.data as VetRefundRequestedV1, event.correlationId),
 });
 
 export const refundsModule = defineModule({

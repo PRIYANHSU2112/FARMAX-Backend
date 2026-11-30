@@ -17,6 +17,9 @@ export interface CartLineRow {
   qty: number;
   /** Decimal string, null when the price was unknown at add time. */
   unitPriceSnapshot: string | null;
+  /** D-63: added from a vet prescription. */
+  rxId?: string | null;
+  rxItemId?: string | null;
 }
 
 export interface CartRow {

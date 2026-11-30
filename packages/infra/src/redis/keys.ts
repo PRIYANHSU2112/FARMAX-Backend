@@ -65,6 +65,7 @@ export const CACHE_VERSIONS = {
   support: 'v1',
   warehouse: 'v1',
   quality: 'v1',
+  vet: 'v2',
 } as const;
 
 const authKeyspace = createKeyspace({ service: 'auth', version: CACHE_VERSIONS.auth });
@@ -426,4 +427,42 @@ export const qualityKeys = {
   keyspace: qualityKeyspace,
   rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
     qualityKeyspace.key('rl', action, dimension, value),
+};
+
+const vetKeyspace = createKeyspace({ service: 'vet', version: CACHE_VERSIONS.vet });
+
+/**
+ * vet-service (D-63). Clinical data lives in Postgres; Redis holds caches, limits and presence.
+ * A cache is never the source of truth: on a Redis error the service reads Postgres.
+ */
+export const vetKeys = {
+  keyspace: vetKeyspace,
+  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+    vetKeyspace.key('rl', action, dimension, value),
+  /**
+   * Farm-access decision of one user on one farm. TTL 60 s. A `farm.access_revoked.v1` consumer
+   * will delete it at once (Future: farm-service has no delegates / transfers yet).
+   */
+  farmAccess: (userId: string, farmId: string) => vetKeyspace.key('farmacc', userId, farmId),
+  /** Settings snapshot (all keys). TTL 60 s; every settings write deletes it. */
+  settings: () => vetKeyspace.key('settings'),
+  /** Active option lists (chips, tags). TTL 60 s; every option write deletes it. */
+  options: () => vetKeyspace.key('options'),
+  /**
+   * Version of the farmer-facing vet pool (profiles, rules, time off, holidays, labels,
+   * thresholds). INCR after every committed write that changes it; part of the pool key.
+   */
+  poolGen: () => vetKeyspace.key('pool', 'gen'),
+  /** Cached pool snapshot of one version. TTL 60 s (bounds staleness if an INCR fails). */
+  pool: (gen: string) => vetKeyspace.key('pool', gen),
+  /** ZSET vetId → last heartbeat (ms). Online = heartbeat within 90 s. */
+  presence: () => vetKeyspace.key('presence'),
+  /** Single-use chat socket connect token (GETDEL). TTL 60 s. */
+  wsToken: (token: string) => vetKeyspace.key('ws-token', token),
+  /** Redis Stream every vet-service replica reads (realtime fan-out, fed by the outbox relay). */
+  wsStream: () => vetKeyspace.key('rt'),
+  /** Open chat sockets of a user across replicas. TTL 120 s (refreshed by heartbeats). */
+  wsConnections: (userId: string) => vetKeyspace.key('ws-conns', userId),
+  /** Inbound chat frames per user (fixed window). */
+  wsRate: (userId: string) => vetKeyspace.key('ws-rl', userId),
 };

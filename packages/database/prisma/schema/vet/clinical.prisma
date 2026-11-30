@@ -1,0 +1,72 @@
+// vet-service feature: clinical (D-63 phase 5). Consultation notes (editable until the vet
+// finalizes them; then immutable by trigger — later changes are append-only addenda) and follow-ups
+// (field visit / review consult / lab; CONDITIONAL → CONFIRMED | NOT_NEEDED | DONE).
+
+enum FollowUpType {
+  FIELD_VISIT
+  REVIEW_CONSULT
+  LAB
+}
+
+enum FollowUpStatus {
+  CONDITIONAL
+  CONFIRMED
+  NOT_NEEDED
+  DONE
+}
+
+model ClinicalNote {
+  id                   String    @id @default(uuid(7)) @db.Uuid
+  consultationId       String    @unique @db.Uuid
+  vetId                String    @db.Uuid
+  history              String?   @db.VarChar(4000)
+  observations         String?   @db.VarChar(4000)
+  provisionalDiagnosis String?   @db.VarChar(300)
+  differentials        String[]  @default([])
+  advice               String?   @db.VarChar(4000)
+  finalizedAt          DateTime?
+  /// Reminder stage sent (0 none, 1 = 12 h, 2 = 20 h, 3 = 24 h overdue).
+  reminderStage        Int       @default(0)
+  version              Int       @default(0)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @default(now()) @updatedAt
+
+  @@index([finalizedAt])
+  @@map("vet_clinical_notes")
+}
+
+/// Changes after finalization (append-only).
+model ClinicalNoteAddendum {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  noteId         String   @db.Uuid
+  consultationId String   @db.Uuid
+  vetId          String   @db.Uuid
+  text           String   @db.VarChar(2000)
+  createdAt      DateTime @default(now())
+
+  @@index([noteId, createdAt])
+  @@map("vet_clinical_note_addenda")
+}
+
+model FollowUp {
+  id             String          @id @default(uuid(7)) @db.Uuid
+  consultationId String          @db.Uuid
+  farmId         String          @db.Uuid
+  vetId          String          @db.Uuid
+  type           FollowUpType
+  status         FollowUpStatus
+  prevStatus     FollowUpStatus?
+  dueDate        DateTime?       @db.Date
+  /// "If mortality > 1 % by Friday".
+  condition      String?         @db.VarChar(300)
+  note           String?         @db.VarChar(500)
+  labTestName    String?         @db.VarChar(120)
+  decidedAt      DateTime?
+  version        Int             @default(0)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @default(now()) @updatedAt
+
+  @@index([consultationId])
+  @@index([farmId, status])
+  @@map("vet_follow_ups")
+}
