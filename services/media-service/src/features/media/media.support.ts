@@ -64,6 +64,9 @@ export interface SupportUpload {
   kind: 'image' | 'document' | 'video';
   contentType: string;
   size: number;
+  /** Images only. */
+  width?: number;
+  height?: number;
   fileName: string | null;
   scanStatus: ScanStatus;
   /** Signed proof for support-service (who uploaded what, scanned how). Opaque to the app. */
@@ -128,9 +131,12 @@ export class SupportUploads {
     let contentType: string;
     let extension: string;
     let scanStatus: ScanStatus;
+    let dimensions: { width?: number; height?: number } = {};
     if (allowed.kind === 'image') {
       const image = await compressImage(file.path);
       ({ body, contentType, extension } = image);
+      if (image.width !== undefined && image.height !== undefined)
+        dimensions = { width: image.width, height: image.height };
       scanStatus = 'REENCODED';
     } else if (allowed.kind === 'video') {
       body = await readFile(file.path);
@@ -175,6 +181,7 @@ export class SupportUploads {
       kind: allowed.kind,
       contentType,
       size: body.length,
+      ...dimensions,
       fileName,
       scanStatus,
       receipt,
