@@ -796,7 +796,7 @@ export class ComplianceService {
     let cursor: string | undefined;
     for (;;) {
       const page = await this.cases(caller, f, {
-        limit: 100,
+        limit: 500,
         ...(cursor === undefined ? {} : { cursor }),
       });
       for (const c of page.items)

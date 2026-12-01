@@ -64,6 +64,9 @@ export const RESOLVE_ACTIONS = [
 ] as const;
 export type ResolveAction = (typeof RESOLVE_ACTIONS)[number];
 
+/** Rows per read of an export: every read is one round trip to the database. */
+const CSV_PAGE = 1000;
+
 /**
  * Order exceptions (W3.11): raised by the floor, jobs (reconcile, SLA) and people; each has an
  * SLA from its severity, a diagnostic and a proposal. Jobs pass a `dedupeKey`, so a problem is
@@ -439,7 +442,7 @@ export class FulfilmentExceptions {
     let cursor: string | undefined;
     for (;;) {
       const page = await this.list(caller, f, {
-        limit: 100,
+        limit: CSV_PAGE,
         ...(cursor === undefined ? {} : { cursor }),
       });
       for (const r of page.items)

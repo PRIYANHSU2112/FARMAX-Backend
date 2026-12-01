@@ -1199,7 +1199,7 @@ export class DispatchService {
     let cursor: string | undefined;
     for (;;) {
       const page = await this.bulkOrders(caller, f, {
-        limit: 100,
+        limit: 500,
         ...(cursor === undefined ? {} : { cursor }),
       });
       for (const r of page.items)
