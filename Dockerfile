@@ -1,15 +1,18 @@
 # syntax=docker/dockerfile:1
+# ONE Dockerfile for every service (docker-compose.yml passes SERVICE_NAME).
+# Only the LAST stage may use SERVICE_NAME: an ARG is part of the cache key of every RUN after it,
+# so using it earlier repeats the install and build once per service, all in parallel.
 FROM node:22-bookworm-slim AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
-RUN corepack enable
+ENV HUSKY=0
+RUN corepack enable && corepack prepare pnpm@10.34.9 --activate
 
-# ── 1. Build Stage ──
-FROM base AS builder
-ARG SERVICE_NAME=api-gateway
+# ── 1. Dependencies: reused until a package.json or the lockfile changes ──
+FROM base AS deps
 WORKDIR /app
 
-# Install native compilation dependencies for argon2, sharp, and prisma
+# Native compilation dependencies for argon2, sharp, and prisma
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     make \
@@ -18,24 +21,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy repository manifests and configurations
-COPY pnpm-lock.yaml pnpm-workspace.yaml package.json turbo.json tsconfig.json ./
+COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
+COPY --parents packages/*/package.json packages/tooling/*/package.json services/*/package.json ./
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
+    pnpm install --frozen-lockfile
+
+# ── 2. Build every service once, two at a time ──
+FROM deps AS build
+COPY turbo.json tsconfig.json ./
 COPY packages/ ./packages/
 COPY services/ ./services/
-
-# Install dependencies (respecting catalog versions & workspaces)
-RUN pnpm install --frozen-lockfile
-
-# Generate Prisma client for @farmx/database
 RUN pnpm db:generate
+RUN pnpm --filter "./services/*" --filter "!@farmx/service-template" \
+    --workspace-concurrency=2 run build
 
-# Build the requested target service
-RUN pnpm --filter @farmx/${SERVICE_NAME} build
-
-# ── 2. Production Runner Stage ──
-FROM base AS runner
-ARG SERVICE_NAME=api-gateway
-ENV SERVICE_NAME=${SERVICE_NAME}
+# ── 3. Runtime layers, identical for every image (stored on disk once) ──
+FROM base AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 
@@ -43,12 +44,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     openssl \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy built workspace files, node_modules, and compiled output
-COPY --from=builder /app/package.json ./package.json
-COPY --from=builder /app/pnpm-workspace.yaml ./pnpm-workspace.yaml
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/packages ./packages
-COPY --from=builder /app/services/${SERVICE_NAME} ./services/${SERVICE_NAME}
+# packages/ and the full node_modules stay: db-migrate runs the Prisma CLI from this image
+COPY --from=build /app/package.json /app/pnpm-workspace.yaml ./
+COPY --from=deps /app/node_modules ./node_modules
+COPY --from=build /app/packages ./packages
+
+# ── 4. One image per service ──
+FROM runtime AS runner
+ARG SERVICE_NAME=api-gateway
+ENV SERVICE_NAME=${SERVICE_NAME}
+COPY --from=build /app/services/${SERVICE_NAME} ./services/${SERVICE_NAME}
 
 WORKDIR /app/services/${SERVICE_NAME}
 
