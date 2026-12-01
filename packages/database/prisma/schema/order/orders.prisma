@@ -140,6 +140,7 @@ model Order {
   @@index([userId, placedAt(sort: Desc)])
   @@index([farmId])
   @@index([status, paymentStatus, stockStatus, placedAt])
+  @@index([refundStatus, updatedAt])
   /// Sales report: a range on placedAt; the other columns make it index-only.
   @@index([placedAt, status, paymentMethod, userId, farmId, grandTotal], map: "orders_placedAt_sales_idx")
   @@map("orders")
