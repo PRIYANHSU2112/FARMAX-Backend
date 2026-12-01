@@ -14,6 +14,17 @@ const BATCH_NO = Joi.string()
   .max(40)
   .pattern(/^[A-Za-z0-9][A-Za-z0-9/_.-]*$/);
 
+/** A batch expires after it was made (dates are YYYY-MM-DD, so text order is date order). */
+const expiryAfterMfg: Joi.CustomValidator<{
+  mfgDate?: string | null;
+  expiryDate?: string | null;
+}> = (value, helpers) =>
+  typeof value.mfgDate === 'string' &&
+  typeof value.expiryDate === 'string' &&
+  value.expiryDate <= value.mfgDate
+    ? helpers.message({ custom: '"expiryDate" must be after "mfgDate"' })
+    : value;
+
 /** Commands that create something take an `Idempotency-Key` (handheld retries are safe). */
 export const IDEMPOTENCY = Joi.object({
   'idempotency-key': Joi.string().trim().min(8).max(64).required(),
@@ -46,7 +57,7 @@ export const receiptSchema = {
           binId: ID.allow(null),
           ownerType: OWNER,
           vendorId: ID.allow(null),
-        }),
+        }).custom(expiryAfterMfg),
       )
       .min(1)
       .max(200)
@@ -168,7 +179,7 @@ export const relabelSchema = {
           expiryDate: DATE.allow(null),
           binId: ID.allow(null),
           qty: QTY.required(),
-        }),
+        }).custom(expiryAfterMfg),
       )
       .min(1)
       .max(20)

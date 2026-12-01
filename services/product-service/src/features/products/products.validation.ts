@@ -69,6 +69,17 @@ const variantFields = {
   sortOrder: Joi.number().integer().min(0).max(1_000_000),
 };
 
+/** Also a CHECK of the table: told here so that the form can show it on the field. */
+const orderQuantities: Joi.CustomValidator<{
+  minOrderQty?: number;
+  maxOrderQty?: number | null;
+}> = (value, helpers) =>
+  typeof value.minOrderQty === 'number' &&
+  typeof value.maxOrderQty === 'number' &&
+  value.maxOrderQty < value.minOrderQty
+    ? helpers.message({ custom: '"maxOrderQty" must not be below "minOrderQty"' })
+    : value;
+
 const variant = Joi.object({
   ...variantFields,
   sku: SKU.required(),
@@ -77,7 +88,7 @@ const variant = Joi.object({
   packUnitId: ID.required(),
   mrp: MONEY.required(),
   isDefault: Joi.boolean(),
-});
+}).custom(orderQuantities);
 
 const productFields = {
   name: Joi.string().trim().min(2).max(160),
@@ -194,7 +205,9 @@ export const addVariantSchema = {
 
 export const updateVariantSchema = {
   params: variantParams,
-  body: Joi.object({ ...variantFields, reason: REASON }).min(2),
+  body: Joi.object({ ...variantFields, reason: REASON })
+    .min(2)
+    .custom(orderQuantities),
 };
 
 export const variantActionSchema = { params: variantParams, body: Joi.object({ reason: REASON }) };

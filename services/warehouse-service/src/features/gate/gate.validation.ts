@@ -144,6 +144,15 @@ const shipmentFields = {
   palletCount: Joi.number().integer().min(0).max(500).allow(null),
   notes: NOTE,
 };
+const netNotAboveGross: Joi.CustomValidator<{
+  invoiceNetKg?: number | null;
+  invoiceGrossKg?: number | null;
+}> = (value, helpers) =>
+  typeof value.invoiceNetKg === 'number' &&
+  typeof value.invoiceGrossKg === 'number' &&
+  value.invoiceNetKg > value.invoiceGrossKg
+    ? helpers.message({ custom: '"invoiceGrossKg" must not be below "invoiceNetKg"' })
+    : value;
 export const shipmentSchema = {
   body: Joi.object({
     ...wh,
@@ -152,7 +161,7 @@ export const shipmentSchema = {
     etaAt: ISO.required(),
     lines: LINES.required(),
     documents: DOCS,
-  }),
+  }).custom(netNotAboveGross),
 };
 export const previewSchema = {
   body: Joi.object({
@@ -165,11 +174,13 @@ export const previewSchema = {
       .max(100)
       .default([]),
     documents: DOCS,
-  }),
+  }).custom(netNotAboveGross),
 };
 export const shipmentUpdateSchema = {
   ...idParam,
-  body: Joi.object({ ...shipmentFields, lines: LINES, expectedVersion: VERSION.required() }).min(2),
+  body: Joi.object({ ...shipmentFields, lines: LINES, expectedVersion: VERSION.required() })
+    .min(2)
+    .custom(netNotAboveGross),
 };
 export const cancelSchema = { ...idParam, body: reasonBody };
 export const attachDocSchema = {
