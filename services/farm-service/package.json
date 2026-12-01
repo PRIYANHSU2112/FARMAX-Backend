@@ -23,6 +23,7 @@
     "@fastify/swagger-ui": "catalog:",
     "@prisma/adapter-pg": "catalog:",
     "@prisma/client": "catalog:",
+    "amqplib": "^0.10.9",
     "awilix": "catalog:",
     "bullmq": "^5.66.0",
     "fastify": "catalog:",

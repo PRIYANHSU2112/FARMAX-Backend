@@ -73,6 +73,19 @@ describe.skipIf(DB_URL === undefined)(
       expect(reused.statusCode).toBe(422);
     });
 
+    it('a double tap (same key, at the same time): both answers are the one order, never 409', async () => {
+      inventory.mode = 'ok';
+      for (let round = 0; round < 5; round += 1) {
+        const b = await buyerWithCart();
+        const idem = `chk-${randomUUID()}`;
+        const res = await Promise.all([checkout(b, idem), checkout(b, idem), checkout(b, idem)]);
+        expect(res.map((r) => r.statusCode).every((c) => c === 200 || c === 201)).toBe(true);
+        expect(new Set(res.map((r) => data<{ order: OrderView }>(r).order.id)).size).toBe(1);
+        const db = app.diContainer.resolve('db');
+        expect(await db.order.count({ where: { userId: b.user } })).toBe(1);
+      }
+    });
+
     it('two checkouts of the same cart (different keys): exactly one order', async () => {
       inventory.mode = 'ok';
       const b = await buyerWithCart();
