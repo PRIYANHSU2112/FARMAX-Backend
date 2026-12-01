@@ -201,13 +201,27 @@ describe('admin login', () => {
     expect(result).not.toHaveProperty('refreshToken');
   });
 
-  it('no MFA → tokens; idle timeout = shortest role idle (15 min)', async () => {
+  it('no MFA → tokens; idle = shortest role idle (15 min) counted after the access token', async () => {
     const t = setup();
     await expect(t.service.adminLogin('ravi@farmx.in', 'pw', meta)).resolves.toMatchObject({
       status: 'authenticated',
     });
     expect(t.deps.sessionsService.createSession).toHaveBeenCalledWith(
-      expect.objectContaining({ idleSeconds: 15 * 60, absoluteSeconds: 12 * 3600 }),
+      expect.objectContaining({ idleSeconds: (15 + 15) * 60, absoluteSeconds: 12 * 3600 }),
+    );
+  });
+
+  it('a role without an idle limit uses ADMIN_SESSION_IDLE_MINUTES', async () => {
+    const t = setup();
+    t.deps.accessService.getUserAccess.mockResolvedValue({
+      roles: ['super_admin'],
+      permissions: [],
+      mfaRequired: false,
+      sessionIdleMinutes: null as unknown as number,
+    });
+    await t.service.adminLogin('ravi@farmx.in', 'pw', meta);
+    expect(t.deps.sessionsService.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ idleSeconds: (30 + 15) * 60 }),
     );
   });
 });

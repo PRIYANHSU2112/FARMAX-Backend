@@ -10,7 +10,9 @@ import {
   type CreateSessionInput,
   type CreatedSession,
   ROTATION_GRACE_SECONDS,
+  type RotateOptions,
   type RotateResult,
+  type SessionLockRow,
   type SessionRevokeReason,
   type SessionView,
 } from './sessions.types.js';
@@ -64,28 +66,34 @@ export class SessionsService {
   /**
    * Rotates a refresh token: the old row is locked, marked rotated and replaced by a new row in
    * the same family. A rotated token presented after the grace window = theft: the whole family
-   * is revoked (and its access tokens blocked).
+   * is revoked (and its access tokens blocked). Inside the window it is refused or, with
+   * `retryLost`, the live session that replaced it is rotated in its place.
    */
   async rotate(
     refreshToken: string,
     meta: { ip?: string | null; userAgent?: string | null },
+    options: RotateOptions = {},
   ): Promise<RotateResult> {
     const { sessionsRepository, runInTransaction } = this.deps;
     const now = new Date();
     let toBlock: string[] = [];
 
     const result = await runInTransaction(async (tx): Promise<RotateResult> => {
-      const row = await sessionsRepository.lockByTokenHash(hashToken(refreshToken), tx);
-      if (row === null) return { ok: false, reason: 'unknown' };
-      const who = { userId: row.userId, sessionId: row.id };
+      const presented = await sessionsRepository.lockByTokenHash(hashToken(refreshToken), tx);
+      if (presented === null) return { ok: false, reason: 'unknown' };
+      const who = { userId: presented.userId, sessionId: presented.id };
 
-      if (row.revokedAt !== null) return { ok: false, reason: 'revoked', ...who };
-      if (row.rotatedAt !== null) {
-        if (now.getTime() - row.rotatedAt.getTime() <= ROTATION_GRACE_SECONDS * 1000) {
-          return { ok: false, reason: 'rotated_recently', ...who };
+      if (presented.revokedAt !== null) return { ok: false, reason: 'revoked', ...who };
+      let row = presented;
+      if (presented.rotatedAt !== null) {
+        if (now.getTime() - presented.rotatedAt.getTime() > ROTATION_GRACE_SECONDS * 1000) {
+          const { familyId } = presented;
+          toBlock = await sessionsRepository.revokeFamily(familyId, 'REUSE_DETECTED', now, tx);
+          return { ok: false, reason: 'reused', ...who };
         }
-        toBlock = await sessionsRepository.revokeFamily(row.familyId, 'REUSE_DETECTED', now, tx);
-        return { ok: false, reason: 'reused', ...who };
+        const live = options.retryLost === true ? await this.lockSuccessor(presented, tx) : null;
+        if (live === null) return { ok: false, reason: 'rotated_recently', ...who };
+        row = live;
       }
       if (row.idleExpiresAt <= now || row.absoluteExpiresAt <= now) {
         await sessionsRepository.revoke(row.id, 'IDLE_TIMEOUT', now, undefined, tx);
@@ -128,6 +136,23 @@ export class SessionsService {
     // The rotated (old) session's access tokens die too: its id is now history.
     await this.publishRevocations(toBlock);
     return result;
+  }
+
+  /**
+   * The live session at the end of a rotation chain, locked (always old → new); null when it was
+   * revoked. The chain holds only the retries of one grace window, so it is short.
+   */
+  private async lockSuccessor(from: SessionLockRow, tx: Tx): Promise<SessionLockRow | null> {
+    let row = from;
+    while (row.rotatedAt !== null) {
+      const next =
+        row.replacedById === null
+          ? null
+          : await this.deps.sessionsRepository.lockById(row.replacedById, tx);
+      if (next === null) return null;
+      row = next;
+    }
+    return row.revokedAt === null ? row : null;
   }
 
   /** Revokes one session (DB + Redis). */

@@ -195,7 +195,7 @@ describe('refresh', () => {
     const t = await build();
     const res = await t.call('POST', '/refresh', cookie(RT));
     expect(res.statusCode).toBe(200);
-    expect(t.authService.refresh).toHaveBeenCalledWith(RT, expect.anything());
+    expect(t.authService.refresh).toHaveBeenCalledWith(RT, expect.anything(), { retryLost: true });
     expect(cookieOf(res)).toContain(`farmx_admin_rt=${RT}`);
     expect(res.body).not.toContain(RT);
   });

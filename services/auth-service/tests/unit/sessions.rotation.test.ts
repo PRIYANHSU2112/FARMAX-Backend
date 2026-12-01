@@ -11,6 +11,7 @@ const row = (overrides: Partial<SessionLockRow> = {}): SessionLockRow => ({
   userId: 'u1',
   familyId: 'f1',
   deviceId: null,
+  replacedById: null,
   rotatedAt: null,
   revokedAt: null,
   lastUsedAt: new Date(now - 60_000),
@@ -20,11 +21,12 @@ const row = (overrides: Partial<SessionLockRow> = {}): SessionLockRow => ({
   ...overrides,
 });
 
-function setup(locked: SessionLockRow | null) {
+function setup(locked: SessionLockRow | null, chain: SessionLockRow[] = []) {
   const redis = new FakeRedis();
   const tx = {} as Tx;
   const sessionsRepository = {
     lockByTokenHash: vi.fn(() => Promise.resolve(locked)),
+    lockById: vi.fn((id: string) => Promise.resolve(chain.find((r) => r.id === id) ?? null)),
     create: vi.fn(() => Promise.resolve({ id: 'new' })),
     markRotated: vi.fn(() => Promise.resolve()),
     revokeFamily: vi.fn(() => Promise.resolve(['old', 'sibling'])),
@@ -93,6 +95,75 @@ describe('refresh-token rotation', () => {
       reason: 'rotated_recently',
     });
     expect(t.sessionsRepository.revokeFamily).not.toHaveBeenCalled();
+  });
+
+  describe('retryLost (admin panel cookie)', () => {
+    const recent = new Date(Date.now() - 2_000);
+    const lost = row({ rotatedAt: recent, replacedById: 'next' });
+
+    it('a recently rotated token rotates its live successor', async () => {
+      const t = setup(lost, [row({ id: 'next' })]);
+      await expect(t.service.rotate('token', {}, { retryLost: true })).resolves.toMatchObject({
+        ok: true,
+        sessionId: 'new',
+      });
+      expect(t.sessionsRepository.markRotated).toHaveBeenCalledWith(
+        'next',
+        'new',
+        expect.any(Date),
+        t.tx,
+      );
+      expect(await t.redis.get('farmx:auth:v1:revoked:sid:next')).toBe('1');
+    });
+
+    it('several lost answers: follows the chain to the live session', async () => {
+      const t = setup(lost, [
+        row({ id: 'next', rotatedAt: recent, replacedById: 'last' }),
+        row({ id: 'last' }),
+      ]);
+      await expect(t.service.rotate('token', {}, { retryLost: true })).resolves.toMatchObject({
+        ok: true,
+      });
+      expect(t.sessionsRepository.markRotated).toHaveBeenCalledWith(
+        'last',
+        'new',
+        expect.any(Date),
+        t.tx,
+      );
+    });
+
+    it.each([
+      ['signed out', [row({ id: 'next', revokedAt: new Date() })], 'rotated_recently'],
+      ['missing', [], 'rotated_recently'],
+      ['idle-expired', [row({ id: 'next', idleExpiresAt: new Date(now - 1) })], 'expired'],
+    ])('successor %s → refused, nothing new is issued', async (_, chain, reason) => {
+      const t = setup(lost, chain);
+      await expect(t.service.rotate('token', {}, { retryLost: true })).resolves.toMatchObject({
+        ok: false,
+        reason,
+      });
+      expect(t.sessionsRepository.create).not.toHaveBeenCalled();
+    });
+
+    it('after the grace window it is still theft', async () => {
+      const t = setup(row({ rotatedAt: new Date(Date.now() - 11_000), replacedById: 'next' }), [
+        row({ id: 'next' }),
+      ]);
+      await expect(t.service.rotate('token', {}, { retryLost: true })).resolves.toMatchObject({
+        ok: false,
+        reason: 'reused',
+      });
+      expect(t.sessionsRepository.revokeFamily).toHaveBeenCalledTimes(1);
+    });
+
+    it('without it the live successor is not touched', async () => {
+      const t = setup(lost, [row({ id: 'next' })]);
+      await expect(t.service.rotate('token', {})).resolves.toMatchObject({
+        ok: false,
+        reason: 'rotated_recently',
+      });
+      expect(t.sessionsRepository.lockById).not.toHaveBeenCalled();
+    });
   });
 
   it('REUSE after the grace window → whole family revoked and blocked', async () => {

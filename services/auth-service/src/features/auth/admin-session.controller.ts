@@ -100,13 +100,17 @@ export class AdminSessionController {
   /**
    * The cookie is NOT cleared on 401: an answer to a slower tab must never delete the cookie that a
    * faster tab has just received. A dead cookie is harmless; the next sign-in replaces it.
+   *
+   * `retryLost`: a page reloaded while its refresh was running never gets the new cookie and asks
+   * again with the old one; inside the grace window that is a retry, not a sign-out.
    */
   async refresh(request: FastifyRequest, reply: FastifyReply) {
     void reply.header('cache-control', 'no-store');
     const token = readAdminSessionCookie(this.config, request.headers.cookie);
     if (token === null) throw new UnauthorizedError('Sign in again');
     const meta = metaOf(request);
-    return this.open(reply, await this.authService.refresh(token, meta), meta);
+    const tokens = await this.authService.refresh(token, meta, { retryLost: true });
+    return this.open(reply, tokens, meta);
   }
 
   async logout(request: FastifyRequest, reply: FastifyReply) {

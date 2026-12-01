@@ -44,9 +44,20 @@ export class SessionsRepository {
   async lockByTokenHash(tokenHash: string, tx: Tx): Promise<SessionLockRow | null> {
     const rows = await withPrismaErrors(
       () => tx.$queryRaw<SessionLockRow[]>`
-        SELECT "id", "userId", "familyId", "deviceId", "rotatedAt", "revokedAt", "lastUsedAt",
-               "idleExpiresAt", "absoluteExpiresAt", "mfaVerifiedAt"
+        SELECT "id", "userId", "familyId", "deviceId", "replacedById", "rotatedAt", "revokedAt",
+               "lastUsedAt", "idleExpiresAt", "absoluteExpiresAt", "mfaVerifiedAt"
         FROM "sessions" WHERE "tokenHash" = ${tokenHash} FOR UPDATE`,
+    );
+    return rows[0] ?? null;
+  }
+
+  /** Same lock, by id (the successor of a rotated session). */
+  async lockById(id: string, tx: Tx): Promise<SessionLockRow | null> {
+    const rows = await withPrismaErrors(
+      () => tx.$queryRaw<SessionLockRow[]>`
+        SELECT "id", "userId", "familyId", "deviceId", "replacedById", "rotatedAt", "revokedAt",
+               "lastUsedAt", "idleExpiresAt", "absoluteExpiresAt", "mfaVerifiedAt"
+        FROM "sessions" WHERE "id" = ${id}::uuid FOR UPDATE`,
     );
     return rows[0] ?? null;
   }

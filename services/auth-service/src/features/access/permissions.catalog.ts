@@ -1003,5 +1003,6 @@ export const SUPER_ADMIN_ROLE = {
   audience: 'INTERNAL',
   isSystem: true,
   mfaRequired: true,
-  sessionIdleMinutes: 15,
+  /** null = ADMIN_SESSION_IDLE_MINUTES (D-65). */
+  sessionIdleMinutes: null,
 } as const;

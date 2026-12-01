@@ -3,6 +3,7 @@ export { sessionsModule } from './sessions.module.js';
 export type { SessionsService } from './sessions.service.js';
 export type {
   CreatedSession,
+  RotateOptions,
   RotateResult,
   SessionRevokeReason,
   SessionView,

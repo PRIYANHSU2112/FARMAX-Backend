@@ -115,7 +115,7 @@ const schema = Joi.object<AuthConfig>({
   OTP_PEPPER: requiredOutsideLocal(Joi.string().min(32)),
   MFA_ENCRYPTION_KEY: requiredOutsideLocal(Joi.string().base64()),
   MFA_ENFORCED: Joi.boolean().truthy('1').falsy('0').default(false),
-  ADMIN_SESSION_IDLE_MINUTES: Joi.number().integer().min(5).max(480).default(30),
+  ADMIN_SESSION_IDLE_MINUTES: Joi.number().integer().min(5).max(4_320).default(720),
   ADMIN_SESSION_MAX_HOURS: Joi.number().integer().min(1).max(72).default(12),
   CUSTOMER_SESSION_IDLE_DAYS: Joi.number().integer().min(1).max(90).default(30),
   CUSTOMER_SESSION_MAX_DAYS: Joi.number().integer().min(1).max(365).default(90),

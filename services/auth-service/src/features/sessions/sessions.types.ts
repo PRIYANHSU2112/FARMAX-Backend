@@ -38,6 +38,14 @@ export interface CreatedSession {
   absoluteExpiresAt: Date;
 }
 
+export interface RotateOptions {
+  /**
+   * Accept a token that was rotated within the grace window (its answer was lost, e.g. a page
+   * reload): the live session at the end of its chain is rotated instead of refusing.
+   */
+  retryLost?: boolean;
+}
+
 export type RotateResult =
   | {
       ok: true;
@@ -72,6 +80,7 @@ export interface SessionLockRow {
   userId: string;
   familyId: string;
   deviceId: string | null;
+  replacedById: string | null;
   rotatedAt: Date | null;
   revokedAt: Date | null;
   lastUsedAt: Date;

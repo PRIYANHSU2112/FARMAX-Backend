@@ -11,6 +11,8 @@ import type { AuthUser } from '@farmx/common/types';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
+import type { RotateOptions } from '../sessions/index.js';
+import { ACCESS_TOKEN_TTL_SECONDS } from '../tokens/index.js';
 import type { LoginUserRecord } from '../users/index.js';
 import type { AuthEventInput } from './auth.repository.js';
 import {
@@ -253,8 +255,12 @@ export class AuthService {
     return this.deps.authRepository.purgeUser(userId, tx);
   }
 
-  async refresh(refreshToken: string, meta: RequestMeta): Promise<AuthTokens> {
-    const result = await this.deps.sessionsService.rotate(refreshToken, meta);
+  async refresh(
+    refreshToken: string,
+    meta: RequestMeta,
+    options: RotateOptions = {},
+  ): Promise<AuthTokens> {
+    const result = await this.deps.sessionsService.rotate(refreshToken, meta, options);
     if (!result.ok) {
       if (result.reason === 'reused') {
         this.deps.logger.warn(
@@ -625,7 +631,10 @@ export class AuthService {
       deviceId,
       ip: meta.ip,
       userAgent: meta.userAgent,
-      idleSeconds: idleMinutes * 60,
+      // Activity is only seen at a refresh, and the panel refreshes after its access token ended. So
+      // the idle clock of staff starts there: an idle limit as short as the token lifetime must not
+      // make every refresh fail (D-65).
+      idleSeconds: idleMinutes * 60 + (isCustomer ? 0 : ACCESS_TOKEN_TTL_SECONDS),
       absoluteSeconds,
       mfaVerifiedAt,
     });
