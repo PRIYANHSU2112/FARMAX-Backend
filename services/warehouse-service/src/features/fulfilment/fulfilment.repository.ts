@@ -55,6 +55,35 @@ export class FulfilmentRepository {
     );
   }
 
+  /** Headers of many orders (lists); no lines. */
+  orderHeaders(orderIds: readonly string[]) {
+    if (orderIds.length === 0) return Promise.resolve([]);
+    return withPrismaErrors(() =>
+      this.db.wmsFulfilmentOrder.findMany({
+        where: { orderId: { in: [...new Set(orderIds)] } },
+        select: {
+          orderId: true,
+          orderNo: true,
+          farmName: true,
+          customerName: true,
+          factsLoaded: true,
+        },
+      }),
+    );
+  }
+
+  /** Which warehouses ship which orders (visibility of many orders at once). */
+  warehousesOfOrders(orderIds: readonly string[]) {
+    if (orderIds.length === 0) return Promise.resolve([]);
+    return withPrismaErrors(() =>
+      this.db.wmsShipment.findMany({
+        where: { orderId: { in: [...new Set(orderIds)] } },
+        select: { orderId: true, warehouseId: true },
+        distinct: ['orderId', 'warehouseId'],
+      }),
+    );
+  }
+
   async lockOrder(tx: Tx, orderId: string): Promise<OrderRow | null> {
     await tx.$queryRaw`SELECT 1 FROM "warehouse_orders" WHERE "orderId" = ${orderId}::uuid FOR UPDATE`;
     return this.order(orderId, tx);

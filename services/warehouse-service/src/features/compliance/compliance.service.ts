@@ -264,7 +264,14 @@ export class ComplianceService {
             ...f,
             ...(statusFilter === undefined ? {} : { status: statusFilter }),
           });
-    const views = await Promise.all(items.map((c) => this.card(caller, c)));
+    const orders = await this.deps.fulfilmentOrders.visibleHeaders(
+      caller,
+      items.map((c) => c.orderId),
+    );
+    const views = items.flatMap((c) => {
+      const order = orders.get(c.orderId);
+      return order === undefined ? [] : [this.cardOf(c, order)];
+    });
     return {
       items: views,
       nextCursor: offset === null && filtered.length > p.limit ? (items.at(-1)?.id ?? null) : null,
@@ -290,7 +297,7 @@ export class ComplianceService {
       c.warehouseId === null ? null : await this.deps.calendarService.slaCalendar(c.warehouseId);
     const urls = await this.deps.mediaClient.signRead(c.checks.flatMap((x) => x.mediaKeys));
     return {
-      ...(await this.card(caller, c)),
+      ...this.cardOf(c, order),
       gateLabel: settings['fulfilment.complianceGateLabel'],
       guidelinesUrl: settings['fulfilment.complianceGuidelinesUrl'],
       customerAccountCode: order.farmCode,
@@ -817,6 +824,13 @@ export class ComplianceService {
 
   private async card(caller: Caller, c: CaseRow) {
     const { order } = await this.deps.fulfilmentOrders.visible(caller, c.orderId);
+    return this.cardOf(c, order);
+  }
+
+  private cardOf(
+    c: CaseRow,
+    order: { orderNo: string; farmName: string | null; customerName: string | null },
+  ) {
     const chip = c.checks.some((x) => x.validUntil !== null && x.validUntil.getTime() < Date.now())
       ? 'PERMIT EXPIRED'
       : c.checks.filter((x) => x.type === 'VET_RX').every((x) => x.status === 'VERIFIED') &&

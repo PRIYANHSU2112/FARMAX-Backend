@@ -18,5 +18,6 @@ model WmsAuditLog {
 
   @@index([targetType, targetId, createdAt])
   @@index([actorUserId, createdAt])
+  @@index([targetId, id(sort: Desc)])
   @@map("warehouse_audit_log")
 }

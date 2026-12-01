@@ -7,6 +7,7 @@ import {
   jsonSerializerCompiler,
   joiValidatorCompiler,
   requestContextPlugin,
+  requestTimingPlugin,
   securityPlugin,
 } from '../middleware/index.js';
 import { type Cradle, fastifyAwilixPlugin } from '@fastify/awilix';
@@ -72,7 +73,7 @@ export interface StartServiceOptions extends ServiceOptions {
 /**
  * Builds a fully configured Fastify app without listening (use `app.inject()` in tests).
  *
- * Registration order: Joi compilers → request context → error handler → auth context →
+ * Registration order: Joi compilers → request context → request timing → error handler → auth context →
  * security (helmet, CORS) → module providers + Awilix DI → docs → health routes → module routes.
  */
 export async function buildService(options: ServiceOptions): Promise<FastifyInstance> {
@@ -99,6 +100,12 @@ export async function buildService(options: ServiceOptions): Promise<FastifyInst
   app.setSerializerCompiler(jsonSerializerCompiler);
 
   await app.register(requestContextPlugin);
+  await app.register(requestTimingPlugin, {
+    serviceName: options.config.SERVICE_NAME,
+    ...(options.config.SLOW_REQUEST_MS === undefined
+      ? {}
+      : { slowMs: options.config.SLOW_REQUEST_MS }),
+  });
   await app.register(errorHandlerPlugin);
   await app.register(authContextPlugin);
   await app.register(securityPlugin, { corsOrigins: options.corsOrigins ?? [] });

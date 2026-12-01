@@ -303,6 +303,7 @@ model WmsStockMovement {
   @@index([batchId, createdAt(sort: Desc)])
   @@index([refType, refId])
   @@index([type, createdAt])
+  @@index([createdAt(sort: Desc), id(sort: Desc)])
   @@map("warehouse_stock_movements")
 }
 

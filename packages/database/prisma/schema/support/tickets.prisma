@@ -111,6 +111,8 @@ model SupportTicket {
   @@index([assigneeId, status])
   @@index([status, priority, resolveDueAt])
   @@index([orderId])
+  @@index([priority, resolveDueAt, id])
+  @@index([lastMessageAt(sort: Desc), id(sort: Desc)])
   @@map("support_tickets")
 }
 

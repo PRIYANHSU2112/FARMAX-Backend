@@ -173,5 +173,6 @@ model NotificationDelivery {
   @@unique([recipientId, channel])
   @@index([notificationId, channel, status])
   @@index([channel, status, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc), id(sort: Desc)])
   @@map("notification_deliveries")
 }

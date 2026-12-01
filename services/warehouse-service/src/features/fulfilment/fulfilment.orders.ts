@@ -342,8 +342,10 @@ export class FulfilmentOrders {
   /** W3.15 audit trail: audit rows of the order, its shipments, tasks and holds. */
   async audit(caller: Caller, orderId: string, cursor: string | undefined, limit: number) {
     const { shipments } = await this.visible(caller, orderId);
-    const holds = await this.repo.holds(orderId);
-    const tasks = await this.repo.tasksOfShipments(shipments.map((s) => s.id));
+    const [holds, tasks] = await Promise.all([
+      this.repo.holds(orderId),
+      this.repo.tasksOfShipments(shipments.map((s) => s.id)),
+    ]);
     const rows = await this.deps.auditService.forTargets(
       [
         orderId,
@@ -1112,6 +1114,27 @@ export class FulfilmentOrders {
     if (!order.factsLoaded && (await this.deps.fulfilmentSync.loadFacts(orderId)))
       order = (await this.repo.order(orderId)) ?? order;
     return { order, shipments };
+  }
+
+  /** Headers of many orders, with the rules of `visible` (two queries instead of two per order). */
+  async visibleHeaders(caller: Caller, orderIds: readonly string[]) {
+    const scope = caller.access.scope('fulfilment.view');
+    const [headers, shipments] = await Promise.all([
+      this.repo.orderHeaders(orderIds),
+      scope === 'ALL' ? Promise.resolve([]) : this.repo.warehousesOfOrders(orderIds),
+    ]);
+    const map = new Map(headers.map((o) => [o.orderId, o]));
+    for (const id of new Set(orderIds)) {
+      const order = map.get(id);
+      if (
+        order === undefined ||
+        (scope !== 'ALL' &&
+          !shipments.some((s) => s.orderId === id && scope.includes(s.warehouseId)))
+      )
+        throw new NotFoundError('Order');
+      if (!order.factsLoaded) map.set(id, (await this.visible(caller, id)).order);
+    }
+    return map;
   }
 
   private scope(caller: Caller, warehouseId?: string) {

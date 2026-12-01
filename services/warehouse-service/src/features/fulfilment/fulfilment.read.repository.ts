@@ -160,13 +160,27 @@ export class FulfilmentReadRepository {
         active: number;
       }[]
     >`
+      WITH sh AS (
+        SELECT x."orderId",
+          bool_or(x."status" IN ('PENDING_RELEASE','RELEASED')) AS "isNew",
+          bool_or(x."status" <> 'PENDING_RELEASE') AS "isActive"
+        FROM "warehouse_shipments" x
+        WHERE x."status" IN ('PENDING_RELEASE','RELEASED','ALLOCATED','ASSIGNED','PICKING','PACKING','QC','READY_TO_DISPATCH') ${sc}
+        GROUP BY x."orderId"
+      ), ex AS (
+        SELECT DISTINCT e."orderId" FROM "warehouse_exceptions" e
+        WHERE e."status" IN ('OPEN','IN_REVIEW') AND e."type" IN ('ALLOCATION_ISSUE','SHORTAGE')
+      )
       SELECT count(*)::int AS "all",
-        count(*) FILTER (WHERE EXISTS (SELECT 1 FROM "warehouse_shipments" x WHERE x."orderId" = o."orderId" AND x."status" IN ('PENDING_RELEASE','RELEASED') ${sc}))::int AS "new",
-        count(*) FILTER (WHERE o."paymentStatus" IN ('PAID','PARTIALLY_REFUNDED') AND EXISTS (SELECT 1 FROM "warehouse_shipments" x WHERE x."orderId" = o."orderId" AND x."status" IN ('PENDING_RELEASE','RELEASED') ${sc}))::int AS paid,
+        count(*) FILTER (WHERE sh."isNew")::int AS "new",
+        count(*) FILTER (WHERE sh."isNew" AND o."paymentStatus" IN ('PAID','PARTIALLY_REFUNDED'))::int AS paid,
         count(*) FILTER (WHERE o."paymentStatus" IN ('PENDING','FAILED'))::int AS pending,
-        count(*) FILTER (WHERE EXISTS (SELECT 1 FROM "warehouse_exceptions" e WHERE e."orderId" = o."orderId" AND e."status" IN ('OPEN','IN_REVIEW') AND e."type" IN ('ALLOCATION_ISSUE','SHORTAGE')))::int AS unassigned,
-        count(*) FILTER (WHERE EXISTS (SELECT 1 FROM "warehouse_shipments" x WHERE x."orderId" = o."orderId" AND x."status" IN ('RELEASED','ALLOCATED','ASSIGNED','PICKING','PACKING','QC','READY_TO_DISPATCH') ${sc}))::int AS active
-      FROM "warehouse_orders" o WHERE true ${visible}`;
+        count(*) FILTER (WHERE ex."orderId" IS NOT NULL)::int AS unassigned,
+        count(*) FILTER (WHERE sh."isActive")::int AS active
+      FROM "warehouse_orders" o
+      LEFT JOIN sh ON sh."orderId" = o."orderId"
+      LEFT JOIN ex ON ex."orderId" = o."orderId"
+      WHERE true ${visible}`;
     return r ?? { all: 0, new: 0, paid: 0, pending: 0, unassigned: 0, active: 0 };
   }
 

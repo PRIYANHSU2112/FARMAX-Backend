@@ -20,6 +20,8 @@ export interface BaseConfig {
   PORT: number;
   LOG_LEVEL: LogLevel;
   SHUTDOWN_TIMEOUT_MS: number;
+  /** Requests that take longer are logged as `slow request`. */
+  SLOW_REQUEST_MS?: number;
 }
 
 export const baseEnvSchema = Joi.object<BaseConfig>({
@@ -39,4 +41,5 @@ export const baseEnvSchema = Joi.object<BaseConfig>({
     .valid(...LOG_LEVELS)
     .default('info'),
   SHUTDOWN_TIMEOUT_MS: Joi.number().integer().min(1000).max(120_000).default(25_000),
+  SLOW_REQUEST_MS: Joi.number().integer().min(1).max(60_000).default(300),
 });
