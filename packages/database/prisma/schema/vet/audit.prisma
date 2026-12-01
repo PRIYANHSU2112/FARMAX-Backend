@@ -1,0 +1,32 @@
+// vet-service (D-63) feature "audit": append-only trail (a trigger rejects UPDATE / DELETE).
+// Payloads are masked before they are written (no phone numbers, no free-text notes).
+
+enum VetActorType {
+  FARMER
+  VET
+  STAFF
+  SYSTEM
+}
+
+model VetAuditLog {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  actorUserId String?      @db.Uuid
+  actorType   VetActorType
+  action      String       @db.VarChar(60)
+  targetType  String       @db.VarChar(30)
+  targetId    String       @db.Uuid
+  /// Farm the change belongs to (farmer-side rows), for per-farm history.
+  farmId      String?      @db.Uuid
+  before      Json?
+  after       Json?
+  reason      String?      @db.VarChar(500)
+  requestId   String?      @db.VarChar(64)
+  ip          String?      @db.VarChar(45)
+  at          DateTime     @default(now())
+
+  @@index([targetType, targetId, at])
+  @@index([actorUserId, at])
+  @@index([farmId, at])
+  @@index([at])
+  @@map("vet_audit_logs")
+}

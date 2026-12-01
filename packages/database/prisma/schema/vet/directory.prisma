@@ -1,0 +1,13 @@
+// vet-service (D-63) feature "directory": what farmers browse (home, vet list, detail, slots).
+// Its only table is the favourites list; everything else is read from the other vet features.
+
+/// Farmer's favourite vets (the heart on Vet Details).
+model VetFavorite {
+  userId    String   @db.Uuid
+  vetId     String   @db.Uuid
+  createdAt DateTime @default(now())
+
+  @@id([userId, vetId])
+  @@index([vetId])
+  @@map("vet_favorites")
+}

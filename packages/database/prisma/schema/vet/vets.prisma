@@ -1,0 +1,119 @@
+// vet-service (D-63) feature "vets": vet profiles (warehouse vets + freelance vets) and their
+// certificate / education documents. Farmer-facing cards and detail (C-21a) read these rows.
+
+enum VetKind {
+  WAREHOUSE
+  FREELANCE
+}
+
+/// ACTIVE ⇄ ON_LEAVE; → BLOCKED (registration lapsed or admin) ; → INACTIVE. Back to ACTIVE needs a
+/// registration valid today.
+enum VetStatus {
+  ACTIVE
+  ON_LEAVE
+  BLOCKED
+  INACTIVE
+}
+
+/// PANEL = tele-consultation panel; FIELD = farm visits, post-mortem, audits.
+enum VetServiceType {
+  PANEL
+  FIELD
+}
+
+/// VIDEO is Future (Agora); VOICE is a masked phone call.
+enum ConsultMode {
+  VOICE
+  CHAT
+  VIDEO
+}
+
+enum VetDocumentType {
+  CERTIFICATE
+  EDUCATION
+}
+
+model Vet {
+  id                     String           @id @default(uuid(7)) @db.Uuid
+  /// INTERNAL auth user who works as this vet (doctor APIs). Null until an admin links one; an
+  /// unlinked vet is not listed to farmers.
+  userId                 String?          @unique @db.Uuid
+  kind                   VetKind
+  /// Warehouse (node) of a WAREHOUSE vet. CHECK: set exactly when kind = WAREHOUSE.
+  nodeId                 String?          @db.Uuid
+  name                   String           @db.VarChar(80)
+  photoUrl               String?          @db.VarChar(500)
+  /// e.g. BVSc, MVSc
+  degrees                String[]
+  /// e.g. "Poultry Specialist"
+  title                  String?          @db.VarChar(80)
+  about                  String?          @db.VarChar(1000)
+  /// SPECIALITY option codes.
+  specialities           String[]
+  /// LANGUAGE option codes.
+  languages              String[]
+  /// farm-service territory codes this vet serves (WG, EG, KR …).
+  territoryCodes         String[]
+  serviceTypes           VetServiceType[]
+  modes                  ConsultMode[]
+  clinicName             String?          @db.VarChar(120)
+  clinicAddress          String?          @db.VarChar(300)
+  /// Year practice started; experience years are computed.
+  practiceSince          Int?             @db.SmallInt
+  registrationNo         String           @db.VarChar(40)
+  /// e.g. APSVC
+  council                String           @db.VarChar(80)
+  registrationValidTill  DateTime         @db.Date
+  /// Maker of the registration data (create / last edit); the verifier must be someone else.
+  registrationUpdatedBy  String           @db.Uuid
+  /// Cleared whenever the registration data changes.
+  registrationVerifiedAt DateTime?
+  registrationVerifiedBy String?          @db.Uuid
+  /// Fixed fee per consultation (never linked to what is prescribed).
+  fee                    Decimal          @db.Decimal(14, 2)
+  status                 VetStatus        @default(ACTIVE)
+  prevStatus             VetStatus?
+  statusReason           String?          @db.VarChar(500)
+  /// Rating totals (reviews, phase 8) and completed consults (later phases), changed atomically.
+  ratingSum              Int              @default(0)
+  ratingCount            Int              @default(0)
+  consultCount           Int              @default(0)
+  version                Int              @default(0)
+  createdBy              String           @db.Uuid
+  createdAt              DateTime         @default(now())
+  updatedAt              DateTime         @default(now()) @updatedAt
+
+  documents VetDocument[]
+
+  @@unique([council, registrationNo])
+  @@index([status])
+  @@index([nodeId])
+  @@map("vets")
+}
+
+/// Certificates (image / PDF, private media) and education lines of a vet. Only `isPublic`
+/// documents are shown to farmers (short-lived signed URLs).
+model VetDocument {
+  id           String          @id @default(uuid(7)) @db.Uuid
+  vetId        String          @db.Uuid
+  type         VetDocumentType
+  /// e.g. "MVSc", "APSVC reg. 4471", "Medical certificate"
+  title        String          @db.VarChar(120)
+  /// SPECIALITY option codes shown under an education line.
+  specialities String[]
+  /// Private media key (purpose vet_document); null for an education line without a file.
+  mediaKey     String?         @db.VarChar(300)
+  mime         String?         @db.VarChar(100)
+  isPublic     Boolean         @default(false)
+  sortOrder    Int             @default(0) @db.SmallInt
+  active       Boolean         @default(true)
+  version      Int             @default(0)
+  createdBy    String          @db.Uuid
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @default(now()) @updatedAt
+
+  vet Vet @relation(fields: [vetId], references: [id])
+
+  @@index([vetId, active, type, sortOrder])
+  @@map("vet_documents")
+}

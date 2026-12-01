@@ -1,0 +1,40 @@
+// vet-service (D-63) features "options" and "settings": the lists behind filter chips and tags,
+// and typed clinic rules. Both are edited by staff with vets.configure (audited).
+
+enum VetOptionKind {
+  SPECIALITY
+  LANGUAGE
+  DISEASE_TAG
+  REVIEW_TAG
+}
+
+/// One chip / tag value. Profiles, filters and reviews store the CODE; the label is display text.
+model VetOption {
+  id        String        @id @default(uuid(7)) @db.Uuid
+  kind      VetOptionKind
+  /// UPPER_SNAKE, immutable once created.
+  code      String        @db.VarChar(40)
+  label     String        @db.VarChar(80)
+  sortOrder Int           @default(0) @db.SmallInt
+  active    Boolean       @default(true)
+  /// SPECIALITY: { productionTypes: ["LAYER", …] } (matches farm production types).
+  meta      Json          @default("{}")
+  version   Int           @default(0)
+  updatedBy String?       @db.Uuid
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @default(now()) @updatedAt
+
+  @@unique([kind, code])
+  @@map("vet_options")
+}
+
+/// Typed rule values (validated per key in code; code defaults apply when a key has no row).
+model VetSetting {
+  key       String   @id @db.VarChar(64)
+  value     Json
+  version   Int      @default(0)
+  updatedBy String   @db.Uuid
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@map("vet_settings")
+}

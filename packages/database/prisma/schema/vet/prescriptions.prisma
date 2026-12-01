@@ -1,0 +1,290 @@
+// vet-service feature: prescriptions (D-63 phase 5). A DRAFT is edited freely; issue = sign:
+// rxNo (per-year counter), validity, HMAC-SHA256 over the canonical JSON of the signed fields
+// (decimals as fixed-scale strings, dates as strings). After issue a column-level trigger freezes
+// the signed columns and rx_items / prescription_flocks reject every change; changes are made by
+// superseding. Cancel / supersede are never blocked (#33).
+
+enum RxStatus {
+  DRAFT
+  ACTIVE
+  PARTLY_DISPENSED
+  FULLY_DISPENSED
+  EXPIRED
+  CANCELLED
+  SUPERSEDED
+}
+
+enum RxSource {
+  PANEL
+  OUTSIDE_COUNTERSIGNED
+}
+
+enum RxRoute {
+  WATER
+  FEED
+  ORAL
+  INJECTION
+  SPRAY
+  EYE_DROP
+  TOPICAL
+}
+
+enum RxFrequency {
+  ONCE
+  DAILY
+  TWICE_DAILY
+  THRICE_DAILY
+  ALTERNATE_DAYS
+  WEEKLY
+}
+
+/// The dose unit is always explicit (#13): the quantity formula depends on it.
+enum DoseUnit {
+  MG_PER_KG_PER_DAY
+  MG_PER_KG_PER_DOSE
+  ML_PER_L_WATER
+  G_PER_L_WATER
+  G_PER_KG_FEED
+  DOSE_PER_BIRD
+}
+
+enum RxWarningType {
+  DUPLICATE_THERAPY
+  INTERACTION
+  OFF_LABEL
+}
+
+enum RxWarningStatus {
+  SHOWN
+  OVERRIDDEN
+  CHANGED
+}
+
+enum OutsideRxStatus {
+  UPLOADED
+  UNDER_REVIEW
+  COUNTERSIGNED
+  REJECTED
+}
+
+enum ShareTokenKind {
+  RX
+  SAFE_DATES
+}
+
+model Prescription {
+  id                   String    @id @default(uuid(7)) @db.Uuid
+  /// RX-yy-NNNN, given at issue (gap-free per IST year).
+  rxNo                 String?   @unique @db.VarChar(16)
+  farmId               String    @db.Uuid
+  /// The farm owner at issue (nudges / reminders).
+  farmerUserId         String    @db.Uuid
+  vetId                String    @db.Uuid
+  consultationId       String?   @db.Uuid
+  source               RxSource  @default(PANEL)
+  outsideRxId          String?   @db.Uuid
+  provisionalDiagnosis String    @db.VarChar(300)
+  isAntimicrobial      Boolean   @default(false)
+  notes                String?   @db.VarChar(1000)
+  validDays            Int
+  issuedAt             DateTime?
+  validTill            DateTime? @db.Date
+  status               RxStatus  @default(DRAFT)
+  prevStatus           RxStatus?
+  statusReason         String?   @db.VarChar(300)
+  signatureHash        String?   @db.Char(64)
+  signKid              String?   @db.VarChar(16)
+  /// The exact signed payload (verification, PDF, public verify page).
+  signedPayload        Json?
+  /// Phase 6 auto-repeat config chosen at issue ({everyDays, totalCycles}).
+  repeatConfig         Json?
+  pdfKey               String?   @db.VarChar(300)
+  /// Unbought-Rx reminders sent (0 none, 1 = 6 h, 2 = 24 h, 3 = 48 h).
+  reminderStage        Int       @default(0)
+  supersedesId         String?   @db.Uuid
+  supersededById       String?   @db.Uuid
+  createdBy            String    @db.Uuid
+  version              Int       @default(0)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @default(now()) @updatedAt
+
+  @@index([farmId, status, createdAt])
+  @@index([vetId, createdAt])
+  @@index([consultationId])
+  @@index([status, validTill])
+  @@index([createdAt, status])
+  @@map("vet_prescriptions")
+}
+
+/// One Rx → many flocks ("Shed 1–2 pullets, 19,600 birds"). Frozen after issue.
+model PrescriptionFlock {
+  id               String   @id @default(uuid(7)) @db.Uuid
+  rxId             String   @db.Uuid
+  shedId           String   @db.Uuid
+  flockId          String   @db.Uuid
+  shedName         String   @db.VarChar(60)
+  birdType         String   @db.VarChar(20)
+  ageDays          Int
+  /// Live count when prescribed.
+  strengthSnapshot Int
+  /// Birds treated (Σ = the dose base, #13).
+  affectedCount    Int
+  createdAt        DateTime @default(now())
+
+  @@unique([rxId, flockId])
+  @@index([flockId])
+  @@map("vet_prescription_flocks")
+}
+
+/// One medicine line. Frozen after issue. Quantities in the pack's base unit (packUnit).
+model RxItem {
+  id                 String      @id @default(uuid(7)) @db.Uuid
+  rxId               String      @db.Uuid
+  lineNo             Int
+  variantId          String      @db.Uuid
+  productId          String      @db.Uuid
+  productName        String      @db.VarChar(200)
+  manufacturerName   String?     @db.VarChar(160)
+  /// "Enrofloxacin 20 % · Tylosin 10 %" (lower-cased molecules in molecules[]).
+  activeText         String      @db.VarChar(300)
+  molecules          String[]    @default([])
+  imageUrl           String?     @db.VarChar(500)
+  packSize           Decimal     @db.Decimal(12, 3)
+  packUnit           String      @db.VarChar(20)
+  isAntimicrobial    Boolean     @default(false)
+  dose               Decimal     @db.Decimal(12, 3)
+  doseUnit           DoseUnit
+  route              RxRoute
+  frequency          RxFrequency
+  timesPerDay        Int
+  durationDays       Int
+  /// {treatedBirds, avgWeightKg, concentration, waterLitresPerDay, feedKgPerDay}.
+  calcInputs         Json
+  formulaText        String      @db.VarChar(500)
+  prescribedQty      Decimal     @db.Decimal(14, 3)
+  labelEggDays       Int?
+  labelMeatDays      Int?
+  withdrawalEggDays  Int
+  withdrawalMeatDays Int
+  overrideReason     String?     @db.VarChar(300)
+  instructions       String?     @db.VarChar(500)
+
+  @@unique([rxId, lineNo])
+  @@index([variantId])
+  @@map("vet_rx_items")
+}
+
+model RxWarning {
+  id             String          @id @default(uuid(7)) @db.Uuid
+  rxId           String          @db.Uuid
+  lineNo         Int?
+  type           RxWarningType
+  status         RxWarningStatus
+  message        String          @db.VarChar(300)
+  relatedRxId    String?         @db.Uuid
+  overrideReason String?         @db.VarChar(300)
+  createdAt      DateTime        @default(now())
+  decidedAt      DateTime?
+
+  @@index([rxId])
+  @@index([type, createdAt])
+  @@map("vet_rx_warnings")
+}
+
+/// "Predefined prescription" per disease (admin).
+model RxTemplate {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  name        String   @db.VarChar(120)
+  diseaseCode String?  @db.VarChar(40)
+  notes       String?  @db.VarChar(500)
+  active      Boolean  @default(true)
+  version     Int      @default(0)
+  createdBy   String   @db.Uuid
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  @@index([active, name])
+  @@map("vet_rx_templates")
+}
+
+model RxTemplateItem {
+  id                 String      @id @default(uuid(7)) @db.Uuid
+  templateId         String      @db.Uuid
+  lineNo             Int
+  variantId          String      @db.Uuid
+  dose               Decimal     @db.Decimal(12, 3)
+  doseUnit           DoseUnit
+  route              RxRoute
+  frequency          RxFrequency
+  durationDays       Int
+  withdrawalEggDays  Int?
+  withdrawalMeatDays Int?
+  instructions       String?     @db.VarChar(500)
+
+  @@unique([templateId, lineNo])
+  @@map("vet_rx_template_items")
+}
+
+/// A prescription from outside FarmX, uploaded by the farmer; a vet countersigns (→ a normal Rx)
+/// or rejects. Reviewer ≠ uploader.
+model OutsidePrescription {
+  id            String          @id @default(uuid(7)) @db.Uuid
+  farmId        String          @db.Uuid
+  farmerUserId  String          @db.Uuid
+  flockId       String?         @db.Uuid
+  note          String?         @db.VarChar(1000)
+  /// [{key, kind, mime, size, fileName}] (media purpose vet_clinical).
+  files         Json
+  status        OutsideRxStatus @default(UPLOADED)
+  prevStatus    OutsideRxStatus?
+  reviewerVetId String?         @db.Uuid
+  assignedBy    String?         @db.Uuid
+  reviewedBy    String?         @db.Uuid
+  reviewedAt    DateTime?
+  rejectReason  String?         @db.VarChar(300)
+  rxId          String?         @db.Uuid
+  version       Int             @default(0)
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @default(now()) @updatedAt
+
+  @@index([farmId, createdAt])
+  @@index([status, createdAt])
+  @@index([reviewerVetId, status])
+  @@map("vet_outside_prescriptions")
+}
+
+/// Medical record (Antimicrobial-1): outcome and clearance of a course.
+model RxOutcome {
+  id                   String    @id @default(uuid(7)) @db.Uuid
+  rxId                 String    @unique @db.Uuid
+  initialAssessment    String?   @db.VarChar(1000)
+  recoveryRatePct      Decimal?  @db.Decimal(5, 2)
+  mortalityStoppedDay  Int?
+  waterIntakePct       Decimal?  @db.Decimal(5, 2)
+  notes                String?   @db.VarChar(1000)
+  clearanceCertifiedOn DateTime? @db.Date
+  clearanceText        String?   @db.VarChar(500)
+  updatedBy            String    @db.Uuid
+  version              Int       @default(0)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @default(now()) @updatedAt
+
+  @@map("vet_rx_outcomes")
+}
+
+/// Public links (QR on the Rx PDF, "Share with egg trader"): HMAC-signed id, expiry, revocable.
+model ShareToken {
+  id        String         @id @default(uuid(7)) @db.Uuid
+  kind      ShareTokenKind
+  /// RX: the prescription; SAFE_DATES: the farm (phase 6).
+  targetId  String         @db.Uuid
+  /// SAFE_DATES: the withdrawal courses shared.
+  scope     Json?
+  createdBy String         @db.Uuid
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime       @default(now())
+
+  @@index([kind, targetId])
+  @@map("vet_share_tokens")
+}

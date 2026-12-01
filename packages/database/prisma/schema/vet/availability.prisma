@@ -1,0 +1,60 @@
+// vet-service (D-63) feature "availability": weekly rules, time off and holidays of vets. Slots
+// are computed (never stored); bookings (phase 3) are checked by an exclusion constraint.
+// Every edit runs under an explicit FOR UPDATE on the vet row; booking paths hold FOR KEY SHARE.
+
+/// One weekly window, e.g. Monday 08:00–17:00 in 30-minute slots, VOICE + CHAT (IST).
+model VetAvailabilityRule {
+  id          String        @id @default(uuid(7)) @db.Uuid
+  vetId       String        @db.Uuid
+  /// ISO weekday: 1 = Monday … 7 = Sunday.
+  weekday     Int           @db.SmallInt
+  /// Minutes after IST midnight (480 = 08:00). CHECK 0 ≤ start < end ≤ 1440.
+  startMinute Int           @db.SmallInt
+  endMinute   Int           @db.SmallInt
+  slotMinutes Int           @db.SmallInt
+  modes       ConsultMode[]
+  validFrom   DateTime?     @db.Date
+  validTo     DateTime?     @db.Date
+  createdBy   String        @db.Uuid
+  createdAt   DateTime      @default(now())
+
+  @@index([vetId, weekday])
+  @@map("vet_availability_rules")
+}
+
+/// Replace-all version of a vet's weekly rules (If-Match on PUT /availability).
+model VetAvailabilityVersion {
+  vetId     String   @id @db.Uuid
+  version   Int      @default(0)
+  updatedBy String   @db.Uuid
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@map("vet_availability_versions")
+}
+
+model VetTimeOff {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  vetId     String   @db.Uuid
+  startsAt  DateTime
+  endsAt    DateTime
+  reason    String?  @db.VarChar(200)
+  createdBy String   @db.Uuid
+  createdAt DateTime @default(now())
+
+  @@index([vetId, endsAt])
+  @@map("vet_time_off")
+}
+
+/// A clinic holiday: every vet (nodeId null) or the vets of one warehouse.
+model VetHoliday {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  date      DateTime @db.Date
+  name      String   @db.VarChar(120)
+  nodeId    String?  @db.Uuid
+  createdBy String   @db.Uuid
+  createdAt DateTime @default(now())
+
+  // Unique (date, COALESCE(nodeId, zero uuid)): raw SQL in the migration.
+  @@index([date])
+  @@map("vet_holidays")
+}

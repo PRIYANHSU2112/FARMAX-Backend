@@ -1,0 +1,142 @@
+// vet-service (D-63) feature "flocks": sheds → flocks → bird-count ledger + daily egg log.
+// The farm's flock list feeds "About which flock?" (C-21b), the mortality / hen-day chart
+// (C-21c), prescription quantities and the withdrawal tracker. The live bird count is only a
+// cache of the append-only ledger: currentCount = initialStrength + Σ delta (reconciled nightly).
+
+enum ShedHousing {
+  CAGE
+  DEEP_LITTER
+  SLATTED
+  OTHER
+}
+
+/// ACTIVE ⇄ INACTIVE → ARCHIVED (terminal). A shed with an ACTIVE flock cannot be archived.
+enum ShedStatus {
+  ACTIVE
+  INACTIVE
+  ARCHIVED
+}
+
+enum BirdType {
+  LAYER
+  BROILER
+  BREEDER
+  PULLET
+  COCKEREL
+}
+
+/// ACTIVE → DEPLETED | SOLD | CLOSED (all terminal). A closed flock takes no adjustments.
+enum FlockStatus {
+  ACTIVE
+  DEPLETED
+  SOLD
+  CLOSED
+}
+
+enum FlockAdjustmentType {
+  MORTALITY
+  CULL
+  SALE
+  TRANSFER_IN
+  TRANSFER_OUT
+  CORRECTION
+}
+
+enum AdjustmentSource {
+  FARMER
+  VET
+  ADMIN
+}
+
+model Shed {
+  id        String      @id @default(uuid(7)) @db.Uuid
+  farmId    String      @db.Uuid
+  name      String      @db.VarChar(60)
+  housing   ShedHousing @default(OTHER)
+  capacity  Int?
+  status    ShedStatus  @default(ACTIVE)
+  version   Int         @default(0)
+  createdBy String      @db.Uuid
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @default(now()) @updatedAt
+
+  flocks Flock[]
+
+  // Partial unique (farmId, lower(name)) WHERE status <> 'ARCHIVED': raw SQL in the migration.
+  @@index([farmId, status])
+  @@map("vet_sheds")
+}
+
+model Flock {
+  id                 String      @id @default(uuid(7)) @db.Uuid
+  shedId             String      @db.Uuid
+  /// Copied from the shed (a trigger keeps them equal), so farm-scoped reads need no join.
+  farmId             String      @db.Uuid
+  birdType           BirdType
+  breed              String?     @db.VarChar(60)
+  placedOn           DateTime    @db.Date
+  /// Age of the birds on placedOn (day-old chicks = 0; ready-to-lay pullets ≈ 126).
+  ageAtPlacementDays Int         @default(0) @db.SmallInt
+  /// Birds placed. Immutable after insert (trigger).
+  initialStrength    Int
+  /// Cache of initialStrength + Σ ledger delta (CHECK ≥ 0). Changed only with a ledger insert.
+  currentCount       Int
+  avgWeightKg        Decimal?    @db.Decimal(6, 3)
+  weighedOn          DateTime?   @db.Date
+  status             FlockStatus @default(ACTIVE)
+  closedAt           DateTime?
+  version            Int         @default(0)
+  createdBy          String      @db.Uuid
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @default(now()) @updatedAt
+
+  shed        Shed                 @relation(fields: [shedId], references: [id])
+  adjustments FlockAdjustment[]
+  production  FlockProductionLog[]
+
+  // Partial unique (shedId) WHERE status = 'ACTIVE' (one live flock per shed): raw SQL.
+  @@index([farmId, status])
+  @@index([shedId])
+  @@map("vet_flocks")
+}
+
+/// Bird-count ledger: append-only (a trigger rejects UPDATE / DELETE). A wrong entry is fixed by a
+/// CORRECTION row (± delta, correctsType, same effectiveDate), never by an overwrite.
+model FlockAdjustment {
+  id                   String               @id @default(uuid(7)) @db.Uuid
+  flockId              String               @db.Uuid
+  /// The day the change belongs to (IST). placedOn ≤ effectiveDate ≤ today.
+  effectiveDate        DateTime             @db.Date
+  type                 FlockAdjustmentType
+  /// Signed: MORTALITY ≤ 0; CULL, SALE, TRANSFER_OUT < 0; TRANSFER_IN > 0; CORRECTION ≠ 0 (CHECKs).
+  delta                Int
+  /// Required when type = CORRECTION: the type being corrected (never CORRECTION itself).
+  correctsType         FlockAdjustmentType?
+  correctsAdjustmentId String?              @db.Uuid
+  /// Required for CORRECTION (CHECK).
+  reason               String?              @db.VarChar(500)
+  source               AdjustmentSource
+  actorUserId          String?              @db.Uuid
+  createdAt            DateTime             @default(now())
+
+  flock Flock @relation(fields: [flockId], references: [id])
+
+  // Partial unique (flockId, effectiveDate) WHERE type = 'MORTALITY': raw SQL in the migration.
+  @@index([flockId, effectiveDate])
+  @@map("vet_flock_adjustments")
+}
+
+/// Eggs collected per flock per day (hen-day % = eggs ÷ birds alive that day).
+model FlockProductionLog {
+  flockId       String   @db.Uuid
+  date          DateTime @db.Date
+  eggsCollected Int
+  version       Int      @default(0)
+  updatedBy     String   @db.Uuid
+  updatedAt     DateTime @default(now()) @updatedAt
+
+  flock Flock @relation(fields: [flockId], references: [id])
+
+  @@id([flockId, date])
+  @@map("vet_flock_production_logs")
+}

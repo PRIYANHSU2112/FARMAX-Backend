@@ -1,0 +1,27 @@
+// vet-service (D-63 phase 8): consultation reviews. One per consultation (after COMPLETED);
+// creating / hiding / unhiding adjusts vets.ratingSum / ratingCount in the same transaction, each
+// guarded so repeated hide / unhide never drifts the totals.
+
+model VetReview {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  consultationId String    @unique @db.Uuid
+  vetId          String    @db.Uuid
+  farmId         String    @db.Uuid
+  farmerUserId   String    @db.Uuid
+  /// Display name snapshot ("Ramesh K."), never the phone.
+  reviewerName   String    @db.VarChar(60)
+  rating         Int
+  /// REVIEW_TAG option codes.
+  tags           String[]
+  comment        String?   @db.VarChar(500)
+  public         Boolean   @default(true)
+  hiddenAt       DateTime?
+  hiddenBy       String?   @db.Uuid
+  hiddenReason   String?   @db.VarChar(300)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@index([vetId, createdAt])
+  @@index([createdAt])
+  @@map("vet_reviews")
+}

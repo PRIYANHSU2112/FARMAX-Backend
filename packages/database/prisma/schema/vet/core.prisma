@@ -1,0 +1,36 @@
+// vet-service (D-63): infrastructure shared by every vet feature (no business data).
+//   VetStateTransition  the state machines, generated from the code tables (<entity>.transitions.ts)
+//   VetIdempotency      stored responses of idempotent writes (Idempotency-Key)
+
+/// One allowed status change of one entity. The BEFORE UPDATE trigger `vet_guard_transition()`
+/// of every stateful vet table reads this table, so raw SQL cannot skip a step either.
+/// Read-only for the app: a trigger rejects writes unless a migration sets
+/// `vet.allow_transition_edit = on`. A test asserts the rows equal the code tables (both ways).
+model VetStateTransition {
+  entity     String  @db.VarChar(40)
+  fromStatus String  @db.VarChar(40)
+  toStatus   String  @db.VarChar(40)
+  /// System-only edge (LATE_CAPTURE, ASSIGN_TIMEOUT, LATE_COMMIT, ...): no API may request it.
+  systemOnly String? @db.VarChar(40)
+
+  @@id([entity, fromStatus, toStatus])
+  @@map("vet_state_transitions")
+}
+
+/// Stored response of an idempotent write, per user + route + Idempotency-Key. The row is
+/// inserted FIRST inside the business transaction, so a parallel duplicate blocks on the key and
+/// replays the committed response. Same key + different body → 422. Purged after 7 days.
+model VetIdempotency {
+  userId      String   @db.Uuid
+  routeId     String   @db.VarChar(80)
+  key         String   @db.VarChar(64)
+  /// SHA-256 (hex) of the canonical request (params + body).
+  requestHash String   @db.Char(64)
+  status      Int      @default(0) @db.SmallInt
+  response    Json     @default("{}")
+  createdAt   DateTime @default(now())
+
+  @@id([userId, routeId, key])
+  @@index([createdAt])
+  @@map("vet_idempotency")
+}

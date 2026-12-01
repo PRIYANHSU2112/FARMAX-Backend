@@ -1,0 +1,53 @@
+{
+  "name": "@farmx/order-service",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsup",
+    "dev": "node --watch --import tsx --env-file-if-exists=../../.env src/server.ts",
+    "start": "node dist/server.js",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run --passWithNoTests",
+    "bench:invoices": "vitest run --config vitest.perf.config.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "catalog:",
+    "@aws-sdk/s3-request-presigner": "^3.1172.0",
+    "@farmx/common": "workspace:*",
+    "@farmx/database": "workspace:*",
+    "@farmx/infra": "workspace:*",
+    "@fastify/awilix": "catalog:",
+    "@fastify/cors": "catalog:",
+    "@fastify/helmet": "catalog:",
+    "@fastify/swagger": "catalog:",
+    "@fastify/swagger-ui": "catalog:",
+    "@prisma/adapter-pg": "catalog:",
+    "@prisma/client": "catalog:",
+    "amqplib": "^0.10.9",
+    "awilix": "catalog:",
+    "bullmq": "^5.66.0",
+    "dejavu-fonts-ttf": "2.37.3",
+    "fastify": "catalog:",
+    "fastify-plugin": "catalog:",
+    "ioredis": "catalog:",
+    "joi": "catalog:",
+    "joi-to-swagger": "catalog:",
+    "pdfkit": "^0.17.2",
+    "pino": "catalog:",
+    "pino-pretty": "catalog:"
+  },
+  "devDependencies": {
+    "@farmx/tsconfig": "workspace:*",
+    "@types/autocannon": "^7.12.7",
+    "@types/node": "catalog:",
+    "@types/pdfkit": "^0.17.7",
+    "autocannon": "8.0.0",
+    "tsup": "catalog:",
+    "tsx": "catalog:",
+    "typescript": "catalog:",
+    "unpdf": "^1.9.1",
+    "vitest": "catalog:"
+  }
+}
