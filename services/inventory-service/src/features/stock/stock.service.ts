@@ -1,3 +1,4 @@
+import { istRange, sumCounts, toCounts } from '@farmx/common/stats';
 import {
   AppError,
   ConflictError,
@@ -32,6 +33,8 @@ import type {
   StockOperationType,
   ThresholdsInput,
   WriteOffInput,
+  OperationStats,
+  OperationStatsQuery,
 } from './stock.types.js';
 
 type Deps = Pick<
@@ -315,6 +318,18 @@ export class StockService {
 
   listOperations(query: OperationListQuery): Promise<Paginated<OperationView>> {
     return this.deps.stockRepository.listOperations(query);
+  }
+
+  /** Operations requested on India days `from` … `to`. */
+  async operationStats(query: OperationStatsQuery): Promise<OperationStats> {
+    const rows = await this.deps.stockRepository.operationStats(istRange(query), query.warehouseId);
+    return {
+      from: query.from,
+      to: query.to,
+      total: sumCounts(rows),
+      byStatus: toCounts(rows.map((r) => ({ key: r.status, count: r.count }))),
+      byType: toCounts(rows.map((r) => ({ key: r.type, count: r.count }))),
+    };
   }
 
   async getOperation(id: string): Promise<OperationView> {

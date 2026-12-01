@@ -1,3 +1,4 @@
+import { countsSchema } from '@farmx/common/stats';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -232,6 +233,26 @@ export const STOCK_DOCS = {
       description: 'A page of operations',
       data: operationSchema,
       paginated: true,
+    },
+    errors: [422],
+  },
+  operationStats: {
+    tag: ADMIN_STOCK_TAG,
+    summary: 'Stock operation counts for a date range',
+    description:
+      'Operations created between two India days (both inclusive, at most 92 days apart), all warehouses or one `warehouseId`.',
+    auth: AUTH_ADMIN,
+    permission: 'inventory.view',
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        from: Joi.string(),
+        to: Joi.string(),
+        total: Joi.number().integer(),
+        byStatus: countsSchema('Operations per status'),
+        byType: countsSchema('Operations per type'),
+      }),
     },
     errors: [422],
   },

@@ -1,8 +1,16 @@
-import { ok } from '@farmx/common/response';
+import type { RepeatListQuery } from './repeats.types.js';
+import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
-import { farmerOf, farmerRead, farmerWrite, rateLimit } from '../../middleware/guards.js';
+import {
+  farmerOf,
+  farmerRead,
+  farmerWrite,
+  rateLimit,
+  staffOf,
+  staffRead,
+} from '../../middleware/guards.js';
 
 import { repeatsDocs as D } from './repeats.docs.js';
 import * as V from './repeats.validation.js';
@@ -59,5 +67,17 @@ export const repeatsRoutes: FastifyPluginAsync = async (app) => {
     '/repeats/:id/cancel-remaining',
     { schema: { ...V.idSchema, ...routeDocs(D.cancelRemaining) }, preHandler: farmerWrite },
     async (req) => ok(await svc(req).cancelRemaining(farmerOf(req), req.params.id)),
+  );
+};
+
+/** Admin `/admin/vet`: auto-repeat plans. */
+export const repeatsAdminRoutes: FastifyPluginAsync = async (app) => {
+  app.get<{ Querystring: RepeatListQuery }>(
+    '/repeats',
+    {
+      schema: { ...V.adminListSchema, ...routeDocs(D.adminList) },
+      preHandler: staffRead('vets.view'),
+    },
+    async (req) => paginated(await svc(req).adminList(staffOf(req), req.query)),
   );
 };

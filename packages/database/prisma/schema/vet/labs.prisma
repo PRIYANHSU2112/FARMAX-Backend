@@ -166,6 +166,7 @@ model LabBooking {
   @@index([status, paymentExpiresAt])
   @@index([status, consentExpiresAt])
   @@index([labId, status])
+  @@index([createdAt, status])
   @@map("vet_lab_bookings")
 }
 

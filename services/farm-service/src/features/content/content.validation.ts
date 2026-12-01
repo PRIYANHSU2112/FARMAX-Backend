@@ -1,3 +1,4 @@
+import { statsQuery } from '@farmx/common/stats';
 import { DEFAULT_PAGE_LIMIT } from '@farmx/database';
 import Joi from 'joi';
 
@@ -385,3 +386,6 @@ export const parseIfMatch = (header: string | string[] | undefined): number | un
   const n = Number(raw.replace(/^W\//, '').replaceAll('"', ''));
   return Number.isInteger(n) && n >= 0 ? n : undefined;
 };
+
+/** GET /admin/farms/content/stats */
+export const statsSchema = { querystring: statsQuery() };

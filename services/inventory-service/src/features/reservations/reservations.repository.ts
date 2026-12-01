@@ -1,3 +1,4 @@
+import { RESERVATION_STATUSES } from './reservations.validation.js';
 import type { Paginated } from '@farmx/common/types';
 import {
   type Tx,
@@ -10,7 +11,11 @@ import {
 import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
-import type { ReservationListQuery, ReservationView } from './reservations.types.js';
+import type {
+  ReservationListQuery,
+  ReservationView,
+  ReservationStatus,
+} from './reservations.types.js';
 
 const VIEW = {
   id: true,
@@ -109,6 +114,22 @@ export class ReservationsRepository {
       }),
     );
     return toPage(rows.map(toView), query.limit);
+  }
+
+  /** Reservations created in a range per status. */
+  async stats(createdAt: {
+    gte: Date;
+    lt: Date;
+  }): Promise<{ status: ReservationStatus; count: number }[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.stockReservation.groupBy({
+        by: ['status'],
+        // All statuses, named, so the (status, createdAt) index serves the range.
+        where: { status: { in: [...RESERVATION_STATUSES] }, createdAt },
+        _count: { _all: true },
+      }),
+    );
+    return rows.map((r) => ({ status: r.status, count: r._count._all }));
   }
 
   /**

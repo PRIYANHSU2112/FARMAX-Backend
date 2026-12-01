@@ -11,6 +11,13 @@ import type { VetsService } from '../vets/index.js';
 import type { CourseRow, WithdrawalsRepository } from './withdrawals.repository.js';
 import { courseState } from './withdrawals.rules.js';
 
+export interface WithdrawalListQuery {
+  farmId?: string;
+  open?: boolean;
+  cursor?: string;
+  limit: number;
+}
+
 /** Days a dose may be logged late, and how long a long-safe course stays on the tracker. */
 const LATE_DOSE_DAYS = 7;
 const KEEP_SAFE_DAYS = 14;
@@ -37,6 +44,58 @@ export class WithdrawalsService {
 
   private get repo() {
     return this.deps.withdrawalsRepository;
+  }
+
+  // ── admin ──
+
+  /** GET /admin/vet/withdrawals: courses of every farm with their safe dates (0 days = no date). */
+  async adminList(q: WithdrawalListQuery) {
+    const rows = await this.repo.adminList({
+      ...(q.farmId === undefined ? {} : { farmId: q.farmId }),
+      ...(q.open === undefined ? {} : { open: q.open }),
+      ...(q.cursor === undefined ? {} : { cursor: q.cursor }),
+      take: q.limit + 1,
+    });
+    const page = rows.slice(0, q.limit);
+    const doses = await this.repo.doseDates(page.map((c) => c.id));
+    const today = todayIst();
+    return {
+      items: page.map((c) => {
+        const state = courseState(
+          {
+            plannedStart: ymd(c.plannedStart),
+            startedOn: c.startedOn === null ? null : ymd(c.startedOn),
+            durationDays: c.durationDays,
+            eggDays: c.eggDays,
+            meatDays: c.meatDays,
+            doseDates: (doses.get(c.id) ?? []).map(ymd),
+            cleared: c.clearanceLoggedAt !== null,
+          },
+          today,
+        );
+        return {
+          id: c.id,
+          rxId: c.rxId,
+          rxNo: c.rxNo,
+          farmId: c.farmId,
+          shedName: c.shedName,
+          birdType: c.birdType,
+          birdCount: c.birdCount,
+          productName: c.productName,
+          plannedStart: ymd(c.plannedStart),
+          startedOn: c.startedOn === null ? null : ymd(c.startedOn),
+          durationDays: c.durationDays,
+          eggDays: c.eggDays,
+          meatDays: c.meatDays,
+          safeEggDate: c.eggDays === 0 ? null : state.eggSafeOn,
+          safeMeatDate: c.meatDays === 0 ? null : state.meatSafeOn,
+          clearanceLoggedAt: c.clearanceLoggedAt?.toISOString() ?? null,
+          createdAt: c.createdAt.toISOString(),
+        };
+      }),
+      nextCursor: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null,
+      limit: q.limit,
+    };
   }
 
   // ── from prescriptions (issue transaction) ──

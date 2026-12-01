@@ -59,6 +59,10 @@ export class BrandsController {
 
   // ── Admin ──
 
+  async stats() {
+    return ok(await this.brandsService.stats());
+  }
+
   async list(request: Req<{ Querystring: AdminBrandListQuery }>) {
     return paginated(await this.brandsService.list(request.query));
   }

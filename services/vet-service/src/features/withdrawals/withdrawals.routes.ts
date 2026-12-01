@@ -1,4 +1,5 @@
-import { ok } from '@farmx/common/response';
+import type { WithdrawalListQuery } from './withdrawals.service.js';
+import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
@@ -9,6 +10,7 @@ import {
   farmerWrite,
   rateLimit,
   staffOf,
+  globalRead,
 } from '../../middleware/guards.js';
 
 import { withdrawalsDocs as D } from './withdrawals.docs.js';
@@ -62,5 +64,17 @@ export const withdrawalsDoctorRoutes: FastifyPluginAsync = async (app) => {
     '/withdrawals/:id/clearance',
     { schema: { ...V.clearanceSchema, ...routeDocs(D.clearance) }, preHandler: doctorWrite },
     async (req) => ok(await svc(req).clearance(staffOf(req), req.params.id, req.body.note)),
+  );
+};
+
+/** Admin `/admin/vet`: safe-to-sell dates of every farm (GLOBAL grant: a course has no vet). */
+export const withdrawalsAdminRoutes: FastifyPluginAsync = async (app) => {
+  app.get<{ Querystring: WithdrawalListQuery }>(
+    '/withdrawals',
+    {
+      schema: { ...V.adminListSchema, ...routeDocs(D.adminList) },
+      preHandler: globalRead('vets.view'),
+    },
+    async (req) => paginated(await svc(req).adminList(req.query)),
   );
 };

@@ -277,6 +277,24 @@ export const CATEGORY_DOCS = {
   },
 
   // ── Admin reads ──
+  stats: {
+    tag: ADMIN_CATEGORIES_TAG,
+    operationId: 'adminCategoryStats',
+    summary: 'Category counters',
+    description: 'Small master table: counts of all live rows, no date range.',
+    auth: AUTH_ADMIN,
+    permission: 'catalogue.view',
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        total: Joi.number().integer(),
+        active: Joi.number().integer(),
+        inactive: Joi.number().integer(),
+        roots: Joi.number().integer(),
+      }),
+    },
+  },
   list: {
     tag: ADMIN_CATEGORIES_TAG,
     operationId: 'adminListCategories',

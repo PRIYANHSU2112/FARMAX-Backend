@@ -30,4 +30,6 @@ export const rewardsModule = defineModule({
 });
 
 export type { RewardsService } from './rewards.service.js';
+export { POINTS_KINDS } from './rewards.validation.js';
+export type { PointsJournalFilter } from './rewards.types.js';
 export { REWARDS_TAG } from './rewards.docs.js';

@@ -248,6 +248,41 @@ export const upstreamErrorHandler =
       );
   };
 
+/** Cookie session routes of the admin panel (D-64). */
+export const ADMIN_SESSION_PATH = /^\/v1\/auth\/auth\/admin\/session(\/|$)/;
+
+const decodedPath = (url: string): string => {
+  const path = url.split('?')[0] ?? '';
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+};
+
+/**
+ * Appends the caller address to X-Forwarded-For, as a reverse proxy must, so auth-service can read
+ * the client IP from the right and nobody can fake it. ONLY for the admin cookie session: every
+ * other route forwards its headers unchanged.
+ */
+export function forwardAdminPeer<H extends Record<string, unknown>>(
+  request: {
+    url?: string | undefined;
+    raw?: { url?: string | undefined; socket?: { remoteAddress?: string | undefined } };
+  },
+  headers: H,
+): H {
+  const peer = request.raw?.socket?.remoteAddress;
+  if (peer === undefined || !ADMIN_SESSION_PATH.test(decodedPath(request.url ?? '')))
+    return headers;
+  const sent = headers['x-forwarded-for'];
+  const chain = [...(Array.isArray(sent) ? (sent as string[]) : [sent]), peer];
+  return {
+    ...headers,
+    'x-forwarded-for': chain.filter((a) => typeof a === 'string' && a !== '').join(', '),
+  };
+}
+
 /** Service-to-service routes are never reachable through the gateway, whatever the prefix. */
 export const INTERNAL_PATH = /(^|\/)internal(\/|$)/i;
 
@@ -274,7 +309,10 @@ export const proxyRoutes =
         prefix: route.prefix,
         rewritePrefix: route.rewritePrefix,
         http2: false,
-        replyOptions: { onError: upstreamErrorHandler(route) },
+        replyOptions: {
+          onError: upstreamErrorHandler(route),
+          ...(route.prefix === '/v1/auth' ? { rewriteRequestHeaders: forwardAdminPeer } : {}),
+        },
         ...(route.websocket === true ? { websocket: true } : {}),
       });
     }

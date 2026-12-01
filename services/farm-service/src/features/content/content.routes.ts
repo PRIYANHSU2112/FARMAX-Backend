@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 import { createHash } from 'node:crypto';
 
 import { ok, paginated } from '@farmx/common/response';
@@ -178,6 +179,11 @@ export const contentAdminRoutes: FastifyPluginAsync = async (app) => {
   );
 
   // Items
+  app.get<{ Querystring: StatsRange }>(
+    '/stats',
+    { schema: { ...V.statsSchema, ...routeDocs(D.overview) }, preHandler: admin('content.view') },
+    async (req) => ok(await svc(req).overview(req.query)),
+  );
   app.get<{ Querystring: AdminListQuery }>(
     '/',
     { schema: { ...V.adminListSchema, ...routeDocs(D.list) }, preHandler: admin('content.view') },

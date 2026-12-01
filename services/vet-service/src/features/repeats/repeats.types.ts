@@ -43,3 +43,11 @@ export const REPEAT_CYCLE_TRANSITIONS = defineTransitions<RepeatCycleStatus>('re
   { from: 'ORDER_CREATED', to: 'CANCELLED' },
   { from: 'PAID', to: 'DELIVERED' },
 ]);
+
+export interface RepeatListQuery {
+  status?: RepeatPlanStatus;
+  farmId?: string;
+  vetId?: string;
+  cursor?: string;
+  limit: number;
+}

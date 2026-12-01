@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 export type RefundStatus =
   | 'CREATED'
   | 'PENDING_APPROVAL'
@@ -48,6 +49,12 @@ export interface RefundListQuery {
   limit: number;
   status?: RefundStatus;
   orderId?: string;
+}
+
+/** GET /admin/refunds/stats */
+export interface RefundStats extends StatsRange {
+  total: number;
+  byStatus: Partial<Record<RefundStatus, { count: number; amountPaise: number }>>;
 }
 
 export interface DecisionInput {

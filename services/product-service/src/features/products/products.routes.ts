@@ -1,3 +1,4 @@
+import { splitIds } from '@farmx/common/lookup';
 import { internalAuth } from '@farmx/common/middleware';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -16,6 +17,7 @@ import type {
   UpdateProductInput,
   UpdateVariantInput,
   VariantInput,
+  VariantListQuery,
 } from './products.types.js';
 import {
   addMediaSchema,
@@ -39,6 +41,7 @@ import {
   variantActionSchema,
   variantIdParamsSchema,
   variantIdsSchema,
+  variantListSchema,
 } from './products.validation.js';
 
 const c = (request: FastifyRequest) => request.diScope.resolve('productsController');
@@ -80,6 +83,19 @@ export const productsRoutes: FastifyPluginAsync = async (app) => {
 /** Mounted at `/admin/catalog/products` (gateway `/v1/admin/catalog/products`). */
 export const productsAdminRoutes: FastifyPluginAsync = async (app) => {
   const manage = admin('catalogue.manage');
+
+  app.get('/stats', { schema: routeDocs(PRODUCT_DOCS.stats), preHandler: manage }, (req) =>
+    c(req).stats(),
+  );
+  app.get<{ Querystring: VariantListQuery }>(
+    '/variants',
+    {
+      schema: { ...variantListSchema, ...routeDocs(PRODUCT_DOCS.variants) },
+      preValidation: splitIds,
+      preHandler: manage,
+    },
+    (req) => c(req).variants(req),
+  );
 
   app.get<{ Querystring: AdminListQuery }>(
     '/',

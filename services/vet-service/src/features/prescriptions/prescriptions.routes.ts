@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
@@ -243,6 +244,14 @@ export const prescriptionsAdminRoutes: FastifyPluginAsync = async (app) => {
         .header('content-type', 'text/csv; charset=utf-8')
         .header('content-disposition', 'attachment; filename="prescriptions.csv"')
         .send(await views(req).exportCsv(staffOf(req), req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/prescriptions/stats',
+    {
+      schema: { ...V.statsSchema, ...routeDocs(D.adminStats) },
+      preHandler: staffRead('vets.view'),
+    },
+    async (req) => ok(await views(req).stats(staffOf(req), req.query)),
   );
   app.get<Id>(
     '/prescriptions/:id',

@@ -1,7 +1,7 @@
 import Joi from 'joi';
 
-import { DATE, ID, idParams } from '../../middleware/http.js';
-import { FOLLOW_UP_TYPES } from './clinical.types.js';
+import { DATE, ID, idParams, PAGE } from '../../middleware/http.js';
+import { FOLLOW_UP_TYPES, FOLLOW_UP_STATUSES } from './clinical.types.js';
 
 const TEXT = (max: number) => Joi.string().trim().max(max).allow(null, '');
 
@@ -43,3 +43,14 @@ export const moveFollowUpSchema = {
 };
 
 export const farmIdParams = { params: Joi.object({ farmId: ID.required() }) };
+
+export const followUpListSchema = {
+  querystring: Joi.object({
+    status: Joi.string().valid(...FOLLOW_UP_STATUSES),
+    type: Joi.string().valid(...FOLLOW_UP_TYPES),
+    vetId: ID,
+    farmId: ID,
+    ...PAGE,
+    cursor: ID,
+  }),
+};

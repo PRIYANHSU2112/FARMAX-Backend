@@ -1,3 +1,4 @@
+import { type StatsRange, istRange } from '@farmx/common/stats';
 import { createHash } from 'node:crypto';
 
 import { ConflictError, InternalError, NotFoundError, ValidationError } from '@farmx/common/errors';
@@ -27,8 +28,15 @@ import type {
   SellerInfo,
   ShipmentRequest,
   TaxDocumentSummary,
+  TaxDocumentRegisterRow,
 } from './invoices.types.js';
-import { csvRow, registerRows, REGISTER_HEADER } from './invoices.views.js';
+import {
+  csvRow,
+  registerRows,
+  REGISTER_HEADER,
+  toInvoiceStats,
+  type InvoiceStats,
+} from './invoices.views.js';
 
 type Deps = Pick<
   Cradle,
@@ -536,8 +544,13 @@ export class InvoicesService {
 
   // ── Admin register ──
 
-  search(f: InvoiceSearch): Promise<Paginated<TaxDocumentSummary>> {
+  search(f: InvoiceSearch): Promise<Paginated<TaxDocumentRegisterRow>> {
     return this.deps.invoicesRepository.search(f);
+  }
+
+  /** Register totals of the documents issued on India days `from` … `to`. */
+  async stats(range: StatsRange): Promise<InvoiceStats> {
+    return toInvoiceStats(range, await this.deps.invoicesRepository.stats(istRange(range)));
   }
 
   async detail(id: string) {

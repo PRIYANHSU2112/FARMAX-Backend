@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 export type StockOperationType = 'RECEIPT' | 'DAMAGE' | 'WRITE_OFF' | 'ADJUSTMENT';
 export type StockOperationStatus = 'PENDING' | 'APPLIED' | 'REJECTED';
 export type StockLedgerType =
@@ -114,6 +115,17 @@ export interface OperationListQuery {
   warehouseId?: string;
   type?: StockOperationType;
   status?: StockOperationStatus;
+}
+
+export interface OperationStatsQuery extends StatsRange {
+  warehouseId?: string;
+}
+
+/** GET /admin/inventory/operations/stats */
+export interface OperationStats extends StatsRange {
+  total: number;
+  byStatus: Partial<Record<StockOperationStatus, number>>;
+  byType: Partial<Record<StockOperationType, number>>;
 }
 
 export interface LedgerListQuery {

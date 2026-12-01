@@ -1,3 +1,4 @@
+import { countsSchema } from '@farmx/common/stats';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -57,6 +58,27 @@ export const reviewsDocs = {
     auth: AUTH_STAFF,
     permission: 'vets.manage',
     success: { status: 200, description: 'Page', paginated: true },
+  },
+  adminStats: {
+    tag: adminTag(REVIEWS_AREA),
+    summary: 'Review numbers for a date range',
+    description:
+      'Reviews written between two India days (both inclusive, at most 92 days apart). Hidden reviews are counted, but left out of the average and of the counts per rating. Same scope as the list.',
+    auth: AUTH_STAFF,
+    permission: 'vets.manage',
+    errors: [422],
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        from: Joi.string(),
+        to: Joi.string(),
+        total: Joi.number().integer(),
+        hidden: Joi.number().integer(),
+        averageRating: Joi.string().allow(null).example('4.63'),
+        byRating: countsSchema('Visible reviews per rating, 1–5'),
+      }),
+    },
   },
   hide: {
     tag: adminTag(REVIEWS_AREA),

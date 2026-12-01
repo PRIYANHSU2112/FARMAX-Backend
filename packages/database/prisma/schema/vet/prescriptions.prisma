@@ -112,6 +112,7 @@ model Prescription {
   @@index([vetId, createdAt])
   @@index([consultationId])
   @@index([status, validTill])
+  @@index([createdAt, status])
   @@map("vet_prescriptions")
 }
 

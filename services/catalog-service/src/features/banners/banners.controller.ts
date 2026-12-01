@@ -142,6 +142,10 @@ export class BannersController {
 
   // ── Admin: banners ──
 
+  async stats() {
+    return ok(await this.bannersService.stats());
+  }
+
   async listBanners(request: Req<{ Querystring: AdminBannerListQuery }>) {
     return paginated(await this.bannersService.listBanners(request.query));
   }

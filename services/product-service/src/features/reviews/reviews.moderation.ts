@@ -1,3 +1,4 @@
+import { istRange, sumCounts, toCounts, type StatsRange } from '@farmx/common/stats';
 import { createHash } from 'node:crypto';
 
 import { ConflictError, NotFoundError, ValidationError } from '@farmx/common/errors';
@@ -18,6 +19,7 @@ import type {
   ReportListQuery,
   ReportView,
   ReviewStatus,
+  ReviewStats,
 } from './reviews.types.js';
 import { toAdminReview, toReport } from './reviews.views.js';
 
@@ -49,6 +51,21 @@ export class ModerationService {
   }
 
   // ── Reads ──
+
+  /** Reviews written in the range, by status. */
+  async stats(range: StatsRange): Promise<ReviewStats> {
+    const rows = await this.repo.adminStats(istRange(range));
+    const total = sumCounts(rows);
+    const stars = rows.reduce((n, r) => n + r.ratingSum, 0);
+    return {
+      from: range.from,
+      to: range.to,
+      total,
+      byStatus: toCounts(rows.map((r) => ({ key: r.status, count: r.count }))),
+      averageRating: total === 0 ? null : (stars / total).toFixed(2),
+      openReports: rows.reduce((n, r) => n + r.openReports, 0),
+    };
+  }
 
   async list(q: AdminReviewQuery): Promise<Paginated<AdminReviewView>> {
     const page = await this.repo.adminPage(q);

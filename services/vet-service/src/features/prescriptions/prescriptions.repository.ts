@@ -133,6 +133,33 @@ export class PrescriptionsRepository {
     });
   }
 
+  /** Issued prescriptions created in a range (drafts never count; index: createdAt, status). */
+  async stats(createdAt: { gte: Date; lt: Date }, vetIds?: readonly string[]) {
+    const rows = await this.deps.db.prescription.groupBy({
+      by: ['status', 'isAntimicrobial'],
+      where: {
+        status: ISSUED,
+        createdAt,
+        ...(vetIds === undefined ? {} : { vetId: { in: [...vetIds] } }),
+      },
+      _count: { _all: true },
+    });
+    return rows.map((r) => ({
+      status: r.status,
+      antimicrobial: r.isAntimicrobial,
+      count: r._count._all,
+    }));
+  }
+
+  /** Rx numbers by id (admin lists). */
+  async rxNos(ids: readonly string[]): Promise<Map<string, string | null>> {
+    const rows = await this.deps.db.prescription.findMany({
+      where: { id: { in: [...ids] } },
+      select: { id: true, rxNo: true },
+    });
+    return new Map(rows.map((r) => [r.id, r.rxNo]));
+  }
+
   adminList(q: {
     status?: RxStatus;
     vetIds?: readonly string[];

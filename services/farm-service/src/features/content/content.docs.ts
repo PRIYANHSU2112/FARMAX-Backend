@@ -1,3 +1,4 @@
+import { countsSchema } from '@farmx/common/stats';
 import type { DocHeader, RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -422,6 +423,26 @@ export const CONTENT_DOCS = {
   },
 
   // ── Admin ──
+  overview: {
+    tag: ADMIN_CONTENT_TAG,
+    operationId: 'adminContentStats',
+    summary: 'Content numbers for a date range',
+    description: 'Items changed between two India days (both inclusive, at most 92 days apart).',
+    auth: AUTH_ADMIN,
+    permission: 'content.view',
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        from: Joi.string(),
+        to: Joi.string(),
+        total: Joi.number().integer(),
+        byStatus: countsSchema('Items per status'),
+        byKind: countsSchema('Items per kind'),
+      }),
+    },
+    errors: [422],
+  },
   list: {
     tag: ADMIN_CONTENT_TAG,
     summary: 'Search content (incl. alerts expiring soon)',

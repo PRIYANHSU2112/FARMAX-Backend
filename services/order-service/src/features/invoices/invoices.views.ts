@@ -1,5 +1,11 @@
+import { type StatsRange, sumCounts, toCounts } from '@farmx/common/stats';
 import { fromPaise } from '../pricing/index.js';
-import type { InvoiceSnapshot, TaxDocumentSummary } from './invoices.types.js';
+import type {
+  InvoiceSnapshot,
+  TaxDocumentSummary,
+  TaxDocumentGroup,
+  TaxDocumentRegisterRow,
+} from './invoices.types.js';
 
 /** API shape of one document row (rupees as "1420.00" strings, like every order amount). */
 export interface TaxDocumentView {
@@ -43,6 +49,68 @@ export const toDocumentView = (d: TaxDocumentSummary): TaxDocumentView => ({
   pdfStatus: d.pdfStatus,
   issuedAt: d.issuedAt,
 });
+
+/** Admin register row. */
+export interface TaxDocumentRegisterView extends TaxDocumentView {
+  userId: string;
+  farmId: string;
+}
+
+export const toRegisterView = (d: TaxDocumentRegisterRow): TaxDocumentRegisterView => ({
+  ...toDocumentView(d),
+  userId: d.userId,
+  farmId: d.farmId,
+});
+
+interface DocTypeTotals {
+  count: number;
+  taxable: string;
+  totalTax: string;
+  grandTotal: string;
+}
+
+/** GET /admin/invoices/stats */
+export interface InvoiceStats extends StatsRange {
+  total: number;
+  byDocType: Partial<Record<TaxDocumentSummary['docType'], DocTypeTotals>>;
+  byStatus: Partial<Record<TaxDocumentSummary['status'], number>>;
+  byPdfStatus: Partial<Record<TaxDocumentSummary['pdfStatus'], number>>;
+}
+
+export const toInvoiceStats = (
+  range: StatsRange,
+  groups: readonly TaxDocumentGroup[],
+): InvoiceStats => {
+  const sums = new Map<
+    TaxDocumentSummary['docType'],
+    { count: number; taxable: bigint; totalTax: bigint; grandTotal: bigint }
+  >();
+  for (const g of groups) {
+    const s = sums.get(g.docType) ?? { count: 0, taxable: 0n, totalTax: 0n, grandTotal: 0n };
+    sums.set(g.docType, {
+      count: s.count + g.count,
+      taxable: s.taxable + g.taxablePaise,
+      totalTax: s.totalTax + g.totalTaxPaise,
+      grandTotal: s.grandTotal + g.grandTotalPaise,
+    });
+  }
+  const byDocType: InvoiceStats['byDocType'] = {};
+  for (const [docType, s] of sums)
+    byDocType[docType] = {
+      count: s.count,
+      taxable: rupees(s.taxable),
+      totalTax: rupees(s.totalTax),
+      grandTotal: rupees(s.grandTotal),
+    };
+  return {
+    from: range.from,
+    to: range.to,
+    total: sumCounts(groups),
+    byDocType,
+    byStatus: toCounts(groups.map((g) => ({ key: g.status, count: g.count }))),
+    byPdfStatus: toCounts(groups.map((g) => ({ key: g.pdfStatus, count: g.count }))),
+  };
+};
 
 // ── GST register CSV (GSTR-1 shaped: one row per document × GST rate) ──
 

@@ -368,6 +368,25 @@ export class ConsultationsRepository {
     });
   }
 
+  /** Consultations booked in a range per status and mode (index: createdAt, status). */
+  async stats(createdAt: { gte: Date; lt: Date }, vetIds?: readonly string[]) {
+    const rows = await this.deps.db.consultation.groupBy({
+      by: ['status', 'mode'],
+      where: { createdAt, ...(vetIds === undefined ? {} : { vetId: { in: [...vetIds] } }) },
+      _count: { _all: true },
+    });
+    return rows.map((r) => ({ status: r.status, mode: r.mode, count: r._count._all }));
+  }
+
+  /** Consultation numbers by id (admin lists). */
+  async consultNos(ids: readonly string[]): Promise<Map<string, string>> {
+    const rows = await this.deps.db.consultation.findMany({
+      where: { id: { in: [...ids] } },
+      select: { id: true, consultNo: true },
+    });
+    return new Map(rows.map((r) => [r.id, r.consultNo]));
+  }
+
   /** The instant queue, oldest first. */
   queue(take: number) {
     return this.deps.db.consultation.findMany({

@@ -121,3 +121,11 @@ export interface TreeQuery {
   /** Levels to return below the starting point (1 = direct children only). */
   maxDepth?: number;
 }
+
+/** GET /admin/catalog/categories/stats (live categories). */
+export interface CategoryStats {
+  total: number;
+  active: number;
+  inactive: number;
+  roots: number;
+}

@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -232,6 +233,11 @@ export const labsAdminRoutes: FastifyPluginAsync = async (app) => {
     '/lab-bookings',
     { schema: { ...V.adminBookingsSchema, ...routeDocs(D.bookings) }, preHandler: read },
     async (req) => paginated(await ops(req).list(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/lab-bookings/stats',
+    { schema: { ...V.statsSchema, ...routeDocs(D.bookingStats) }, preHandler: read },
+    async (req) => ok(await ops(req).stats(req.query)),
   );
   app.get<Id>(
     '/lab-bookings/:id',

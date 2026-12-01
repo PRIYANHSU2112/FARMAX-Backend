@@ -200,6 +200,25 @@ const admin = (extra: Omit<RouteDocs, 'tag' | 'auth' | 'permission'>): RouteDocs
 });
 
 export const BANNER_DOCS = {
+  stats: {
+    tag: ADMIN_BANNERS_TAG,
+    operationId: 'adminBannerStats',
+    summary: 'Banner counters',
+    description: 'Small master table: counts of all live rows, no date range.',
+    auth: AUTH_ADMIN,
+    permission: PERMISSION,
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        total: Joi.number().integer(),
+        live: Joi.number().integer(),
+        scheduled: Joi.number().integer(),
+        expired: Joi.number().integer(),
+        inactive: Joi.number().integer(),
+      }),
+    },
+  },
   // ── Storefront ──
   publicList: {
     tag: BANNERS_TAG,

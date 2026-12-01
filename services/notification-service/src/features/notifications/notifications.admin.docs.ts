@@ -1,3 +1,4 @@
+import { countsSchema } from '@farmx/common/stats';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -268,6 +269,27 @@ export const ADMIN_DOCS = {
     rateLimit: '30 writes per user per minute',
     requestExample: { channel: 'EMAIL', reason: 'SMTP provider outage resolved' },
     success: { status: 200, description: 'Queued', data: retried, example: ok({ retried: 37 }) },
+    errors: [422],
+  },
+  stats: {
+    tag: ADMIN_NOTIFICATIONS_TAG,
+    summary: 'Notification counts for a date range',
+    description:
+      'Notifications and channel deliveries created between two India days (both inclusive, at most 92 days apart): notifications per status, deliveries per channel and status.',
+    operationId: 'getNotificationStats',
+    auth: AUTH_ADMIN,
+    permission: 'notifications.view',
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        from: Joi.string(),
+        to: Joi.string(),
+        total: Joi.number().integer(),
+        byStatus: countsSchema('Notifications per status'),
+        deliveries: Joi.object().pattern(Joi.string(), countsSchema('Deliveries per status')),
+      }),
+    },
     errors: [422],
   },
   analytics: {

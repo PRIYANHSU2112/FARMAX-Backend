@@ -1,3 +1,4 @@
+import { type StatsRange, istRange, sumCounts, toCounts } from '@farmx/common/stats';
 import { ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import type { RunInTransaction, Tx } from '@farmx/database';
 
@@ -778,6 +779,21 @@ export class ConsultationsService {
 
   // ── admin ──
 
+  /** Consultations booked on India days `from` … `to`, of the vets the caller covers. */
+  async stats(staff: Staff, range: StatsRange) {
+    const rows = await this.repo.stats(
+      istRange(range),
+      await this.deps.vetsService.scopedVetIds(staff, 'vets.view'),
+    );
+    return {
+      from: range.from,
+      to: range.to,
+      total: sumCounts(rows),
+      byStatus: toCounts(rows.map((r) => ({ key: r.status, count: r.count }))),
+      byMode: toCounts(rows.map((r) => ({ key: r.mode, count: r.count }))),
+    };
+  }
+
   async adminList(staff: Staff, q: AdminListQuery) {
     let vetIds = await this.deps.vetsService.scopedVetIds(staff, 'vets.view');
     if (q.vetId !== undefined) {
@@ -885,6 +901,10 @@ export class ConsultationsService {
   }
 
   // ── for other features (through index.ts) ──
+
+  consultNos(ids: readonly string[]): Promise<Map<string, string>> {
+    return this.repo.consultNos(ids);
+  }
 
   /** Blocked time per vet in [from, to) (the start moved back by the buffer). */
   async busy(vetIds: readonly string[], from: Date, to: Date) {

@@ -17,6 +17,8 @@ import type {
   ShipmentStates,
   StatusEventRow,
   StatusField,
+  SalesGroup,
+  TopCustomerRow,
 } from './orders.types.js';
 
 const TABS: Record<OrderListQuery['tab'], OrderStatus[]> = {
@@ -273,6 +275,40 @@ export class OrdersRepository {
         take: limit,
         include: WITH_LINES,
       }),
+    );
+  }
+
+  /** Orders placed in a range per India day × status × payment method (index-only scan). */
+  async salesGroups({ gte, lt }: { gte: Date; lt: Date }): Promise<SalesGroup[]> {
+    return await withPrismaErrors(
+      () => this.db.$queryRaw<SalesGroup[]>`
+        SELECT to_char(g."day", 'YYYY-MM-DD') AS "date", g."status"::text AS "status",
+          g."method"::text AS "method", g."orders", g."gmv"::text AS "gmv"
+        FROM (
+          SELECT ("placedAt" + interval '5 hours 30 minutes')::date AS "day", "status",
+            "paymentMethod" AS "method", COUNT(*)::int AS "orders", SUM("grandTotal") AS "gmv"
+          FROM "orders"
+          WHERE "placedAt" >= ${gte} AND "placedAt" < ${lt}
+          GROUP BY 1, 2, 3
+        ) g
+        ORDER BY 1, 2, 3`,
+    );
+  }
+
+  /** Farms that bought the most in a range (closed orders do not count). */
+  async topCustomers(
+    { gte, lt }: { gte: Date; lt: Date },
+    limit: number,
+  ): Promise<TopCustomerRow[]> {
+    return await withPrismaErrors(
+      () => this.db.$queryRaw<TopCustomerRow[]>`
+        SELECT "userId", "farmId", COUNT(*)::int AS "orders", SUM("grandTotal")::text AS "gmv"
+        FROM "orders"
+        WHERE "placedAt" >= ${gte} AND "placedAt" < ${lt}
+          AND "status" NOT IN ('REJECTED', 'CANCELLED', 'FAILED')
+        GROUP BY 1, 2
+        ORDER BY SUM("grandTotal") DESC, 1, 2
+        LIMIT ${limit}`,
     );
   }
 

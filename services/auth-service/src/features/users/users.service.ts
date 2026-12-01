@@ -4,6 +4,7 @@ import {
   ForbiddenError,
   NotFoundError,
 } from '@farmx/common/errors';
+import { istRange, sumCounts, toCounts } from '@farmx/common/stats';
 import type { Paginated } from '@farmx/common/types';
 import type { Cradle } from '@fastify/awilix';
 
@@ -28,6 +29,9 @@ import {
   type UserListQuery,
   type UserRecord,
   type UserType,
+  type UserNameView,
+  type UserStatsQuery,
+  type UserStatsView,
   type UserView,
 } from './users.types.js';
 
@@ -195,6 +199,23 @@ export class UsersService {
     const page = await this.deps.usersRepository.list(query);
     const roles = await this.deps.accessService.getRolesForUsers(page.items.map((user) => user.id));
     return { ...page, items: page.items.map((user) => toView(user, roles.get(user.id) ?? [])) };
+  }
+
+  /** Accounts created in the range, by status and type (one grouped query). */
+  async stats(query: UserStatsQuery): Promise<UserStatsView> {
+    const rows = await this.deps.usersRepository.stats(istRange(query), query.userType);
+    return {
+      from: query.from,
+      to: query.to,
+      total: sumCounts(rows),
+      byStatus: toCounts(rows.map((r) => ({ key: r.status, count: r.count }))),
+      byUserType: toCounts(rows.map((r) => ({ key: r.userType, count: r.count }))),
+    };
+  }
+
+  /** Names for up to 100 ids (soft-deleted accounts too); unknown ids are left out. */
+  lookup(ids: readonly string[]): Promise<UserNameView[]> {
+    return this.deps.usersRepository.names(ids);
   }
 
   /** Returns soft-deleted users too (with `deletedAt`), for the admin detail screen. */

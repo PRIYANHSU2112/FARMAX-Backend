@@ -1,3 +1,4 @@
+import { toCounts } from '@farmx/common/stats';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, toPage, withPrismaErrors } from '@farmx/database';
 import type { Prisma } from '@farmx/database/client';
@@ -10,6 +11,8 @@ import type {
   ProductStatus,
   PublicSort,
   VariantInput,
+  ProductStats,
+  VariantListQuery,
 } from './products.types.js';
 
 // ── Selects ──
@@ -198,6 +201,39 @@ const ADMIN_ROW_SELECT = {
   _count: { select: { variants: { where: LIVE } } },
   variants: { where: { ...LIVE, isDefault: true }, take: 1, select: { sku: true } },
 } satisfies Prisma.ProductSelect;
+
+const VARIANT_ROW_SELECT = {
+  id: true,
+  productId: true,
+  sku: true,
+  barcode: true,
+  name: true,
+  packSize: true,
+  packUnitId: true,
+  unitsPerPack: true,
+  mrp: true,
+  hsnCode: true,
+  gstRate: true,
+  isDefault: true,
+  isActive: true,
+  version: true,
+  updatedAt: true,
+  product: {
+    select: {
+      name: true,
+      productCode: true,
+      status: true,
+      categoryId: true,
+      brandId: true,
+      brandName: true,
+    },
+  },
+  price: { select: { sellingPrice: true, currency: true, effectiveFrom: true } },
+} satisfies Prisma.ProductVariantSelect;
+
+export type VariantRowRecord = Prisma.ProductVariantGetPayload<{
+  select: typeof VARIANT_ROW_SELECT;
+}>;
 
 export type AdminRowRecord = Prisma.ProductGetPayload<{ select: typeof ADMIN_ROW_SELECT }>;
 
@@ -565,6 +601,62 @@ export class ProductsRepository {
   }
 
   // ── Admin list ──
+
+  /** Index: products (status, isActive, isFeatured). Master table. */
+  async adminStats(): Promise<ProductStats> {
+    const rows = await withPrismaErrors(() =>
+      this.db.product.groupBy({
+        by: ['status', 'isActive', 'isFeatured'],
+        where: LIVE,
+        _count: { _all: true },
+      }),
+    );
+    const sum = (pick: (r: (typeof rows)[number]) => boolean) =>
+      rows.filter(pick).reduce((n, r) => n + r._count._all, 0);
+    return {
+      total: sum(() => true),
+      byStatus: toCounts(rows.map((r) => ({ key: r.status, count: r._count._all }))),
+      active: sum((r) => r.isActive),
+      featured: sum((r) => r.isFeatured),
+    };
+  }
+
+  async adminVariants(
+    query: VariantListQuery,
+    categoryIds: string[] | undefined,
+  ): Promise<Paginated<VariantRowRecord>> {
+    const q = query.q?.trim();
+    const where: Prisma.ProductVariantWhereInput = {
+      ...LIVE,
+      ...(query.ids === undefined ? {} : { id: { in: query.ids } }),
+      ...(query.productId === undefined ? {} : { productId: query.productId }),
+      ...(query.isActive === undefined ? {} : { isActive: query.isActive }),
+      product: {
+        ...LIVE,
+        ...(categoryIds === undefined ? {} : { categoryId: { in: categoryIds } }),
+        ...(query.brandId === undefined ? {} : { brandId: query.brandId }),
+      },
+      ...(q === undefined || q === ''
+        ? {}
+        : {
+            OR: [
+              { sku: { contains: q.toUpperCase() } },
+              { name: { contains: q, mode: 'insensitive' } },
+              { product: { name: { contains: q, mode: 'insensitive' } } },
+              { product: { productCode: { contains: q.toUpperCase() } } },
+            ],
+          }),
+    };
+    const rows = await withPrismaErrors(() =>
+      this.db.productVariant.findMany({
+        where,
+        select: VARIANT_ROW_SELECT,
+        orderBy: { id: 'desc' },
+        ...cursorArgs(query),
+      }),
+    );
+    return toPage(rows, query.limit);
+  }
 
   async adminList(
     query: AdminListQuery,

@@ -8,6 +8,7 @@ import type {
   Breadcrumb,
   CategoryRow,
   CategorySummary,
+  CategoryStats,
 } from './categories.types.js';
 
 /** Columns of the tree cache (no audit columns: smaller payload, faster JSON). */
@@ -108,6 +109,27 @@ export class CategoriesRepository {
       client.category.findFirst({ where: { id, deletedAt: null }, select: RECORD_SELECT }),
     );
     return row === null ? null : toRecord(row);
+  }
+
+  async stats(): Promise<CategoryStats> {
+    const [byActive, roots] = await withPrismaErrors(() =>
+      Promise.all([
+        this.db.category.groupBy({
+          by: ['isActive'],
+          where: { deletedAt: null },
+          _count: { _all: true },
+        }),
+        this.db.category.count({ where: { deletedAt: null, parentId: null } }),
+      ]),
+    );
+    const count = (isActive: boolean) =>
+      byActive.find((r) => r.isActive === isActive)?._count._all ?? 0;
+    return {
+      total: count(true) + count(false),
+      active: count(true),
+      inactive: count(false),
+      roots,
+    };
   }
 
   async list(query: AdminCategoryListQuery): Promise<Paginated<CategoryRecord>> {

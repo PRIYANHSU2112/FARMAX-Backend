@@ -1,3 +1,5 @@
+import { lookupQuery } from '@farmx/common/lookup';
+import { statsQuery } from '@farmx/common/stats';
 import { DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT } from '@farmx/database';
 import Joi from 'joi';
 
@@ -43,6 +45,11 @@ export const scopeTypeSchema = Joi.string()
   .valid(...SCOPE_TYPES)
   .description('GLOBAL / OWN take no scopeId; WAREHOUSE / REGION / VENDOR need one')
   .meta({ className: 'ScopeType' });
+/** GET /admin/users/stats */
+export const userStatsSchema = { querystring: statsQuery({ userType: userTypeSchema }) };
+
+/** GET /admin/users/lookup — comma-separated ids (1–100), each once. */
+export const userLookupSchema = { querystring: lookupQuery };
 const adminStatusSchema = Joi.string()
   .valid(...ADMIN_SETTABLE_STATUSES)
   .meta({ className: 'AdminSettableStatus' });

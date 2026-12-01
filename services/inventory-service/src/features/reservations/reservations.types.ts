@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 export type ReservationStatus =
   'ACTIVE' | 'COMMITTED' | 'ISSUED' | 'RELEASED' | 'EXPIRED' | 'REJECTED';
 
@@ -64,6 +65,12 @@ export interface ReservationListQuery {
   limit: number;
   status?: ReservationStatus;
   orderRef?: string;
+}
+
+/** GET /admin/inventory/reservations/stats */
+export interface ReservationStats extends StatsRange {
+  total: number;
+  byStatus: Partial<Record<ReservationStatus, number>>;
 }
 
 export interface ReleaseInput {

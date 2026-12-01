@@ -49,6 +49,10 @@ export const brandsRoutes: FastifyPluginAsync = async (app) => {
 export const brandsAdminRoutes: FastifyPluginAsync = async (app) => {
   const manage = admin('catalogue.manage');
 
+  app.get('/stats', { schema: routeDocs(BRAND_DOCS.stats), preHandler: manage }, (req) =>
+    c(req).stats(),
+  );
+
   app.get<{ Querystring: AdminBrandListQuery }>(
     '/',
     { schema: { ...adminListSchema, ...routeDocs(BRAND_DOCS.list) }, preHandler: manage },

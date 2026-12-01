@@ -9,6 +9,7 @@ import type {
   PointsAccountRow,
   PointsJournalRow,
   PointsSystemCode,
+  PointsJournalFilter,
 } from './rewards.types.js';
 
 const ACCOUNT = {
@@ -194,6 +195,21 @@ export class RewardsRepository {
       }),
     );
     return toPage(rows, q.limit);
+  }
+
+  /** Journals of every customer, newest first (staff). */
+  async allJournals(f: PointsJournalFilter): Promise<Paginated<PointsJournalRow>> {
+    const rows = await withPrismaErrors(() =>
+      this.db.pointsJournal.findMany({
+        where: {
+          ...(f.userId === undefined ? {} : { userId: f.userId }),
+          ...(f.kind === undefined ? {} : { kind: f.kind }),
+        },
+        orderBy: { id: 'desc' },
+        ...cursorArgs(f),
+      }),
+    );
+    return toPage(rows, f.limit);
   }
 
   /** Oldest first, at most `limit` (points statement rows). */

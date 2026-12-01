@@ -1,3 +1,4 @@
+import { statsQuery } from '@farmx/common/stats';
 import Joi from 'joi';
 
 import { ID, PAGE, REASON, SLUG, idParams } from '../../middleware/http.js';
@@ -145,3 +146,6 @@ export const analyticsSchema = {
 };
 
 export const toIdArray = (v: string | string[]): string[] => (Array.isArray(v) ? v : [v]);
+
+/** GET /admin/catalog/reviews/stats */
+export const reviewStatsSchema = { querystring: statsQuery() };

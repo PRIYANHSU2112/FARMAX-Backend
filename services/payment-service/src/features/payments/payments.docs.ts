@@ -7,6 +7,11 @@ import { PAYMENT_STATUSES } from './payments.validation.js';
 export const PAYMENTS_TAG = 'Payments';
 export const ADMIN_PAYMENTS_TAG = 'Admin Payments';
 
+const COUNT_AMOUNT = Joi.object().pattern(
+  Joi.string(),
+  Joi.object({ count: Joi.number().integer(), amountPaise: Joi.number().integer() }),
+);
+
 const paymentSchema = Joi.object({
   id: Joi.string().guid(),
   paymentNo: Joi.string().example('TXN-261121-9F3A21C4'),
@@ -142,9 +147,31 @@ export const PAYMENT_DOCS = {
     permission: 'payments.view',
     success: {
       status: 200,
-      description: 'A page of payments',
+      description: 'A page of payments, each with its `userId`',
       data: paymentSchema,
       paginated: true,
+    },
+    errors: [422],
+  },
+  adminStats: {
+    tag: ADMIN_PAYMENTS_TAG,
+    summary: 'Payment totals for a date range',
+    description:
+      'Payments created between two India days (both inclusive, at most 92 days apart): count and amount per status and per method (`UNKNOWN` = the buyer never chose one), captured and refunded paise.',
+    auth: AUTH_ADMIN,
+    permission: 'payments.view',
+    success: {
+      status: 200,
+      description: 'Totals',
+      data: Joi.object({
+        from: Joi.string(),
+        to: Joi.string(),
+        total: Joi.number().integer(),
+        byStatus: COUNT_AMOUNT.description('Per payment status'),
+        byMethod: COUNT_AMOUNT.description('Per payment method'),
+        capturedPaise: Joi.number().integer(),
+        refundedPaise: Joi.number().integer(),
+      }),
     },
     errors: [422],
   },

@@ -60,6 +60,10 @@ export const categoriesAdminRoutes: FastifyPluginAsync = async (app) => {
   const create = admin('catalogue.create');
   const update = admin('catalogue.update');
 
+  app.get('/stats', { schema: routeDocs(CATEGORY_DOCS.stats), preHandler: view }, (req) =>
+    c(req).stats(),
+  );
+
   app.get<{ Querystring: AdminCategoryListQuery }>(
     '/',
     { schema: { ...adminListSchema, ...routeDocs(CATEGORY_DOCS.list) }, preHandler: view },

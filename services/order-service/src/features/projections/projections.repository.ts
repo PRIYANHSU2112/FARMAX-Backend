@@ -153,6 +153,17 @@ export class ProjectionsRepository {
     }));
   }
 
+  /** Farm names by id (unknown ids are left out). */
+  async farmNames(farmIds: readonly string[]): Promise<Map<string, string>> {
+    const rows = await withPrismaErrors(() =>
+      this.db.orderFarmProjection.findMany({
+        where: { farmId: { in: [...new Set(farmIds)] } },
+        select: { farmId: true, name: true },
+      }),
+    );
+    return new Map(rows.map((r) => [r.farmId, r.name]));
+  }
+
   async farm(farmId: string): Promise<FarmFacts | null> {
     const r = await withPrismaErrors(() =>
       this.db.orderFarmProjection.findUnique({ where: { farmId } }),

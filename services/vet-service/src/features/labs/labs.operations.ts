@@ -1,3 +1,4 @@
+import { type StatsRange, istRange, sumCounts, toCounts } from '@farmx/common/stats';
 import { NotFoundError } from '@farmx/common/errors';
 import type { RunInTransaction } from '@farmx/database';
 
@@ -46,6 +47,17 @@ export class LabsOperations {
 
   private get repo() {
     return this.deps.labsRepository;
+  }
+
+  /** Bookings created on India days `from` … `to`. */
+  async stats(range: StatsRange) {
+    const rows = await this.repo.stats(istRange(range));
+    return {
+      from: range.from,
+      to: range.to,
+      total: sumCounts(rows),
+      byStatus: toCounts(rows.map((r) => ({ key: r.status, count: r.count }))),
+    };
   }
 
   async list(q: { status?: LabBookingStatus; labId?: string; cursor?: string; limit: number }) {

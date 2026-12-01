@@ -22,6 +22,26 @@ export class RepeatsRepository {
     return this.deps.db.repeatPlan.findMany({ where: { rxId: { in: [...rxIds] } } });
   }
 
+  /** Every plan, newest first (keyset on id). */
+  adminList(q: {
+    status?: RepeatPlanStatus;
+    farmId?: string;
+    vetIds?: readonly string[];
+    cursor?: string;
+    take: number;
+  }) {
+    return this.deps.db.repeatPlan.findMany({
+      where: {
+        ...(q.status === undefined ? {} : { status: q.status }),
+        ...(q.farmId === undefined ? {} : { farmId: q.farmId }),
+        ...(q.vetIds === undefined ? {} : { vetId: { in: [...q.vetIds] } }),
+        ...(q.cursor === undefined ? {} : { id: { lt: q.cursor } }),
+      },
+      orderBy: { id: 'desc' },
+      take: q.take,
+    });
+  }
+
   async lockPlan(tx: Tx, id: string) {
     await tx.$queryRaw`SELECT "id" FROM "vet_repeat_plans" WHERE "id" = ${id}::uuid FOR UPDATE`;
     return tx.repeatPlan.findUnique({ where: { id } });

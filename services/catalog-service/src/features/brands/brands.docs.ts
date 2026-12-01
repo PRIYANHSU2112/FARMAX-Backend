@@ -175,6 +175,24 @@ export const BRAND_DOCS = {
   },
 
   // ── Admin reads ──
+  stats: {
+    tag: ADMIN_BRANDS_TAG,
+    operationId: 'adminBrandStats',
+    summary: 'Brand counters',
+    description: 'Small master table: counts of all live rows, no date range.',
+    auth: AUTH_ADMIN,
+    permission: PERMISSION,
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        total: Joi.number().integer(),
+        active: Joi.number().integer(),
+        inactive: Joi.number().integer(),
+        featured: Joi.number().integer(),
+      }),
+    },
+  },
   list: {
     tag: ADMIN_BRANDS_TAG,
     operationId: 'adminListBrands',

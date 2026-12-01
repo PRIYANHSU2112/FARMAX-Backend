@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 import { UnauthorizedError } from '@farmx/common/errors';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
@@ -14,6 +15,7 @@ import {
   getAdjustmentSchema,
   listAdjustmentsSchema,
   rejectSchema,
+  adjustmentStatsSchema,
 } from './adjustments.validation.js';
 
 const svc = (req: FastifyRequest) => req.diScope.resolve('adjustmentsService');
@@ -32,6 +34,15 @@ export const adjustmentsRoutes: FastifyPluginAsync = async (app) => {
       preHandler: admin('wallet.view'),
     },
     async (req) => paginated(await svc(req).list(req.query)),
+  );
+
+  app.get<{ Querystring: StatsRange }>(
+    '/stats',
+    {
+      schema: { ...adjustmentStatsSchema, ...routeDocs(ADJUSTMENT_DOCS.stats) },
+      preHandler: admin('wallet.view'),
+    },
+    async (req) => ok(await svc(req).stats(req.query)),
   );
 
   app.get<{ Params: { id: string } }>(

@@ -1,3 +1,4 @@
+import { type StatsRange, istRange, sumCounts, toCounts } from '@farmx/common/stats';
 import { ConflictError, NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Paginated } from '@farmx/common/types';
 import type { Tx } from '@farmx/database';
@@ -21,6 +22,7 @@ import type {
   ReservationView,
   ReserveInput,
   ReserveLineInput,
+  ReservationStats,
 } from './reservations.types.js';
 
 type Deps = Pick<
@@ -625,6 +627,17 @@ export class ReservationsService {
 
   list(query: ReservationListQuery): Promise<Paginated<ReservationView>> {
     return this.deps.reservationsRepository.list(query);
+  }
+
+  /** Reservations created on India days `from` … `to`. */
+  async stats(range: StatsRange): Promise<ReservationStats> {
+    const rows = await this.deps.reservationsRepository.stats(istRange(range));
+    return {
+      from: range.from,
+      to: range.to,
+      total: sumCounts(rows),
+      byStatus: toCounts(rows.map((r) => ({ key: r.status, count: r.count }))),
+    };
   }
 
   // ── Helpers ──

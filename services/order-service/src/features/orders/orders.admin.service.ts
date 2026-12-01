@@ -1,3 +1,5 @@
+import { type SalesReport, toSalesReport } from './orders.report.js';
+import { type StatsRange, istRange } from '@farmx/common/stats';
 import {
   ConflictError,
   ForbiddenError,
@@ -44,6 +46,7 @@ type Deps = Pick<
   | 'settingsService'
   | 'auditService'
   | 'transactionsService'
+  | 'projectionsRepository'
   | 'redis'
   | 'logger'
 >;
@@ -71,6 +74,14 @@ export interface AdminOrderView extends OrderDetailView {
   }[];
 }
 
+/** Row of the admin order list: the buyer's summary plus who ordered. */
+export interface AdminOrderSummary extends OrderSummaryView {
+  userId: string;
+  farmId: string;
+  /** From the farm projection; null when the farm event has not arrived yet. */
+  farmName: string | null;
+}
+
 export interface QueueItem extends OrderSummaryView {
   paidAt: Date | null;
   waitingMinutes: number;
@@ -78,6 +89,8 @@ export interface QueueItem extends OrderSummaryView {
 }
 
 const STATS_TTL_S = 30;
+const SALES_TTL_S = 60;
+const TOP_CUSTOMERS = 10;
 const JOB_BATCH = 50;
 const STALE_RELEASE_MS = 15 * 60_000;
 const STALE_REFUND_MS = 10 * 60_000;
@@ -102,9 +115,37 @@ export class OrdersAdminService {
 
   // ── Reads ──
 
-  async list(query: AdminOrderQuery): Promise<Paginated<OrderSummaryView>> {
+  async list(query: AdminOrderQuery): Promise<Paginated<AdminOrderSummary>> {
     const page = await this.deps.ordersRepository.adminList(query);
-    return { ...page, items: page.items.map(toSummary) };
+    const farms = await this.deps.projectionsRepository.farmNames(page.items.map((o) => o.farmId));
+    return {
+      ...page,
+      items: page.items.map((o) => ({
+        ...toSummary(o),
+        userId: o.userId,
+        farmId: o.farmId,
+        farmName: farms.get(o.farmId) ?? null,
+      })),
+    };
+  }
+
+  /** Sales report of India days `from` … `to` (Redis 60 s; fail-open to the database). */
+  async salesReport(range: StatsRange): Promise<SalesReport> {
+    const key = orderKeys.adminSales(range.from, range.to);
+    try {
+      const hit = await this.deps.redis.get(key);
+      if (hit !== null) return JSON.parse(hit) as SalesReport;
+    } catch (err) {
+      this.deps.logger.warn({ err }, 'sales report cache unavailable');
+    }
+    const instants = istRange(range);
+    const [groups, top] = await Promise.all([
+      this.deps.ordersRepository.salesGroups(instants),
+      this.deps.ordersRepository.topCustomers(instants, TOP_CUSTOMERS),
+    ]);
+    const value = toSalesReport(range, groups, top);
+    await this.deps.redis.set(key, JSON.stringify(value), 'EX', SALES_TTL_S).catch(() => undefined);
+    return value;
   }
 
   async reviewQueue(): Promise<QueueItem[]> {

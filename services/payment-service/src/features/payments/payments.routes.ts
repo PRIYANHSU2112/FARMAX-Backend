@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 import { UnauthorizedError, ValidationError } from '@farmx/common/errors';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
@@ -31,6 +32,7 @@ import {
   listPaymentsSchema,
   mockPaySchema,
   verifySchema,
+  paymentStatsSchema,
 } from './payments.validation.js';
 
 interface IdParams {
@@ -91,6 +93,14 @@ export const paymentsAdminRoutes: FastifyPluginAsync = async (app) => {
       preHandler: admin('payments.view'),
     },
     async (req) => paginated(await svc(req).list(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/stats',
+    {
+      schema: { ...paymentStatsSchema, ...routeDocs(PAYMENT_DOCS.adminStats) },
+      preHandler: admin('payments.view'),
+    },
+    async (req) => ok(await svc(req).stats(req.query)),
   );
   app.get<{ Params: IdParams }>(
     '/:id',

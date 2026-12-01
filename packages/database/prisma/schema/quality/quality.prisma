@@ -245,6 +245,7 @@ model QaCoa {
   @@index([batchId, source])
   @@index([status, validUntil])
   @@index([batchNoOnDocument])
+  @@index([createdAt, status])
   @@map("quality_coas")
 }
 

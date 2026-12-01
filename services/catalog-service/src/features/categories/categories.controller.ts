@@ -82,6 +82,10 @@ export class CategoriesController {
     return paginated(await this.categoriesService.list(request.query));
   }
 
+  async stats() {
+    return ok(await this.categoriesService.stats());
+  }
+
   async adminTree(request: FastifyRequest, reply: FastifyReply) {
     const result = await this.categoriesService.adminTree();
     return this.conditional(request, reply, result, 'private, no-cache');

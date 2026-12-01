@@ -1,3 +1,4 @@
+import { lookupQuery, splitIds, type LookupQuery } from '@farmx/common/lookup';
 import { internalAuth } from '@farmx/common/middleware';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -150,6 +151,15 @@ export const farmsAdminRoutes: FastifyPluginAsync = async (app) => {
     '/stats',
     { schema: routeDocs(FARMS_DOCS.adminStats), preHandler: admin('customers.view') },
     (req) => req.diScope.resolve('farmsController').adminStats(),
+  );
+  app.get<{ Querystring: LookupQuery }>(
+    '/lookup',
+    {
+      schema: { querystring: lookupQuery, ...routeDocs(FARMS_DOCS.adminLookup) },
+      preValidation: splitIds,
+      preHandler: admin('customers.view'),
+    },
+    (req) => req.diScope.resolve('farmsController').adminLookup(req),
   );
   app.get<{ Params: IdParams }>(
     '/:id',

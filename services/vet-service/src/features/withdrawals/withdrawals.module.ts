@@ -2,7 +2,11 @@ import { defineModule } from '@farmx/common/server';
 import { asClass } from 'awilix';
 
 import { WithdrawalsRepository } from './withdrawals.repository.js';
-import { withdrawalsDoctorRoutes, withdrawalsRoutes } from './withdrawals.routes.js';
+import {
+  withdrawalsDoctorRoutes,
+  withdrawalsRoutes,
+  withdrawalsAdminRoutes,
+} from './withdrawals.routes.js';
 import { WithdrawalsService } from './withdrawals.service.js';
 
 declare module '@fastify/awilix' {
@@ -30,4 +34,11 @@ export const withdrawalsDoctorModule = defineModule({
   name: 'withdrawals-doctor',
   prefix: '/vet/doctor',
   routes: withdrawalsDoctorRoutes,
+});
+
+/** Admin `/admin/vet`: safe-to-sell dates. */
+export const withdrawalsAdminModule = defineModule({
+  name: 'withdrawals-admin',
+  prefix: '/admin/vet',
+  routes: withdrawalsAdminRoutes,
 });

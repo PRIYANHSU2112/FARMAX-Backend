@@ -1,3 +1,4 @@
+import { statsQuery } from '@farmx/common/stats';
 import Joi from 'joi';
 
 import { CONSULT_MODES } from '../../adapters/modes.js';
@@ -105,6 +106,8 @@ export const doctorListSchema = {
     ...LIST_PAGE,
   }),
 };
+
+export const statsSchema = { querystring: statsQuery() };
 
 export const adminListSchema = {
   querystring: Joi.object({

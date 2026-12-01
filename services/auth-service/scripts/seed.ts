@@ -15,6 +15,9 @@
  *   SEED_ADMIN_NAME         optional, default "Super Admin"
  *   SEED_ADMIN_PASSWORD     required for bootstrap; ≥14 chars, 3 of 4 character classes
  *   SEED_ALLOW_PRODUCTION   must be "true" to run with NODE_ENV=production
+ *   SEED_APPROVER_EMAIL / SEED_APPROVER_PASSWORD (+ _NAME, _PHONE)
+ *                           LOCAL ONLY: a second super admin, so approver ≠ requester flows can be
+ *                           tested. Refused unless APP_ENV=local and the database is on this machine
  *
  * Concurrent runs are serialised with a transaction-scoped Postgres advisory lock.
  */
@@ -73,25 +76,42 @@ interface AdminInput {
   password: string;
 }
 
-function readAdminInput(): AdminInput | null {
-  const email = readEnv('SEED_ADMIN_EMAIL')?.toLowerCase();
-  const password = process.env.SEED_ADMIN_PASSWORD;
+function readAdminInput(prefix: 'SEED_ADMIN' | 'SEED_APPROVER'): AdminInput | null {
+  const email = readEnv(`${prefix}_EMAIL`)?.toLowerCase();
+  const password = process.env[`${prefix}_PASSWORD`];
   if (email === undefined && (password === undefined || password === '')) return null;
   if (email === undefined)
-    throw new SeedError('SEED_ADMIN_EMAIL is required when SEED_ADMIN_PASSWORD is set.');
+    throw new SeedError(`${prefix}_EMAIL is required when ${prefix}_PASSWORD is set.`);
   if (password === undefined || password === '') {
-    throw new SeedError('SEED_ADMIN_PASSWORD is required when SEED_ADMIN_EMAIL is set.');
+    throw new SeedError(`${prefix}_PASSWORD is required when ${prefix}_EMAIL is set.`);
   }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
-    throw new SeedError('SEED_ADMIN_EMAIL is not a valid email.');
+    throw new SeedError(`${prefix}_EMAIL is not a valid email.`);
 
-  const phone = readEnv('SEED_ADMIN_PHONE') ?? null;
+  const phone = readEnv(`${prefix}_PHONE`) ?? null;
   if (phone !== null && !/^\+[1-9]\d{7,14}$/.test(phone)) {
-    throw new SeedError('SEED_ADMIN_PHONE must be E.164, e.g. +919876543210.');
+    throw new SeedError(`${prefix}_PHONE must be E.164, e.g. +919876543210.`);
   }
 
   assertStrongPassword(password, [email, email.split('@')[0] ?? '', phone ?? '']);
-  return { email, phone, fullName: readEnv('SEED_ADMIN_NAME') ?? 'Super Admin', password };
+  const fullName =
+    readEnv(`${prefix}_NAME`) ?? (prefix === 'SEED_ADMIN' ? 'Super Admin' : 'Local Approver');
+  return { email, phone, fullName, password };
+}
+
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+/** The second admin is a test fixture: never outside a developer machine. */
+function assertLocalOnly(databaseUrl: string): void {
+  const host = new URL(databaseUrl).hostname;
+  if (
+    process.env.APP_ENV !== 'local' ||
+    process.env.NODE_ENV === 'production' ||
+    !LOOPBACK.has(host)
+  )
+    throw new SeedError(
+      'SEED_APPROVER_* is for local testing only (APP_ENV=local and a database on this machine).',
+    );
 }
 
 function assertStrongPassword(password: string, personal: string[]): void {
@@ -109,8 +129,76 @@ function assertStrongPassword(password: string, personal: string[]): void {
       problems.push('must not contain the email or phone');
   }
   if (problems.length > 0) {
-    throw new SeedError(`SEED_ADMIN_PASSWORD is too weak (${[...new Set(problems)].join('; ')}).`);
+    throw new SeedError(`The seed password is too weak (${[...new Set(problems)].join('; ')}).`);
   }
+}
+
+type Tx = Parameters<Parameters<ReturnType<typeof getDatabase>['$transaction']>[0]>[0];
+
+/** INTERNAL user + credential + GLOBAL super_admin grant, audited. Never touches existing accounts. */
+async function createSuperAdmin(
+  tx: Tx,
+  roleId: string,
+  admin: AdminInput,
+  passwordHash: string,
+  options: { mustChangePassword: boolean },
+): Promise<void> {
+  const now = new Date();
+  const clash = await tx.user.findFirst({
+    where: {
+      OR: [{ email: admin.email }, ...(admin.phone === null ? [] : [{ phone: admin.phone }])],
+    },
+    select: { id: true },
+  });
+  if (clash !== null) {
+    throw new SeedError(
+      'The seed email/phone already belongs to an existing user. Refusing to escalate an existing account; ' +
+        'grant super_admin to it from an authorised session instead.',
+    );
+  }
+  const user = await tx.user.create({
+    data: {
+      userType: 'INTERNAL',
+      email: admin.email,
+      emailVerifiedAt: now,
+      phone: admin.phone,
+      phoneVerifiedAt: admin.phone === null ? null : now,
+      fullName: admin.fullName,
+      status: 'ACTIVE',
+      statusChangedAt: now,
+      mfaRequired: true,
+      mustChangePassword: options.mustChangePassword,
+      registrationSource: 'seed',
+    },
+    select: { id: true },
+  });
+  // No cross-module relations: credential rows are linked by plain userId.
+  await tx.credential.create({ data: { userId: user.id, passwordHash } });
+  await tx.passwordHistory.create({ data: { userId: user.id, passwordHash } });
+  const assignment = await tx.userRole.create({
+    data: {
+      userId: user.id,
+      roleId,
+      scopeType: 'GLOBAL',
+      assignedByUserId: user.id,
+      reason: 'bootstrap',
+    },
+    select: { id: true },
+  });
+  await tx.adminAuditLog.create({
+    data: {
+      actorUserId: user.id,
+      action: 'user_role.assigned',
+      targetType: 'user_role',
+      targetId: assignment.id,
+      subjectUserId: user.id,
+      after: { role: SUPER_ADMIN_ROLE.key, scopeType: 'GLOBAL' },
+      reason: 'bootstrap',
+    },
+  });
+  await tx.authEvent.create({
+    data: { userId: user.id, type: 'STATUS_CHANGED', success: true, reason: 'seed_bootstrap' },
+  });
 }
 
 async function main(): Promise<void> {
@@ -118,9 +206,13 @@ async function main(): Promise<void> {
   const databaseUrl = readEnv('DATABASE_URL');
   if (databaseUrl === undefined) throw new SeedError('DATABASE_URL is not set.');
 
-  const admin = readAdminInput();
+  const admin = readAdminInput('SEED_ADMIN');
+  const approver = readAdminInput('SEED_APPROVER');
+  if (approver !== null) assertLocalOnly(databaseUrl);
   // Hash outside the transaction: it is deliberately slow.
   const passwordHash = admin === null ? null : await argon2.hash(admin.password, ARGON2_OPTIONS);
+  const approverHash =
+    approver === null ? null : await argon2.hash(approver.password, ARGON2_OPTIONS);
 
   // Shared singleton client (@farmx/database); a small pool is enough for the seed.
   const prisma = getDatabase({
@@ -205,77 +297,28 @@ async function main(): Promise<void> {
         });
         if (existing !== null) {
           log('super admin: skipped (an active super_admin assignment already exists)');
-          return;
-        }
-        if (admin === null || passwordHash === null) {
+        } else if (admin === null || passwordHash === null) {
           log(
             'super admin: skipped (no active super_admin and SEED_ADMIN_* not set) — set them to bootstrap',
           );
-          return;
+        } else {
+          await createSuperAdmin(tx, role.id, admin, passwordHash, { mustChangePassword: true });
+          log('super admin: created (must change password and enrol MFA at first login)');
         }
 
-        const clash = await tx.user.findFirst({
-          where: {
-            OR: [{ email: admin.email }, ...(admin.phone === null ? [] : [{ phone: admin.phone }])],
-          },
-          select: { id: true },
-        });
-        if (clash !== null) {
-          throw new SeedError(
-            'SEED_ADMIN_EMAIL/PHONE already belongs to an existing user. Refusing to escalate an existing account; ' +
-              'grant super_admin to it from an authorised session instead.',
-          );
+        // ── 4. LOCAL ONLY: second super admin for approver ≠ requester tests ──
+        if (approver !== null && approverHash !== null) {
+          const known = await tx.user.findFirst({
+            where: { email: approver.email },
+            select: { id: true },
+          });
+          if (known === null) {
+            await createSuperAdmin(tx, role.id, approver, approverHash, {
+              mustChangePassword: false,
+            });
+            log('local approver: created');
+          } else log('local approver: skipped (already exists)');
         }
-
-        const user = await tx.user.create({
-          data: {
-            userType: 'INTERNAL',
-            email: admin.email,
-            emailVerifiedAt: now,
-            phone: admin.phone,
-            phoneVerifiedAt: admin.phone === null ? null : now,
-            fullName: admin.fullName,
-            status: 'ACTIVE',
-            statusChangedAt: now,
-            mfaRequired: true,
-            mustChangePassword: true,
-            registrationSource: 'seed',
-          },
-          select: { id: true },
-        });
-        // No cross-module relations: credential rows are linked by plain userId.
-        await tx.credential.create({ data: { userId: user.id, passwordHash } });
-        await tx.passwordHistory.create({ data: { userId: user.id, passwordHash } });
-        const assignment = await tx.userRole.create({
-          data: {
-            userId: user.id,
-            roleId: role.id,
-            scopeType: 'GLOBAL',
-            assignedByUserId: user.id,
-            reason: 'bootstrap',
-          },
-          select: { id: true },
-        });
-        await tx.adminAuditLog.create({
-          data: {
-            actorUserId: user.id,
-            action: 'user_role.assigned',
-            targetType: 'user_role',
-            targetId: assignment.id,
-            subjectUserId: user.id,
-            after: { role: SUPER_ADMIN_ROLE.key, scopeType: 'GLOBAL' },
-            reason: 'bootstrap',
-          },
-        });
-        await tx.authEvent.create({
-          data: {
-            userId: user.id,
-            type: 'STATUS_CHANGED',
-            success: true,
-            reason: 'seed_bootstrap',
-          },
-        });
-        log('super admin: created (must change password and enrol MFA at first login)');
       },
       { timeout: 60_000, maxWait: 30_000 },
     );

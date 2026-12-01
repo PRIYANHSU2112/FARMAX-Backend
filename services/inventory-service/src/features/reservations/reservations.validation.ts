@@ -1,3 +1,4 @@
+import { statsQuery } from '@farmx/common/stats';
 import Joi from 'joi';
 
 import { ID, PAGE, PIN_CODE, QTY, REASON, idParams } from '../../middleware/http.js';
@@ -54,6 +55,8 @@ export const listReservationsSchema = {
     orderRef: Joi.string().trim().max(64),
   }),
 };
+
+export const reservationStatsSchema = { querystring: statsQuery() };
 
 export const releaseSchema = { ...idParams, body: Joi.object({ reason: REASON.required() }) };
 

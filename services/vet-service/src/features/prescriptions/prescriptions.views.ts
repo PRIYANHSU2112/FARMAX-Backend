@@ -1,3 +1,4 @@
+import { type StatsRange, istRange, sumCounts, toCounts } from '@farmx/common/stats';
 import { NotFoundError } from '@farmx/common/errors';
 
 import type { FarmAccess } from '../../adapters/farm-access.js';
@@ -343,6 +344,21 @@ export class PrescriptionsViews {
   }
 
   // ── admin / doctor ──
+
+  /** Issued prescriptions created on India days `from` … `to`, of the vets the caller covers. */
+  async stats(staff: Staff, range: StatsRange) {
+    const rows = await this.repo.stats(
+      istRange(range),
+      await this.deps.vetsService.scopedVetIds(staff, 'vets.view'),
+    );
+    return {
+      from: range.from,
+      to: range.to,
+      total: sumCounts(rows),
+      byStatus: toCounts(rows.map((r) => ({ key: r.status, count: r.count }))),
+      antimicrobial: sumCounts(rows.filter((r) => r.antimicrobial)),
+    };
+  }
 
   async adminList(staff: Staff, q: AdminRxQuery) {
     let vetIds = await this.deps.vetsService.scopedVetIds(staff, 'vets.view');

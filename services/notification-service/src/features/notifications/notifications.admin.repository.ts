@@ -1,7 +1,8 @@
+import { CHANNELS, DELIVERY_STATUSES } from '../../domain.js';
 import { withPrismaErrors } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
-import type { DeliveryStatus, NotificationChannel } from '../../domain.js';
+import type { DeliveryStatus, NotificationChannel, NotificationStatus } from '../../domain.js';
 import type {
   AdminDeliveryView,
   AdminListQuery,
@@ -204,6 +205,40 @@ export class NotificationsAdminRepository {
   }
 
   /** Created per category / source and delivery outcomes per channel in [from, to). */
+  /** Notifications per status and deliveries per channel × status, created in a range. */
+  async stats(createdAt: { gte: Date; lt: Date }): Promise<{
+    notifications: { status: NotificationStatus; count: number }[];
+    deliveries: { channel: NotificationChannel; status: DeliveryStatus; count: number }[];
+  }> {
+    const [notifications, deliveries] = await withPrismaErrors(() =>
+      Promise.all([
+        this.db.notification.groupBy({
+          by: ['status'],
+          where: { createdAt },
+          _count: { _all: true },
+        }),
+        this.db.notificationDelivery.groupBy({
+          by: ['channel', 'status'],
+          // All channels and statuses, named, so (channel, status, createdAt) serves the range.
+          where: {
+            channel: { in: [...CHANNELS] },
+            status: { in: [...DELIVERY_STATUSES] },
+            createdAt,
+          },
+          _count: { _all: true },
+        }),
+      ]),
+    );
+    return {
+      notifications: notifications.map((n) => ({ status: n.status, count: n._count._all })),
+      deliveries: deliveries.map((d) => ({
+        channel: d.channel,
+        status: d.status,
+        count: d._count._all,
+      })),
+    };
+  }
+
   async analytics(from: Date, to: Date): Promise<Analytics> {
     const created = await withPrismaErrors(() =>
       this.db.notification.groupBy({

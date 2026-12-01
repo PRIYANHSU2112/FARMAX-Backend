@@ -23,6 +23,7 @@ import type {
   OwnerSegment,
   ProductionType,
   ReaderContext,
+  FarmNameView,
 } from './farms.types.js';
 
 /** One SELECT for a full view: farm + capacities + owner (same feature → relations allowed). */
@@ -438,6 +439,22 @@ export class FarmsRepository {
         invoiceNameReview,
       })),
     };
+  }
+
+  async names(ids: readonly string[]): Promise<FarmNameView[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.farm.findMany({
+        where: { id: { in: [...ids] } },
+        select: {
+          id: true,
+          farmCode: true,
+          name: true,
+          ownerId: true,
+          owner: { select: { fullName: true } },
+        },
+      }),
+    );
+    return rows.map(({ owner, ...farm }) => ({ ...farm, ownerName: owner.fullName }));
   }
 
   async stats(): Promise<{ status: FarmStatus; category: FarmCategory; count: number }[]> {

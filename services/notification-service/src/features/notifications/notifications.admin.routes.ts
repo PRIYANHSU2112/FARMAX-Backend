@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -17,6 +18,7 @@ import {
   retryFailedSchema,
   retryOneSchema,
   sendSchema,
+  statsSchema,
 } from './notifications.admin.validation.js';
 
 interface IdParams {
@@ -53,6 +55,15 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
       preHandler: admin('notifications.view'),
     },
     async (req) => paginated({ ...(await svc(req).list(req.query)), limit: req.query.limit }),
+  );
+
+  app.get<{ Querystring: StatsRange }>(
+    '/stats',
+    {
+      schema: { ...statsSchema, ...routeDocs(ADMIN_DOCS.stats) },
+      preHandler: admin('notifications.view'),
+    },
+    async (req) => ok(await svc(req).stats(req.query)),
   );
 
   app.get<{ Querystring: { from?: Date; to?: Date } }>(

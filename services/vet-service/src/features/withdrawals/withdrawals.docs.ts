@@ -1,7 +1,14 @@
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
-import { AUTH_DOCTOR, AUTH_FARMER, doctorTag, farmerTag } from '../../docs/shared.js';
+import {
+  AUTH_DOCTOR,
+  AUTH_FARMER,
+  doctorTag,
+  farmerTag,
+  AUTH_STAFF_GLOBAL,
+  adminTag,
+} from '../../docs/shared.js';
 import { WITHDRAWAL_STATUSES } from './withdrawals.rules.js';
 
 export const WITHDRAWALS_AREA = 'Withdrawal tracker';
@@ -97,5 +104,38 @@ export const withdrawalsDocs = {
     permission: 'vets.consult',
     errors: [404, 409],
     success: { status: 200, description: 'Card', data: WithdrawalCardSchema },
+  },
+  adminList: {
+    tag: adminTag(WITHDRAWALS_AREA),
+    summary: 'Safe-to-sell dates',
+    description:
+      'Withdrawal courses of every farm, newest first. Filters: `farmId`, `open` (clearance not logged yet). Safe dates = last dose + withdrawal days; null when there is no withdrawal for that produce.',
+    auth: AUTH_STAFF_GLOBAL,
+    permission: 'vets.view',
+    errors: [422],
+    success: {
+      status: 200,
+      description: 'Page',
+      paginated: true,
+      data: Joi.object({
+        id: Joi.string().guid(),
+        rxId: Joi.string().guid(),
+        rxNo: Joi.string(),
+        farmId: Joi.string().guid(),
+        shedName: Joi.string(),
+        birdType: Joi.string(),
+        birdCount: Joi.number().integer(),
+        productName: Joi.string(),
+        plannedStart: Joi.string(),
+        startedOn: Joi.string().allow(null),
+        durationDays: Joi.number().integer(),
+        eggDays: Joi.number().integer(),
+        meatDays: Joi.number().integer(),
+        safeEggDate: Joi.string().allow(null),
+        safeMeatDate: Joi.string().allow(null),
+        clearanceLoggedAt: Joi.date().iso().allow(null),
+        createdAt: Joi.date().iso(),
+      }),
+    },
   },
 } satisfies Record<string, RouteDocs>;

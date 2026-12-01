@@ -1,3 +1,4 @@
+import { lookupIds } from '@farmx/common/lookup';
 import Joi from 'joi';
 
 import { DOC_TYPES, DRUG_SCHEDULES } from '../attributes/index.js';
@@ -260,6 +261,23 @@ export const adminListSchema = {
     brandId: ID.description('One brand.'),
     isActive: Joi.boolean().description('Active flag (independent of status).'),
     isFeatured: Joi.boolean().description('Featured flag.'),
+    ...PAGE,
+  }),
+};
+
+/** GET /admin/catalog/products/variants */
+export const variantListSchema = {
+  querystring: Joi.object({
+    q: Joi.string()
+      .trim()
+      .min(2)
+      .max(60)
+      .description('Search SKU, variant name, product name, product code.'),
+    ids: lookupIds,
+    productId: ID.description('Variants of one product.'),
+    categoryId: ID.description('One category including its sub-categories.'),
+    brandId: ID.description('One brand.'),
+    isActive: Joi.boolean().description('Active flag of the variant.'),
     ...PAGE,
   }),
 };

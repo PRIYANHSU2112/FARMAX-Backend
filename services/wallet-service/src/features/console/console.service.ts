@@ -1,3 +1,4 @@
+import type { PointsJournalFilter } from '../rewards/index.js';
 import type { Cradle } from '@fastify/awilix';
 
 import type { Actor } from '../audit/index.js';
@@ -38,6 +39,10 @@ export class ConsoleService {
 
   journals(f: JournalFilter) {
     return this.deps.ledgerService.journals(f);
+  }
+
+  pointsJournals(f: PointsJournalFilter) {
+    return this.deps.rewardsService.allJournals(f);
   }
 
   /** FROZEN: debits (checkout, adjustments) refused; refunds and credits still land. */

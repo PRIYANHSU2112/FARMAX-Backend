@@ -10,3 +10,13 @@ export const convertSchema = {
     points: Joi.number().integer().min(1).max(100_000_000).required(),
   }),
 };
+
+export const POINTS_KINDS = [
+  'EARN',
+  'CASHBACK',
+  'MATURE',
+  'CONVERT',
+  'EXPIRE',
+  'REVERSAL',
+  'ADJUSTMENT',
+] as const;

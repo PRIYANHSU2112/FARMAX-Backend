@@ -1,3 +1,4 @@
+import { statsQuery } from '@farmx/common/stats';
 import Joi from 'joi';
 
 import { ID, PAGE, idParams } from '../../middleware/http.js';
@@ -27,6 +28,8 @@ export const approveSchema = {
 export const rejectSchema = { ...idParams, body: Joi.object({ reason: REASON.required() }) };
 
 export const getAdjustmentSchema = idParams;
+
+export const adjustmentStatsSchema = { querystring: statsQuery() };
 
 export const listAdjustmentsSchema = {
   querystring: Joi.object({

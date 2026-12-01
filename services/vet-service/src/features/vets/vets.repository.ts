@@ -50,6 +50,20 @@ export class VetsRepository {
     });
   }
 
+  /** Vets per status and kind + not verified yet (`nodeIds` as in {@link list}). */
+  async stats(nodeIds?: readonly string[]) {
+    const where: Prisma.VetWhereInput =
+      nodeIds === undefined ? {} : { kind: 'WAREHOUSE', nodeId: { in: [...nodeIds] } };
+    const [rows, unverified] = await Promise.all([
+      this.deps.db.vet.groupBy({ by: ['status', 'kind'], where, _count: { _all: true } }),
+      this.deps.db.vet.count({ where: { ...where, registrationVerifiedAt: null } }),
+    ]);
+    return {
+      rows: rows.map((r) => ({ status: r.status, kind: r.kind, count: r._count._all })),
+      unverified,
+    };
+  }
+
   /** Vets farmers may see: ACTIVE, linked to a staff account, registration verified and valid. */
   bookable(today: Date) {
     return this.deps.db.vet.findMany({

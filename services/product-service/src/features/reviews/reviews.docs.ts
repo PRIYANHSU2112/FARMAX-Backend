@@ -1,3 +1,4 @@
+import { countsSchema } from '@farmx/common/stats';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -542,6 +543,27 @@ export const REVIEW_DOCS = {
 
   // ── Admin ──
 
+  stats: {
+    tag: ADMIN_REVIEWS_TAG,
+    operationId: 'adminReviewStats',
+    summary: 'Review numbers for a date range',
+    description: 'Reviews written between two India days (both inclusive, at most 92 days apart).',
+    auth: AUTH_ADMIN,
+    permission: 'reviews.view',
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        from: Joi.string(),
+        to: Joi.string(),
+        total: Joi.number().integer(),
+        byStatus: countsSchema('Reviews per status'),
+        averageRating: Joi.string().allow(null).example('4.35'),
+        openReports: Joi.number().integer(),
+      }),
+    },
+    errors: [422],
+  },
   adminList: {
     tag: ADMIN_REVIEWS_TAG,
     operationId: 'adminListReviews',

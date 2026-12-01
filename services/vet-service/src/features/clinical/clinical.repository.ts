@@ -1,7 +1,7 @@
 import { type Tx, prismaErrorCode } from '@farmx/database';
 import type { Database, Prisma } from '@farmx/database/client';
 
-import type { FollowUpStatus } from './clinical.types.js';
+import type { FollowUpStatus, FollowUpType } from './clinical.types.js';
 
 export type NoteRow = NonNullable<Awaited<ReturnType<ClinicalRepository['note']>>>;
 export type FollowUpRow = Awaited<ReturnType<ClinicalRepository['followUps']>>[number];
@@ -74,6 +74,28 @@ export class ClinicalRepository {
     return this.deps.db.followUp.findMany({
       where: { consultationId: { in: [...consultationIds] } },
       orderBy: { createdAt: 'asc' },
+    });
+  }
+
+  /** Every follow-up, newest first (keyset on id). */
+  adminFollowUps(q: {
+    status?: FollowUpStatus;
+    type?: FollowUpType;
+    farmId?: string;
+    vetIds?: readonly string[];
+    cursor?: string;
+    take: number;
+  }) {
+    return this.deps.db.followUp.findMany({
+      where: {
+        ...(q.status === undefined ? {} : { status: q.status }),
+        ...(q.type === undefined ? {} : { type: q.type }),
+        ...(q.farmId === undefined ? {} : { farmId: q.farmId }),
+        ...(q.vetIds === undefined ? {} : { vetId: { in: [...q.vetIds] } }),
+        ...(q.cursor === undefined ? {} : { id: { lt: q.cursor } }),
+      },
+      orderBy: { id: 'desc' },
+      take: q.take,
     });
   }
 

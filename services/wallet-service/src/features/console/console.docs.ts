@@ -1,3 +1,4 @@
+import { POINTS_KINDS } from '../rewards/index.js';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -77,6 +78,37 @@ export const CONSOLE_DOCS = {
     auth: AUTH_ADMIN,
     permission: 'wallet.view',
     success: { status: 200, description: 'A page of journals', paginated: true },
+    errors: [422],
+  },
+  pointsJournals: {
+    tag: ADMIN_WALLET_TAG,
+    summary: 'Points journals (all customers)',
+    description: 'Newest first. Filters: `userId`, `kind`.',
+    auth: AUTH_ADMIN,
+    permission: 'wallet.view',
+    success: {
+      status: 200,
+      description: 'A page of points journals',
+      paginated: true,
+      data: Joi.object({
+        id: Joi.string().guid(),
+        journalNo: Joi.string().example('PJ-261121-0A1B2C3D'),
+        kind: Joi.string().valid(...POINTS_KINDS),
+        userId: Joi.string().guid(),
+        points: Joi.number().integer().description('Size of the movement'),
+        deltaPts: Joi.number()
+          .integer()
+          .description('What the customer sees: + earned, − spent / expired / reversed'),
+        refType: Joi.string().allow(null),
+        refId: Joi.string().allow(null),
+        title: Joi.string(),
+        subtitle: Joi.string().allow(null),
+        availableAfter: Joi.number().integer(),
+        pendingAfter: Joi.number().integer(),
+        debtAfter: Joi.number().integer(),
+        createdAt: Joi.date().iso(),
+      }),
+    },
     errors: [422],
   },
   settings: {

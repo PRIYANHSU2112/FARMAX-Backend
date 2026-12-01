@@ -1,3 +1,4 @@
+import { statsQuery } from '@farmx/common/stats';
 import Joi from 'joi';
 
 import { APPS, CATEGORIES, DELIVERY_STATUSES } from '../../domain.js';
@@ -82,6 +83,8 @@ export const listSchema = {
     ...PAGE,
   }),
 };
+
+export const statsSchema = { querystring: statsQuery() };
 
 export const getSchema = idParams;
 

@@ -47,6 +47,11 @@ export const vetsAdminRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => reply.code(201).send(ok(await svc(req).create(staffOf(req), req.body))),
   );
+  app.get(
+    '/vets/stats',
+    { schema: routeDocs(D.stats), preHandler: staffRead('vets.view') },
+    async (req) => ok(await svc(req).stats(staffOf(req))),
+  );
   app.get<Id>(
     '/vets/:id',
     { schema: { ...V.vetIdSchema, ...routeDocs(D.get) }, preHandler: staffRead('vets.view') },

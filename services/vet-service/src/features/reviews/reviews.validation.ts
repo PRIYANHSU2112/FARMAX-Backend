@@ -1,3 +1,4 @@
+import { statsQuery } from '@farmx/common/stats';
 import Joi from 'joi';
 
 import { CODE, ID, PAGE, REASON, idParams } from '../../middleware/http.js';
@@ -17,6 +18,8 @@ export const createSchema = {
 export const vetReviewsSchema = { ...idParams, querystring: Joi.object(LIST_PAGE) };
 
 export const mineSchema = { querystring: Joi.object(LIST_PAGE) };
+
+export const statsSchema = { querystring: statsQuery() };
 
 export const adminListSchema = {
   querystring: Joi.object({ vetId: ID, hidden: Joi.boolean(), ...LIST_PAGE }),

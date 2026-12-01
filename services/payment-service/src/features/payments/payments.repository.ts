@@ -1,9 +1,10 @@
+import { PAYMENT_STATUSES } from './payments.validation.js';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, isUniqueViolation, toPage, withPrismaErrors } from '@farmx/database';
 import type { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
-import type { AttemptView, PaymentListQuery, PaymentRow } from './payments.types.js';
+import type { AttemptView, PaymentListQuery, PaymentRow, PaymentGroup } from './payments.types.js';
 
 /** Statuses that occupy the one-live-payment-per-order slot (partial unique index). */
 const LIVE: PaymentRow['status'][] = [
@@ -152,6 +153,27 @@ export class PaymentsRepository {
       }),
     );
     return toPage(rows as PaymentRow[], query.limit);
+  }
+
+  /** Payments created in a range, grouped. */
+  async adminStats(createdAt: { gte: Date; lt: Date }): Promise<PaymentGroup[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.payment.groupBy({
+        by: ['status', 'method'],
+        // All statuses, named, so the (status, createdAt) index serves the range.
+        where: { status: { in: [...PAYMENT_STATUSES] }, createdAt },
+        _count: { _all: true },
+        _sum: { amountPaise: true, capturedPaise: true, refundedPaise: true },
+      }),
+    );
+    return rows.map((r) => ({
+      status: r.status,
+      method: r.method,
+      count: r._count._all,
+      amountPaise: Number(r._sum.amountPaise ?? 0n),
+      capturedPaise: Number(r._sum.capturedPaise ?? 0n),
+      refundedPaise: Number(r._sum.refundedPaise ?? 0n),
+    }));
   }
 
   /** Open payments to re-check, created before `before` (reconcile candidates). */

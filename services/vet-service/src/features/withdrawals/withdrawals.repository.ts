@@ -36,6 +36,23 @@ export class WithdrawalsRepository {
     });
   }
 
+  /** Every course, newest first (keyset on id). `open` = clearance not logged yet. */
+  adminList(q: { farmId?: string; open?: boolean; cursor?: string; take: number }) {
+    return this.deps.db.withdrawalCourse.findMany({
+      where: {
+        ...(q.farmId === undefined ? {} : { farmId: q.farmId }),
+        ...(q.open === undefined
+          ? {}
+          : q.open
+            ? { clearanceLoggedAt: null }
+            : { clearanceLoggedAt: { not: null } }),
+        ...(q.cursor === undefined ? {} : { id: { lt: q.cursor } }),
+      },
+      orderBy: { id: 'desc' },
+      take: q.take,
+    });
+  }
+
   ofRx(rxIds: readonly string[]) {
     if (rxIds.length === 0) return Promise.resolve([]);
     return this.deps.db.withdrawalCourse.findMany({ where: { rxId: { in: [...rxIds] } } });

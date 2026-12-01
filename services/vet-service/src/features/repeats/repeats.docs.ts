@@ -1,7 +1,7 @@
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
-import { AUTH_FARMER, farmerTag } from '../../docs/shared.js';
+import { AUTH_FARMER, farmerTag, AUTH_STAFF, adminTag } from '../../docs/shared.js';
 import { REPEAT_CYCLE_STATUSES, REPEAT_PLAN_STATUSES } from './repeats.types.js';
 
 export const REPEATS_AREA = 'Auto-repeat';
@@ -106,5 +106,37 @@ export const repeatsDocs = {
     auth: AUTH_FARMER,
     errors: [404],
     success: { status: 200, description: 'Plan', data: RepeatPlanSchema },
+  },
+  adminList: {
+    tag: adminTag(REPEATS_AREA),
+    summary: 'Auto-repeat plans',
+    description:
+      "Newest first. Filters: `status`, `farmId`, `vetId`. `cyclesDone` = paid or delivered cycles; `nextDueOn` = the next open cycle. A WAREHOUSE grant lists the plans of that warehouse's vets.",
+    auth: AUTH_STAFF,
+    permission: 'vets.view',
+    errors: [422],
+    success: {
+      status: 200,
+      description: 'Page',
+      paginated: true,
+      data: Joi.object({
+        id: Joi.string().guid(),
+        rxId: Joi.string().guid(),
+        rxNo: Joi.string().allow(null),
+        farmId: Joi.string().guid(),
+        farmerUserId: Joi.string().guid(),
+        vetId: Joi.string().guid(),
+        everyDays: Joi.number().integer(),
+        totalCycles: Joi.number().integer(),
+        cyclesDone: Joi.number().integer(),
+        nextDueOn: Joi.string().allow(null),
+        startsOn: Joi.string(),
+        endsOn: Joi.string(),
+        status: Joi.string().valid(...REPEAT_PLAN_STATUSES),
+        statusReason: Joi.string().allow(null),
+        version: Joi.number().integer(),
+        createdAt: Joi.date().iso(),
+      }),
+    },
   },
 } satisfies Record<string, RouteDocs>;

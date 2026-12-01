@@ -323,6 +323,16 @@ export class LabsRepository {
     });
   }
 
+  /** Bookings created in a range per status (index: createdAt, status). */
+  async stats(createdAt: { gte: Date; lt: Date }) {
+    const rows = await this.deps.db.labBooking.groupBy({
+      by: ['status'],
+      where: { createdAt },
+      _count: { _all: true },
+    });
+    return rows.map((r) => ({ status: r.status, count: r._count._all }));
+  }
+
   consentPending(farmId: string) {
     return this.deps.db.labBooking.findMany({
       where: { farmId, status: 'AWAITING_FARMER_CONSENT' },

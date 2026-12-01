@@ -31,6 +31,9 @@ before building.
 | ✅ POST             | `/auth/otp/send`                                    | public · 5/h per phone, 20/h per IP  | `{ phone }` → `{ sent, expiresIn, resendAfter }` (same for unknown numbers)                       |
 | ✅ POST             | `/auth/otp/verify`                                  | public                               | `{ phone, code, deviceId? }` → AuthTokens (+ `isNewUser`); staff → 403                            |
 | ✅ POST             | `/auth/admin/login`                                 | public · 10/15 min per identifier    | `{ identifier, password, deviceId? }` → AuthTokens \| `mfa_required` \| `mfa_enrollment_required` |
+| ✅ POST             | `/auth/admin/session`                               | admin panel (Origin + X-FarmX-Admin) | as login, refresh token in an HttpOnly cookie only; INTERNAL (D-64)                               |
+| ✅ POST             | `/auth/admin/session/mfa · /refresh`                | admin panel (Origin + X-FarmX-Admin) | MFA step · rotate the cookie → access token                                                       |
+| ✅ DELETE           | `/auth/admin/session`                               | admin panel, bearer                  | sign out, cookie deleted                                                                          |
 | ✅ POST             | `/auth/mfa/verify`                                  | public (challenge)                   | `{ challengeId, code \| recoveryCode }` → AuthTokens                                              |
 | ✅ POST             | `/auth/refresh`                                     | public · 60/min per IP               | `{ refreshToken }` → new AuthTokens (rotation; reuse revokes family)                              |
 | ✅ POST             | `/auth/logout` · `/auth/logout-all`                 | bearer                               | → 204 · `{ revokedSessions }`                                                                     |
@@ -40,6 +43,8 @@ before building.
 | ✅ GET              | `/me` · `/me/sessions` · DELETE `/me/sessions/{id}` | bearer                               | profile + roles + permissions + MFA · sessions                                                    |
 | ✅ POST/DELETE      | `/me/mfa/totp/enroll` · `/confirm` · `/me/mfa/totp` | bearer (enrolment token OK)          | secret + otpauth URL · recovery codes (+ tokens) · 204                                            |
 | ✅ GET/POST         | `/admin/users`                                      | users.view / users.invite            | list (cursor, q, status, userType) · create (temp password, roles[])                              |
+| ✅ GET              | `/admin/users/stats`                                | users.view                           | `from`, `to` (required, ≤ 92 days, IST), `userType?` → counts by status and type                  |
+| ✅ GET              | `/admin/users/lookup`                               | users.view                           | `ids` (1–100) → names                                                                             |
 | ✅ GET/PATCH/DELETE | `/admin/users/{id}`                                 | users.view / update / suspend        | detail · update · soft delete                                                                     |
 | ✅ PUT              | `/admin/users/{id}/roles`                           | roles.assign                         | `{ roles: [{ roleKey, scopeType, scopeId? }], reason }` (full set, diff)                          |
 | ✅ POST             | `/admin/users/{id}/block` · `/unblock`              | users.suspend                        | `{ reason }` → user (block ends sessions)                                                         |
@@ -103,6 +108,29 @@ for the remaining party scope (customers, delegates, vendors).
 | POST      | `/vendors/applications`                                          | PUB                     | onboarding application + documents                                            |
 | GET/POST  | `/admin/vendors` · `/admin/vendors/{id}/decision`                | vendors.view / approve  | checklist, MCA/GST/CDSCO results                                              |
 | GET/PATCH | `/vendor/me` · `/vendor/agreements` · `/vendor/terms`            | VND                     | profile, e-signed agreements, commercial terms                                |
+
+### Admin panel read APIs (D-64) — ✅ built
+
+All are `GET`, staff only, same permission as the list they belong to. **range** = `from` and `to` required, `YYYY-MM-DD` India days, at most 92 days apart. Exact fields: `../ADMIN_API_INTEGRATION.md`.
+
+| Path (`/v1` prefix)                                                                         | Permission                     | Answers                                                         |
+| ------------------------------------------------------------------------------------------- | ------------------------------ | --------------------------------------------------------------- |
+| `/admin/catalog/categories/stats` · `brands/stats` · `banners/stats`                        | catalogue.view / manage        | counts                                                          |
+| `/admin/catalog/products/stats` · `products/variants`                                       | catalogue.manage               | counts · flat variant list (`q`, `ids` ≤ 100, filters, keyset)  |
+| `/admin/catalog/reviews/stats` (range)                                                      | reviews.view                   | counts, average rating, open reports                            |
+| `/admin/farms/content/stats` (range) · `/admin/farms/lookup`                                | content.view · customers.view  | counts · farm names for ≤ 100 ids                               |
+| `/admin/orders/reports/sales` (range)                                                       | orders.view                    | totals, per day, per payment method, top 10 farms (cached 60 s) |
+| `/admin/promotions/stats` · `/admin/invoices/stats` (range)                                 | pricing.view · invoices.view   | counts · counts and amounts per document type                   |
+| `/admin/payments/stats` (range) · `/admin/refunds/stats` (range)                            | payments.view                  | count + amount per status / method                              |
+| `/admin/wallet/adjustments/stats` (range) · `/admin/wallet/points/journals`                 | wallet.view                    | counts · points ledger of all customers (keyset)                |
+| `/admin/inventory/operations/stats` (range) · `/admin/inventory/reservations/stats` (range) | inventory.view                 | counts                                                          |
+| `/admin/notifications/stats` (range)                                                        | notifications.view             | notifications per status, deliveries per channel × status       |
+| `/admin/quality/coas/stats` (range) · `/admin/quality/decisions`                            | quality.view (GLOBAL)          | counts · release / quarantine / recall decisions (keyset)       |
+| `/admin/vet/vets/stats` · `consultations/stats` · `prescriptions/stats` (range)             | vets.view (scoped)             | counts                                                          |
+| `/admin/vet/lab-bookings/stats` (range) · `/admin/vet/reviews/stats` (range)                | vets.labs · vets.manage        | counts · average and per rating                                 |
+| `/admin/vet/repeats` · `follow-ups` · `withdrawals`                                         | vets.view (withdrawals GLOBAL) | lists (keyset)                                                  |
+
+More fields, admin view only: `/admin/orders` + `userId`, `farmId`, `farmName`; `/admin/payments` + `userId`; `/admin/invoices` + `userId`, `farmId`.
 
 ## 3. Catalogue, pricing, promotions, search
 

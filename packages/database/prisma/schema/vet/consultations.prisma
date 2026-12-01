@@ -136,6 +136,7 @@ model Consultation {
   @@index([status, paymentExpiresAt])
   @@index([status, firstQueuedAt])
   @@index([status, slotStart])
+  @@index([createdAt, status])
   @@map("consultations")
 }
 

@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 import type {
   DeliveryStatus,
   NotificationApp,
@@ -120,4 +121,12 @@ export interface Analytics {
     successRate: number | null;
     avgLatencySeconds: number | null;
   }[];
+}
+
+/** GET /admin/notifications/stats */
+export interface NotificationStats extends StatsRange {
+  total: number;
+  byStatus: Partial<Record<NotificationStatus, number>>;
+  /** Deliveries created in the range: channel → status → count. */
+  deliveries: Partial<Record<NotificationChannel, Partial<Record<DeliveryStatus, number>>>>;
 }

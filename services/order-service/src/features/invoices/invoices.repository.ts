@@ -12,6 +12,8 @@ import type {
   IssuedDocument,
   TaxDocumentSummary,
   TaxDocumentType,
+  TaxDocumentGroup,
+  TaxDocumentRegisterRow,
 } from './invoices.types.js';
 
 const LINE_SELECT = {
@@ -349,7 +351,7 @@ export class InvoicesRepository {
   }
 
   /** Admin register: keyset on id DESC (UUID v7 = issue order); date range as id bounds too. */
-  async search(f: InvoiceSearch): Promise<Paginated<TaxDocumentSummary>> {
+  async search(f: InvoiceSearch): Promise<Paginated<TaxDocumentRegisterRow>> {
     const where: Prisma.TaxDocumentWhereInput = {
       ...(f.q === undefined ? {} : { OR: [{ docNo: f.q }, { orderNo: f.q }] }),
       ...(f.orderId === undefined ? {} : { orderId: f.orderId }),
@@ -365,11 +367,32 @@ export class InvoicesRepository {
       this.db.taxDocument.findMany({
         where,
         orderBy: { id: 'desc' },
-        select: SUMMARY_SELECT,
+        select: { ...SUMMARY_SELECT, userId: true, farmId: true },
         ...cursorArgs(f),
       }),
     );
-    return toPage(rows as TaxDocumentSummary[], f.limit);
+    return toPage(rows as TaxDocumentRegisterRow[], f.limit);
+  }
+
+  /** Documents issued in a range, grouped (index: issuedAt, id). */
+  async stats(issuedAt: { gte: Date; lt: Date }): Promise<TaxDocumentGroup[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.taxDocument.groupBy({
+        by: ['docType', 'status', 'pdfStatus'],
+        where: { issuedAt },
+        _count: { _all: true },
+        _sum: { taxablePaise: true, totalTaxPaise: true, grandTotalPaise: true },
+      }),
+    );
+    return rows.map((r) => ({
+      docType: r.docType,
+      status: r.status,
+      pdfStatus: r.pdfStatus,
+      count: r._count._all,
+      taxablePaise: r._sum.taxablePaise ?? 0n,
+      totalTaxPaise: r._sum.totalTaxPaise ?? 0n,
+      grandTotalPaise: r._sum.grandTotalPaise ?? 0n,
+    }));
   }
 
   /** Admin detail: the document, its lines and the documents linked to it. */

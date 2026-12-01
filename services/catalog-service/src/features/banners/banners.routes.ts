@@ -97,6 +97,8 @@ export const bannersAdminRoutes: FastifyPluginAsync = async (app) => {
   const manage = admin('catalogue.manage');
   const D = BANNER_DOCS;
 
+  app.get('/stats', { schema: routeDocs(D.stats), preHandler: manage }, (req) => c(req).stats());
+
   app.get<{ Querystring: AdminBannerListQuery }>(
     '/',
     { schema: { ...bannerListSchema, ...routeDocs(D.list) }, preHandler: manage },

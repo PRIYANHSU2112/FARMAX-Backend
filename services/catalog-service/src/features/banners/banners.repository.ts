@@ -11,6 +11,7 @@ import type {
   PlacementRecord,
   PlacementUpdateData,
   SnapshotPlacement,
+  BannerStats,
 } from './banners.types.js';
 
 const PLACEMENT_SELECT = {
@@ -226,6 +227,29 @@ export class BannersRepository {
     return withPrismaErrors(() =>
       client.banner.findFirst({ where: { id, deletedAt: null }, select: BANNER_SELECT }),
     );
+  }
+
+  async stats(now: Date): Promise<BannerStats> {
+    const live = { deletedAt: null } as const;
+    const [total, liveNow, scheduled, expired, inactive] = await withPrismaErrors(() =>
+      Promise.all([
+        this.db.banner.count({ where: live }),
+        this.db.banner.count({
+          where: {
+            ...live,
+            isActive: true,
+            AND: [
+              { OR: [{ startDate: null }, { startDate: { lte: now } }] },
+              { OR: [{ endDate: null }, { endDate: { gt: now } }] },
+            ],
+          },
+        }),
+        this.db.banner.count({ where: { ...live, isActive: true, startDate: { gt: now } } }),
+        this.db.banner.count({ where: { ...live, endDate: { lte: now } } }),
+        this.db.banner.count({ where: { ...live, isActive: false } }),
+      ]),
+    );
+    return { total, live: liveNow, scheduled, expired, inactive };
   }
 
   async listBanners(query: AdminBannerListQuery, now: Date): Promise<Paginated<BannerRecord>> {

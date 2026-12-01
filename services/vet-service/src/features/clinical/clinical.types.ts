@@ -32,3 +32,12 @@ export interface FollowUpInput {
   note?: string;
   labTestName?: string;
 }
+
+export interface FollowUpListQuery {
+  status?: FollowUpStatus;
+  type?: FollowUpType;
+  vetId?: string;
+  farmId?: string;
+  cursor?: string;
+  limit: number;
+}

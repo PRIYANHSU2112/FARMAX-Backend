@@ -1,3 +1,4 @@
+import { statsQuery } from '@farmx/common/stats';
 import Joi from 'joi';
 
 import { ID, PAGE } from '../../middleware/http.js';
@@ -38,3 +39,5 @@ export const retrySchema = {
 export const exportSchema = {
   querystring: Joi.object({ from: DAY.required(), to: DAY.required() }),
 };
+
+export const statsSchema = { querystring: statsQuery() };

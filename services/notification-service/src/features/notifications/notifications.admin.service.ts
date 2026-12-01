@@ -1,3 +1,4 @@
+import { type StatsRange, istRange, sumCounts, toCounts } from '@farmx/common/stats';
 import { ConflictError, NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Cradle } from '@fastify/awilix';
 
@@ -11,6 +12,7 @@ import type {
   Analytics,
   DeliveryListQuery,
   SendInput,
+  NotificationStats,
 } from './notifications.admin.types.js';
 
 type Deps = Pick<
@@ -180,6 +182,22 @@ export class NotificationsAdminService {
         filter,
       );
     return { retried: refs.length };
+  }
+
+  /** Notifications and deliveries created on India days `from` … `to`. */
+  async stats(range: StatsRange): Promise<NotificationStats> {
+    const { notifications, deliveries } = await this.deps.notificationsAdminRepository.stats(
+      istRange(range),
+    );
+    const byChannel: NotificationStats['deliveries'] = {};
+    for (const d of deliveries) (byChannel[d.channel] ??= {})[d.status] = d.count;
+    return {
+      from: range.from,
+      to: range.to,
+      total: sumCounts(notifications),
+      byStatus: toCounts(notifications.map((n) => ({ key: n.status, count: n.count }))),
+      deliveries: byChannel,
+    };
   }
 
   analytics(from: Date | undefined, to: Date | undefined): Promise<Analytics> {

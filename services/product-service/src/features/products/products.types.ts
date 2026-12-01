@@ -362,6 +362,53 @@ export interface PublicListQuery extends ProductFilterQuery {
   limit: number;
 }
 
+/** GET /admin/catalog/products/stats (live products). */
+export interface ProductStats {
+  total: number;
+  byStatus: Partial<Record<ProductStatus, number>>;
+  active: number;
+  featured: number;
+}
+
+/** GET /admin/catalog/products/variants */
+export interface VariantListQuery {
+  q?: string;
+  ids?: string[];
+  productId?: string;
+  categoryId?: string;
+  brandId?: string;
+  isActive?: boolean;
+  cursor?: string;
+  limit: number;
+}
+
+export interface AdminVariantRow {
+  id: string;
+  productId: string;
+  productName: string;
+  productCode: string;
+  productStatus: ProductStatus;
+  categoryId: string;
+  brandId: string;
+  brandName: string;
+  sku: string;
+  barcode: string | null;
+  name: string;
+  packSize: string;
+  packUnitId: string;
+  unitsPerPack: number;
+  mrp: string;
+  sellingPrice: string | null;
+  currency: string;
+  priceEffectiveFrom: Date | null;
+  hsnCode: string | null;
+  gstRate: string | null;
+  isDefault: boolean;
+  isActive: boolean;
+  version: number;
+  updatedAt: Date;
+}
+
 export interface AdminListQuery {
   q?: string;
   status?: ProductStatus;

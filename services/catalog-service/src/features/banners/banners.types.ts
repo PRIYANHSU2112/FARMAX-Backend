@@ -182,3 +182,12 @@ export interface PublicBannerQuery {
   page?: string;
   position?: string;
 }
+
+/** GET /admin/catalog/banners/stats: the same states as the list filter, evaluated now. */
+export interface BannerStats {
+  total: number;
+  live: number;
+  scheduled: number;
+  expired: number;
+  inactive: number;
+}

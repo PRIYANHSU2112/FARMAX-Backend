@@ -1,6 +1,6 @@
 import Joi from 'joi';
 
-import { DATE, ID, idParams } from '../../middleware/http.js';
+import { DATE, ID, idParams, PAGE } from '../../middleware/http.js';
 
 export const listSchema = { querystring: Joi.object({ farmId: ID.required() }) };
 
@@ -21,4 +21,13 @@ export const tokenSchema = { params: Joi.object({ token: Joi.string().max(120).r
 export const clearanceSchema = {
   ...idParams,
   body: Joi.object({ note: Joi.string().trim().min(5).max(500).required() }),
+};
+
+export const adminListSchema = {
+  querystring: Joi.object({
+    farmId: ID,
+    open: Joi.boolean().description('true: clearance not logged yet · false: logged'),
+    ...PAGE,
+    cursor: ID,
+  }),
 };

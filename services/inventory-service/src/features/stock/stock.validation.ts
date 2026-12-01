@@ -1,3 +1,4 @@
+import { statsQuery } from '@farmx/common/stats';
 import Joi from 'joi';
 
 import { ID, PAGE, QTY, REASON, idParams } from '../../middleware/http.js';
@@ -82,6 +83,8 @@ export const listOperationsSchema = {
     status: Joi.string().valid(...OPERATION_STATUSES),
   }),
 };
+
+export const operationStatsSchema = { querystring: statsQuery({ warehouseId: ID }) };
 
 export const getOperationSchema = idParams;
 

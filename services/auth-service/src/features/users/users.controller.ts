@@ -1,3 +1,4 @@
+import type { LookupQuery } from '@farmx/common/lookup';
 import { UnauthorizedError } from '@farmx/common/errors';
 import { ok, paginated } from '@farmx/common/response';
 import type { Cradle } from '@fastify/awilix';
@@ -11,6 +12,7 @@ import type {
   SetRolesInput,
   UpdateUserInput,
   UserListQuery,
+  UserStatsQuery,
 } from './users.types.js';
 
 export interface IdParams {
@@ -27,6 +29,14 @@ export class UsersController {
 
   async list(request: FastifyRequest<{ Querystring: UserListQuery }>) {
     return paginated(await this.usersService.list(request.query));
+  }
+
+  async stats(request: FastifyRequest<{ Querystring: UserStatsQuery }>) {
+    return ok(await this.usersService.stats(request.query));
+  }
+
+  async lookup(request: FastifyRequest<{ Querystring: LookupQuery }>) {
+    return ok(await this.usersService.lookup(request.query.ids));
   }
 
   async get(request: FastifyRequest<{ Params: IdParams }>) {

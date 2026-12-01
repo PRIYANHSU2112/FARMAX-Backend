@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
@@ -31,6 +32,7 @@ import {
   summarySchema,
   updateSchema,
   votesSchema,
+  reviewStatsSchema,
 } from './reviews.validation.js';
 
 const c = (request: FastifyRequest) => request.diScope.resolve('reviewsController');
@@ -129,6 +131,12 @@ export const reviewsCustomerRoutes: FastifyPluginAsync = async (app) => {
 export const reviewsAdminRoutes: FastifyPluginAsync = async (app) => {
   const view = admin('reviews.view');
   const moderate = admin('reviews.moderate');
+
+  app.get<{ Querystring: StatsRange }>(
+    '/stats',
+    { schema: { ...reviewStatsSchema, ...routeDocs(REVIEW_DOCS.stats) }, preHandler: view },
+    (req) => c(req).stats(req),
+  );
 
   app.get<{ Querystring: AdminReviewQuery }>(
     '/',

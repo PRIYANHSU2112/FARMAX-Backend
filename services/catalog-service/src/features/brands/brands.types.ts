@@ -70,3 +70,11 @@ export interface SetBrandStatusInput {
 }
 
 export type BrandUpdateData = Partial<Editable>;
+
+/** GET /admin/catalog/brands/stats (live brands). */
+export interface BrandStats {
+  total: number;
+  active: number;
+  inactive: number;
+  featured: number;
+}

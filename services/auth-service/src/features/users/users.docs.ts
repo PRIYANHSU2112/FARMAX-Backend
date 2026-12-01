@@ -1,4 +1,5 @@
 import type { RouteDocs } from '@farmx/common/server';
+import { countsSchema } from '@farmx/common/stats';
 import Joi from 'joi';
 
 import { USER_TAG, sessionSchema } from '../sessions/index.js';
@@ -185,6 +186,46 @@ export const USERS_DOCS = {
         data: [exampleUser],
         meta: { nextCursor: '0193a5f2-7c1e-7b2a-9f00-1a2b3c4d5e01', limit: 20 },
       },
+    },
+    errors: [422],
+  },
+  stats: {
+    tag: ADMIN_USERS_TAG,
+    summary: 'Account numbers for a date range',
+    description:
+      'Accounts created between two India days (both inclusive, at most 92 days apart), by status and type.',
+    permission: 'users.view',
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        from: Joi.string().example('2026-11-01'),
+        to: Joi.string().example('2026-11-30'),
+        total: Joi.number().integer(),
+        byStatus: countsSchema('Accounts per status'),
+        byUserType: countsSchema('Accounts per user type'),
+      }),
+    },
+    errors: [422],
+  },
+  lookup: {
+    tag: ADMIN_USERS_TAG,
+    summary: 'Names for user ids',
+    description:
+      'Names shown next to ids in admin lists. 1–100 ids (`?ids=a,b,c`); unknown ids are left out.',
+    permission: 'users.view',
+    success: {
+      status: 200,
+      description: 'One entry per known id',
+      data: Joi.array().items(
+        Joi.object({
+          id: Joi.string().guid(),
+          fullName: Joi.string().allow(''),
+          userType: userTypeSchema,
+          phone: Joi.string().allow(null),
+          employeeCode: Joi.string().allow(null),
+        }),
+      ),
     },
     errors: [422],
   },

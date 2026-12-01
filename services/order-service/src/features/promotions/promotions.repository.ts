@@ -311,6 +311,17 @@ export class PromotionsRepository {
     return { ...page, items: page.items.map(toRecord) };
   }
 
+  async stats(): Promise<{ status: PromoStatus; kind: PromoKind; count: number }[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.promotion.groupBy({
+        by: ['status', 'kind'],
+        where: { deletedAt: null },
+        _count: { _all: true },
+      }),
+    );
+    return rows.map((r) => ({ status: r.status, kind: r.kind, count: r._count._all }));
+  }
+
   /** Live (ACTIVE / PAUSED, not ended) promotions of a kind: the overlap check [R6]. */
   async liveOfKind(tx: Tx, kind: PromoKind, now: Date) {
     const rows = await tx.promotion.findMany({

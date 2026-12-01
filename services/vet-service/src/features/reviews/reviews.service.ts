@@ -1,3 +1,4 @@
+import { type StatsRange, istRange } from '@farmx/common/stats';
 import { NotFoundError } from '@farmx/common/errors';
 import type { RunInTransaction } from '@farmx/database';
 
@@ -119,6 +120,31 @@ export class ReviewsService {
   }
 
   // ── admin ──
+
+  /**
+   * Reviews written on India days `from` … `to` of the vets the caller covers. Hidden reviews are
+   * counted but, like in a vet's own rating, left out of `averageRating` and `byRating`.
+   */
+  async stats(staff: Staff, range: StatsRange) {
+    const rows = await this.repo.stats(
+      istRange(range),
+      await this.deps.vetsService.scopedVetIds(staff, 'vets.manage'),
+    );
+    const visible = rows.reduce((n, r) => n + r.visible, 0);
+    const hidden = rows.reduce((n, r) => n + r.hidden, 0);
+    const sum = rows.reduce((n, r) => n + r.rating * r.visible, 0);
+    return {
+      from: range.from,
+      to: range.to,
+      total: visible + hidden,
+      hidden,
+      averageRating: visible === 0 ? null : (sum / visible).toFixed(2),
+      byRating: Object.fromEntries(rows.map((r) => [String(r.rating), r.visible])) as Record<
+        string,
+        number
+      >,
+    };
+  }
 
   async adminList(
     staff: Staff,

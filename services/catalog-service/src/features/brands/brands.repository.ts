@@ -8,6 +8,7 @@ import type {
   BrandRecord,
   BrandRow,
   BrandUpdateData,
+  BrandStats,
 } from './brands.types.js';
 
 const ROW_SELECT = {
@@ -76,6 +77,24 @@ export class BrandsRepository {
     return withPrismaErrors(() =>
       client.brand.findFirst({ where: { id, deletedAt: null }, select: RECORD_SELECT }),
     );
+  }
+
+  async stats(): Promise<BrandStats> {
+    const rows = await withPrismaErrors(() =>
+      this.db.brand.groupBy({
+        by: ['isActive', 'isFeatured'],
+        where: { deletedAt: null },
+        _count: { _all: true },
+      }),
+    );
+    const sum = (pick: (r: (typeof rows)[number]) => boolean) =>
+      rows.filter(pick).reduce((n, r) => n + r._count._all, 0);
+    return {
+      total: sum(() => true),
+      active: sum((r) => r.isActive),
+      inactive: sum((r) => !r.isActive),
+      featured: sum((r) => r.isFeatured),
+    };
   }
 
   async list(query: AdminBrandListQuery): Promise<Paginated<BrandRecord>> {

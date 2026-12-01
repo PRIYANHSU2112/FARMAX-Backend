@@ -1,3 +1,4 @@
+import { statsQuery } from '@farmx/common/stats';
 import Joi from 'joi';
 
 import { CODE, DATE, ID, PAGE, REASON, idParams } from '../../middleware/http.js';
@@ -194,6 +195,8 @@ export const slotPatchSchema = {
 export const adminSlotsSchema = {
   querystring: Joi.object({ labId: ID, from: DATE, ...LIST_PAGE }),
 };
+
+export const statsSchema = { querystring: statsQuery() };
 
 export const adminBookingsSchema = {
   querystring: Joi.object({

@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 import { rupees } from '../ledger/index.js';
 
 export type AdjustmentLedger = 'WALLET' | 'POINTS';
@@ -44,6 +45,13 @@ export interface AdjustmentListQuery {
   userId?: string;
   cursor?: string;
   limit: number;
+}
+
+/** GET /admin/wallet/adjustments/stats */
+export interface AdjustmentStats extends StatsRange {
+  total: number;
+  byStatus: Partial<Record<AdjustmentStatus, number>>;
+  byLedger: Partial<Record<AdjustmentLedger, number>>;
 }
 
 /** Statement chip of a posted wallet adjustment. */

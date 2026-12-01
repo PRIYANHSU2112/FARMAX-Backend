@@ -171,3 +171,10 @@ export interface RedemptionView {
   status: 'APPLIED' | 'PARTIALLY_REVERSED' | 'REVERSED';
   createdAt: string;
 }
+
+/** GET /admin/promotions/stats (deleted promotions are not counted). */
+export interface PromotionStats {
+  total: number;
+  byStatus: Partial<Record<PromoStatus, number>>;
+  byKind: Partial<Record<PromoKind, number>>;
+}

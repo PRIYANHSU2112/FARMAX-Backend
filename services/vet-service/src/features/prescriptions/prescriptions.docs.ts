@@ -1,3 +1,4 @@
+import { countsSchema } from '@farmx/common/stats';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -435,6 +436,26 @@ export const prescriptionsDocs = {
     auth: AUTH_STAFF,
     permission: 'vets.view',
     success: { status: 200, description: 'Page', paginated: true },
+  },
+  adminStats: {
+    tag: aTag,
+    summary: 'Prescription counts for a date range',
+    description:
+      'Issued prescriptions created between two India days (both inclusive, at most 92 days apart), by status, and how many are antimicrobial. Drafts never count. Same scope as the list.',
+    auth: AUTH_STAFF,
+    permission: 'vets.view',
+    errors: [422],
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        from: Joi.string(),
+        to: Joi.string(),
+        total: Joi.number().integer(),
+        byStatus: countsSchema('Prescriptions per status'),
+        antimicrobial: Joi.number().integer(),
+      }),
+    },
   },
   adminGet: {
     tag: aTag,

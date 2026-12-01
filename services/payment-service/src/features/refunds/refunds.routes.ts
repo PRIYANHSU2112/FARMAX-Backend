@@ -1,3 +1,4 @@
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { RouteDocs } from '@farmx/common/server';
@@ -61,6 +62,28 @@ const DOCS = {
     success: { status: 200, description: 'A page of refunds', data: refundSchema, paginated: true },
     errors: [422],
   },
+  stats: {
+    tag: ADMIN_REFUNDS_TAG,
+    summary: 'Refund totals for a date range',
+    description:
+      'Refunds created between two India days (both inclusive, at most 92 days apart): count and amount per status.',
+    auth: AUTH_ADMIN,
+    permission: 'payments.view',
+    success: {
+      status: 200,
+      description: 'Totals',
+      data: Joi.object({
+        from: Joi.string(),
+        to: Joi.string(),
+        total: Joi.number().integer(),
+        byStatus: Joi.object().pattern(
+          Joi.string(),
+          Joi.object({ count: Joi.number().integer(), amountPaise: Joi.number().integer() }),
+        ),
+      }),
+    },
+    errors: [422],
+  },
   get: {
     tag: ADMIN_REFUNDS_TAG,
     summary: 'Get a refund',
@@ -101,6 +124,7 @@ const DOCS = {
 } satisfies Record<string, RouteDocs>;
 
 const decision = { ...idParams, body: Joi.object({ reason: REASON.required() }) };
+const statsSchema = { querystring: statsQuery() };
 const listSchema = {
   querystring: Joi.object({ ...PAGE, status: Joi.string().valid(...STATUSES), orderId: ID }),
 };
@@ -116,6 +140,11 @@ export const refundsAdminRoutes: FastifyPluginAsync = async (app) => {
     '/',
     { schema: { ...listSchema, ...routeDocs(DOCS.list) }, preHandler: admin('payments.view') },
     async (req) => paginated(await svc(req).list(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/stats',
+    { schema: { ...statsSchema, ...routeDocs(DOCS.stats) }, preHandler: admin('payments.view') },
+    async (req) => ok(await svc(req).stats(req.query)),
   );
   app.get<{ Params: IdParams }>(
     '/:id',

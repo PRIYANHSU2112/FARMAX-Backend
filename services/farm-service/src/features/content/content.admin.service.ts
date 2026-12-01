@@ -1,3 +1,4 @@
+import { istRange, sumCounts, toCounts, type StatsRange } from '@farmx/common/stats';
 import {
   ConflictError,
   ForbiddenError,
@@ -40,6 +41,7 @@ import type {
   RevisionRow,
   StatusEventRow,
   TopicRow,
+  ContentStats,
 } from './content.types.js';
 
 type Deps = Pick<
@@ -133,6 +135,18 @@ export class ContentAdminService {
   constructor(private readonly deps: Deps) {}
 
   // ── Read ──
+
+  /** Items changed in the range, by status and kind. */
+  async overview(range: StatsRange): Promise<ContentStats> {
+    const rows = await this.deps.contentRepository.adminStats(istRange(range));
+    return {
+      from: range.from,
+      to: range.to,
+      total: sumCounts(rows),
+      byStatus: toCounts(rows.map((r) => ({ key: r.status, count: r.count }))),
+      byKind: toCounts(rows.map((r) => ({ key: r.kind, count: r.count }))),
+    };
+  }
 
   async list(query: AdminListQuery): Promise<Paginated<ContentRow>> {
     let topicId: string | null = null;

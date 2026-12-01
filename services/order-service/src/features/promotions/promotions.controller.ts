@@ -26,6 +26,10 @@ export class PromotionsController {
     return paginated(await this.service.list(request.query));
   }
 
+  async stats() {
+    return ok(await this.service.stats());
+  }
+
   async get(request: FastifyRequest<{ Params: IdParams }>, reply: FastifyReply) {
     const view = await this.service.get(request.params.id);
     void reply.header('etag', `"${String(view.version)}"`);

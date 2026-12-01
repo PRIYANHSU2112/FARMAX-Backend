@@ -115,6 +115,31 @@ export interface LoginUserRecord {
   fullName: string;
 }
 
+/** GET /admin/users/stats (IST days, both inclusive). */
+export interface UserStatsQuery {
+  from: string;
+  to: string;
+  userType?: UserType;
+}
+
+/** Accounts created in the range. */
+export interface UserStatsView {
+  from: string;
+  to: string;
+  total: number;
+  byStatus: Partial<Record<UserStatus, number>>;
+  byUserType: Partial<Record<UserType, number>>;
+}
+
+/** GET /admin/users/lookup: names for ids shown in admin lists. */
+export interface UserNameView {
+  id: string;
+  fullName: string;
+  userType: UserType;
+  phone: string | null;
+  employeeCode: string | null;
+}
+
 /** GET /me: profile + roles + effective permissions + security flags. */
 export interface MeView extends UserView {
   permissions: string[];

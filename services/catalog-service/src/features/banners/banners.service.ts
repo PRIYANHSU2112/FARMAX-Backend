@@ -27,6 +27,7 @@ import type {
   StatusInput,
   UpdateBannerInput,
   UpdatePlacementInput,
+  BannerStats,
 } from './banners.types.js';
 
 type Deps = Pick<Cradle, 'bannersRepository' | 'cache' | 'runInTransaction' | 'auditService'>;
@@ -272,6 +273,10 @@ export class BannersService {
   }
 
   // ── Admin: banners ──
+
+  stats(): Promise<BannerStats> {
+    return this.deps.bannersRepository.stats(new Date());
+  }
 
   listBanners(query: AdminBannerListQuery): Promise<Paginated<BannerRecord>> {
     return this.deps.bannersRepository.listBanners(query, new Date());

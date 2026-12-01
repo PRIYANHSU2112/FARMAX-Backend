@@ -1,3 +1,4 @@
+import { statsQuery } from '@farmx/common/stats';
 import Joi from 'joi';
 
 import { ID, PAGE, idParams } from '../../middleware/http.js';
@@ -135,6 +136,8 @@ export const adminListSchema = {
     placedTo: Joi.date().iso(),
   }),
 };
+
+export const salesReportSchema = { querystring: statsQuery() };
 
 export const exceptionsSchema = {
   querystring: Joi.object({

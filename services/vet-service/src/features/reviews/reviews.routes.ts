@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -64,6 +65,14 @@ export const reviewsAdminRoutes: FastifyPluginAsync = async (app) => {
       preHandler: staffRead('vets.manage'),
     },
     async (req) => paginated(await svc(req).adminList(staffOf(req), req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/reviews/stats',
+    {
+      schema: { ...V.statsSchema, ...routeDocs(D.adminStats) },
+      preHandler: staffRead('vets.manage'),
+    },
+    async (req) => ok(await svc(req).stats(staffOf(req), req.query)),
   );
   app.post<Id & { Body: { reason: string } }>(
     '/reviews/:id/hide',

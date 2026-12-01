@@ -181,3 +181,13 @@ export interface PendingReviewView {
   reviewBy: Date;
   product: { name: string; slug: string } | null;
 }
+
+/** GET /admin/catalog/reviews/stats: reviews written in the range (IST days). */
+export interface ReviewStats {
+  from: string;
+  to: string;
+  total: number;
+  byStatus: Partial<Record<ReviewStatus, number>>;
+  averageRating: string | null;
+  openReports: number;
+}

@@ -50,6 +50,9 @@ import type {
   UpdateProductInput,
   UpdateVariantInput,
   VariantInput,
+  AdminVariantRow,
+  ProductStats,
+  VariantListQuery,
 } from './products.types.js';
 import { toProductView } from './products.views.js';
 
@@ -129,6 +132,38 @@ export class ProductsService {
   }
 
   // ── Reads ──
+
+  stats(): Promise<ProductStats> {
+    return this.repo.adminStats();
+  }
+
+  /** Every live variant of live products, flat: price page, variant pickers, names by id. */
+  async variants(query: VariantListQuery): Promise<Paginated<AdminVariantRow>> {
+    let categoryIds: string[] | undefined;
+    if (query.categoryId !== undefined) {
+      const ctx = await this.deps.catalogClient.categoryContext(query.categoryId);
+      categoryIds = ctx?.subtreeIds ?? [query.categoryId];
+    }
+    const page = await this.repo.adminVariants(query, categoryIds);
+    return {
+      ...page,
+      items: page.items.map(({ product, price, ...v }) => ({
+        ...v,
+        packSize: v.packSize.toString(),
+        mrp: v.mrp.toString(),
+        gstRate: v.gstRate?.toString() ?? null,
+        productName: product.name,
+        productCode: product.productCode,
+        productStatus: product.status,
+        categoryId: product.categoryId,
+        brandId: product.brandId,
+        brandName: product.brandName,
+        sellingPrice: price?.sellingPrice.toString() ?? null,
+        currency: price?.currency ?? 'INR',
+        priceEffectiveFrom: price?.effectiveFrom ?? null,
+      })),
+    };
+  }
 
   async list(query: AdminListQuery): Promise<Paginated<AdminProductRow>> {
     let categoryIds: string[] | undefined;

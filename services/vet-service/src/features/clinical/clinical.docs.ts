@@ -7,6 +7,8 @@ import {
   IF_MATCH_HEADER,
   doctorTag,
   farmerTag,
+  AUTH_STAFF,
+  adminTag,
 } from '../../docs/shared.js';
 import { FOLLOW_UP_STATUSES, FOLLOW_UP_TYPES } from './clinical.types.js';
 
@@ -194,5 +196,36 @@ export const clinicalDocs = {
     permission: 'vets.consult',
     errors: [404],
     success: { status: 200, description: 'Patient' },
+  },
+  adminFollowUps: {
+    tag: adminTag(CLINICAL_AREA),
+    summary: 'Field visits and follow-ups',
+    description:
+      "Newest first. Filters: `status`, `type`, `vetId`, `farmId`. A WAREHOUSE grant lists the follow-ups of that warehouse's vets.",
+    auth: AUTH_STAFF,
+    permission: 'vets.view',
+    errors: [422],
+    success: {
+      status: 200,
+      description: 'Page',
+      paginated: true,
+      data: Joi.object({
+        id: Joi.string().guid(),
+        consultationId: Joi.string().guid(),
+        consultNo: Joi.string().allow(null),
+        farmId: Joi.string().guid(),
+        vetId: Joi.string().guid(),
+        vetName: Joi.string().allow(null),
+        type: Joi.string().valid(...FOLLOW_UP_TYPES),
+        status: Joi.string().valid(...FOLLOW_UP_STATUSES),
+        dueDate: Joi.string().allow(null),
+        condition: Joi.string().allow(null),
+        note: Joi.string().allow(null),
+        labTestName: Joi.string().allow(null),
+        decidedAt: Joi.date().iso().allow(null),
+        version: Joi.number().integer(),
+        createdAt: Joi.date().iso(),
+      }),
+    },
   },
 } satisfies Record<string, RouteDocs>;

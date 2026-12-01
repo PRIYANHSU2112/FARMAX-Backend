@@ -27,6 +27,9 @@ import {
   type PointsSystemCode,
   type RewardsSummary,
   toEntryView,
+  type PointsJournalFilter,
+  type PointsJournalView,
+  toPointsJournalView,
 } from './rewards.types.js';
 
 type Deps = Pick<
@@ -582,6 +585,12 @@ export class RewardsService {
   ): Promise<Paginated<PointsEntryView>> {
     const page = await this.deps.rewardsRepository.journals(userId, q);
     return { ...page, items: page.items.map(toEntryView) };
+  }
+
+  /** Points ledger of all customers (staff), newest first. */
+  async allJournals(f: PointsJournalFilter): Promise<Paginated<PointsJournalView>> {
+    const page = await this.deps.rewardsRepository.allJournals(f);
+    return { ...page, items: page.items.map(toPointsJournalView) };
   }
 
   // ── Core ──

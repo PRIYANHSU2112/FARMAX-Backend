@@ -119,6 +119,33 @@ export interface ConvertView {
   replayed: boolean;
 }
 
+export interface PointsJournalFilter {
+  userId?: string;
+  kind?: PointsKind;
+  cursor?: string;
+  limit: number;
+}
+
+/** Staff list of the points ledger. */
+export const toPointsJournalView = (j: PointsJournalRow) => ({
+  id: j.id,
+  journalNo: j.journalNo,
+  kind: j.kind,
+  userId: j.userId,
+  points: Number(j.points),
+  deltaPts: Number(j.deltaPts),
+  refType: j.refType,
+  refId: j.refId,
+  title: j.title,
+  subtitle: j.subtitle,
+  availableAfter: Number(j.availableAfter),
+  pendingAfter: Number(j.pendingAfter),
+  debtAfter: Number(j.debtAfter),
+  createdAt: j.createdAt,
+});
+
+export type PointsJournalView = ReturnType<typeof toPointsJournalView>;
+
 export const toEntryView = (j: PointsJournalRow): PointsEntryView => ({
   id: j.id,
   journalNo: j.journalNo,

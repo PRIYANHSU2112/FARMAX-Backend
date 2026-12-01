@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -21,6 +22,7 @@ import {
   reallocateSchema,
   releaseSchema,
   reserveSchema,
+  reservationStatsSchema,
 } from './reservations.validation.js';
 
 interface IdParams {
@@ -38,6 +40,14 @@ export const reservationsRoutes: FastifyPluginAsync = async (app) => {
       preHandler: admin('inventory.view'),
     },
     async (req) => paginated(await svc(req).list(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/stats',
+    {
+      schema: { ...reservationStatsSchema, ...routeDocs(RESERVATION_DOCS.stats) },
+      preHandler: admin('inventory.view'),
+    },
+    async (req) => ok(await svc(req).stats(req.query)),
   );
   app.get<{ Params: IdParams }>(
     '/:id',

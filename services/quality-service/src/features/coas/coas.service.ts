@@ -1,3 +1,4 @@
+import { type StatsRange, istRange, sumCounts, toCounts } from '@farmx/common/stats';
 import { NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { RunInTransaction, Tx } from '@farmx/database';
 
@@ -670,6 +671,18 @@ export class CoasService {
       })),
       nextCursor: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null,
       limit: q.limit,
+    };
+  }
+
+  /** Certificates created on India days `from` … `to` (admin panel, GLOBAL). */
+  async stats(range: StatsRange) {
+    const rows = await this.repo.stats(istRange(range));
+    return {
+      from: range.from,
+      to: range.to,
+      total: sumCounts(rows),
+      byStatus: toCounts(rows.map((r) => ({ key: r.status, count: r.count }))),
+      byVerdict: toCounts(rows.map((r) => ({ key: r.verdict, count: r.count }))),
     };
   }
 

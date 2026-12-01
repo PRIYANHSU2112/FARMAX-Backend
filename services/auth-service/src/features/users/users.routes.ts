@@ -1,3 +1,4 @@
+import { splitIds, type LookupQuery } from '@farmx/common/lookup';
 import { UnauthorizedError } from '@farmx/common/errors';
 import { ok } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
@@ -17,6 +18,7 @@ import type {
   UpdateMeInput,
   UpdateUserInput,
   UserListQuery,
+  UserStatsQuery,
 } from './users.types.js';
 import {
   changeStatusSchema,
@@ -28,7 +30,9 @@ import {
   reasonSchema,
   setRolesSchema,
   updateMeSchema,
+  userLookupSchema,
   userSessionsSchema,
+  userStatsSchema,
   updateUserSchema,
 } from './users.validation.js';
 
@@ -47,6 +51,25 @@ export const usersRoutes: FastifyPluginAsync = async (app) => {
       preHandler: guard(USERS_DOCS.list.permission),
     },
     (request) => request.diScope.resolve('usersController').list(request),
+  );
+
+  app.get<{ Querystring: UserStatsQuery }>(
+    '/stats',
+    {
+      schema: { ...userStatsSchema, ...routeDocs(USERS_DOCS.stats) },
+      preHandler: guard(USERS_DOCS.stats.permission),
+    },
+    (request) => request.diScope.resolve('usersController').stats(request),
+  );
+
+  app.get<{ Querystring: LookupQuery }>(
+    '/lookup',
+    {
+      schema: { ...userLookupSchema, ...routeDocs(USERS_DOCS.lookup) },
+      preValidation: splitIds,
+      preHandler: guard(USERS_DOCS.lookup.permission),
+    },
+    (request) => request.diScope.resolve('usersController').lookup(request),
   );
 
   app.get<{ Params: IdParams }>(

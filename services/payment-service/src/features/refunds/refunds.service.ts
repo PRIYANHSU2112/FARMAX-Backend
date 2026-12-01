@@ -1,3 +1,4 @@
+import { type StatsRange, istRange, sumCounts } from '@farmx/common/stats';
 import { ConflictError, ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import type { Paginated } from '@farmx/common/types';
 import type { Tx } from '@farmx/database';
@@ -19,6 +20,7 @@ import {
   type RefundRow,
   type RefundView,
   backoffAfter,
+  type RefundStats,
 } from './refunds.types.js';
 
 type Deps = Pick<
@@ -417,6 +419,19 @@ export class RefundsService {
   async list(query: RefundListQuery): Promise<Paginated<RefundView>> {
     const page = await this.deps.refundsRepository.list(query);
     return { ...page, items: page.items.map(toRefundView) };
+  }
+
+  /** Refunds created on India days `from` … `to`. */
+  async stats(range: StatsRange): Promise<RefundStats> {
+    const rows = await this.deps.refundsRepository.stats(istRange(range));
+    return {
+      from: range.from,
+      to: range.to,
+      total: sumCounts(rows),
+      byStatus: Object.fromEntries(
+        rows.map((r) => [r.status, { count: r.count, amountPaise: r.amountPaise }]),
+      ),
+    };
   }
 
   async forPayment(paymentId: string): Promise<RefundView[]> {

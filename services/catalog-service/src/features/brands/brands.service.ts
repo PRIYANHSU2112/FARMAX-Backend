@@ -21,6 +21,7 @@ import type {
   PublicBrand,
   SetBrandStatusInput,
   UpdateBrandInput,
+  BrandStats,
 } from './brands.types.js';
 
 type Deps = Pick<
@@ -133,6 +134,10 @@ export class BrandsService {
   private readonly local = new LocalCache<BrandSnapshot>(1, LOCAL_TTL_MS);
 
   constructor(private readonly deps: Deps) {}
+
+  stats(): Promise<BrandStats> {
+    return this.deps.brandsRepository.stats();
+  }
 
   private async snapshot(): Promise<BrandSnapshot> {
     let snap = this.local.get(SNAPSHOT);

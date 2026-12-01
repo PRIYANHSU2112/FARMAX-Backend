@@ -45,6 +45,7 @@ import type {
   QuickSignupInput,
   ReaderContext,
   UpdateActiveFarmInput,
+  FarmNameView,
 } from './farms.types.js';
 
 const FARM_TTL = 300;
@@ -829,6 +830,11 @@ export class FarmsService {
     });
     await this.invalidate(view);
     return view;
+  }
+
+  /** Names for up to 100 farm ids (admin lists); unknown ids are left out. */
+  names(ids: readonly string[]): Promise<FarmNameView[]> {
+    return this.deps.farmsRepository.names(ids);
   }
 
   stats() {

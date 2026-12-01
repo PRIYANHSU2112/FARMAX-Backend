@@ -4,6 +4,7 @@ import {
   INTERNAL_PATH,
   SERVICE_DOCS_PATH,
   createRouteMap,
+  forwardAdminPeer,
 } from '../../src/features/proxy/route-map.js';
 
 describe('route map', () => {
@@ -221,5 +222,45 @@ describe('route map', () => {
     expect(SERVICE_DOCS_PATH.test('/v1/media/api-docs/static/index.html')).toBe(true);
     expect(SERVICE_DOCS_PATH.test('/api-docs')).toBe(false);
     expect(SERVICE_DOCS_PATH.test('/v1/catalog/categories')).toBe(false);
+  });
+});
+
+describe('forwardAdminPeer (admin cookie session)', () => {
+  const req = (url: string, remoteAddress: string | undefined = '203.0.113.9') => ({
+    url,
+    raw: { socket: { remoteAddress } },
+  });
+
+  it.each([
+    '/v1/auth/auth/admin/session',
+    '/v1/auth/auth/admin/session/refresh?x=1',
+    '/v1/auth/auth/admin/sessio%6e/mfa',
+  ])('appends the caller on %s', (url) => {
+    expect(forwardAdminPeer(req(url), { a: 'b' })).toEqual({
+      a: 'b',
+      'x-forwarded-for': '203.0.113.9',
+    });
+    expect(forwardAdminPeer(req(url), { 'x-forwarded-for': '1.1.1.1' })).toEqual({
+      'x-forwarded-for': '1.1.1.1, 203.0.113.9',
+    });
+  });
+
+  it.each([
+    '/v1/auth/auth/admin/login',
+    '/v1/auth/auth/otp/send',
+    '/v1/auth/auth/refresh',
+    '/v1/auth/auth/admin/sessions',
+    '/v1/auth/me?next=/v1/auth/auth/admin/session',
+  ])('leaves %s unchanged', (url) => {
+    const headers = { 'x-forwarded-for': '1.1.1.1' };
+    expect(forwardAdminPeer(req(url), headers)).toBe(headers);
+  });
+
+  it('survives a bad escape and a missing socket address', () => {
+    const headers = {};
+    expect(forwardAdminPeer(req('/v1/auth/%E0%A4%A'), headers)).toBe(headers);
+    expect(
+      forwardAdminPeer({ url: '/v1/auth/auth/admin/session', raw: { socket: {} } }, headers),
+    ).toBe(headers);
   });
 });

@@ -229,6 +229,23 @@ export interface TaxDocumentSummary {
   issuedAt: Date;
 }
 
+/** Admin register row: the document and whose it is. */
+export interface TaxDocumentRegisterRow extends TaxDocumentSummary {
+  userId: string;
+  farmId: string;
+}
+
+/** One group of GET /admin/invoices/stats. */
+export interface TaxDocumentGroup {
+  docType: TaxDocumentType;
+  status: TaxDocumentSummary['status'];
+  pdfStatus: TaxDocumentSummary['pdfStatus'];
+  count: number;
+  taxablePaise: bigint;
+  totalTaxPaise: bigint;
+  grandTotalPaise: bigint;
+}
+
 /** What a download needs (ownership already checked by the query). */
 export interface DownloadTarget {
   id: string;

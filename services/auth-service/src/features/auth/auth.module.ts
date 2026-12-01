@@ -1,6 +1,8 @@
 import { defineModule } from '@farmx/common/server';
 import { asClass } from 'awilix';
 
+import { AdminSessionController } from './admin-session.controller.js';
+import { adminSessionRoutes } from './admin-session.routes.js';
 import { AuthController } from './auth.controller.js';
 import { AuthRepository } from './auth.repository.js';
 import { authRoutes } from './auth.routes.js';
@@ -17,6 +19,7 @@ declare module '@fastify/awilix' {
     mfaService: MfaService;
     authService: AuthService;
     authController: AuthController;
+    adminSessionController: AdminSessionController;
   }
 }
 
@@ -31,7 +34,11 @@ export const authModule = defineModule({
       mfaService: asClass(MfaService).singleton(),
       authService: asClass(AuthService).singleton(),
       authController: asClass(AuthController).singleton(),
+      adminSessionController: asClass(AdminSessionController).singleton(),
     });
   },
-  routes: authRoutes,
+  routes: async (app, opts) => {
+    await authRoutes(app, opts);
+    await adminSessionRoutes(app, opts);
+  },
 });

@@ -21,6 +21,7 @@ import {
   type FollowUpInput,
   type FollowUpStatus,
   type NotesInput,
+  type FollowUpListQuery,
 } from './clinical.types.js';
 
 const HOUR = 3_600_000;
@@ -80,6 +81,50 @@ export class ClinicalService {
 
   private get repo() {
     return this.deps.clinicalRepository;
+  }
+
+  // ── admin ──
+
+  /** GET /admin/vet/follow-ups: follow-ups of the vets the caller covers. */
+  async adminFollowUps(staff: Staff, q: FollowUpListQuery) {
+    let vetIds = await this.deps.vetsService.scopedVetIds(staff, 'vets.view');
+    if (q.vetId !== undefined)
+      vetIds = vetIds === undefined || vetIds.includes(q.vetId) ? [q.vetId] : [];
+    if (vetIds?.length === 0) return { items: [], nextCursor: null, limit: q.limit };
+    const rows = await this.deps.clinicalRepository.adminFollowUps({
+      ...(q.status === undefined ? {} : { status: q.status }),
+      ...(q.type === undefined ? {} : { type: q.type }),
+      ...(q.farmId === undefined ? {} : { farmId: q.farmId }),
+      ...(vetIds === undefined ? {} : { vetIds }),
+      ...(q.cursor === undefined ? {} : { cursor: q.cursor }),
+      take: q.limit + 1,
+    });
+    const page = rows.slice(0, q.limit);
+    const [vets, consultNos] = await Promise.all([
+      this.deps.vetsService.briefs(page.map((f) => f.vetId)),
+      this.deps.consultationsService.consultNos(page.map((f) => f.consultationId)),
+    ]);
+    return {
+      items: page.map((f) => ({
+        id: f.id,
+        consultationId: f.consultationId,
+        consultNo: consultNos.get(f.consultationId) ?? null,
+        farmId: f.farmId,
+        vetId: f.vetId,
+        vetName: vets.get(f.vetId)?.name ?? null,
+        type: f.type,
+        status: f.status,
+        dueDate: f.dueDate === null ? null : ymd(f.dueDate),
+        condition: f.condition,
+        note: f.note,
+        labTestName: f.labTestName,
+        decidedAt: f.decidedAt?.toISOString() ?? null,
+        version: f.version,
+        createdAt: f.createdAt.toISOString(),
+      })),
+      nextCursor: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null,
+      limit: q.limit,
+    };
   }
 
   // ── doctor: notes ──

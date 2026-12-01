@@ -1,5 +1,5 @@
 import { type Tx, prismaErrorCode } from '@farmx/database';
-import type { Database, Prisma } from '@farmx/database/client';
+import { type Database, Prisma } from '@farmx/database/client';
 
 export type ReviewRow = NonNullable<Awaited<ReturnType<ReviewsRepository['byId']>>>;
 
@@ -60,6 +60,18 @@ export class ReviewsRepository {
       orderBy: { id: 'desc' },
       take: q.take,
     });
+  }
+
+  /** Reviews created in a range per rating, visible and hidden (index: createdAt). */
+  async stats({ gte, lt }: { gte: Date; lt: Date }, vetIds?: readonly string[]) {
+    const scope =
+      vetIds === undefined ? Prisma.empty : Prisma.sql`AND "vetId" = ANY (${[...vetIds]}::uuid[])`;
+    return await this.deps.db.$queryRaw<{ rating: number; visible: number; hidden: number }[]>`
+      SELECT "rating", count(*) FILTER (WHERE "hiddenAt" IS NULL)::int AS "visible",
+        count(*) FILTER (WHERE "hiddenAt" IS NOT NULL)::int AS "hidden"
+      FROM "vet_reviews"
+      WHERE "createdAt" >= ${gte} AND "createdAt" < ${lt} ${scope}
+      GROUP BY 1 ORDER BY 1`;
   }
 
   /** Guarded: only a visible review is hidden (1 row → adjust the totals once). */

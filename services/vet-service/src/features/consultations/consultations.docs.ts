@@ -1,3 +1,4 @@
+import { countsSchema } from '@farmx/common/stats';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -518,6 +519,26 @@ export const consultationsDocs = {
       description: 'Page',
       data: Joi.array().items(ConsultCardSchema),
       paginated: true,
+    },
+  },
+  adminStats: {
+    tag: aTag,
+    summary: 'Consultation counts for a date range',
+    description:
+      'Consultations booked between two India days (both inclusive, at most 92 days apart), by status and mode. Same scope as the list.',
+    auth: AUTH_STAFF,
+    permission: 'vets.view',
+    errors: [422],
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        from: Joi.string(),
+        to: Joi.string(),
+        total: Joi.number().integer(),
+        byStatus: countsSchema('Consultations per status'),
+        byMode: countsSchema('Consultations per mode'),
+      }),
     },
   },
   adminGet: {

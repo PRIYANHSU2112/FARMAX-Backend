@@ -1,3 +1,4 @@
+import { POINTS_KINDS } from '../rewards/index.js';
 import Joi from 'joi';
 
 import { ID, PAGE } from '../../middleware/http.js';
@@ -25,6 +26,10 @@ export const journalsSchema = {
     from: Joi.date().iso(),
     to: Joi.date().iso(),
   }),
+};
+
+export const pointsJournalsSchema = {
+  querystring: Joi.object({ ...PAGE, userId: ID, kind: Joi.string().valid(...POINTS_KINDS) }),
 };
 
 export const settingSchema = {

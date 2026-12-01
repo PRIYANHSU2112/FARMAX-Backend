@@ -2,7 +2,7 @@ import { defineModule } from '@farmx/common/server';
 import { asClass } from 'awilix';
 
 import { ClinicalRepository } from './clinical.repository.js';
-import { clinicalDoctorRoutes, clinicalRoutes } from './clinical.routes.js';
+import { clinicalDoctorRoutes, clinicalRoutes, clinicalAdminRoutes } from './clinical.routes.js';
 import { ClinicalService } from './clinical.service.js';
 
 declare module '@fastify/awilix' {
@@ -30,4 +30,11 @@ export const clinicalDoctorModule = defineModule({
   name: 'clinical-doctor',
   prefix: '/vet/doctor',
   routes: clinicalDoctorRoutes,
+});
+
+/** Admin `/admin/vet`: field visits and follow-ups. */
+export const clinicalAdminModule = defineModule({
+  name: 'clinical-admin',
+  prefix: '/admin/vet',
+  routes: clinicalAdminRoutes,
 });

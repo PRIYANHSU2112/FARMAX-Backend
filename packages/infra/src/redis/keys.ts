@@ -259,6 +259,8 @@ export const orderKeys = {
   publicOffers: (categoryId: string) => orderKeyspace.key('public-offers', categoryId),
   /** Admin order dashboard counters. TTL 30 s. */
   adminStats: () => orderKeyspace.key('admin-stats'),
+  /** Sales report of two India days. TTL 60 s. */
+  adminSales: (from: string, to: string) => orderKeyspace.key('admin-sales', from, to),
 };
 
 const inventoryKeyspace = createKeyspace({

@@ -1,3 +1,4 @@
+import { countsSchema } from '@farmx/common/stats';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -334,6 +335,24 @@ export const labsDocs = {
     description: 'By status and lab.',
     ...STAFF,
     success: { status: 200, description: 'Page', paginated: true },
+  },
+  bookingStats: {
+    tag: aTag,
+    summary: 'Lab booking counts for a date range',
+    description:
+      'Bookings created between two India days (both inclusive, at most 92 days apart), by status.',
+    ...STAFF,
+    errors: [422],
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        from: Joi.string(),
+        to: Joi.string(),
+        total: Joi.number().integer(),
+        byStatus: countsSchema('Bookings per status'),
+      }),
+    },
   },
   booking: {
     tag: aTag,

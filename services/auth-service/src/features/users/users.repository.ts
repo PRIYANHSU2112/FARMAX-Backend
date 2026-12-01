@@ -4,12 +4,16 @@ import type { Cradle } from '@fastify/awilix';
 
 import type { Prisma } from '@farmx/database/client';
 import type { Tx } from '@farmx/database';
-import type {
-  LoginUserRecord,
-  UserContact,
-  UserListQuery,
-  UserRecord,
-  UserType,
+import {
+  USER_STATUSES,
+  USER_TYPES,
+  type LoginUserRecord,
+  type UserContact,
+  type UserListQuery,
+  type UserNameView,
+  type UserRecord,
+  type UserStatus,
+  type UserType,
 } from './users.types.js';
 
 /** Columns returned to the service. Never select anything credential-related. */
@@ -132,6 +136,35 @@ export class UsersRepository {
       }),
     );
     return toPage(rows, query.limit);
+  }
+
+  /** Index: users (userType, status, createdAt). Every type and status is named so it is used. */
+  async stats(
+    range: { gte: Date; lt: Date },
+    userType?: UserType,
+  ): Promise<{ status: UserStatus; userType: UserType; count: number }[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.user.groupBy({
+        by: ['status', 'userType'],
+        where: {
+          userType: { in: userType === undefined ? [...USER_TYPES] : [userType] },
+          status: { in: [...USER_STATUSES] },
+          createdAt: range,
+          deletedAt: null,
+        },
+        _count: { _all: true },
+      }),
+    );
+    return rows.map((r) => ({ status: r.status, userType: r.userType, count: r._count._all }));
+  }
+
+  async names(ids: readonly string[]): Promise<UserNameView[]> {
+    return withPrismaErrors(() =>
+      this.db.user.findMany({
+        where: { id: { in: [...ids] } },
+        select: { id: true, fullName: true, userType: true, phone: true, employeeCode: true },
+      }),
+    );
   }
 
   async create(data: CreateUserData, tx?: Tx): Promise<UserRecord> {

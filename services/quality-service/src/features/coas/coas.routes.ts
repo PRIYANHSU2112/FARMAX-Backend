@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -34,6 +35,12 @@ export const coasRoutes =
       { schema: { ...V.listSchema, ...routeDocs(D.list) }, preHandler: read },
       async (req) => paginated(await svc(req).list(callerOf(req), req.query)),
     );
+    if (aud === 'admin')
+      app.get<{ Querystring: StatsRange }>(
+        '/coas/stats',
+        { schema: { ...V.statsSchema, ...routeDocs(D.stats) }, preHandler: read },
+        async (req) => ok(await svc(req).stats(req.query)),
+      );
     app.get<{ Params: { id: string } }>(
       '/coas/:id',
       { schema: { ...V.getSchema, ...routeDocs(D.get) }, preHandler: read },

@@ -1,3 +1,4 @@
+import { type StatsRange, countsSchema } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { type RouteDocs, routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -25,6 +26,7 @@ import {
   refundOfflineSchema,
   refundRetrySchema,
   rejectSchema,
+  salesReportSchema,
 } from './orders.validation.js';
 
 export const ADMIN_ORDERS_TAG = 'Admin Orders';
@@ -38,6 +40,11 @@ const doc = (d: Omit<RouteDocs, 'tag' | 'auth'> & { permission: string }): Route
   ...d,
 });
 
+const SALES = {
+  orders: Joi.number().integer(),
+  gmv: Joi.string().example('1420.00').description('Rupees with paise'),
+};
+
 const DOCS = {
   delivery: doc({
     summary: 'Change delivery details (W3.15)',
@@ -50,7 +57,7 @@ const DOCS = {
   list: doc({
     summary: 'Search orders',
     description:
-      'Newest first. Filters: `status`, `paymentStatus`, `stockStatus`, `refundStatus`, `orderNo` (prefix), `farmId`, `userId`, `placedFrom` / `placedTo`.',
+      'Newest first, with the buyer (`userId`) and the farm (`farmId`, `farmName`). Filters: `status`, `paymentStatus`, `stockStatus`, `refundStatus`, `orderNo` (prefix), `farmId`, `userId`, `placedFrom` / `placedTo`.',
     permission: 'orders.view',
     success: { status: 200, description: 'A page of orders', paginated: true },
     errors: [422],
@@ -68,6 +75,32 @@ const DOCS = {
       'Awaiting payment / review, overdue reviews, today’s placed / confirmed / rejected / cancelled / failed, net GMV, refunds needing action. Cached 30 s.',
     permission: 'orders.view',
     success: { status: 200, description: 'Counters' },
+  }),
+  sales: doc({
+    summary: 'Sales report',
+    description:
+      'Orders placed between two India days (both inclusive, at most 92 days apart): totals, per day (days without orders included), per payment method, and the 10 farms that bought the most. `orders` and `gmv` leave out orders closed without a sale (REJECTED, CANCELLED, FAILED); `byStatus` counts every order. Cached 60 s.',
+    permission: 'orders.view',
+    success: {
+      status: 200,
+      description: 'Report',
+      data: Joi.object({
+        from: Joi.string(),
+        to: Joi.string(),
+        totals: Joi.object({
+          ...SALES,
+          cancelled: Joi.number().integer().description('REJECTED + CANCELLED'),
+          failed: Joi.number().integer(),
+        }),
+        byDay: Joi.array().items(Joi.object({ date: Joi.string(), ...SALES })),
+        byStatus: countsSchema('Orders per status'),
+        byPaymentMethod: Joi.array().items(Joi.object({ method: Joi.string(), ...SALES })),
+        topCustomers: Joi.array().items(
+          Joi.object({ userId: Joi.string().guid(), farmId: Joi.string().guid(), ...SALES }),
+        ),
+      }),
+    },
+    errors: [422],
   }),
   exceptions: doc({
     summary: 'Recovery work queues',
@@ -226,6 +259,14 @@ export const ordersAdminRoutes: FastifyPluginAsync = async (app) => {
     '/stats',
     { schema: routeDocs(DOCS.stats), preHandler: admin('orders.view') },
     async (req) => ok(await svc(req).stats()),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/reports/sales',
+    {
+      schema: { ...salesReportSchema, ...routeDocs(DOCS.sales) },
+      preHandler: admin('orders.view'),
+    },
+    async (req) => ok(await svc(req).salesReport(req.query)),
   );
   app.get<{ Querystring: { type: ExceptionType } }>(
     '/exceptions',

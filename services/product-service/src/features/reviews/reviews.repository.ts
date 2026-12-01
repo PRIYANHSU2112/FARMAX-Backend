@@ -4,15 +4,16 @@ import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
 import type { SummaryDelta } from './reviews.rules.js';
-import type {
-  AdminReviewQuery,
-  AnalyticsQuery,
-  PublicReviewQuery,
-  ReportListQuery,
-  ReportReason,
-  ReportStatus,
-  ReviewImage,
-  ReviewStatus,
+import {
+  REVIEW_STATUSES,
+  type AdminReviewQuery,
+  type AnalyticsQuery,
+  type PublicReviewQuery,
+  type ReportListQuery,
+  type ReportReason,
+  type ReportStatus,
+  type ReviewImage,
+  type ReviewStatus,
 } from './reviews.types.js';
 
 // ── Selects ──
@@ -315,6 +316,27 @@ export class ReviewsRepository {
       }),
     );
     return toPage(rows, query.limit);
+  }
+
+  /** Index: product_reviews (status, createdAt); every status is named so it is used. */
+  async adminStats(range: {
+    gte: Date;
+    lt: Date;
+  }): Promise<{ status: ReviewStatus; count: number; ratingSum: number; openReports: number }[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.productReview.groupBy({
+        by: ['status'],
+        where: { ...LIVE, status: { in: [...REVIEW_STATUSES] }, createdAt: range },
+        _count: { _all: true },
+        _sum: { rating: true, openReportCount: true },
+      }),
+    );
+    return rows.map((r) => ({
+      status: r.status,
+      count: r._count._all,
+      ratingSum: r._sum.rating ?? 0,
+      openReports: r._sum.openReportCount ?? 0,
+    }));
   }
 
   async adminPage(q: AdminReviewQuery): Promise<Paginated<ReviewRecord>> {

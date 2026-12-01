@@ -1,3 +1,4 @@
+import { sumCounts, toCounts } from '@farmx/common/stats';
 import { ForbiddenError, NotFoundError, ServiceUnavailableError } from '@farmx/common/errors';
 import type { Logger } from '@farmx/common/logger';
 import {
@@ -140,6 +141,19 @@ export class VetsService {
   }
 
   // ── admin ──
+
+  /** Vet counts of the caller's scope. */
+  async stats(staff: Staff) {
+    const scope = staff.access.scope('vets.view');
+    const { rows, unverified } = await this.repo.stats(scope === 'ALL' ? undefined : [...scope]);
+    return {
+      total: sumCounts(rows),
+      byStatus: toCounts(rows.map((r) => ({ key: r.status, count: r.count }))),
+      byKind: toCounts(rows.map((r) => ({ key: r.kind, count: r.count }))),
+      /** Registration not verified by a second person yet. */
+      unverified,
+    };
+  }
 
   async adminList(staff: Staff, q: AdminListQuery) {
     const scope = staff.access.scope('vets.view');

@@ -1,3 +1,4 @@
+import { type StatsRange, istRange, sumCounts } from '@farmx/common/stats';
 import { randomBytes } from 'node:crypto';
 
 import {
@@ -34,6 +35,8 @@ import {
   type VerifyInput,
   rupees,
   toPaymentView,
+  type AdminPaymentView,
+  type PaymentStats,
 } from './payments.types.js';
 
 type Deps = Pick<
@@ -781,9 +784,37 @@ export class PaymentsService {
     return this.deps.paymentsRepository.byProviderOrder(providerOrderId);
   }
 
-  async list(query: PaymentListQuery): Promise<Paginated<PaymentView>> {
+  async list(query: PaymentListQuery): Promise<Paginated<AdminPaymentView>> {
     const page = await this.deps.paymentsRepository.list(query);
-    return { ...page, items: page.items.map(toPaymentView) };
+    return {
+      ...page,
+      items: page.items.map((p) => ({ ...toPaymentView(p), userId: p.userId })),
+    };
+  }
+
+  /** Payments created on India days `from` … `to`. */
+  async stats(range: StatsRange): Promise<PaymentStats> {
+    const rows = await this.deps.paymentsRepository.adminStats(istRange(range));
+    const stats: PaymentStats = {
+      from: range.from,
+      to: range.to,
+      total: sumCounts(rows),
+      byStatus: {},
+      byMethod: {},
+      capturedPaise: 0,
+      refundedPaise: 0,
+    };
+    for (const r of rows) {
+      const status = (stats.byStatus[r.status] ??= { count: 0, amountPaise: 0 });
+      const method = (stats.byMethod[r.method ?? 'UNKNOWN'] ??= { count: 0, amountPaise: 0 });
+      for (const sum of [status, method]) {
+        sum.count += r.count;
+        sum.amountPaise += r.amountPaise;
+      }
+      stats.capturedPaise += r.capturedPaise;
+      stats.refundedPaise += r.refundedPaise;
+    }
+    return stats;
   }
 
   attempts(id: string): Promise<AttemptView[]> {

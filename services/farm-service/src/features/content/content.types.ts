@@ -348,3 +348,12 @@ export interface PublishInput {
   notify?: boolean;
   reason?: string;
 }
+
+/** GET /admin/farms/content/stats: items changed in the range (IST days). */
+export interface ContentStats {
+  from: string;
+  to: string;
+  total: number;
+  byStatus: Partial<Record<ContentStatus, number>>;
+  byKind: Partial<Record<ContentKind, number>>;
+}

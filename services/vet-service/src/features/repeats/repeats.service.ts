@@ -1,3 +1,4 @@
+import type { RepeatListQuery } from './repeats.types.js';
 import { NotFoundError } from '@farmx/common/errors';
 import type { Logger } from '@farmx/common/logger';
 import type { RunInTransaction, Tx } from '@farmx/database';
@@ -13,7 +14,7 @@ import type { FarmAccess } from '../../adapters/farm-access.js';
 import type { OrderClient } from '../../adapters/order-client.js';
 import type { ProductClient } from '../../adapters/product-client.js';
 import { CHECKOUT_NS, uuidv5, uuidv7 } from '../../adapters/uuid.js';
-import type { Farmer } from '../../middleware/guards.js';
+import type { Farmer, Staff } from '../../middleware/guards.js';
 import { addDays, conflict, invalid, toDate, todayIst, ymd } from '../../middleware/http.js';
 import { istToUtc } from '../availability/index.js';
 import { type PackOption, roundPacks } from '../dispensing/index.js';
@@ -114,6 +115,55 @@ export class RepeatsService {
   async get(farmer: Farmer, planId: string) {
     const plan = await this.owned(farmer, planId);
     return this.view(plan);
+  }
+
+  /** GET /admin/vet/repeats: plans of the vets the caller covers. */
+  async adminList(staff: Staff, q: RepeatListQuery) {
+    let vetIds = await this.deps.vetsService.scopedVetIds(staff, 'vets.view');
+    if (q.vetId !== undefined)
+      vetIds = vetIds === undefined || vetIds.includes(q.vetId) ? [q.vetId] : [];
+    if (vetIds?.length === 0) return { items: [], nextCursor: null, limit: q.limit };
+    const rows = await this.repo.adminList({
+      ...(q.status === undefined ? {} : { status: q.status }),
+      ...(q.farmId === undefined ? {} : { farmId: q.farmId }),
+      ...(vetIds === undefined ? {} : { vetIds }),
+      ...(q.cursor === undefined ? {} : { cursor: q.cursor }),
+      take: q.limit + 1,
+    });
+    const page = rows.slice(0, q.limit);
+    const [cycles, rxNos] = await Promise.all([
+      this.repo.cyclesOf(page.map((p) => p.id)),
+      this.deps.prescriptionsService.rxNos(page.map((p) => p.rxId)),
+    ]);
+    return {
+      items: page.map((p) => {
+        const own = cycles.filter((c) => c.planId === p.id);
+        const due = own
+          .filter((c) => c.status === 'SCHEDULED')
+          .map((c) => ymd(c.dueOn))
+          .sort();
+        return {
+          id: p.id,
+          rxId: p.rxId,
+          rxNo: rxNos.get(p.rxId) ?? null,
+          farmId: p.farmId,
+          farmerUserId: p.farmerUserId,
+          vetId: p.vetId,
+          everyDays: p.everyDays,
+          totalCycles: p.totalCycles,
+          cyclesDone: own.filter((c) => DONE.includes(c.status)).length,
+          nextDueOn: due[0] ?? null,
+          startsOn: ymd(p.startsOn),
+          endsOn: ymd(p.endsOn),
+          status: p.status,
+          statusReason: p.statusReason,
+          version: p.version,
+          createdAt: p.createdAt.toISOString(),
+        };
+      }),
+      nextCursor: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null,
+      limit: q.limit,
+    };
   }
 
   /** POST /repeats/{planId}/cycles/{n}/skip (SCHEDULED only; no penalty). */

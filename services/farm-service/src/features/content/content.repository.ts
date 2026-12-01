@@ -479,6 +479,21 @@ export class ContentRepository {
     return count === 1;
   }
 
+  /** Index: content_items (updatedAt). */
+  async adminStats(range: {
+    gte: Date;
+    lt: Date;
+  }): Promise<{ status: ContentStatus; kind: ContentKind; count: number }[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.contentItem.groupBy({
+        by: ['status', 'kind'],
+        where: { deletedAt: null, updatedAt: range },
+        _count: { _all: true },
+      }),
+    );
+    return rows.map((r) => ({ status: r.status, kind: r.kind, count: r._count._all }));
+  }
+
   async adminList(query: AdminListQuery, topicId: string | null): Promise<Paginated<ContentRow>> {
     const rows = await withPrismaErrors(() =>
       this.db.contentItem.findMany({

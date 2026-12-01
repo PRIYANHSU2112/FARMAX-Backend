@@ -5,7 +5,7 @@ import { asClass, asFunction } from 'awilix';
 
 import type { EventHandlerMap } from '../../adapters/events.js';
 import { RepeatsRepository } from './repeats.repository.js';
-import { repeatsRoutes } from './repeats.routes.js';
+import { repeatsRoutes, repeatsAdminRoutes } from './repeats.routes.js';
 import { RepeatsService } from './repeats.service.js';
 
 declare module '@fastify/awilix' {
@@ -43,4 +43,11 @@ export const repeatsModule = defineModule({
     });
   },
   routes: repeatsRoutes,
+});
+
+/** Admin `/admin/vet`: auto-repeat plans. */
+export const repeatsAdminModule = defineModule({
+  name: 'repeats-admin',
+  prefix: '/admin/vet',
+  routes: repeatsAdminRoutes,
 });

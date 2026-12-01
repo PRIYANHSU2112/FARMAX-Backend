@@ -1,3 +1,4 @@
+import { OPERATION_STATUSES, OPERATION_TYPES } from './stock.validation.js';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, isUniqueViolation, toPage, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
@@ -466,6 +467,29 @@ export class StockRepository {
       }),
     );
     return toPage(rows.map(asOp), query.limit);
+  }
+
+  /** Operations created in a range per type and status, optionally of one warehouse. */
+  async operationStats(
+    createdAt: { gte: Date; lt: Date },
+    warehouseId?: string,
+  ): Promise<{ type: StockOperationType; status: StockOperationStatus; count: number }[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.stockOperation.groupBy({
+        by: ['type', 'status'],
+        // Without a warehouse: every type and status, named, so (type, status, createdAt) serves it.
+        where:
+          warehouseId === undefined
+            ? {
+                type: { in: [...OPERATION_TYPES] },
+                status: { in: [...OPERATION_STATUSES] },
+                createdAt,
+              }
+            : { warehouseId, createdAt },
+        _count: { _all: true },
+      }),
+    );
+    return rows.map((r) => ({ type: r.type, status: r.status, count: r._count._all }));
   }
 
   async listLedger(query: LedgerListQuery): Promise<Paginated<LedgerRow>> {

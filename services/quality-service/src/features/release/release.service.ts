@@ -20,7 +20,12 @@ import type { ProjectionsService } from '../projections/index.js';
 import type { SamplesService } from '../samples/index.js';
 import type { SpecsService } from '../specs/index.js';
 import type { ReleaseRepository } from './release.repository.js';
-import type { ChecklistItem, DecisionInput, DecisionKind } from './release.types.js';
+import type {
+  ChecklistItem,
+  DecisionInput,
+  DecisionKind,
+  DecisionListQuery,
+} from './release.types.js';
 
 const NEW_STATE = { RELEASE: 'RELEASED', QUARANTINE: 'QUARANTINED', RECALL: 'RECALLED' } as const;
 const DONE_TASK = new Set(['DONE', 'NO_STOCK', 'SUPERSEDED']);
@@ -332,6 +337,32 @@ export class ReleaseService {
       },
       correlationId,
     );
+  }
+
+  /** All release / quarantine / recall decisions, newest first (admin panel, GLOBAL). */
+  async search(q: DecisionListQuery) {
+    const rows = await this.repo.search(q, q.limit + 1);
+    const page = rows.slice(0, q.limit);
+    const batches = await this.deps.projectionsService.batches(page.map((d) => d.batchId));
+    return {
+      items: page.map((d) => ({
+        id: d.id,
+        decisionNo: d.decisionNo,
+        batchId: d.batchId,
+        batchNo: batches.get(d.batchId)?.batchNo ?? null,
+        kind: d.kind,
+        status: d.status,
+        remarks: d.remarks,
+        decidedBy: d.decidedBy,
+        decidedAt: d.decidedAt.toISOString(),
+        completedAt: d.completedAt?.toISOString() ?? null,
+        warehousesTotal: d.warehousesTotal,
+        warehousesDone: d.warehousesDone,
+        warehousesFailed: d.warehousesFailed,
+      })),
+      nextCursor: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null,
+      limit: q.limit,
+    };
   }
 
   async get(id: string) {

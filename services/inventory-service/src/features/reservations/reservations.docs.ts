@@ -1,3 +1,4 @@
+import { countsSchema } from '@farmx/common/stats';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -77,6 +78,25 @@ const example = {
 };
 
 export const RESERVATION_DOCS = {
+  stats: {
+    tag: ADMIN_RESERVATIONS_TAG,
+    summary: 'Reservation counts for a date range',
+    description:
+      'Reservations created between two India days (both inclusive, at most 92 days apart).',
+    auth: AUTH_ADMIN,
+    permission: 'inventory.view',
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        from: Joi.string(),
+        to: Joi.string(),
+        total: Joi.number().integer(),
+        byStatus: countsSchema('Reservations per status'),
+      }),
+    },
+    errors: [422],
+  },
   list: {
     tag: ADMIN_RESERVATIONS_TAG,
     summary: 'List reservations',

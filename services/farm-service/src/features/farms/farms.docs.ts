@@ -821,6 +821,28 @@ export const FARMS_DOCS = {
     },
     errors: [422],
   },
+  adminLookup: {
+    tag: ADMIN_FARMS_TAG,
+    operationId: 'adminFarmLookup',
+    summary: 'Names for farm ids',
+    description: 'Names shown next to ids in admin lists. 1–100 ids; unknown ids are left out.',
+    auth: AUTH_ADMIN,
+    permission: 'customers.view',
+    success: {
+      status: 200,
+      description: 'One entry per known id',
+      data: Joi.array().items(
+        Joi.object({
+          id: Joi.string().guid(),
+          farmCode: Joi.string().allow(null),
+          name: Joi.string().allow(null),
+          ownerId: Joi.string().guid(),
+          ownerName: Joi.string(),
+        }),
+      ),
+    },
+    errors: [422],
+  },
   adminStats: {
     tag: ADMIN_FARMS_TAG,
     operationId: 'adminFarmStats',

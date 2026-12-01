@@ -23,6 +23,7 @@ import type {
   ReorderCategoriesInput,
   TreeSnapshot,
   UpdateCategoryInput,
+  CategoryStats,
 } from './categories.types.js';
 import {
   CategoryIndex,
@@ -164,6 +165,10 @@ export class CategoriesService {
   }
 
   // ── Admin reads ──
+
+  stats(): Promise<CategoryStats> {
+    return this.deps.categoriesRepository.stats();
+  }
 
   async list(query: AdminCategoryListQuery): Promise<Paginated<AdminCategory>> {
     const [page, { index }] = await Promise.all([

@@ -3,7 +3,12 @@ import { type Tx, cursorArgs, toPage, withPrismaErrors } from '@farmx/database';
 import type { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
-import type { AdjustmentListQuery, AdjustmentRow } from './adjustments.types.js';
+import type {
+  AdjustmentListQuery,
+  AdjustmentRow,
+  AdjustmentLedger,
+  AdjustmentStatus,
+} from './adjustments.types.js';
 
 /** Only place that touches `wallet_adjustments` (decided rows are final: DB trigger). */
 export class AdjustmentsRepository {
@@ -41,6 +46,22 @@ export class AdjustmentsRepository {
       where: { id },
       data: { ...data, version: { increment: 1 } },
     });
+  }
+
+  /** Adjustments requested in a range per status and ledger. */
+  async stats(createdAt: {
+    gte: Date;
+    lt: Date;
+  }): Promise<{ status: AdjustmentStatus; ledger: AdjustmentLedger; count: number }[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.walletAdjustment.groupBy({
+        by: ['status', 'ledger'],
+        // All statuses, named, so the (status, createdAt) index serves the range.
+        where: { status: { in: ['PENDING_APPROVAL', 'POSTED', 'REJECTED'] }, createdAt },
+        _count: { _all: true },
+      }),
+    );
+    return rows.map((r) => ({ status: r.status, ledger: r.ledger, count: r._count._all }));
   }
 
   async list(q: AdjustmentListQuery): Promise<Paginated<AdjustmentRow>> {

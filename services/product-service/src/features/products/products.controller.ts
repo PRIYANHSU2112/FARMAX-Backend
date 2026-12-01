@@ -16,6 +16,7 @@ import type {
   UpdateProductInput,
   UpdateVariantInput,
   VariantInput,
+  VariantListQuery,
 } from './products.types.js';
 import { toArray } from './products.validation.js';
 
@@ -92,6 +93,14 @@ export class ProductsController {
   }
 
   // ── Admin reads ──
+
+  async stats() {
+    return ok(await this.productsService.stats());
+  }
+
+  async variants(request: Req<{ Querystring: VariantListQuery }>) {
+    return paginated(await this.productsService.variants(request.query));
+  }
 
   async list(request: Req<{ Querystring: AdminListQuery }>) {
     return paginated(await this.productsService.list(request.query));

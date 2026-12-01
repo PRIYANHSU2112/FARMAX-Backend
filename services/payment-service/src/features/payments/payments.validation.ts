@@ -1,3 +1,4 @@
+import { statsQuery } from '@farmx/common/stats';
 import Joi from 'joi';
 
 import { ID, PAGE, idParams } from '../../middleware/http.js';
@@ -77,6 +78,8 @@ export const cancelSchema = {
   ...idParams,
   body: Joi.object({ reason: Joi.string().trim().min(3).max(300).required() }),
 };
+
+export const paymentStatsSchema = { querystring: statsQuery() };
 
 export const listPaymentsSchema = {
   querystring: Joi.object({

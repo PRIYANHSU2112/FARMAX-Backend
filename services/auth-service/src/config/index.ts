@@ -1,5 +1,7 @@
 import { type BaseConfig, Joi, createConfig } from '@farmx/common/config';
 
+import { DEFAULT_TRUSTED_PROXY_CIDRS, parseCidrs } from '../middleware/trusted-ip.js';
+
 export interface AuthConfig extends BaseConfig {
   DATABASE_URL: string;
   DB_POOL_SIZE: number;
@@ -29,6 +31,15 @@ export interface AuthConfig extends BaseConfig {
   ADMIN_SESSION_MAX_HOURS: number;
   CUSTOMER_SESSION_IDLE_DAYS: number;
   CUSTOMER_SESSION_MAX_DAYS: number;
+  /**
+   * Exact origins of the admin panel (comma separated) that may use the cookie session routes,
+   * e.g. `https://admin.example.com`. Unset outside local = the cookie routes refuse everyone.
+   */
+  ADMIN_PANEL_ORIGIN?: string;
+  /** Public path of the cookie session routes (what the browser sees behind the gateway). */
+  ADMIN_COOKIE_PATH: string;
+  /** Our own proxies: skipped (from the right) when the client IP is read from X-Forwarded-For. */
+  TRUSTED_PROXY_CIDRS: string;
   /** `console` logs SMS/email instead of sending (local/dev only; refused in prod). */
   SMS_PROVIDER: string;
   /**
@@ -47,6 +58,26 @@ export interface AuthConfig extends BaseConfig {
   /** Self-service account deletion: days before personal data is erased (cancel window). */
   ACCOUNT_DELETION_GRACE_DAYS: number;
 }
+
+/** Comma-separated exact origins: no path, no wildcard, https only in prod. */
+const origins: Joi.CustomValidator<string> = (value, helpers) => {
+  const { APP_ENV } = (helpers.state.ancestors as { APP_ENV?: string }[])[0] ?? {};
+  for (const part of value.split(',').map((p) => p.trim())) {
+    if (!URL.canParse(part)) return helpers.error('any.invalid');
+    const url = new URL(part);
+    const schemes = APP_ENV === 'prod' ? ['https:'] : ['https:', 'http:'];
+    if (url.origin !== part || !schemes.includes(url.protocol)) return helpers.error('any.invalid');
+  }
+  return value;
+};
+const cidrs: Joi.CustomValidator<string> = (value, helpers) => {
+  try {
+    parseCidrs(value);
+    return value;
+  } catch {
+    return helpers.error('any.invalid');
+  }
+};
 
 /** Secrets are mandatory on shared environments; local and test runs may use ephemeral ones. */
 const requiredOutsideLocal = (schema: Joi.Schema) =>
@@ -88,6 +119,15 @@ const schema = Joi.object<AuthConfig>({
   ADMIN_SESSION_MAX_HOURS: Joi.number().integer().min(1).max(72).default(12),
   CUSTOMER_SESSION_IDLE_DAYS: Joi.number().integer().min(1).max(90).default(30),
   CUSTOMER_SESSION_MAX_DAYS: Joi.number().integer().min(1).max(365).default(90),
+  ADMIN_PANEL_ORIGIN: Joi.when('APP_ENV', {
+    is: 'local',
+    then: Joi.string().custom(origins).default('http://localhost:5173'),
+    otherwise: Joi.string().custom(origins),
+  }),
+  ADMIN_COOKIE_PATH: Joi.string()
+    .pattern(/^\/[\w/-]*$/)
+    .default('/v1/auth/auth/admin/session'),
+  TRUSTED_PROXY_CIDRS: Joi.string().custom(cidrs).default(DEFAULT_TRUSTED_PROXY_CIDRS),
   SMS_PROVIDER: Joi.when('APP_ENV', {
     is: 'prod',
     then: Joi.string()

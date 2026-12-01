@@ -1,3 +1,4 @@
+import { type StatsRange, istRange, sumCounts, toCounts } from '@farmx/common/stats';
 import { randomBytes } from 'node:crypto';
 
 import { AppError, ErrorCode, ForbiddenError, NotFoundError } from '@farmx/common/errors';
@@ -14,6 +15,7 @@ import {
   type CreateAdjustmentInput,
   LABEL_OF,
   toAdjustmentView,
+  type AdjustmentStats,
 } from './adjustments.types.js';
 
 type Deps = Pick<
@@ -199,6 +201,18 @@ export class AdjustmentsService {
     const a = await this.deps.adjustmentsRepository.find(id);
     if (a === null) throw new NotFoundError('Adjustment');
     return toAdjustmentView(a);
+  }
+
+  /** Adjustments requested on India days `from` … `to`. */
+  async stats(range: StatsRange): Promise<AdjustmentStats> {
+    const rows = await this.deps.adjustmentsRepository.stats(istRange(range));
+    return {
+      from: range.from,
+      to: range.to,
+      total: sumCounts(rows),
+      byStatus: toCounts(rows.map((r) => ({ key: r.status, count: r.count }))),
+      byLedger: toCounts(rows.map((r) => ({ key: r.ledger, count: r.count }))),
+    };
   }
 
   async list(q: AdjustmentListQuery): Promise<Paginated<AdjustmentView>> {

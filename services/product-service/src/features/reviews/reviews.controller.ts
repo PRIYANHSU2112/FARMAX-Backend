@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import type { Cradle } from '@fastify/awilix';
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -129,6 +130,10 @@ export class ReviewsController {
   }
 
   // ── Admin ──
+
+  async stats(request: Req<{ Querystring: StatsRange }>) {
+    return ok(await this.moderationService.stats(request.query));
+  }
 
   async adminList(request: Req<{ Querystring: AdminReviewQuery }>) {
     return paginated(await this.moderationService.list(request.query));

@@ -22,5 +22,6 @@ model VetReview {
   updatedAt      DateTime  @default(now()) @updatedAt
 
   @@index([vetId, createdAt])
+  @@index([createdAt])
   @@map("vet_reviews")
 }

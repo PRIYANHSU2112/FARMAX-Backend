@@ -1,3 +1,4 @@
+import type { LookupQuery } from '@farmx/common/lookup';
 import { ValidationError } from '@farmx/common/errors';
 import { ok, paginated } from '@farmx/common/response';
 import type { Cradle } from '@fastify/awilix';
@@ -152,6 +153,10 @@ export class FarmsController {
 
   async adminList(request: Req<{ Querystring: AdminFarmListQuery }>) {
     return paginated(await this.farmsService.adminList(request.query));
+  }
+
+  async adminLookup(request: Req<{ Querystring: LookupQuery }>) {
+    return ok(await this.farmsService.names(request.query.ids));
   }
 
   async adminStats() {

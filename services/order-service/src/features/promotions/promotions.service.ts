@@ -1,3 +1,4 @@
+import { sumCounts, toCounts } from '@farmx/common/stats';
 import { ConflictError, NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, advisoryXactLock, isUniqueViolation } from '@farmx/database';
@@ -23,6 +24,7 @@ import type {
   RuleInput,
   StatusInput,
   UpdatePromotionInput,
+  PromotionStats,
 } from './promotions.types.js';
 
 type Rec = PromotionRecord & { rules: RuleInput[] };
@@ -219,6 +221,15 @@ export class PromotionsService {
     const page = await this.deps.promotionsRepository.list(query);
     const now = new Date();
     return { ...page, items: page.items.map((r) => toView(r, now)) };
+  }
+
+  async stats(): Promise<PromotionStats> {
+    const rows = await this.deps.promotionsRepository.stats();
+    return {
+      total: sumCounts(rows),
+      byStatus: toCounts(rows.map((r) => ({ key: r.status, count: r.count }))),
+      byKind: toCounts(rows.map((r) => ({ key: r.kind, count: r.count }))),
+    };
   }
 
   async get(id: string): Promise<PromotionView> {

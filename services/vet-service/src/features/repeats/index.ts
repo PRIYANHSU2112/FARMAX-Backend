@@ -1,6 +1,6 @@
 // Public API of the repeats feature. Other features import ONLY from here.
 export { REPEATS_AREA, RepeatPlanSchema } from './repeats.docs.js';
-export { repeatsModule } from './repeats.module.js';
+export { repeatsAdminModule, repeatsModule } from './repeats.module.js';
 export type { RepeatsService } from './repeats.service.js';
 export {
   REPEAT_CYCLE_STATUSES,

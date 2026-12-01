@@ -188,6 +188,41 @@ export const releaseDocs = (aud: Audience) => {
         example: { success: true, data: [DECISION] },
       },
     } satisfies RouteDocs,
+    search: {
+      tag,
+      summary: 'All decisions',
+      description:
+        'Admin panel only. Release, quarantine and recall decisions of every batch, newest first. Filters: `kind`, `status`, `batchId`. Progress per warehouse: `GET /decisions/:id`.',
+      auth,
+      permission: 'quality.view',
+      errors: [422],
+      success: {
+        status: 200,
+        description: 'A page of decisions',
+        paginated: true,
+        example: {
+          success: true,
+          data: [
+            {
+              id: IDS.decision,
+              decisionNo: 'QD-2026-0007',
+              batchId: IDS.batch,
+              batchNo: 'B2408',
+              kind: 'RELEASE',
+              status: 'PARTIAL',
+              remarks: 'COA verified against spec v2; batch and QR matched',
+              decidedBy: IDS.user,
+              decidedAt: '2026-11-25T10:00:00.000Z',
+              completedAt: '2026-11-25T10:06:00.000Z',
+              warehousesTotal: 2,
+              warehousesDone: 1,
+              warehousesFailed: 1,
+            },
+          ],
+          meta: { nextCursor: null, limit: 20 },
+        },
+      },
+    } satisfies RouteDocs,
     get: {
       tag,
       summary: 'Decision progress (per warehouse)',

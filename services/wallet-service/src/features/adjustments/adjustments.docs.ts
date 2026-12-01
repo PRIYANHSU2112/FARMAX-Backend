@@ -1,3 +1,4 @@
+import { countsSchema } from '@farmx/common/stats';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -120,6 +121,26 @@ export const ADJUSTMENT_DOCS = {
       example: ok(example),
     },
     errors: [404, 422],
+  },
+  stats: {
+    tag: ADMIN_WALLET_TAG,
+    summary: 'Adjustment counts for a date range',
+    description:
+      'Adjustments requested between two India days (both inclusive, at most 92 days apart).',
+    auth: AUTH_ADMIN,
+    permission: 'wallet.view',
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        from: Joi.string(),
+        to: Joi.string(),
+        total: Joi.number().integer(),
+        byStatus: countsSchema('Adjustments per status'),
+        byLedger: countsSchema('Adjustments per ledger'),
+      }),
+    },
+    errors: [422],
   },
   list: {
     tag: ADMIN_WALLET_TAG,

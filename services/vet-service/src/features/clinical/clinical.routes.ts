@@ -1,11 +1,23 @@
-import { ok } from '@farmx/common/response';
+import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
-import { doctorRead, doctorWrite, farmerOf, farmerRead, staffOf } from '../../middleware/guards.js';
+import {
+  doctorRead,
+  doctorWrite,
+  farmerOf,
+  farmerRead,
+  staffOf,
+  staffRead,
+} from '../../middleware/guards.js';
 import { idParams, ifMatchOf } from '../../middleware/http.js';
 import { clinicalDocs as D } from './clinical.docs.js';
-import type { FollowUpInput, FollowUpStatus, NotesInput } from './clinical.types.js';
+import type {
+  FollowUpInput,
+  FollowUpStatus,
+  NotesInput,
+  FollowUpListQuery,
+} from './clinical.types.js';
 import * as V from './clinical.validation.js';
 
 const svc = (req: FastifyRequest) => req.diScope.resolve('clinicalService');
@@ -91,5 +103,17 @@ export const clinicalDoctorRoutes: FastifyPluginAsync = async (app) => {
     '/patients/:farmId',
     { schema: { ...V.farmIdParams, ...routeDocs(D.patient) }, preHandler: doctorRead },
     async (req) => ok(await svc(req).patient(staffOf(req), req.params.farmId)),
+  );
+};
+
+/** Admin `/admin/vet`: field visits and follow-ups. */
+export const clinicalAdminRoutes: FastifyPluginAsync = async (app) => {
+  app.get<{ Querystring: FollowUpListQuery }>(
+    '/follow-ups',
+    {
+      schema: { ...V.followUpListSchema, ...routeDocs(D.adminFollowUps) },
+      preHandler: staffRead('vets.view'),
+    },
+    async (req) => paginated(await svc(req).adminFollowUps(staffOf(req), req.query)),
   );
 };

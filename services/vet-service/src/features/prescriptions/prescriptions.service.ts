@@ -1045,6 +1045,10 @@ export class PrescriptionsService {
     return this.repo.byId(id, tx);
   }
 
+  rxNos(ids: readonly string[]): Promise<Map<string, string | null>> {
+    return this.repo.rxNos(ids);
+  }
+
   async itemsOfRx(rxIds: readonly string[]): Promise<ItemRow[]> {
     return this.repo.itemsOf(rxIds);
   }

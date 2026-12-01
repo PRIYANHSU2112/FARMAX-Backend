@@ -1,5 +1,16 @@
 export type DecisionKind = 'RELEASE' | 'QUARANTINE' | 'RECALL';
 
+export const DECISION_KINDS = ['RELEASE', 'QUARANTINE', 'RECALL'] as const;
+export const DECISION_STATUSES = ['APPLYING', 'APPLIED', 'PARTIAL', 'FAILED'] as const;
+
+export interface DecisionListQuery {
+  kind?: DecisionKind;
+  status?: (typeof DECISION_STATUSES)[number];
+  batchId?: string;
+  cursor?: string;
+  limit: number;
+}
+
 export interface DecisionInput {
   kind: DecisionKind;
   remarks: string;

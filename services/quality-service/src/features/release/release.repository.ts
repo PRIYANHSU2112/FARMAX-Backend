@@ -1,3 +1,4 @@
+import type { DecisionListQuery } from './release.types.js';
 import type { Tx } from '@farmx/database';
 import type { Database, Prisma } from '@farmx/database/client';
 
@@ -53,6 +54,33 @@ export class ReleaseRepository {
       orderBy: { decidedAt: 'desc' },
       include: withTasks,
       take: 50,
+    });
+  }
+  /** Every decision, newest first (keyset on the UUID v7 id). */
+  search(q: Pick<DecisionListQuery, 'kind' | 'status' | 'batchId' | 'cursor'>, take: number) {
+    return this.deps.db.qaDecision.findMany({
+      where: {
+        ...(q.kind === undefined ? {} : { kind: q.kind }),
+        ...(q.status === undefined ? {} : { status: q.status }),
+        ...(q.batchId === undefined ? {} : { batchId: q.batchId }),
+        ...(q.cursor === undefined ? {} : { id: { lt: q.cursor } }),
+      },
+      orderBy: { id: 'desc' },
+      take,
+      select: {
+        id: true,
+        decisionNo: true,
+        batchId: true,
+        kind: true,
+        status: true,
+        remarks: true,
+        decidedBy: true,
+        decidedAt: true,
+        completedAt: true,
+        warehousesTotal: true,
+        warehousesDone: true,
+        warehousesFailed: true,
+      },
     });
   }
   decisionsOf(

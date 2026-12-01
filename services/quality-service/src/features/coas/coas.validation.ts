@@ -1,3 +1,4 @@
+import { statsQuery } from '@farmx/common/stats';
 import Joi from 'joi';
 
 import { DATE, ID, NOTE, PAGE, RECEIPT, VERSION, idParams } from '../../middleware/http.js';
@@ -16,6 +17,8 @@ const result = Joi.object({
   valueText: Joi.string().trim().max(120).allow(null),
 });
 const results = Joi.array().items(result).max(60).required();
+
+export const statsSchema = { querystring: statsQuery() };
 
 export const listSchema = {
   querystring: Joi.object({

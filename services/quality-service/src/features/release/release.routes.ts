@@ -1,11 +1,11 @@
-import { ok } from '@farmx/common/response';
+import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
 import { type Audience, audRead, callerOf, rateLimit } from '../../middleware/guards.js';
 import { idempotencyKeyOf } from '../../middleware/http.js';
 import { releaseDocs } from './release.docs.js';
-import type { DecisionInput } from './release.types.js';
+import type { DecisionInput, DecisionListQuery } from './release.types.js';
 import * as V from './release.validation.js';
 
 const svc = (req: FastifyRequest) => req.diScope.resolve('releaseService');
@@ -48,6 +48,12 @@ export const releaseRoutes =
       { schema: { ...V.decisionsListSchema, ...routeDocs(D.list) }, preHandler: read },
       async (req) => ok(await svc(req).list(req.params.batchId)),
     );
+    if (aud === 'admin')
+      app.get<{ Querystring: DecisionListQuery }>(
+        '/decisions',
+        { schema: { ...V.decisionSearchSchema, ...routeDocs(D.search) }, preHandler: read },
+        async (req) => paginated(await svc(req).search(req.query)),
+      );
     app.get<{ Params: { id: string } }>(
       '/decisions/:id',
       { schema: { ...V.decisionSchema, ...routeDocs(D.get) }, preHandler: read },

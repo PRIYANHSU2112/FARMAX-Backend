@@ -39,6 +39,11 @@ export const promotionsRoutes: FastifyPluginAsync = async (app) => {
     },
     (req, reply) => c(req).create(req, reply),
   );
+  app.get(
+    '/stats',
+    { schema: routeDocs(PROMOTION_DOCS.stats), preHandler: admin('pricing.view') },
+    (req) => c(req).stats(),
+  );
   app.get<{ Params: IdParams }>(
     '/:id',
     {

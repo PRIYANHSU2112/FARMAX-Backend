@@ -16,6 +16,7 @@ import type {
   OperationListQuery,
   ReceiptInput,
   ThresholdsInput,
+  OperationStatsQuery,
 } from './stock.types.js';
 import {
   adjustmentSchema,
@@ -28,6 +29,7 @@ import {
   movementSchema,
   receiptSchema,
   thresholdsSchema,
+  operationStatsSchema,
 } from './stock.validation.js';
 
 interface LevelParams {
@@ -139,6 +141,14 @@ export const stockRoutes: FastifyPluginAsync = async (app) => {
       preHandler: admin('inventory.view'),
     },
     async (req) => paginated(await svc(req).listOperations(req.query)),
+  );
+  app.get<{ Querystring: OperationStatsQuery }>(
+    '/operations/stats',
+    {
+      schema: { ...operationStatsSchema, ...routeDocs(STOCK_DOCS.operationStats) },
+      preHandler: admin('inventory.view'),
+    },
+    async (req) => ok(await svc(req).operationStats(req.query)),
   );
   app.get<{ Params: IdParams }>(
     '/operations/:id',

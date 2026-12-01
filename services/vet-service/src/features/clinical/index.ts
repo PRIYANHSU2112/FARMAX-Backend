@@ -1,5 +1,5 @@
 // Public API of the clinical feature. Other features import ONLY from here.
-export { clinicalDoctorModule, clinicalModule } from './clinical.module.js';
+export { clinicalAdminModule, clinicalDoctorModule, clinicalModule } from './clinical.module.js';
 export { CLINICAL_AREA, SummarySchema } from './clinical.docs.js';
 export { FOLLOW_UP } from './clinical.validation.js';
 export type { ClinicalService } from './clinical.service.js';

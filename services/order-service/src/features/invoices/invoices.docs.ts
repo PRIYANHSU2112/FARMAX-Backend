@@ -1,3 +1,4 @@
+import { countsSchema } from '@farmx/common/stats';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -53,6 +54,12 @@ export const TaxDocument = Joi.object({
     .description('PDF is rendered in the background within seconds of issue'),
   issuedAt: Joi.date(),
 }).meta({ className: 'TaxDocument' });
+
+/** Admin register row: the document plus whose it is. */
+const TaxDocumentRegisterRow = TaxDocument.keys({
+  userId: Joi.string().uuid().description('Buyer'),
+  farmId: Joi.string().uuid(),
+}).meta({ className: 'TaxDocumentRegisterRow' });
 
 /** One printed line of a document. */
 export const TaxDocumentLine = Joi.object({
@@ -157,7 +164,34 @@ export const ADMIN_DOCS = {
       status: 200,
       description: 'A page of documents',
       paginated: true,
-      data: Joi.array().items(TaxDocument),
+      data: Joi.array().items(TaxDocumentRegisterRow),
+    },
+    errors: [422],
+  }),
+  stats: doc({
+    summary: 'Invoice register totals for a date range',
+    description:
+      'Documents issued between two India days (both inclusive, at most 92 days apart): count, taxable value, tax and total per document type (credit notes are their own type, amounts are positive), and counts per status and per PDF state.',
+    permission: 'invoices.view',
+    success: {
+      status: 200,
+      description: 'Totals',
+      data: Joi.object({
+        from: Joi.string(),
+        to: Joi.string(),
+        total: Joi.number().integer(),
+        byDocType: Joi.object().pattern(
+          Joi.string(),
+          Joi.object({
+            count: Joi.number().integer(),
+            taxable: Joi.string().description('Rupees with paise'),
+            totalTax: Joi.string(),
+            grandTotal: Joi.string(),
+          }),
+        ),
+        byStatus: countsSchema('Documents per status'),
+        byPdfStatus: countsSchema('Documents per PDF state'),
+      }),
     },
     errors: [422],
   }),

@@ -3,7 +3,7 @@ import { type Tx, cursorArgs, isUniqueViolation, toPage, withPrismaErrors } from
 import type { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
-import type { RefundListQuery, RefundRow } from './refunds.types.js';
+import type { RefundListQuery, RefundRow, RefundStatus } from './refunds.types.js';
 
 /** Only place that touches `refunds`. Changes run under `lock` (or a SKIP LOCKED claim). */
 export class RefundsRepository {
@@ -103,6 +103,26 @@ export class RefundsRepository {
           orderBy: { createdAt: 'asc' },
         }) as Promise<RefundRow[]>,
     );
+  }
+
+  /** Refunds created in a range per status (index: createdAt, status). */
+  async stats(createdAt: {
+    gte: Date;
+    lt: Date;
+  }): Promise<{ status: RefundStatus; count: number; amountPaise: number }[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.refund.groupBy({
+        by: ['status'],
+        where: { createdAt },
+        _count: { _all: true },
+        _sum: { amountPaise: true },
+      }),
+    );
+    return rows.map((r) => ({
+      status: r.status,
+      count: r._count._all,
+      amountPaise: Number(r._sum.amountPaise ?? 0n),
+    }));
   }
 
   async list(query: RefundListQuery): Promise<Paginated<RefundRow>> {

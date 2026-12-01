@@ -1,3 +1,4 @@
+import type { PointsJournalFilter } from '../rewards/index.js';
 import { UnauthorizedError } from '@farmx/common/errors';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
@@ -13,6 +14,7 @@ import {
   freezeSchema,
   journalsSchema,
   settingSchema,
+  pointsJournalsSchema,
 } from './console.validation.js';
 
 const svc = (req: FastifyRequest) => req.diScope.resolve('consoleService');
@@ -57,6 +59,15 @@ export const consoleRoutes: FastifyPluginAsync = async (app) => {
       preHandler: admin('wallet.view'),
     },
     async (req) => paginated(await svc(req).journals(req.query)),
+  );
+
+  app.get<{ Querystring: PointsJournalFilter }>(
+    '/points/journals',
+    {
+      schema: { ...pointsJournalsSchema, ...routeDocs(CONSOLE_DOCS.pointsJournals) },
+      preHandler: admin('wallet.view'),
+    },
+    async (req) => paginated(await svc(req).pointsJournals(req.query)),
   );
 
   app.get(

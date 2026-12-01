@@ -1,3 +1,4 @@
+import { countsSchema } from '@farmx/common/stats';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -223,6 +224,22 @@ const invalidPromo = {
 };
 
 export const PROMOTION_DOCS = {
+  stats: {
+    tag: ADMIN_PROMOTIONS_TAG,
+    summary: 'Promotion counts',
+    description: 'All promotions that are not deleted, by status and by kind.',
+    auth: AUTH_ADMIN,
+    permission: 'pricing.view',
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        total: Joi.number().integer(),
+        byStatus: countsSchema('Promotions per status'),
+        byKind: countsSchema('Promotions per kind'),
+      }),
+    },
+  },
   list: {
     tag: ADMIN_PROMOTIONS_TAG,
     summary: 'List promotions',

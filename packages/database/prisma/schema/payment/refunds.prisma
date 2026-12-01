@@ -51,5 +51,6 @@ model Refund {
   @@index([orderId])
   @@index([referenceId])
   @@index([status, nextRetryAt])
+  @@index([createdAt, status])
   @@map("refunds")
 }

@@ -1,6 +1,7 @@
+import { REPEAT_PLAN_STATUSES } from './repeats.types.js';
 import Joi from 'joi';
 
-import { ID, idParams } from '../../middleware/http.js';
+import { ID, idParams, PAGE } from '../../middleware/http.js';
 
 const cycleParams = {
   params: Joi.object({
@@ -18,4 +19,14 @@ export const addressSchema = { ...cycleParams, body: Joi.object({ addressId: ID.
 export const paySchema = {
   ...cycleParams,
   body: Joi.object({ addressId: ID }).empty(Joi.valid(null, '')).default({}),
+};
+
+export const adminListSchema = {
+  querystring: Joi.object({
+    status: Joi.string().valid(...REPEAT_PLAN_STATUSES),
+    farmId: ID,
+    vetId: ID,
+    ...PAGE,
+    cursor: ID,
+  }),
 };

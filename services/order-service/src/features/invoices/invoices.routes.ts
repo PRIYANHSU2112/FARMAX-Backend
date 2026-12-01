@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 import { Readable } from 'node:stream';
 
 import { AppError, UnauthorizedError } from '@farmx/common/errors';
@@ -18,8 +19,9 @@ import {
   orderParams,
   retrySchema,
   searchSchema,
+  statsSchema,
 } from './invoices.validation.js';
-import { toDocumentView } from './invoices.views.js';
+import { toDocumentView, toRegisterView } from './invoices.views.js';
 
 const svc = (req: FastifyRequest) => req.diScope.resolve('invoicesService');
 const buyerId = (req: FastifyRequest): string => {
@@ -105,8 +107,16 @@ export const invoicesAdminRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req) => {
       const page = await svc(req).search(req.query);
-      return paginated({ ...page, items: page.items.map(toDocumentView) });
+      return paginated({ ...page, items: page.items.map(toRegisterView) });
     },
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/stats',
+    {
+      schema: { ...statsSchema, ...routeDocs(ADMIN_DOCS.stats) },
+      preHandler: admin('invoices.view'),
+    },
+    async (req) => ok(await svc(req).stats(req.query)),
   );
   app.get<{ Querystring: { from: string; to: string } }>(
     '/export.csv',

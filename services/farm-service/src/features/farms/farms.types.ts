@@ -258,3 +258,12 @@ export interface OwnerSegment {
   territoryCodes: string[];
   productionTypes: string[];
 }
+
+/** GET /admin/farms/lookup */
+export interface FarmNameView {
+  id: string;
+  farmCode: string | null;
+  name: string | null;
+  ownerId: string;
+  ownerName: string;
+}

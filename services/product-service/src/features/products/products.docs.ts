@@ -1,3 +1,4 @@
+import { countsSchema } from '@farmx/common/stats';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -797,6 +798,65 @@ export const PRODUCT_DOCS = {
   },
 
   // ── Admin reads ──
+  stats: {
+    tag: ADMIN_PRODUCTS_TAG,
+    operationId: 'adminProductStats',
+    summary: 'Product counters',
+    description: 'Master table: counts of all live products, no date range.',
+    auth: AUTH_ADMIN,
+    permission: MANAGE,
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        total: Joi.number().integer(),
+        byStatus: countsSchema('Products per status'),
+        active: Joi.number().integer(),
+        featured: Joi.number().integer(),
+      }),
+    },
+  },
+  variants: {
+    tag: ADMIN_PRODUCTS_TAG,
+    operationId: 'adminListVariants',
+    summary: 'List variants (flat, all products)',
+    description:
+      'Every live variant with its product and current selling price, newest first. `ids` (≤ 100) answers names for ids. `categoryId` includes sub-categories.',
+    auth: AUTH_ADMIN,
+    permission: MANAGE,
+    success: {
+      status: 200,
+      description: 'A page of variants',
+      data: Joi.object({
+        id: Joi.string().guid(),
+        productId: Joi.string().guid(),
+        productName: Joi.string(),
+        productCode: Joi.string(),
+        productStatus: Joi.string(),
+        categoryId: Joi.string().guid(),
+        brandId: Joi.string().guid(),
+        brandName: Joi.string(),
+        sku: Joi.string(),
+        barcode: Joi.string().allow(null),
+        name: Joi.string(),
+        packSize: Joi.string(),
+        packUnitId: Joi.string().guid(),
+        unitsPerPack: Joi.number().integer(),
+        mrp: Joi.string().example('1250.00'),
+        sellingPrice: Joi.string().allow(null).example('1180.00'),
+        currency: Joi.string().example('INR'),
+        priceEffectiveFrom: Joi.date().iso().allow(null),
+        hsnCode: Joi.string().allow(null),
+        gstRate: Joi.string().allow(null),
+        isDefault: Joi.boolean(),
+        isActive: Joi.boolean(),
+        version: Joi.number().integer(),
+        updatedAt: Joi.date().iso(),
+      }),
+      paginated: true,
+    },
+    errors: [422],
+  },
   list: {
     tag: ADMIN_PRODUCTS_TAG,
     operationId: 'adminListProducts',

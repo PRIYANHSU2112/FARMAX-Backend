@@ -16,7 +16,9 @@
     "./middleware": "./src/middleware/index.ts",
     "./server": "./src/server/index.ts",
     "./auth": "./src/auth/index.ts",
-    "./gst": "./src/gst/index.ts"
+    "./gst": "./src/gst/index.ts",
+    "./stats": "./src/stats/index.ts",
+    "./lookup": "./src/lookup/index.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

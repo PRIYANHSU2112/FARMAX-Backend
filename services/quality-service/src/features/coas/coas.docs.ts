@@ -1,4 +1,6 @@
+import { countsSchema } from '@farmx/common/stats';
 import type { RouteDocs } from '@farmx/common/server';
+import Joi from 'joi';
 
 import { AUTH_GLOBAL, AUTH_STAFF, IDS, VERSION_CONFLICT, tagOf } from '../../docs/shared.js';
 import type { Audience } from '../../middleware/guards.js';
@@ -130,6 +132,26 @@ export const coasDocs = (aud: Audience) => {
           ],
           meta: { nextCursor: null, limit: 20 },
         },
+      },
+    } satisfies RouteDocs,
+    stats: {
+      tag,
+      summary: 'Certificate counts for a date range',
+      description:
+        'Admin panel only. Certificates created between two India days (both inclusive, at most 92 days apart), by status and by verdict.',
+      auth,
+      permission: 'quality.view',
+      errors: [422],
+      success: {
+        status: 200,
+        description: 'Counts',
+        data: Joi.object({
+          from: Joi.string(),
+          to: Joi.string(),
+          total: Joi.number().integer(),
+          byStatus: countsSchema('Certificates per status'),
+          byVerdict: countsSchema('Certificates per verdict'),
+        }),
       },
     } satisfies RouteDocs,
     get: {

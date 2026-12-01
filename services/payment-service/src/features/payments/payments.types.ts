@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 export type PaymentStatus =
   | 'CREATED'
   | 'PENDING'
@@ -91,6 +92,36 @@ export interface PaymentView {
   attemptCount: number;
   amountMismatch: boolean;
   createdAt: Date;
+}
+
+/** Row of the admin list: the payment plus whose it is. */
+export interface AdminPaymentView extends PaymentView {
+  userId: string;
+}
+
+/** One group of GET /admin/payments/stats. */
+export interface PaymentGroup {
+  status: PaymentStatus;
+  /** null = the buyer never chose one. */
+  method: string | null;
+  count: number;
+  amountPaise: number;
+  capturedPaise: number;
+  refundedPaise: number;
+}
+
+interface CountAmount {
+  count: number;
+  amountPaise: number;
+}
+
+/** GET /admin/payments/stats. Method `UNKNOWN` = not chosen yet. */
+export interface PaymentStats extends StatsRange {
+  total: number;
+  byStatus: Partial<Record<PaymentStatus, CountAmount>>;
+  byMethod: Record<string, CountAmount>;
+  capturedPaise: number;
+  refundedPaise: number;
 }
 
 /** What the app needs to open the gateway checkout. */

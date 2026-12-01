@@ -177,6 +177,23 @@ export interface AdminOrderQuery {
   placedTo?: Date;
 }
 
+/** Orders of a range by India day, status and payment method (sales report). */
+export interface SalesGroup {
+  /** `YYYY-MM-DD` (IST). */
+  date: string;
+  status: OrderStatus;
+  method: string;
+  orders: number;
+  gmv: string;
+}
+
+export interface TopCustomerRow {
+  userId: string;
+  farmId: string;
+  orders: number;
+  gmv: string;
+}
+
 export type ExceptionType =
   'refund_failed' | 'stock_release_pending' | 'amount_mismatch' | 'late_payment';
 

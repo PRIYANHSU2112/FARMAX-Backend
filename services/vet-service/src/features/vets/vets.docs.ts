@@ -1,3 +1,4 @@
+import { countsSchema } from '@farmx/common/stats';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -127,6 +128,23 @@ const SCOPED =
   'A warehouse-scoped caller covers the WAREHOUSE vets of that warehouse only; anything else answers 404.';
 
 export const vetsDocs = {
+  stats: {
+    tag,
+    summary: 'Vet counts',
+    description: `By status and kind, and how many registrations are not verified yet. ${SCOPED}`,
+    auth: AUTH_STAFF,
+    permission: 'vets.view',
+    success: {
+      status: 200,
+      description: 'Counts',
+      data: Joi.object({
+        total: Joi.number().integer(),
+        byStatus: countsSchema('Vets per status'),
+        byKind: countsSchema('Vets per kind'),
+        unverified: Joi.number().integer(),
+      }),
+    },
+  },
   list: {
     tag,
     summary: 'Vets (admin)',

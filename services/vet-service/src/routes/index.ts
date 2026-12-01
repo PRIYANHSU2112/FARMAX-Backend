@@ -9,7 +9,12 @@ import {
 } from '../features/applications/index.js';
 import { auditModule } from '../features/audit/index.js';
 import { CHAT_AREA, chatDoctorModule, chatModule } from '../features/chat/index.js';
-import { CLINICAL_AREA, clinicalDoctorModule, clinicalModule } from '../features/clinical/index.js';
+import {
+  CLINICAL_AREA,
+  clinicalDoctorModule,
+  clinicalModule,
+  clinicalAdminModule,
+} from '../features/clinical/index.js';
 import { CALLS_AREA, callsDoctorModule, callsModule } from '../features/calls/index.js';
 import {
   CONSULTATIONS_AREA,
@@ -46,7 +51,7 @@ import {
   prescriptionsModule,
 } from '../features/prescriptions/index.js';
 import { realtimeModule } from '../features/realtime/index.js';
-import { REPEATS_AREA, repeatsModule } from '../features/repeats/index.js';
+import { REPEATS_AREA, repeatsModule, repeatsAdminModule } from '../features/repeats/index.js';
 import {
   REPORTS_AREA,
   reportsAdminModule,
@@ -69,6 +74,7 @@ import {
   WITHDRAWALS_AREA,
   withdrawalsDoctorModule,
   withdrawalsModule,
+  withdrawalsAdminModule,
 } from '../features/withdrawals/index.js';
 
 /**
@@ -99,6 +105,7 @@ export const features: readonly ServiceModule[] = [
   chatDoctorModule,
   clinicalModule,
   clinicalDoctorModule,
+  clinicalAdminModule,
   prescriptionsModule,
   prescriptionsDoctorModule,
   prescriptionsAdminModule,
@@ -106,8 +113,10 @@ export const features: readonly ServiceModule[] = [
   dispensingInternalModule,
   dispensingAdminModule,
   repeatsModule,
+  repeatsAdminModule,
   withdrawalsModule,
   withdrawalsDoctorModule,
+  withdrawalsAdminModule,
   nudgesModule,
   labsModule,
   labsDoctorModule,
@@ -174,6 +183,18 @@ export const createDocsOptions = (config: VetConfig): DocsOptions => ({
       name: doctorTag(CLINICAL_AREA),
       description:
         'Doctor panel: notes (finalize, addenda), follow-ups, consultation workspace, patients.',
+    },
+    {
+      name: adminTag(CLINICAL_AREA),
+      description: 'Admin: field visits and follow-ups (scoped).',
+    },
+    {
+      name: adminTag(REPEATS_AREA),
+      description: 'Admin: auto-repeat plans (scoped).',
+    },
+    {
+      name: adminTag(WITHDRAWALS_AREA),
+      description: 'Admin: safe-to-sell dates of every farm.',
     },
     {
       name: adminTag(PRESCRIPTIONS_AREA),

@@ -56,6 +56,15 @@ export class CoasRepository {
       ...(cursor === undefined ? {} : { cursor: { id: cursor }, skip: 1 }),
     });
   }
+  /** Certificates created in a range per status and verdict (index: createdAt, status). */
+  async stats(createdAt: { gte: Date; lt: Date }) {
+    const rows = await this.deps.db.qaCoa.groupBy({
+      by: ['status', 'verdict'],
+      where: { createdAt },
+      _count: { _all: true },
+    });
+    return rows.map((r) => ({ status: r.status, verdict: r.verdict, count: r._count._all }));
+  }
   forBatch(batchId: string, tx?: Tx) {
     return (tx ?? this.deps.db).qaCoa.findMany({ where: { batchId }, orderBy: { id: 'desc' } });
   }
