@@ -118,9 +118,15 @@ export class OrdersService {
       direct === undefined
         ? await this.deps.cartService.checkoutSnapshot(user.id)
         : { cartId: '', version: input.cartVersion, couponCode: null, lines: direct.lines };
-    if (cart === null || cart.lines.length === 0)
+    if (cart === null || cart.lines.length === 0) {
+      const raced = await this.deps.ordersRepository.findByKey(key);
+      if (raced !== null) return this.replay(user, raced, hash, ctx);
       throw new ValidationError([{ path: 'cart', message: 'is empty' }], 'Your cart is empty');
-    if (cart.version !== input.cartVersion)
+    }
+    if (cart.version !== input.cartVersion) {
+      // The same key may have placed its order since the check above (its checkout moved the cart).
+      const raced = await this.deps.ordersRepository.findByKey(key);
+      if (raced !== null) return this.replay(user, raced, hash, ctx);
       throw refusal(
         'Your cart changed after the price was checked. Review it and try again.',
         'CART_CHANGED',
@@ -129,6 +135,7 @@ export class OrdersService {
           currentVersion: cart.version,
         },
       );
+    }
     if (cart.lines.length > settings.maxOrderLines)
       throw new ValidationError([
         {
@@ -304,8 +311,10 @@ export class OrdersService {
         );
       });
     } catch (error) {
-      // Same key raced in from a double tap: the other request owns the order now.
-      if (!isUniqueViolation(error)) {
+      // Same key raced in from a double tap: the other request owns the order now. It also moved
+      // the cart version, so this one may fail on the cart lock before reaching the unique key.
+      const raced = await this.deps.ordersRepository.findByKey(key);
+      if (raced === null) {
         if (rxLines.length > 0)
           await this.deps.vetClient.release(orderId, 'CHECKOUT_FAILED').catch((err: unknown) => {
             this.deps.logger.warn(
@@ -315,8 +324,6 @@ export class OrdersService {
           });
         throw error;
       }
-      const raced = await this.deps.ordersRepository.findByKey(key);
-      if (raced === null) throw error;
       return this.replay(user, raced, hash, ctx);
     }
     const order = await this.mustFind(orderId);
