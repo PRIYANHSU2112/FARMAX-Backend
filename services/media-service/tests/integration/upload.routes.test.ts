@@ -1,6 +1,7 @@
 import { generateJwtKeys, signJwt } from '@farmx/common/auth';
 import { asValue } from 'awilix';
 import type { FastifyInstance } from 'fastify';
+import sharp from 'sharp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildApp } from '../../src/app.js';
@@ -23,7 +24,10 @@ const ENV = {
   ).toString('base64'),
 } as NodeJS.ProcessEnv;
 
-const token = (scope: 'full' | 'mfa_enroll' = 'full') => {
+const token = (
+  scope: 'full' | 'mfa_enroll' = 'full',
+  typ: 'INTERNAL' | 'CUSTOMER' = 'INTERNAL',
+) => {
   const now = Math.floor(Date.now() / 1000);
   return signJwt(
     {
@@ -32,7 +36,7 @@ const token = (scope: 'full' | 'mfa_enroll' = 'full') => {
       sub: 'u1',
       sid: 's1',
       jti: `j-${Math.random()}`,
-      typ: 'INTERNAL',
+      typ,
       roles: [],
       scope,
       iat: now,
@@ -80,7 +84,7 @@ const upload = (
 const UUID_V7 = '[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 
 describe('POST /upload', () => {
-  it('JPEG → WebP ≤1920×1080 at dev/<uuidv7>.webp, public-read, 201', async () => {
+  it('JPEG → WebP ≤1920×1080 at dev/<uuidv7>-t.webp + 200 px thumbnail, public-read, 201', async () => {
     const t = await build();
     const res = await upload(t.app, {
       filename: 'farm.jpg',
@@ -89,7 +93,7 @@ describe('POST /upload', () => {
     });
     expect(res.statusCode).toBe(201);
     const { data } = res.json<{ data: Record<string, unknown> }>();
-    expect(data.key).toMatch(new RegExp(`^dev/${UUID_V7}\\.webp$`));
+    expect(data.key).toMatch(new RegExp(`^dev/${UUID_V7}-t\\.webp$`));
     expect(data).toMatchObject({
       kind: 'image',
       contentType: 'image/webp',
@@ -100,6 +104,30 @@ describe('POST /upload', () => {
     expect(t.storage.putPublicObject).toHaveBeenCalledWith(
       expect.objectContaining({ key: data.key, contentType: 'image/webp' }),
     );
+    const thumbKey = String(data.key).replace('-t.webp', '-t200.webp');
+    expect(data.thumbUrl).toBe(`https://farmx.blr1.digitaloceanspaces.com/${thumbKey}`);
+    const thumb = (
+      t.storage.putPublicObject.mock.calls as unknown as [{ key: string; body: Buffer }][]
+    ).find(([o]) => o.key === thumbKey)?.[0];
+    expect(await sharp(thumb?.body).metadata()).toMatchObject({
+      format: 'webp',
+      width: 200,
+      height: 133,
+    });
+  });
+
+  it('503 when the thumbnail cannot be stored (no half upload is reported as done)', async () => {
+    const t = await build();
+    t.storage.putPublicObject.mockImplementation(((o: { key: string }) =>
+      o.key.endsWith('-t200.webp')
+        ? Promise.reject(new Error('down'))
+        : Promise.resolve()) as never);
+    const res = await upload(t.app, {
+      filename: 'farm.jpg',
+      contentType: 'image/jpeg',
+      content: await makeImage(30, 30),
+    });
+    expect(res.statusCode).toBeGreaterThanOrEqual(500);
   });
 
   it('PDF is stored unchanged', async () => {
@@ -224,14 +252,31 @@ describe('POST /upload', () => {
     expect(json.statusCode).toBe(415);
   });
 
-  it('429 after 30 uploads in 10 minutes', async () => {
+  it('staff may upload 150 files in 10 minutes', async () => {
     const t = await build();
-    await t.redis.set('farmx:media:v1:rl:upload:u1', '30', 'EX', 600);
-    const res = await upload(t.app, {
+    const image = {
       filename: 'a.jpg',
       contentType: 'image/jpeg',
       content: await makeImage(10, 10),
-    });
+    };
+    await t.redis.set('farmx:media:v1:rl:upload:u1', '30', 'EX', 600);
+    expect((await upload(t.app, image)).statusCode).toBe(201);
+    await t.redis.set('farmx:media:v1:rl:upload:u1', '150', 'EX', 600);
+    expect((await upload(t.app, image)).statusCode).toBe(429);
+  });
+
+  it('429 after 30 uploads in 10 minutes (customers)', async () => {
+    const t = await build();
+    await t.redis.set('farmx:media:v1:rl:upload:u1', '30', 'EX', 600);
+    const res = await upload(
+      t.app,
+      {
+        filename: 'a.jpg',
+        contentType: 'image/jpeg',
+        content: await makeImage(10, 10),
+      },
+      { auth: token('full', 'CUSTOMER') },
+    );
     expect(res.statusCode).toBe(429);
     expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
   });

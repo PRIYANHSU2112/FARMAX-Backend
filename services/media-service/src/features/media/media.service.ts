@@ -11,7 +11,7 @@ import {
   type UploadedMedia,
 } from './media.types.js';
 import { readHead, resolveAllowedType } from './processing/detect.js';
-import { compressImage } from './processing/image.js';
+import { compressImage, imageKeys, makeThumbnail } from './processing/image.js';
 import { uuidv7 } from './processing/uuidv7.js';
 
 const megabytes = (bytes: number) => `${Math.round(bytes / (1024 * 1024))} MB`;
@@ -43,13 +43,28 @@ export class MediaService {
     }
 
     const processed = await this.process(allowed.kind, file.path);
-    const key = `${this.deps.config.BUCKET_FOLDER_PATH}/${uuidv7()}.${processed.extension}`;
+    const folder = this.deps.config.BUCKET_FOLDER_PATH;
+    const id = uuidv7();
+    const image = allowed.kind === 'image' ? imageKeys(folder, id) : null;
+    const key = image?.key ?? `${folder}/${id}.${processed.extension}`;
+    const thumb = image === null ? null : await makeThumbnail(processed.body);
     try {
-      await this.deps.storage.putPublicObject({
-        key,
-        body: processed.body,
-        contentType: processed.contentType,
-      });
+      await Promise.all([
+        this.deps.storage.putPublicObject({
+          key,
+          body: processed.body,
+          contentType: processed.contentType,
+        }),
+        ...(image === null || thumb === null
+          ? []
+          : [
+              this.deps.storage.putPublicObject({
+                key: image.thumbKey,
+                body: thumb,
+                contentType: 'image/webp',
+              }),
+            ]),
+      ]);
     } catch (error) {
       throw new ExternalServiceError('spaces', { cause: error });
     }
@@ -61,6 +76,7 @@ export class MediaService {
     return {
       url: this.deps.storage.publicUrl(key),
       key,
+      ...(image === null ? {} : { thumbUrl: this.deps.storage.publicUrl(image.thumbKey) }),
       kind: allowed.kind,
       contentType: processed.contentType,
       size: processed.body.length,

@@ -51,6 +51,8 @@ export interface IncomingFile {
 export interface UploadedMedia {
   url: string;
   key: string;
+  /** Images only: 200 px copy for lists. */
+  thumbUrl?: string;
   kind: MediaKind;
   contentType: string;
   /** Stored size (after compression). */

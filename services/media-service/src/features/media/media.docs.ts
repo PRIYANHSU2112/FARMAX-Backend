@@ -5,7 +5,8 @@ export const MEDIA_TAG = 'Media';
 
 const uploadedSchema = Joi.object({
   url: Joi.string().uri().description('Public URL (CDN when MEDIA_PUBLIC_BASE_URL is set)'),
-  key: Joi.string().example('dev/0193a5f2-7c1e-7b2a-9f00-1a2b3c4d5e01.webp'),
+  key: Joi.string().example('dev/0193a5f2-7c1e-7b2a-9f00-1a2b3c4d5e01-t.webp'),
+  thumbUrl: Joi.string().uri().description('Images only: 200 px copy for lists (`…-t200.webp`)'),
   kind: Joi.string().valid('image', 'video', 'document'),
   contentType: Joi.string().example('image/webp'),
   size: Joi.number().integer().description('Stored bytes (after compression)'),
@@ -24,11 +25,11 @@ export const MEDIA_DOCS = {
       '',
       '| Kind | Types | Max | Stored as |',
       '|---|---|---|---|',
-      '| image | JPEG, PNG, WebP | 5 MB | WebP q80, max 1920×1080, auto-oriented, metadata removed |',
+      '| image | JPEG, PNG, WebP | 5 MB | WebP q80, max 1920×1080, auto-oriented, metadata removed + 200 px thumbnail |',
       '| video | MP4 | 50 MB | H.264 + AAC MP4, max 1080p, faststart |',
       '| document | PDF | 10 MB | unchanged |',
       '',
-      'Stored at `<folder>/<uuidv7>.<ext>` with **public-read** access. Limit: 30 uploads / 10 min per user.',
+      'Stored at `<folder>/<uuidv7>.<ext>` with **public-read** access. Limit: 30 uploads / 10 min per user (staff: 150).',
     ].join('\n'),
     fileUpload: true,
     success: {
@@ -38,8 +39,10 @@ export const MEDIA_DOCS = {
       example: {
         success: true,
         data: {
-          url: 'https://farmx.blr1.digitaloceanspaces.com/dev/0193a5f2-7c1e-7b2a-9f00-1a2b3c4d5e01.webp',
-          key: 'dev/0193a5f2-7c1e-7b2a-9f00-1a2b3c4d5e01.webp',
+          url: 'https://farmx.blr1.digitaloceanspaces.com/dev/0193a5f2-7c1e-7b2a-9f00-1a2b3c4d5e01-t.webp',
+          key: 'dev/0193a5f2-7c1e-7b2a-9f00-1a2b3c4d5e01-t.webp',
+          thumbUrl:
+            'https://farmx.blr1.digitaloceanspaces.com/dev/0193a5f2-7c1e-7b2a-9f00-1a2b3c4d5e01-t200.webp',
           kind: 'image',
           contentType: 'image/webp',
           size: 182_344,
