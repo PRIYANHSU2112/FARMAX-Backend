@@ -34,6 +34,7 @@ export function createServiceOptions(env: NodeJS.ProcessEnv = process.env): Serv
     docs: docsEnabled(config) ? createDocsOptions(config) : false,
   };
 }
+// build kk
 
 export const buildApp = (env?: NodeJS.ProcessEnv): Promise<FastifyInstance> =>
   buildService(createServiceOptions(env));
