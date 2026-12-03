@@ -1,0 +1,12 @@
+# FarmX dashboards (D-68), loaded from infra/grafana/dashboards. Change them in git, not in the UI.
+apiVersion: 1
+
+providers:
+  - name: FarmX
+    folder: FarmX
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 60
+    options:
+      path: /etc/grafana/dashboards

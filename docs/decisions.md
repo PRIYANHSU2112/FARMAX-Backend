@@ -929,6 +929,33 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
 - **Deviations from the plan (phases 4–8):** cycle orders are created at Pay, not 3 days ahead by a job; one pack size per Rx line; a post-confirm return is seen only as `order.cancelled` (there is no return event yet); PDFs are rendered on request from immutable snapshots instead of stored; OTP-style masked call and video stay as planned (VOICE mock in dev, off in prod; VIDEO Future). Future / null until a source exists: vet reply time, consignment number, product images in the order context, shed history, follow-up reminders, cycle delivery notes, WhatsApp.
 - **Deviations from the plan text:** no VET role is seeded (auth seeds only `super_admin`; roles are made in the admin panel, and doctors get `vet.consult` there); permissions, settings, the realtime outbox and the doc-number counters arrive with the phases that first use them (no placeholder code). Migration `20261226100000_vet_service_flocks` is applied to the local DB (5433) only, not Neon.
 
+### D-68 · Monitoring: shared `/metrics`, Grafana stack, Super Admin System Monitoring
+
+- **Metrics:** one `metricsPlugin` in `@farmx/common`, registered by `buildService()` for every
+  service (`METRICS_ENABLED`, default on). `http_requests_total` + `http_request_duration_seconds`
+  by route pattern (never ids) + default Node.js metrics. Services with their own metrics pass
+  `metrics` (one registry). `/metrics` is never proxied; proxied requests (`X-Forwarded-For`) get
+  Not Found. Scrape auth: `METRICS_TOKEN` (≥ 32 chars, optional; warning at start outside `local` when
+  unset) → `Authorization: Bearer` only (SHA-256 + constant-time compare, 401). Prometheus gets the
+  same env var, written to a file by its entrypoint for `credentials_file`.
+- **Logs:** Fastify's own request lines are off (they carry raw URLs); request-timing writes one
+  line per request (`request completed` / `slow request`) with route, method, statusCode, ms;
+  requestId and service from the logger bindings. `LOG_PRETTY=false` gives JSON in the local Docker
+  stack.
+- **Stack:** `infra/docker/compose.monitoring.yml`, profile `monitoring` (off by default), included
+  by the local stack and production compose. Prometheus, Loki (7 days), Grafana Alloy (Promtail is
+  end-of-life), cAdvisor, redis / OpenSearch exporters, RabbitMQ built-in metrics. Docker access via a
+  read-only socket proxy. Postgres exporter only in profile `monitoring-postgres` (Neon: scraping
+  keeps compute awake; the readiness checks show the real DB). Grafana: own login, no anonymous,
+  refuses to start without `GRAFANA_ADMIN_PASSWORD`.
+- **Admin:** gateway `GET /v1/admin/system/overview` (Super Admin GLOBAL, checked by auth-service
+  `/me` because the gateway holds no JWT key; 2 s timeout). Probes `/health/live` + `/health/ready`
+  of every upstream in parallel, statuses only, cached 5 s with one in-flight build. Infra roll-up:
+  all up / all down / mixed = degraded / unknown; RabbitMQ by TCP connect. Admin panel page
+  "System Monitoring" (GLOBAL super_admin only) with auto refresh and an "Open Grafana" button
+  (`VITE_GRAFANA_URL`); no embedding (no iframe, no framing headers).
+- **Not done:** alert rules / notifications, Grafana embedding, Neon metrics.
+
 ### D-67 · logistics-service (:3018): driver app — Phases 1–9 (complete)
 
 - **Plan:** rev 3 approved 2026-12-02 after two external reviews (51 points checked against the

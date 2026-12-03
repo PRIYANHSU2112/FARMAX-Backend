@@ -169,6 +169,9 @@ API docs (all services, one page): `http://localhost:3000/api-docs` · spec: `ht
 - `docs/search.md`: search-service (D-66): OpenSearch indexes, sync rules (task lease / fence,
   `asOf` versions), APIs, runbook (reindex, failed tasks, disk), deploy checklist. An owner that
   adds a searchable field changes its `/internal/…/search-docs` route and `indexing.indexes.ts`.
+- `docs/monitoring.md`: monitoring (D-68): shared `/metrics` in `buildService()`, Grafana stack
+  (`infra/docker/compose.monitoring.yml`, profile `monitoring`), 4 dashboards, admin System
+  Monitoring. New service → add its target to `infra/monitoring/prometheus.yml`.
 - `docs/oms/`: approved order-management + payment-service design (D-34…D-45; admin-confirmed
   orders, recovery playbook, refund lifecycles). Build order P1 inventory → P2 payment → P3 orders → P4 admin.
 

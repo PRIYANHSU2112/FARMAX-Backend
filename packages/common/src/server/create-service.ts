@@ -118,8 +118,12 @@ export async function buildService(options: ServiceOptions): Promise<FastifyInst
   await app.register(errorHandlerPlugin);
   // After the error handler: the /metrics route keeps the standard error envelope.
   if (options.config.METRICS_ENABLED !== false) {
+    const token = options.config.METRICS_TOKEN;
+    if (token === undefined && options.config.APP_ENV !== 'local')
+      app.log.warn('METRICS_TOKEN not set: /metrics is open to anyone who reaches this port');
     await app.register(metricsPlugin, {
       serviceName: options.config.SERVICE_NAME,
+      token,
       ...(options.metrics ? { source: options.metrics } : {}),
     });
   }

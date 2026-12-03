@@ -1,3 +1,4 @@
+import { createConfig } from '../../config/index.js';
 import { createLogger } from '../../logger/index.js';
 import { type ServiceOptions, buildService } from '../../server/index.js';
 import type { Cradle } from '@fastify/awilix';
@@ -96,6 +97,34 @@ describe('metrics plugin', () => {
     expect(collected).toBe(1);
     expect(res.body).toContain('jobs_total{service="order-service"} 1');
     expect(res.body).toContain('route="/orders/:id"');
+  });
+
+  it('with METRICS_TOKEN, only a scrape with that Bearer token reads metrics', async () => {
+    const token = 'a'.repeat(40);
+    const service = await build({ config: { ...config, METRICS_TOKEN: token } });
+    const read = (authorization?: string) =>
+      service.inject({
+        url: '/metrics',
+        ...(authorization === undefined ? {} : { headers: { authorization } }),
+      });
+    const none = await read();
+    expect(none.statusCode).toBe(401);
+    expect(none.json()).toMatchObject({ success: false, error: { code: 'UNAUTHORIZED' } });
+    expect((await read(`Bearer ${'b'.repeat(40)}`)).statusCode).toBe(401);
+    expect((await read(token)).statusCode).toBe(401);
+    const ok = await read(`Bearer ${token}`);
+    expect(ok.statusCode).toBe(200);
+    expect(ok.body).toContain('http_requests_total');
+  });
+
+  it('rejects a METRICS_TOKEN shorter than 32 characters and treats empty as unset', () => {
+    const env = { SERVICE_NAME: 'order-service', PORT: '3007' };
+    expect(() => createConfig(undefined, { env: { ...env, METRICS_TOKEN: 'short' } })).toThrow(
+      /METRICS_TOKEN/,
+    );
+    expect(createConfig(undefined, { env: { ...env, METRICS_TOKEN: '' } }).METRICS_TOKEN).toBe(
+      undefined,
+    );
   });
 
   it('METRICS_ENABLED=false removes /metrics', async () => {

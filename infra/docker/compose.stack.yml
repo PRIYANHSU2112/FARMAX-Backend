@@ -12,6 +12,8 @@ name: farmx
 
 include:
   - compose.yml # postgres, redis-cache, redis-queue, rabbitmq (same volumes as `pnpm infra:up`)
+  # Prometheus, Loki, Grafana, ...: off unless the `monitoring` profile is on (`pnpm docker:monitoring`).
+  - ./compose.monitoring.yml
 
 x-build: &build
   context: ../..
@@ -21,6 +23,8 @@ x-build: &build
 x-env: &env
   NODE_ENV: production
   HOST: 0.0.0.0
+  # JSON logs even with APP_ENV=local, so Loki can read level / requestId.
+  LOG_PRETTY: 'false'
   DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://${POSTGRES_USER:-farmx}:${POSTGRES_PASSWORD:-farmx}@postgres:5432/${POSTGRES_DB:-farmx}}
   REDIS_CACHE_URL: redis://redis-cache:6379
   REDIS_QUEUE_URL: redis://redis-queue:6379

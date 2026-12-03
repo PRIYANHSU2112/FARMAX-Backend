@@ -24,6 +24,8 @@ export interface BaseConfig {
   SLOW_REQUEST_MS?: number;
   /** Prometheus `/metrics` on the service port. Default on. */
   METRICS_ENABLED?: boolean;
+  /** When set, `/metrics` needs `Authorization: Bearer <token>` (Prometheus sends it). */
+  METRICS_TOKEN?: string;
 }
 
 export const baseEnvSchema = Joi.object<BaseConfig>({
@@ -45,4 +47,5 @@ export const baseEnvSchema = Joi.object<BaseConfig>({
   SHUTDOWN_TIMEOUT_MS: Joi.number().integer().min(1000).max(120_000).default(25_000),
   SLOW_REQUEST_MS: Joi.number().integer().min(1).max(60_000).default(300),
   METRICS_ENABLED: Joi.boolean().truthy('1').falsy('0').default(true),
+  METRICS_TOKEN: Joi.string().min(32).empty(''),
 });

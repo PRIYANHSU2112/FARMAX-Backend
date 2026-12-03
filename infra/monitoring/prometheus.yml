@@ -1,0 +1,74 @@
+# FarmX Prometheus (D-68). Targets are compose service names (same in the local stack and in
+# production). NEW SERVICE → add host:port to `farmx-services` below.
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # Every app's /metrics (shared plugin in @farmx/common). Metrics carry their own `service`
+  # label; the relabel gives `up` the same label so DOWN services show by name.
+  - job_name: farmx-services
+    honor_labels: true
+    # METRICS_TOKEN, written by the container entrypoint (compose.monitoring.yml).
+    authorization:
+      type: Bearer
+      credentials_file: /tmp/metrics-token
+    static_configs:
+      - targets:
+          - api-gateway:3000
+          - auth-service:3001
+          - media-service:3002
+          - farm-service:3003
+          - catalog-service:3004
+          - product-service:3005
+          - user-service:3006
+          - order-service:3007
+          - inventory-service:3008
+          - payment-service:3009
+          - notification-service:3010
+          - call-service:3011
+          - wallet-service:3012
+          - support-service:3013
+          - warehouse-service:3014
+          - quality-service:3015
+          - vet-service:3016
+          - search-service:3017
+          - logistics-service:3018
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: '([^:]+):\d+'
+        target_label: service
+
+  - job_name: cadvisor
+    static_configs:
+      - targets: [cadvisor:8080]
+
+  # BullMQ key sizes (wait / active / delayed / failed / prioritized) come with this one.
+  - job_name: redis-queue
+    static_configs:
+      - targets: [redis-exporter:9121]
+        labels: { redis: redis-queue }
+
+  - job_name: redis-cache
+    metrics_path: /scrape
+    params:
+      target: [redis://redis-cache:6379]
+    static_configs:
+      - targets: [redis-exporter:9121]
+        labels: { redis: redis-cache }
+
+  # Built-in rabbitmq_prometheus plugin; per-object = one series per queue.
+  - job_name: rabbitmq
+    metrics_path: /metrics/per-object
+    static_configs:
+      - targets: [rabbitmq:15692]
+
+  - job_name: opensearch
+    static_configs:
+      - targets: [opensearch-exporter:9114]
+
+  # Only running with COMPOSE_PROFILES=...,monitoring-postgres (self-hosted DB); else just absent.
+  - job_name: postgres
+    static_configs:
+      - targets: [postgres-exporter:9187]

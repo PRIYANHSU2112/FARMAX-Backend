@@ -5,6 +5,11 @@
 # (3) it under api-gateway.depends_on. services/api-gateway/tests/unit/compose.test.ts fails
 # until you do. (infra/docker/compose.stack.yml is the LOCAL stack for `pnpm docker:up`.)
 
+# Monitoring (D-68): Prometheus, Loki, Grafana, ... Off unless COMPOSE_PROFILES=monitoring
+# (docs/monitoring.md).
+include:
+  - path: ./infra/docker/compose.monitoring.yml
+
 # Log rotation for every container
 x-log: &log
   logging:

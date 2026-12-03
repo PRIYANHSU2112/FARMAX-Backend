@@ -1,0 +1,67 @@
+// FarmX log pipeline (D-68): every container's stdout/stderr → Loki.
+// Docker is read through the read-only socket proxy, never the raw socket.
+
+discovery.docker "containers" {
+  host = "tcp://docker-socket-proxy:2375"
+}
+
+discovery.relabel "containers" {
+  targets = []
+
+  // Compose service name (auth-service, redis-queue, ...): the `service` dropdown in Grafana.
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "container"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    target_label  = "project"
+  }
+  // Always set, so containers outside Compose still have a stream label.
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container_name"
+  }
+}
+
+loki.source.docker "containers" {
+  host          = "tcp://docker-socket-proxy:2375"
+  targets       = discovery.docker.containers.targets
+  relabel_rules = discovery.relabel.containers.rules
+  forward_to    = [loki.process.pino.receiver]
+}
+
+// Pino JSON ({"level":"info","service":...,"requestId":...}). Lines that are not JSON (crash
+// output, infra containers) pass through unchanged, without a level.
+loki.process "pino" {
+  stage.json {
+    expressions = {
+      level       = "level",
+      request_id  = "requestId",
+      status_code = "statusCode",
+      route       = "route",
+    }
+  }
+
+  // Only low-cardinality values become labels; ids go to structured metadata.
+  stage.labels {
+    values = { level = "" }
+  }
+
+  stage.structured_metadata {
+    values = {
+      request_id  = "",
+      status_code = "",
+      route       = "",
+    }
+  }
+
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

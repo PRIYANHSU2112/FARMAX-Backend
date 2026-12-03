@@ -1,4 +1,6 @@
-import { NotFoundError } from '../errors/index.js';
+import { createHash, timingSafeEqual } from 'node:crypto';
+
+import { NotFoundError, UnauthorizedError } from '../errors/index.js';
 import type { FastifyPluginCallback } from 'fastify';
 import fp from 'fastify-plugin';
 import { Counter, Histogram, Registry, collectDefaultMetrics } from 'prom-client';
@@ -14,7 +16,11 @@ export interface MetricsSource {
 export interface MetricsOptions {
   serviceName: string;
   source?: MetricsSource;
+  /** Scrape token: when set, `/metrics` needs `Authorization: Bearer <token>`. */
+  token?: string | undefined;
 }
+
+const digest = (value: string): Buffer => createHash('sha256').update(value).digest();
 
 const UNCOUNTED = new Set(['/metrics', '/health/live', '/health/ready']);
 
@@ -54,11 +60,18 @@ const plugin: FastifyPluginCallback<MetricsOptions> = (app, options, done) => {
     next();
   });
 
+  // SHA-256 digests compared in constant time (equal length, no timing leak).
+  const expected = options.token === undefined ? undefined : digest(`Bearer ${options.token}`);
   app.get('/metrics', { schema: { hide: true }, logLevel: 'warn' }, async (request, reply) => {
-    // shortcut: only blocks requests that came through a proxy (Traefik, nginx); a direct hit on
-    // an open host port still reads metrics — add a scrape token if such a port is public.
+    // Never through a proxy (Traefik, nginx): Prometheus scrapes the service port directly.
     if (request.headers['x-forwarded-for'] !== undefined || request.headers.forwarded !== undefined)
       throw new NotFoundError('Route');
+    const { authorization } = request.headers;
+    if (
+      expected !== undefined &&
+      (authorization === undefined || !timingSafeEqual(digest(authorization), expected))
+    )
+      throw new UnauthorizedError('Invalid metrics token');
     const body = source ? await source.render() : await registry.metrics();
     return reply.header('content-type', registry.contentType).send(body);
   });
