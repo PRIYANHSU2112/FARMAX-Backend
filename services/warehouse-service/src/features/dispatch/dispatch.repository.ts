@@ -525,6 +525,14 @@ export class DispatchRepository {
     });
   }
 
+  /** D-67 Phase 6: every stored point of a trip (paid km). */
+  pingsOf(tripId: string) {
+    return this.db.wmsTripPing.findMany({
+      where: { tripId },
+      select: { at: true, lat: true, lng: true, accuracyM: true },
+    });
+  }
+
   /** Many pings at once; an exact repeat (same trip + time) is ignored. */
   async addPings(
     tx: Tx,

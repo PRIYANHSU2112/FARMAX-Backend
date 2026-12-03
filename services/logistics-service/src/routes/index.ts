@@ -4,6 +4,7 @@ import type { LogisticsConfig } from '../config/index.js';
 import { DRIVER_TAG, tagOf } from '../docs/shared.js';
 import { AUDIT_AREA, auditModule } from '../features/audit/index.js';
 import { CHECKLISTS_AREA, checklistsModule } from '../features/checklists/index.js';
+import { BANK_AREA, bankAdminModule, driverBankModule } from '../features/bank/index.js';
 import { CLOSING_AREA, closingModule } from '../features/closing/index.js';
 import {
   CUSTODY_AREA,
@@ -32,6 +33,7 @@ import {
 } from '../features/exceptions/index.js';
 import { HOME_AREA, homeModule } from '../features/home/index.js';
 import { PROJECTIONS_AREA, projectionsModule } from '../features/projections/index.js';
+import { RATE_CARDS_AREA, rateCardsModule } from '../features/ratecards/index.js';
 import { readingsModule } from '../features/readings/index.js';
 import { SETTINGS_AREA, settingsModule } from '../features/settings/index.js';
 import {
@@ -40,6 +42,13 @@ import {
   shiftsAdminModule,
   shiftsModule,
 } from '../features/shifts/index.js';
+import {
+  STATEMENTS_AREA,
+  WALLET_AREA,
+  statementsAdminModule,
+  statementsModule,
+  walletModule,
+} from '../features/statements/index.js';
 import { TRIPS_AREA, tripsModule } from '../features/trips/index.js';
 import {
   VISITS_AREA,
@@ -80,6 +89,12 @@ export const features: readonly ServiceModule[] = [
   visitsModule,
   visitsAdminModule,
   closingModule,
+  rateCardsModule,
+  driverBankModule,
+  bankAdminModule,
+  walletModule,
+  statementsModule,
+  statementsAdminModule,
   projectionsModule,
 ];
 
@@ -96,6 +111,11 @@ const DRIVER_AREAS: [string, string][] = [
     'At the farm: stop detail, code, seals, photos, lines, cold check, confirm, cannot deliver.',
   ],
   [CLOSING_AREA, 'End Shift sheet, shipper / logger returns, end the shift.'],
+  [WALLET_AREA, 'Balances, earnings chart, daily statements with the payout breakdown.'],
+  [
+    BANK_AREA,
+    'Payout bank account / UPI (penny drop, change with cooling + approval), IFSC lookup.',
+  ],
 ];
 
 const PANEL_AREAS: [string, string][] = [
@@ -108,6 +128,7 @@ const PANEL_AREAS: [string, string][] = [
     EXCEPTIONS_AREA,
     'Control-tower exceptions: custody issues, temperature excursions, readiness, long shifts.',
   ],
+  [STATEMENTS_AREA, 'Daily driver earning statements (admin: approve, hold, adjust, TDS report).'],
 ];
 
 /** Spec only (`/api-docs.json`); the gateway merges it into the single FarmX Swagger UI. */
@@ -115,7 +136,7 @@ export const createDocsOptions = (config: LogisticsConfig): DocsOptions => ({
   title: 'FarmX Logistics Service API',
   version: config.SERVICE_VERSION,
   description:
-    'Driver app and logistics management (D-67): driver profiles and consent, compliance documents with four-eyes review and expiry, eligibility that gates warehouse trips, shifts with the vehicle checklist, trips (accept / decline, route, Back at depot), GPS pings, deliveries, scan and home. Later phases: custody, cold chain, delivery handover, earnings and payouts.',
+    'Driver app and logistics management (D-67): driver profiles and consent, compliance documents with four-eyes review and expiry, eligibility that gates warehouse trips, shifts with the vehicle checklist, trips (accept / decline, route, Back at depot), GPS pings, deliveries, scan and home. Custody, cold chain, delivery handover, end of shift, rate cards, daily statements with TDS, RazorpayX payouts, wallet and bank details.',
   tags: [
     { name: 'Health', description: 'Public liveness and readiness probes.' },
     ...DRIVER_AREAS.map(([area, description]) => ({
@@ -139,6 +160,14 @@ export const createDocsOptions = (config: LogisticsConfig): DocsOptions => ({
     {
       name: tagOf('admin', PROJECTIONS_AREA),
       description: 'Admin panel: rebuild the fleet / trip copies from warehouse-service.',
+    },
+    {
+      name: tagOf('admin', RATE_CARDS_AREA),
+      description: 'Admin panel: driver rate cards (per trip, km, stop, node drop, lost asset).',
+    },
+    {
+      name: tagOf('admin', BANK_AREA),
+      description: 'Admin panel: driver bank accounts and change approvals.',
     },
     { name: tagOf('admin', AUDIT_AREA), description: 'Admin panel: append-only logistics audit.' },
   ],

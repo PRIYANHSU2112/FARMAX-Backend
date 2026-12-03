@@ -41,6 +41,8 @@ model LgxDriverProfile {
   sourceVersion          Int           @default(-1)
   /// user.deleted.v1 applied (identity anonymised; statements kept).
   deletedAt              DateTime?
+  /// D-67 Phase 6: 194C(6) transporter declaration accepted by finance (TDS 0 %).
+  tdsExempt              Boolean       @default(false)
   version                Int           @default(0)
   createdAt              DateTime      @default(now())
   updatedAt              DateTime      @updatedAt

@@ -5,11 +5,23 @@ import type { Cradle } from '@fastify/awilix';
 
 import type { GatewayPayment } from '../../adapters/gateway.js';
 import { MockGateway } from '../../adapters/mock-gateway.js';
+import {
+  type RzpxPayout,
+  type RzpxValidation,
+  toProviderPayout,
+  toProviderValidation,
+} from '../../adapters/payouts.js';
 import { type RzpPayment, type RzpRefund, toPayment, toRefund } from '../../adapters/razorpay.js';
 
 type Deps = Pick<
   Cradle,
-  'webhooksRepository' | 'gateway' | 'paymentsService' | 'refundsService' | 'logger'
+  | 'webhooksRepository'
+  | 'gateway'
+  | 'paymentsService'
+  | 'refundsService'
+  | 'payoutsService'
+  | 'payoutProvider'
+  | 'logger'
 >;
 
 interface RzpWebhook {
@@ -17,6 +29,8 @@ interface RzpWebhook {
   payload?: {
     payment?: { entity?: RzpPayment };
     refund?: { entity?: RzpRefund };
+    payout?: { entity?: RzpxPayout };
+    'fund_account.validation'?: { entity?: RzpxValidation };
   };
 }
 
@@ -39,12 +53,33 @@ const sha256 = (data: Buffer | string) => createHash('sha256').update(data).dige
 export class WebhooksService {
   constructor(private readonly deps: Deps) {}
 
-  async receive(
+  receive(raw: Buffer, signature: string | undefined, eventIdHeader: string | undefined) {
+    const { gateway } = this.deps;
+    return this.store(raw, signature, eventIdHeader, gateway.name, (r, s) =>
+      gateway.verifyWebhookSignature(r, s),
+    );
+  }
+
+  /** RazorpayX (payouts, fund-account validations): its own webhook secret. */
+  receivePayouts(raw: Buffer, signature: string | undefined, eventIdHeader: string | undefined) {
+    const provider = this.deps.payoutProvider;
+    return this.store(
+      raw,
+      signature,
+      eventIdHeader,
+      provider.name === 'MOCK' ? 'MOCK_PAYOUTS' : provider.name,
+      (r, s) => provider.verifyWebhookSignature(r, s),
+    );
+  }
+
+  private async store(
     raw: Buffer,
     signature: string | undefined,
     eventIdHeader: string | undefined,
+    provider: string,
+    verify: (raw: Buffer, signature: string) => boolean,
   ): Promise<{ stored: boolean }> {
-    if (signature === undefined || !this.deps.gateway.verifyWebhookSignature(raw, signature)) {
+    if (signature === undefined || !verify(raw, signature)) {
       this.deps.logger.warn({ bytes: raw.length }, 'webhook with a missing or invalid signature');
       throw new UnauthorizedError('Invalid webhook signature');
     }
@@ -57,7 +92,7 @@ export class WebhooksService {
     const type = typeof body.event === 'string' ? body.event.slice(0, 60) : 'unknown';
     const eventId = (eventIdHeader ?? `sha256:${sha256(raw)}`).slice(0, 80);
     const stored = await this.deps.webhooksRepository.insert({
-      provider: this.deps.gateway.name,
+      provider,
       eventId,
       type,
       payloadSha256: sha256(raw),
@@ -144,6 +179,23 @@ export class WebhooksService {
       return (await this.deps.refundsService.onGatewayRefund(toRefund(entity)))
         ? null
         : 'UNKNOWN_REFUND';
+    }
+    if (type.startsWith('payout.')) {
+      const entity = body.payload?.payout?.entity;
+      if (entity === undefined) return 'no payout entity';
+      return (await this.deps.payoutsService.applyProvider(toProviderPayout(entity), 'webhook'))
+        ? null
+        : 'unknown or stale payout';
+    }
+    if (type.startsWith('fund_account.validation.')) {
+      const entity = body.payload?.['fund_account.validation']?.entity;
+      if (entity === undefined) return 'no validation entity';
+      return (await this.deps.payoutsService.applyValidation(
+        toProviderValidation(entity),
+        'webhook',
+      ))
+        ? null
+        : 'unknown or already validated fund account';
     }
     return `ignored event ${type}`;
   }

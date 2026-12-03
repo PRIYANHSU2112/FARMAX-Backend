@@ -35,4 +35,23 @@ export const webhooksRoutes: FastifyPluginAsync = async (app) => {
       return { status: 'ok', duplicate: !stored };
     },
   );
+
+  app.post<{ Body: Buffer }>(
+    '/razorpayx',
+    {
+      schema: routeDocs(WEBHOOK_DOCS.razorpayx),
+      preHandler: rateLimit('webhook', 600, 60),
+    },
+    async (req) => {
+      const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const { stored } = await req.diScope
+        .resolve('webhooksService')
+        .receivePayouts(
+          raw,
+          header(req.headers['x-razorpay-signature']),
+          header(req.headers['x-razorpay-event-id']),
+        );
+      return { status: 'ok', duplicate: !stored };
+    },
+  );
 };

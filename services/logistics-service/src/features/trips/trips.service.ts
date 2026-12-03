@@ -82,6 +82,14 @@ export class TripsService {
     return this.deps.tripsRepository.find(tripId);
   }
 
+  departedBetween(driverId: string, from: Date, to: Date): Promise<TripViewRow[]> {
+    return this.deps.tripsRepository.departedBetween(driverId, from, to);
+  }
+
+  assetsReconciled(tx: Tx, tripId: string, at: Date, lost: number): Promise<void> {
+    return this.deps.tripsRepository.assetsReconciled(tx, tripId, at, lost);
+  }
+
   ofDriverSince(driverId: string, since: Date): Promise<TripViewRow[]> {
     return this.deps.tripsRepository.ofDriverSince(driverId, since);
   }

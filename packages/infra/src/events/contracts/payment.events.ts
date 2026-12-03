@@ -21,6 +21,8 @@ export const PAYMENT_EVENTS = {
   vetServiceCaptured: 'payment.vet_service_captured.v1',
   vetServiceFailed: 'payment.vet_service_failed.v1',
   vetServiceRefunded: 'payment.vet_service_refunded.v1',
+  payoutStatusChanged: 'payout.status_changed.v1',
+  fundAccountStatusChanged: 'payout.fund_account_status_changed.v1',
 } as const;
 
 export type PaymentEventType = (typeof PAYMENT_EVENTS)[keyof typeof PAYMENT_EVENTS];
@@ -173,7 +175,34 @@ export interface PaymentVetServiceRefundedV1 {
   reason: string | null;
 }
 
+/** D-67: a payout moved (ranked: QUEUED < PROCESSING < PROCESSED / FAILED < REVERSED). */
+export interface PayoutStatusChangedV1 {
+  payoutId: string;
+  sourceType: string;
+  /** The caller's key, e.g. `lgx-stmt:{statementId}:{attempt}`. */
+  sourceRef: string;
+  status: 'QUEUED' | 'PROCESSING' | 'PROCESSED' | 'FAILED' | 'REVERSED';
+  /** Provider reason (`low_balance` while QUEUED, failure text). */
+  reason: string | null;
+  utr: string | null;
+  amountPaise: number;
+  at: string;
+}
+
+/** D-67: a fund account's validation (penny drop + name match) finished. */
+export interface FundAccountStatusChangedV1 {
+  fundAccountId: string;
+  ownerType: string;
+  ownerId: string;
+  status: 'VERIFIED' | 'FAILED';
+  nameMatch: boolean | null;
+  failureReason: string | null;
+  at: string;
+}
+
 export interface PaymentEventMap {
+  'payout.status_changed.v1': PayoutStatusChangedV1;
+  'payout.fund_account_status_changed.v1': FundAccountStatusChangedV1;
   'payment.captured.v1': PaymentCapturedV1;
   'payment.failed.v1': PaymentFailedV1;
   'payment.expired.v1': PaymentExpiredV1;

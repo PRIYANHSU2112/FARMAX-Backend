@@ -19,7 +19,7 @@ export const queueConnection = (url: string): ConnectionOptions => {
 };
 
 /** On-demand jobs (one at a time: the fixed jobId dedupes a second request while one waits). */
-export type OnDemandJob = 'projections-resync' | 'eligibility-recompute';
+export type OnDemandJob = 'projections-resync' | 'eligibility-recompute' | 'statement-payouts';
 
 /**
  * Jobs (one tick across ALL replicas):
@@ -28,6 +28,9 @@ export type OnDemandJob = 'projections-resync' | 'eligibility-recompute';
  *   shift-auto-close       every 10 min OPEN shifts past 14 h (36 h with a running trip) → AUTO_CLOSED
  *   delivery-sync          every minute CONFIRMING / FAILING stops → warehouse (backoff 1 … 30 min),
  *                          then trips whose shift ended while stops were syncing → complete
+ *   statement-settle       hourly      build missing DRAFT statements; settle due ones (→ AWAITING_APPROVAL)
+ *   statement-payouts      every 15 min + after approvals: APPROVED statements → RazorpayX payouts
+ *   bank-housekeeping      hourly      delete passbook photos once the account is decided (≤ 7 days)
  *   projections-resync     on demand   page warehouse fleet master → driver / vehicle / trip copies
  *   eligibility-recompute  on demand   after the eligibility rules change (every driver + vehicle)
  */
@@ -59,6 +62,21 @@ export class JobsRuntime {
       { every: 60_000 },
       { name: 'delivery-sync' },
     );
+    await this.queue.upsertJobScheduler(
+      'statement-settle',
+      { every: 60 * 60_000 },
+      { name: 'statement-settle' },
+    );
+    await this.queue.upsertJobScheduler(
+      'statement-payouts',
+      { every: 15 * 60_000 },
+      { name: 'statement-payouts' },
+    );
+    await this.queue.upsertJobScheduler(
+      'bank-housekeeping',
+      { every: 60 * 60_000 },
+      { name: 'bank-housekeeping' },
+    );
     this.worker = new Worker(
       JOBS_QUEUE,
       async (job) => {
@@ -72,6 +90,12 @@ export class JobsRuntime {
           }
           case 'shift-auto-close':
             return this.cradle.shiftsService.autoClose();
+          case 'statement-settle':
+            return this.cradle.statementsService.settleDue();
+          case 'statement-payouts':
+            return this.cradle.statementsService.payoutDue();
+          case 'bank-housekeeping':
+            return this.cradle.bankService.housekeeping();
           case 'projections-resync':
             return this.cradle.projectionsService.resync();
           case 'eligibility-recompute':

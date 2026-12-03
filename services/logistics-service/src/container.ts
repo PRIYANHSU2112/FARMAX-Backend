@@ -11,6 +11,7 @@ import { EventsRuntime } from './adapters/events.js';
 import { JobsRuntime } from './adapters/jobs.js';
 import { MediaClient } from './adapters/media-client.js';
 import { PiiCrypto } from './adapters/pii-crypto.js';
+import { PaymentClient } from './adapters/payment-client.js';
 import { WarehouseClient } from './adapters/warehouse-client.js';
 import type { LogisticsConfig } from './config/index.js';
 
@@ -26,6 +27,8 @@ declare module '@fastify/awilix' {
     accessClient: AccessClient;
     mediaClient: MediaClient;
     warehouseClient: WarehouseClient;
+    /** payment-service: fund accounts + payouts (D-67 Phase 6). */
+    paymentClient: PaymentClient;
     /** PAN / document numbers: AES-256-GCM + keyed HMAC (D-24). */
     piiCrypto: PiiCrypto;
     tokenVerifier: TokenVerifier;
@@ -72,6 +75,9 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     ).singleton(),
     warehouseClient: asFunction(
       (cradle: Cradle) => new WarehouseClient({ config: cradle.config, logger: cradle.logger }),
+    ).singleton(),
+    paymentClient: asFunction(
+      (cradle: Cradle) => new PaymentClient({ config: cradle.config }),
     ).singleton(),
     piiCrypto: asFunction(({ config: cfg, logger: log }: Cradle) => {
       if (cfg.LOGISTICS_PII_ENC_KEY !== undefined && cfg.LOGISTICS_PII_HMAC_KEY !== undefined)

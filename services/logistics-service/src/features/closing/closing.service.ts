@@ -9,6 +9,7 @@ import { conflict } from '../../middleware/http.js';
 import type { AuditService } from '../audit/index.js';
 import type { ExceptionsService } from '../exceptions/index.js';
 import type { SettingsService } from '../settings/index.js';
+import type { StatementsService } from '../statements/index.js';
 import { type ShiftsService, shiftView } from '../shifts/index.js';
 import { DONE, type TripViewRow, type TripsService } from '../trips/index.js';
 import { PENDING_SYNC, type VisitRow, type VisitsService } from '../visits/index.js';
@@ -19,6 +20,7 @@ interface Deps {
   visitsService: VisitsService;
   exceptionsService: ExceptionsService;
   settingsService: SettingsService;
+  statementsService: StatementsService;
   warehouseClient: WarehouseClient;
   mediaClient: MediaClient;
   auditService: AuditService;
@@ -194,6 +196,8 @@ export class ClosingService {
       d,
       trips.filter((t) => t.status === 'DEPARTED' || t.status === 'COMPLETED'),
     );
+    // The day's statement starts as DRAFT ("Calculating"); the hourly job settles it later.
+    await this.deps.statementsService.buildAfterShift(d.driverId, closed.startedAt);
     return { shift: shiftView(closed), tripCompletion, unreturnedAssets };
   }
 

@@ -11,6 +11,7 @@ import { EventsRuntime } from './adapters/events.js';
 import type { PaymentGateway } from './adapters/gateway.js';
 import { JobsRuntime } from './adapters/jobs.js';
 import { MockGateway } from './adapters/mock-gateway.js';
+import { MockPayouts, type PayoutProvider, RazorpayXPayouts } from './adapters/payouts.js';
 import { RazorpayGateway } from './adapters/razorpay.js';
 import { WalletClient } from './adapters/wallet-client.js';
 import type { PaymentConfig } from './config/index.js';
@@ -32,6 +33,8 @@ declare module '@fastify/awilix' {
     walletClient: WalletClient;
     /** Outbox relay + event consumer (started by server.ts when EVENTS_ENABLED). */
     eventsRuntime: EventsRuntime;
+    /** D-67 payouts: RazorpayX (prod) or the mock (dev / test). */
+    payoutProvider: PayoutProvider;
     /** BullMQ schedulers + worker (started by server.ts when JOBS_ENABLED). */
     jobsRuntime: JobsRuntime;
   }
@@ -74,6 +77,11 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     ).singleton(),
     walletClient: asFunction(
       (cradle: Cradle) => new WalletClient({ config: cradle.config, logger: cradle.logger }),
+    ).singleton(),
+    payoutProvider: asFunction((cradle: Cradle) =>
+      cradle.config.PAYOUT_PROVIDER === 'razorpayx'
+        ? new RazorpayXPayouts(cradle.config, cradle.logger)
+        : new MockPayouts(cradle.config),
     ).singleton(),
     gateway: asFunction((cradle: Cradle) =>
       cradle.config.PAYMENT_PROVIDER === 'razorpay'

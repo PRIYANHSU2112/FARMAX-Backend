@@ -46,6 +46,7 @@ const next = (rows: readonly { id: string }[], limit: number) =>
  *   POST /stops/:shipmentId/start | /otp/verify | /otp/resend | /deliver | /override | /fail
  *        (deliver / override idempotent on sourceRef; fail idempotent per attempt)
  *   POST /returns/scan · GET /trips/:tripId/assets   end of shift: shipper / logger returns
+ *   GET /trips/:tripId/distance                      paid km from stored GPS points (statements)
  */
 export const dispatchInternalRoutes: FastifyPluginAsync = async (app) => {
   const token = app.diContainer.resolve('config').INTERNAL_SERVICE_TOKEN;
@@ -407,6 +408,20 @@ export const dispatchInternalRoutes: FastifyPluginAsync = async (app) => {
       const b = req.body as { driverId: string; code: string };
       return ok(await driver(req).returnScan(b.driverId, b.code));
     },
+  );
+  app.get(
+    '/trips/:tripId/distance',
+    {
+      schema: { hide: true, params: Joi.object({ tripId: ID.required() }), querystring: DRIVER },
+      onRequest: guard,
+    },
+    async (req) =>
+      ok(
+        await driver(req).distance(
+          (req.query as { driverId: string }).driverId,
+          (req.params as { tripId: string }).tripId,
+        ),
+      ),
   );
   app.get(
     '/trips/:tripId/assets',

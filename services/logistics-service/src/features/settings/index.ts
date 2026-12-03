@@ -6,6 +6,8 @@ export {
   DOC_TYPES,
   DRIVER_DOC_TYPES,
   type DocType,
+  type DriverType,
+  type TdsRule,
   type FailureReason,
   type SettingValues,
   VEHICLE_DOC_TYPES,

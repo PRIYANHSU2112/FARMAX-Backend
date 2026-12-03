@@ -635,7 +635,7 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
       },
       {
         key: 'logistics.fare_rate_manage',
-        description: 'Change per-kilometre fare rates',
+        description: 'Change per-kilometre fare rates (D-67 driver rate cards)',
         sensitive: true,
         scopes: G,
       },
@@ -667,6 +667,25 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
       {
         key: 'logistics.settings_manage',
         description: 'Change driver-app settings and resync logistics projections (D-67)',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'logistics.statements_view',
+        description: 'View driver earning statements, payouts and the TDS report (D-67)',
+        scopes: GW,
+      },
+      {
+        key: 'logistics.statements_approve',
+        description:
+          'Adjust, hold, reject and approve driver statements for payout (D-67; never your own adjustment)',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'logistics.bank_change_approve',
+        description:
+          'Approve or reject a driver bank account change after the cooling period (D-67)',
         sensitive: true,
         scopes: G,
       },

@@ -19,6 +19,11 @@ export const LOGISTICS_BINDINGS = [
   'dispatch.driver_changed.v1',
   'dispatch.vehicle_changed.v1',
   'dispatch.trip_changed.v1',
+  // Asset returns confirmed by the warehouse (lost shippers → statement deductions).
+  'dispatch.trip_assets_reconciled.v1',
+  // payment-service: penny-drop results and payout status (D-67 Phase 6).
+  'payout.fund_account_status_changed.v1',
+  'payout.status_changed.v1',
   // DPDP: anonymise the driver profile, delete documents and photos.
   'user.deleted.v1',
 ];
@@ -66,7 +71,8 @@ export const emitLogisticsEvent = async <T extends LogisticsEventType>(
 /**
  * Outbox relay (logistics events → RabbitMQ) + one durable consumer queue (fleet + auth events).
  * Each event runs inside the inbox transaction, so a redelivered event is a no-op.
- * Handler order matters: drivers (projection) → documents (eligibility) → trips → custody.
+ * Handler order matters: drivers (projection) → documents (eligibility) → trips → custody → bank →
+ * statements.
  * Started by server.ts only (never in tests).
  */
 export class EventsRuntime {
@@ -87,6 +93,8 @@ export class EventsRuntime {
         this.cradle.documentsEventHandlers,
         this.cradle.tripsEventHandlers,
         this.cradle.custodyEventHandlers,
+        this.cradle.bankEventHandlers,
+        this.cradle.statementsEventHandlers,
       ),
     });
   }

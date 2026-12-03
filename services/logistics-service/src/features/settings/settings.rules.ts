@@ -37,6 +37,33 @@ export interface SettingValues {
     emergency: Contact | null;
     dispatchers: Record<string, Contact>;
   };
+  /**
+   * Earnings (Phase 6): a DRAFT statement settles `settleHours` after the day's last shift ends;
+   * asset returns are awaited `assetWaitHours`; km review flags trip GPS km outside
+   * kmLowPct…kmHighPct of the planned route or a GPS gap over maxGapMin; bank changes cool down.
+   */
+  earnings: {
+    settleHours: number;
+    assetWaitHours: number;
+    kmLowPct: number;
+    kmHighPct: number;
+    maxGapMin: number;
+    bankCoolingHours: number;
+    passbookDays: number;
+  };
+  /** TDS per driver type (defaults = section 194C; the CA must confirm before live payouts). */
+  tds: Record<DriverType, TdsRule>;
+}
+export type DriverType = 'EMPLOYEE' | 'PARTNER' | 'THREE_PL';
+export interface TdsRule {
+  enabled: boolean;
+  section: string;
+  rateWithPanPct: number;
+  rateWithoutPanPct: number;
+  /** One payment above this is taxed even below the annual threshold. */
+  singleThresholdPaise: number;
+  /** Once a financial year's total crosses this, the whole year is taxed (catch-up). */
+  annualThresholdPaise: number;
 }
 export interface FailureReason {
   code: string;
@@ -62,7 +89,18 @@ export const SETTING_KEYS = [
   'custody',
   'delivery',
   'contacts',
+  'earnings',
+  'tds',
 ] as const satisfies readonly SettingKey[];
+
+const TDS_194C: TdsRule = {
+  enabled: true,
+  section: '194C',
+  rateWithPanPct: 1,
+  rateWithoutPanPct: 20,
+  singleThresholdPaise: 3_000_000,
+  annualThresholdPaise: 10_000_000,
+};
 
 export const SETTING_DEFAULTS: SettingValues = {
   documents: { dueSoonDays: [30, 7, 1] },
@@ -136,7 +174,27 @@ export const SETTING_DEFAULTS: SettingValues = {
     ],
   },
   contacts: { support: null, emergency: null, dispatchers: {} },
+  earnings: {
+    settleHours: 6,
+    assetWaitHours: 24,
+    kmLowPct: 70,
+    kmHighPct: 150,
+    maxGapMin: 15,
+    bankCoolingHours: 48,
+    passbookDays: 7,
+  },
+  // EMPLOYEE incentives go through payroll TDS (monthly report), so no TDS here.
+  tds: { EMPLOYEE: { ...TDS_194C, enabled: false }, PARTNER: TDS_194C, THREE_PL: TDS_194C },
 };
+
+const tdsRule = Joi.object({
+  enabled: Joi.boolean().required(),
+  section: Joi.string().trim().max(10).required(),
+  rateWithPanPct: Joi.number().min(0).max(30).precision(2).required(),
+  rateWithoutPanPct: Joi.number().min(0).max(30).precision(2).required(),
+  singleThresholdPaise: Joi.number().integer().min(0).required(),
+  annualThresholdPaise: Joi.number().integer().min(0).required(),
+});
 
 const contact = Joi.object({
   name: Joi.string().trim().min(2).max(80).required(),
@@ -214,5 +272,19 @@ export const SETTING_SCHEMAS: Record<SettingKey, Joi.ObjectSchema> = {
     support: contact.allow(null).required(),
     emergency: contact.allow(null).required(),
     dispatchers: Joi.object().pattern(Joi.string().guid(), contact).max(500).required(),
+  }),
+  earnings: Joi.object({
+    settleHours: Joi.number().integer().min(1).max(72).required(),
+    assetWaitHours: Joi.number().integer().min(1).max(168).required(),
+    kmLowPct: Joi.number().integer().min(10).max(100).required(),
+    kmHighPct: Joi.number().integer().min(100).max(500).required(),
+    maxGapMin: Joi.number().integer().min(5).max(240).required(),
+    bankCoolingHours: Joi.number().integer().min(0).max(168).required(),
+    passbookDays: Joi.number().integer().min(1).max(7).required(),
+  }),
+  tds: Joi.object({
+    EMPLOYEE: tdsRule.required(),
+    PARTNER: tdsRule.required(),
+    THREE_PL: tdsRule.required(),
   }),
 };

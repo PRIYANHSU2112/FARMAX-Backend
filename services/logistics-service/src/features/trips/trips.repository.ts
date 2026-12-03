@@ -97,6 +97,22 @@ export class TripsRepository {
     return tx.lgxTripView.findUnique({ where: { tripId } });
   }
 
+  /** Trips of a driver that departed in [from, to] (statement of a day). */
+  departedBetween(driverId: string, from: Date, to: Date): Promise<TripViewRow[]> {
+    return this.deps.db.lgxTripView.findMany({
+      where: { driverId, departedAt: { gte: from, lte: to } },
+      orderBy: { departedAt: 'asc' },
+    });
+  }
+
+  /** dispatch.trip_assets_reconciled.v1: confirmed returns (+ lost ones, which add up). */
+  async assetsReconciled(tx: Tx, tripId: string, at: Date, lost: number): Promise<void> {
+    await tx.lgxTripView.updateMany({
+      where: { tripId },
+      data: { assetsReconciledAt: at, lostAssets: { increment: lost } },
+    });
+  }
+
   /** Trips of a driver that ran since `since` (end-of-shift sheet). */
   ofDriverSince(driverId: string, since: Date): Promise<TripViewRow[]> {
     return this.deps.db.lgxTripView.findMany({

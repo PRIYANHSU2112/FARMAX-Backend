@@ -325,6 +325,14 @@ export class WarehouseClient {
     return this.call('POST', '/internal/wms/driver/returns/scan', { driverId, code });
   }
 
+  /** Paid km of a trip from its stored GPS points (statements). */
+  distance(
+    driverId: string,
+    tripId: string,
+  ): Promise<{ gpsKm: number; largestGapMin: number; points: number }> {
+    return this.call('GET', `/internal/wms/driver/trips/${tripId}/distance?${qs({ driverId })}`);
+  }
+
   tripAssets(
     driverId: string,
     tripId: string,

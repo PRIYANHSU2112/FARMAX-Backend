@@ -24,6 +24,10 @@ export const LOGISTICS_PERMISSIONS = new Set([
   'logistics.custody_ack',
   'logistics.exceptions_manage',
   'logistics.delivery_override',
+  'logistics.fare_rate_manage',
+  'logistics.statements_view',
+  'logistics.statements_approve',
+  'logistics.bank_change_approve',
 ]);
 
 /** Warehouse panel (`/logistics`, scoped) or admin panel (`/admin/logistics`, GLOBAL keys only). */

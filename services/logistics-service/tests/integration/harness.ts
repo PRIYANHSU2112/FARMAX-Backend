@@ -57,6 +57,8 @@ export const warehouse = {
   openStops: new Set<string>(),
   /** Trips the stub completed. */
   completed: [] as string[],
+  /** GPS km per trip (statements); default 0. */
+  distances: new Map<string, { gpsKm: number; largestGapMin: number; points: number }>(),
   /** Shippers / loggers per trip (end of shift: return scans, unreturned count). */
   assets: new Map<string, { assetId: string; tag: string; kind: string; status: string }[]>(),
   /** Stop fakes (code 123456 is right); `mode` = how deliver answers. */
@@ -98,6 +100,18 @@ const otpState = (shipmentId: string) => {
   };
 };
 const unavailable = () => Promise.reject(new ServiceUnavailableError('Warehouse is not reachable'));
+
+/** payment-service stub: fund accounts (name with MISMATCH fails) and payouts (`mode` = answer). */
+export const payments = {
+  mode: 'PROCESSED' as 'PROCESSED' | 'QUEUED' | 'CREATED' | 'REFUSED',
+  payouts: [] as {
+    sourceRef: string;
+    fundAccountId: string;
+    amountPaise: number;
+    payoutId: string;
+  }[],
+  accounts: [] as string[],
+};
 
 /** Media keys deleted through the stub. */
 export const removed: string[] = [];
@@ -152,6 +166,50 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
       remove: (keys: readonly string[]) => {
         removed.push(...keys);
         return Promise.resolve();
+      },
+    } as never),
+    paymentClient: asValue({
+      createFundAccount: (
+        _driverId: string,
+        account: { name: string; type: string; accountNumber?: string },
+      ) => {
+        const fundAccountId = randomUUID();
+        payments.accounts.push(fundAccountId);
+        const failed = account.name.includes('MISMATCH');
+        return Promise.resolve({
+          fundAccountId,
+          status: failed ? 'FAILED' : 'VERIFIED',
+          last4: account.accountNumber?.slice(-4) ?? null,
+          vpaMasked: account.type === 'VPA' ? 'ra**@upi' : null,
+          ifsc: account.type === 'VPA' ? null : 'SBIN0001234',
+          nameMatch: !failed,
+          failureReason: failed ? 'NAME_MISMATCH' : null,
+        });
+      },
+      ifsc: (code: string) =>
+        Promise.resolve(
+          code === 'XXXX0000000'
+            ? null
+            : { bank: 'State Bank of India', branch: 'Tanuku', city: 'Tanuku' },
+        ),
+      createPayout: (input: { sourceRef: string; fundAccountId: string; amountPaise: number }) => {
+        if (payments.mode === 'REFUSED')
+          return Promise.reject(
+            new AppError(ErrorCode.VALIDATION_ERROR, 'The fund account is not verified', 422, {
+              details: { reason: 'FUND_ACCOUNT_NOT_VERIFIED' },
+            }),
+          );
+        const prev = payments.payouts.find((p) => p.sourceRef === input.sourceRef);
+        const payoutId = prev?.payoutId ?? randomUUID();
+        if (prev === undefined) payments.payouts.push({ ...input, payoutId });
+        return Promise.resolve({
+          payoutId,
+          sourceRef: input.sourceRef,
+          status: payments.mode,
+          statusReason: payments.mode === 'QUEUED' ? 'low_balance' : null,
+          utr: payments.mode === 'PROCESSED' ? 'UTR0001' : null,
+          amountPaise: input.amountPaise,
+        });
       },
     } as never),
     warehouseClient: asValue({
@@ -282,6 +340,12 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
         a.status = 'RETURNED';
         return Promise.resolve(a);
       },
+      distance: (_driverId: string, tripId: string) =>
+        warehouse.down
+          ? unavailable()
+          : Promise.resolve(
+              warehouse.distances.get(tripId) ?? { gpsKm: 0, largestGapMin: 0, points: 0 },
+            ),
       tripAssets: (_driverId: string, tripId: string) => {
         if (warehouse.down) return unavailable();
         const rows = warehouse.assets.get(tripId) ?? [];

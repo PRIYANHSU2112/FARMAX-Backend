@@ -17,6 +17,8 @@ export const LOGISTICS_EVENTS = {
   tripResponse: 'logistics.trip_response.v1',
   custodyChanged: 'logistics.custody_changed.v1',
   exceptionRaised: 'logistics.exception_raised.v1',
+  statementStatusChanged: 'logistics.statement_status_changed.v1',
+  bankAccountStatusChanged: 'logistics.bank_account_status_changed.v1',
 } as const;
 
 export type LogisticsEventType = (typeof LOGISTICS_EVENTS)[keyof typeof LOGISTICS_EVENTS];
@@ -98,12 +100,34 @@ export interface LogisticsExceptionRaisedV1 {
   shipmentId: string | null;
 }
 
+/** D-67 Phase 6: a daily earning statement changed status (wallet push, finance alerts). */
+export interface LogisticsStatementStatusChangedV1 {
+  statementId: string;
+  driverId: string;
+  /** Shift date (YYYY-MM-DD, Asia/Kolkata). */
+  date: string;
+  status: string;
+  payablePaise: number;
+  at: string;
+}
+
+/** D-67 Phase 6: a driver bank account moved (verified, change awaiting approval, approved …). */
+export interface LogisticsBankAccountStatusChangedV1 {
+  bankAccountId: string;
+  driverId: string;
+  status: string;
+  isChange: boolean;
+  at: string;
+}
+
 export interface LogisticsEventMap {
   'logistics.eligibility_changed.v1': LogisticsEligibilityChangedV1;
   'logistics.document_status_changed.v1': LogisticsDocumentStatusChangedV1;
   'logistics.trip_response.v1': LogisticsTripResponseV1;
   'logistics.custody_changed.v1': LogisticsCustodyChangedV1;
   'logistics.exception_raised.v1': LogisticsExceptionRaisedV1;
+  'logistics.statement_status_changed.v1': LogisticsStatementStatusChangedV1;
+  'logistics.bank_account_status_changed.v1': LogisticsBankAccountStatusChangedV1;
 }
 
 export type LogisticsEvent<T extends LogisticsEventType = LogisticsEventType> = EventEnvelope<

@@ -35,6 +35,18 @@ export interface PaymentConfig extends BaseConfig {
   /** Mock gateway secrets (dev / test only; never real money). */
   MOCK_KEY_SECRET: string;
   MOCK_WEBHOOK_SECRET: string;
+  /**
+   * D-67 driver payouts: `razorpayx` (real money; uses RAZORPAY_KEY_ID / SECRET) or `mock` (dev /
+   * test). Mock is REFUSED when APP_ENV=prod.
+   */
+  PAYOUT_PROVIDER: 'razorpayx' | 'mock';
+  /** RazorpayX business account the payouts are paid from. */
+  RAZORPAYX_ACCOUNT_NUMBER?: string;
+  RAZORPAYX_WEBHOOK_SECRET?: string;
+  /** Mock only: payouts above this queue with `low_balance` (alert path). */
+  MOCK_PAYOUT_BALANCE_PAISE: number;
+  /** Public IFSC lookup (bank + branch names). */
+  IFSC_API_URL: string;
 }
 
 const offInTests = (parent: { NODE_ENV?: string }) => parent.NODE_ENV !== 'test';
@@ -42,6 +54,9 @@ const razorpaySecret = Joi.string().min(8).when('PAYMENT_PROVIDER', {
   is: 'razorpay',
   then: Joi.required(),
 });
+
+const razorpayxRequired = (s: Joi.StringSchema) =>
+  s.when('PAYOUT_PROVIDER', { is: 'razorpayx', then: Joi.required() });
 
 const schema = Joi.object<PaymentConfig>({
   DATABASE_URL: Joi.string()
@@ -84,14 +99,29 @@ const schema = Joi.object<PaymentConfig>({
         'any.only': 'PAYMENT_PROVIDER=mock is not allowed when APP_ENV=prod',
       }),
     }),
-  RAZORPAY_KEY_ID: razorpaySecret,
-  RAZORPAY_KEY_SECRET: razorpaySecret,
+  RAZORPAY_KEY_ID: razorpayxRequired(razorpaySecret),
+  RAZORPAY_KEY_SECRET: razorpayxRequired(razorpaySecret),
   RAZORPAY_WEBHOOK_SECRET: razorpaySecret,
   RAZORPAY_API_URL: Joi.string()
     .uri({ scheme: ['https', 'http'] })
     .default('https://api.razorpay.com/v1'),
   MOCK_KEY_SECRET: Joi.string().min(16).default('mock-key-secret-not-for-production'),
   MOCK_WEBHOOK_SECRET: Joi.string().min(16).default('mock-webhook-secret-not-for-production'),
+  PAYOUT_PROVIDER: Joi.string()
+    .valid('razorpayx', 'mock')
+    .default((parent: { APP_ENV?: string }) => (parent.APP_ENV === 'prod' ? 'razorpayx' : 'mock'))
+    .when('APP_ENV', {
+      is: 'prod',
+      then: Joi.valid(Joi.override, 'razorpayx').messages({
+        'any.only': 'PAYOUT_PROVIDER=mock is not allowed when APP_ENV=prod',
+      }),
+    }),
+  RAZORPAYX_ACCOUNT_NUMBER: razorpayxRequired(Joi.string().pattern(/^d{6,20}$/)),
+  RAZORPAYX_WEBHOOK_SECRET: razorpayxRequired(Joi.string().min(8)),
+  MOCK_PAYOUT_BALANCE_PAISE: Joi.number().integer().min(0).default(1_000_000_000),
+  IFSC_API_URL: Joi.string()
+    .uri({ scheme: ['https', 'http'] })
+    .default('https://ifsc.razorpay.com'),
 });
 
 /** The root `.env` sets a generic PORT for the gateway; this service reads PAYMENT_SERVICE_PORT. */

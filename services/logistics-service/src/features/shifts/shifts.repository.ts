@@ -56,6 +56,24 @@ export class ShiftsRepository {
     return tx.lgxShift.findFirst({ where: { driverId, status: 'OPEN' } });
   }
 
+  /** Shifts of a driver that started in [from, to) (one statement day). */
+  startedBetween(driverId: string, from: Date, to: Date): Promise<ShiftRow[]> {
+    return this.deps.db.lgxShift.findMany({
+      where: { driverId, startedAt: { gte: from, lt: to } },
+      orderBy: { startedAt: 'asc' },
+    });
+  }
+
+  /** Closed shifts that ended since `since` (statement build job). */
+  endedSince(since: Date, take: number) {
+    return this.deps.db.lgxShift.findMany({
+      where: { status: { not: 'OPEN' }, endedAt: { gte: since } },
+      select: { driverId: true, startedAt: true },
+      orderBy: { endedAt: 'desc' },
+      take,
+    });
+  }
+
   async flagLong(tx: Tx, id: string): Promise<boolean> {
     const { count } = await tx.lgxShift.updateMany({
       where: { id, status: 'OPEN', longShiftFlaggedAt: null },

@@ -24,7 +24,10 @@ export interface AuditEntry {
     | 'shift'
     | 'trip'
     | 'exception'
-    | 'custody';
+    | 'custody'
+    | 'rate_card'
+    | 'statement'
+    | 'bank_account';
   targetId: string;
   warehouseId?: string | null;
   before?: unknown;

@@ -1,0 +1,475 @@
+import { randomUUID } from 'node:crypto';
+
+import type { FastifyInstance } from 'fastify';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import type { Manifest } from '../../src/adapters/warehouse-client.js';
+import {
+  DB_URL,
+  buildTestApp,
+  call,
+  data,
+  deliver,
+  driverLogin,
+  driverSnapshot,
+  payments,
+  reasonOf,
+  staff,
+  warehouse,
+} from './harness.js';
+
+/** D-67 Phase 6: rate cards, daily statements (build → settle → approve), payouts, bank, TDS. */
+describe.skipIf(DB_URL === undefined)('logistics-service Phase 6 against Postgres', () => {
+  let app: FastifyInstance;
+  const W = randomUUID();
+  const MONEY = [
+    'logistics.fare_rate_manage',
+    'logistics.statements_view',
+    'logistics.statements_approve',
+    'logistics.bank_change_approve',
+    'drivers.view',
+  ];
+  let finance: string;
+  let approver: string;
+  const rcpt = () => `r${randomUUID().replaceAll('-', '')}.sig`;
+  const today = () => new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10);
+  const yesterday = () =>
+    new Date(Date.now() + 5.5 * 3_600_000 - 86_400_000).toISOString().slice(0, 10);
+
+  beforeAll(async () => {
+    app = await buildTestApp();
+    finance = staff(MONEY);
+    approver = staff(MONEY);
+  });
+  afterAll(() => app.close());
+  const db = () => app.diContainer.resolve('db');
+  const svc = () => app.diContainer.resolve('statementsService');
+
+  const card = (warehouseId: string, o: Record<string, unknown> = {}) =>
+    call(app, 'POST', '/admin/logistics/rate-cards', finance, {
+      name: 'IT partner card',
+      warehouseId,
+      basePerTripPaise: 25_000,
+      perKmPaise: 1_400,
+      perStopPaise: 3_000,
+      perFailedStopPaise: 1_500,
+      assetLossPaise: 150_000,
+      effectiveFrom: yesterday(),
+      ...o,
+    });
+
+  /**
+   * One worked day of a new driver: shift (odometer 1000 → 1125), one trip of 42.37 GPS km with two
+   * delivered stops (one after a failed first attempt), end of shift, trip COMPLETED.
+   */
+  const workDay = async (warehouseId = W) => {
+    const vehicleId = randomUUID();
+    await deliver(app, 'dispatch.vehicle_changed.v1', {
+      vehicleId,
+      regNo: `AP39M${String(Math.floor(Math.random() * 90_000) + 10_000)}`,
+      warehouseId,
+      carrierId: null,
+      vehicleClass: 'LCV',
+      refrigerated: false,
+      status: 'ACTIVE',
+      version: 0,
+    });
+    await db().lgxVehicleCompliance.update({ where: { vehicleId }, data: { eligible: true } });
+    const userId = driverLogin();
+    const driverId = randomUUID();
+    await deliver(app, 'dispatch.driver_changed.v1', {
+      ...driverSnapshot({ driverId, userId, warehouseId }),
+      defaultVehicleId: vehicleId,
+    });
+    await db().lgxDriverProfile.update({
+      where: { driverId },
+      data: {
+        eligible: true,
+        coldEligible: true,
+        eligibilityReasons: [],
+        locationConsentVersion: 1,
+      },
+    });
+    const started = await call(app, 'POST', '/driver-app/shifts', userId, {
+      vehicleId,
+      odometerKm: 1000,
+      odometerPhotoReceipt: rcpt(),
+      answers: [
+        ...['tyres', 'brakes', 'lights', 'documents', 'cargo_clean'].map((key) => ({
+          key,
+          ok: true,
+        })),
+        { key: 'fuel_pct', ok: true, value: 60 },
+      ],
+      lat: 16.75,
+      lng: 81.68,
+    });
+    expect(started.statusCode, started.body).toBe(201);
+    const tripId = randomUUID();
+    const [s1, s2] = [randomUUID(), randomUUID()];
+    const trip = {
+      tripId,
+      tripNo: `TRP-${tripId.slice(0, 6)}`,
+      warehouseId,
+      type: 'STANDARD',
+      status: 'DEPARTED',
+      driverId,
+      vehicleId,
+      assignmentVersion: 1,
+      changes: ['STATUS'],
+      shipmentIds: [s1, s2],
+      plannedDepartAt: null,
+      departedAt: new Date().toISOString(),
+      completedAt: null,
+      version: 1,
+    };
+    await deliver(app, 'dispatch.trip_changed.v1', trip);
+    warehouse.manifests.set(tripId, manifestOf(tripId, warehouseId, [s1, s2]));
+    warehouse.distances.set(tripId, { gpsKm: 42.37, largestGapMin: 4, points: 300 });
+    for (const [shipmentId, attemptNo, status] of [
+      [s1, 1, 'DELIVERED'],
+      [s2, 1, 'FAILED'],
+      [s2, 2, 'DELIVERED'],
+    ] as const)
+      await db().lgxStopVisit.create({
+        data: { tripId, shipmentId, attemptNo, driverId, warehouseId, status },
+      });
+    const ended = await call(app, 'POST', '/driver-app/shifts/current/end', userId, {
+      odometerKm: 1125,
+      odometerPhotoReceipt: rcpt(),
+      lat: 16.75,
+      lng: 81.68,
+    });
+    expect(ended.statusCode, ended.body).toBe(200);
+    await deliver(app, 'dispatch.trip_changed.v1', {
+      ...trip,
+      status: 'COMPLETED',
+      completedAt: new Date().toISOString(),
+      version: 2,
+    });
+    const st = await db().lgxEarningStatement.findFirstOrThrow({ where: { driverId } });
+    return { userId, driverId, tripId, statementId: st.id };
+  };
+
+  /** Settle now (the 6 h window is moved into the past). */
+  const settle = async (statementId: string) => {
+    await db().lgxEarningStatement.update({
+      where: { id: statementId },
+      data: { settleAfter: new Date(Date.now() - 60_000) },
+    });
+    await svc().settleDue();
+    return db().lgxEarningStatement.findUniqueOrThrow({ where: { id: statementId } });
+  };
+
+  const bank = (userId: string, accountName: string, accountNumber = '123456789012') =>
+    call(app, 'PUT', '/driver-app/bank', userId, {
+      accountType: 'BANK_ACCOUNT',
+      accountName,
+      ifsc: 'SBIN0001234',
+      accountNumber,
+      confirmAccountNumber: accountNumber,
+    });
+
+  it('rate cards; a day becomes a DRAFT at shift end, settles, is adjusted, and approved once by another person (x10)', async () => {
+    expect((await card(W)).statusCode).toBe(201);
+    expect(reasonOf(await card(W))).toBe('RATE_CARD_OVERLAP');
+    expect(reasonOf(await card(W, { effectiveFrom: today(), effectiveUntil: yesterday() }))).toBe(
+      'INVALID_RANGE',
+    );
+
+    const day = await workDay();
+    const wallet = data<{ today: { status: string; calculating: boolean; payablePaise: number } }>(
+      await call(app, 'GET', '/driver-app/wallet', day.userId),
+    );
+    // 25,000 base + 42.4 km × 1,400 + 2 deliveries × 3,000 + 1 attempt × 1,500
+    expect(wallet.today).toMatchObject({
+      status: 'DRAFT',
+      calculating: true,
+      payablePaise: 91_860,
+    });
+    const draft = data<{ lines: { type: string; amountPaise: number }[]; km: { paid: number } }>(
+      await call(app, 'GET', `/driver-app/wallet/statements/${day.statementId}`, day.userId),
+    );
+    expect(draft.lines.map((l) => [l.type, l.amountPaise])).toEqual([
+      ['BASE', 25_000],
+      ['KM', 59_360],
+      ['STOPS', 6_000],
+      ['FAILED', 1_500],
+    ]);
+    expect(draft.km.paid).toBe(42.4);
+
+    const st = await settle(day.statementId);
+    expect(st).toMatchObject({ status: 'AWAITING_APPROVAL', payablePaise: 91_860, tdsPaise: 0 });
+    const url = `/admin/logistics/statements/${day.statementId}`;
+    expect(
+      data<{ payablePaise: number }>(
+        await call(app, 'POST', `${url}/adjustments`, finance, {
+          amountPaise: 20_000,
+          reason: 'Night delivery incentive',
+        }),
+      ).payablePaise,
+    ).toBe(111_860);
+    const approve = (who: string) =>
+      call(app, 'POST', '/admin/logistics/statements/approve', who, {
+        statementIds: [day.statementId],
+      });
+    expect(reasonOf(await approve(finance))).toBe('SAME_PERSON');
+    const res = await Promise.all(Array.from({ length: 10 }, () => approve(approver)));
+    expect(res.filter((r) => r.statusCode === 200)).toHaveLength(1);
+    expect(res.filter((r) => reasonOf(r) === 'INVALID_STATE')).toHaveLength(9);
+    expect(
+      await db().lgxEarningStatement.findUniqueOrThrow({ where: { id: day.statementId } }),
+    ).toMatchObject({
+      status: 'APPROVED',
+      approvedBy: approver,
+      payablePaise: 111_860,
+    });
+    const panel = staff([], { [W]: ['logistics.statements_view', 'drivers.view'] });
+    const list = await call(
+      app,
+      'GET',
+      `/logistics/statements?warehouseId=${W}&from=${yesterday()}&to=${today()}`,
+      panel,
+    );
+    expect(data<{ statementId: string }[]>(list).map((s) => s.statementId)).toContain(
+      day.statementId,
+    );
+    expect(
+      (await call(app, 'GET', `/logistics/statements?warehouseId=${W}`, panel)).statusCode,
+    ).toBe(422);
+    expect(
+      (
+        await call(
+          app,
+          'GET',
+          `/logistics/statements?warehouseId=${randomUUID()}&from=${today()}&to=${today()}`,
+          panel,
+        )
+      ).statusCode,
+    ).toBe(403);
+  });
+
+  it('payouts: held without a verified bank; name mismatch fails; paid once verified; queued / failed / retried by attempt', async () => {
+    const approved = async () => {
+      const day = await workDay();
+      await settle(day.statementId);
+      await call(app, 'POST', '/admin/logistics/statements/approve', approver, {
+        statementIds: [day.statementId],
+      });
+      return day;
+    };
+    const row = (id: string) => db().lgxEarningStatement.findUniqueOrThrow({ where: { id } });
+    const a = await approved();
+    await svc().payoutDue();
+    expect(await row(a.statementId)).toMatchObject({
+      status: 'APPROVED',
+      payoutHoldReason: 'BANK_NOT_VERIFIED',
+    });
+
+    expect(data(await bank(a.userId, 'Ramesh MISMATCH'))).toMatchObject({
+      account: null,
+      change: { status: 'FAILED', failureReason: 'NAME_MISMATCH' },
+    });
+    expect(data(await bank(a.userId, 'Sanaka Ramesh'))).toMatchObject({
+      account: { status: 'ACTIVE', last4: '9012', bankName: 'State Bank of India' },
+      payoutsHeld: null,
+    });
+    payments.mode = 'PROCESSED';
+    await svc().payoutDue();
+    expect(await row(a.statementId)).toMatchObject({
+      status: 'PAID',
+      utr: 'UTR0001',
+      payoutAttempt: 1,
+    });
+    expect(
+      payments.payouts.filter((p) => p.sourceRef === `lgx-stmt:${a.statementId}:1`),
+    ).toHaveLength(1);
+
+    const b = await approved();
+    await bank(b.userId, 'Sanaka Ramesh');
+    payments.mode = 'QUEUED';
+    await svc().payoutDue();
+    expect((await row(b.statementId)).status).toBe('PAYOUT_PROCESSING');
+    const lowBalance = await db().lgxException.findMany({
+      where: { type: 'PAYOUT_QUEUED_LOW_BALANCE', refId: b.statementId },
+    });
+    expect(lowBalance).toHaveLength(1);
+    const payoutEvent = (attempt: number, status: string) =>
+      deliver(app, 'payout.status_changed.v1', {
+        payoutId: randomUUID(),
+        sourceType: 'LOGISTICS_STATEMENT',
+        sourceRef: `lgx-stmt:${b.statementId}:${String(attempt)}`,
+        status,
+        reason: 'Beneficiary bank down',
+        utr: null,
+        amountPaise: 91_860,
+        at: new Date().toISOString(),
+      });
+    await payoutEvent(7, 'FAILED'); // another attempt: ignored
+    expect((await row(b.statementId)).status).toBe('PAYOUT_PROCESSING');
+    await payoutEvent(1, 'FAILED');
+    expect(await row(b.statementId)).toMatchObject({
+      status: 'PAYOUT_FAILED',
+      payoutError: 'Beneficiary bank down',
+    });
+    expect(
+      await db().lgxException.count({ where: { type: 'PAYOUT_FAILED', refId: b.statementId } }),
+    ).toBe(1);
+    expect(
+      (
+        await call(
+          app,
+          'POST',
+          `/admin/logistics/statements/${b.statementId}/retry-payout`,
+          approver,
+          {},
+        )
+      ).statusCode,
+    ).toBe(200);
+    payments.mode = 'PROCESSED';
+    await svc().payoutDue();
+    expect(await row(b.statementId)).toMatchObject({ status: 'PAID', payoutAttempt: 2 });
+    await payoutEvent(1, 'FAILED'); // late event of the first attempt
+    expect((await row(b.statementId)).status).toBe('PAID');
+
+    // Bank change: cooling + approval; payouts wait meanwhile.
+    const change = data<{
+      change: { bankAccountId: string; status: string; coolingUntil: string };
+      payoutsHeld: string;
+    }>(await bank(a.userId, 'Sanaka Ramesh', '999988887777'));
+    expect(change).toMatchObject({
+      change: { status: 'AWAITING_APPROVAL' },
+      payoutsHeld: 'BANK_CHANGE_PENDING',
+    });
+    expect(reasonOf(await bank(a.userId, 'Sanaka Ramesh', '111122223333'))).toBe(
+      'BANK_CHANGE_IN_PROGRESS',
+    );
+    const approveUrl = `/admin/logistics/bank-accounts/${change.change.bankAccountId}/approve`;
+    expect(reasonOf(await call(app, 'POST', approveUrl, finance, {}))).toBe('COOLING_PERIOD');
+    await db().lgxBankAccount.update({
+      where: { id: change.change.bankAccountId },
+      data: { coolingUntil: new Date(Date.now() - 1000) },
+    });
+    expect(data<{ status: string }>(await call(app, 'POST', approveUrl, finance, {})).status).toBe(
+      'ACTIVE',
+    );
+    const rows = await db().lgxBankAccount.findMany({
+      where: { driverId: a.driverId },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(rows.map((r) => r.status)).toEqual(['FAILED', 'REPLACED', 'ACTIVE']);
+    expect(JSON.stringify(rows)).not.toContain('999988887777');
+  });
+
+  it('no rate card → system hold until one exists; lost shippers after settling → next statement; TDS CSV; chart', async () => {
+    const W2 = randomUUID();
+    const day = await workDay(W2);
+    expect(await settle(day.statementId)).toMatchObject({ status: 'ON_HOLD' });
+    const held = await db().lgxEarningStatement.findUniqueOrThrow({
+      where: { id: day.statementId },
+    });
+    expect(held.holdReason).toMatch(/^NO_RATE_CARD: TRP-/);
+    expect(
+      reasonOf(
+        await call(
+          app,
+          'POST',
+          `/admin/logistics/statements/${day.statementId}/release`,
+          finance,
+          {},
+        ),
+      ),
+    ).toBe('SYSTEM_HOLD');
+    expect((await card(W2)).statusCode).toBe(201);
+    await svc().settleDue();
+    expect(
+      (await db().lgxEarningStatement.findUniqueOrThrow({ where: { id: day.statementId } })).status,
+    ).toBe('AWAITING_APPROVAL');
+
+    await deliver(app, 'dispatch.trip_assets_reconciled.v1', {
+      tripId: day.tripId,
+      warehouseId: W2,
+      driverId: day.driverId,
+      returned: 1,
+      lostAssetIds: [randomUUID()],
+      confirmedAt: new Date().toISOString(),
+    });
+    const pending = await db().lgxStatementAdjustment.findMany({
+      where: { driverId: day.driverId },
+    });
+    expect(pending.map((p) => [p.kind, p.amountPaise, p.statementId])).toEqual([
+      ['ASSET_LOSS', -150_000, null],
+    ]);
+    expect(
+      (await db().lgxTripView.findUniqueOrThrow({ where: { tripId: day.tripId } })).lostAssets,
+    ).toBe(1);
+
+    await call(app, 'POST', '/admin/logistics/statements/approve', approver, {
+      statementIds: [day.statementId],
+    });
+    const csv = await call(
+      app,
+      'GET',
+      `/admin/logistics/tds?month=${today().slice(0, 7)}`,
+      finance,
+    );
+    expect(csv.headers['content-type']).toContain('text/csv');
+    expect(csv.body.split('\n')[0]).toContain('statementNo,date,driverId');
+    expect(csv.body).toContain(held.statementNo);
+    const chart = data<{ bars: unknown[] }>(
+      await call(app, 'GET', '/driver-app/wallet/chart?period=WEEK', day.userId),
+    );
+    expect(chart.bars).toHaveLength(8);
+  });
+});
+
+const manifestOf = (tripId: string, warehouseId: string, ids: string[]): Manifest => ({
+  tripId,
+  tripNo: 'TRP-1',
+  type: 'STANDARD',
+  status: 'DEPARTED',
+  assignmentVersion: 1,
+  driverResponse: 'ACCEPTED',
+  plannedDepartAt: null,
+  departedAt: new Date().toISOString(),
+  etaAt: null,
+  completedAt: null,
+  warehouse: {
+    id: warehouseId,
+    code: 'TNK',
+    name: 'Tanuku Depot',
+    city: 'Tanuku',
+    district: 'West Godavari',
+    lat: 16.75,
+    lng: 81.68,
+  },
+  vehicle: null,
+  lastPosition: null,
+  stops: ids.map((shipmentId, i) => ({
+    seq: i + 1,
+    shipmentId,
+    shipmentNo: `SHP-${String(i + 1)}`,
+    orderNo: null,
+    status: 'DELIVERED',
+    holdActive: false,
+    cold: false,
+    attemptNo: 1,
+    units: 3,
+    weightKg: 10,
+    boxes: 1,
+    packages: [],
+    outForDeliveryAt: null,
+    deliveredAt: null,
+    customer: { name: 'Sita', farmName: `Farm ${String(i + 1)}` },
+    address: {
+      line1: null,
+      village: 'Bhimadole',
+      mandal: null,
+      district: 'Eluru',
+      pinCode: null,
+      formatted: null,
+      lat: 16.8 + i / 100,
+      lng: 81.26,
+    },
+  })),
+});

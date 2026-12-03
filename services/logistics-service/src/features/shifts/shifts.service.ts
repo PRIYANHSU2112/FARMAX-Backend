@@ -274,6 +274,15 @@ export class ShiftsService {
     return { ...s, status: 'CLOSED', endedAt: new Date(), closeReason: 'DRIVER', ...data };
   }
 
+  /** Statements: the shifts of one day ([from, to), Asia/Kolkata day). */
+  startedBetween(driverId: string, from: Date, to: Date): Promise<ShiftRow[]> {
+    return this.deps.shiftsRepository.startedBetween(driverId, from, to);
+  }
+
+  endedSince(since: Date, take: number): Promise<{ driverId: string; startedAt: Date }[]> {
+    return this.deps.shiftsRepository.endedSince(since, take);
+  }
+
   /** The driver's OPEN shift row (other features: end shift, home). */
   openOf(driverId: string): Promise<ShiftRow | null> {
     return this.deps.shiftsRepository.openOf(driverId);

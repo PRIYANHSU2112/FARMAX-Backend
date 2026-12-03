@@ -9,6 +9,7 @@ import {
   paymentsInternalModule,
   paymentsModule,
 } from '../features/payments/index.js';
+import { payoutsInternalModule } from '../features/payouts/index.js';
 import { ADMIN_REFUNDS_TAG, refundsModule } from '../features/refunds/index.js';
 import { settingsModule } from '../features/settings/index.js';
 import { WEBHOOKS_TAG, webhooksModule } from '../features/webhooks/index.js';
@@ -19,7 +20,8 @@ import { WEBHOOKS_TAG, webhooksModule } from '../features/webhooks/index.js';
  *   /v1/webhooks/*        → /webhooks/*        Razorpay (signed raw body)
  *   /v1/admin/payments/*  → /admin/payments/*  staff
  *   /v1/admin/refunds/*   → /admin/refunds/*   staff
- * `/internal/payments/*` (order-service) is never routed by the gateway.
+ * `/internal/payments/*` (order-service) and `/internal/payouts/*` (logistics-service: driver bank
+ * accounts + payouts, D-67) are never routed by the gateway.
  */
 export const features: readonly ServiceModule[] = [
   auditModule,
@@ -28,6 +30,7 @@ export const features: readonly ServiceModule[] = [
   paymentsAdminModule,
   paymentsInternalModule,
   refundsModule,
+  payoutsInternalModule,
   webhooksModule,
 ];
 

@@ -217,6 +217,22 @@ export class DriversService {
     }));
   }
 
+  /** Statements (TDS): PAN verified (copied from an approved PAN document) and the 194C(6) flag. */
+  async taxFacts(driverId: string, tx?: Tx) {
+    const p = await this.deps.driversRepository.profile(driverId, tx);
+    if (p === null) throw new NotFoundError('Driver');
+    return { panVerified: p.panHash !== null, panMasked: p.panMasked, exempt: p.tdsExempt };
+  }
+
+  /** Serialises TDS for one driver (approve): the FY totals are read under this lock. */
+  async lockProfile(tx: Tx, driverId: string): Promise<void> {
+    await tx.$queryRaw`SELECT 1 FROM "logistics_driver_profiles" WHERE "driverId" = ${driverId}::uuid FOR UPDATE`;
+  }
+
+  async setTdsExempt(tx: Tx, driverId: string, tdsExempt: boolean): Promise<void> {
+    await this.deps.driversRepository.updateProfile(tx, driverId, { tdsExempt });
+  }
+
   /** Registration numbers of vehicles (review queue labels). */
   async regNos(ids: readonly string[]): Promise<Map<string, string>> {
     if (ids.length === 0) return new Map();

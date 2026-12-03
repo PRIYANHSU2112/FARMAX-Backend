@@ -7,6 +7,7 @@ import { emitWarehouseEvent } from '../../adapters/events.js';
 import type { AppHandover } from '../fulfilment/index.js';
 import { tripSnapshot } from './dispatch.events.js';
 import type { TripRow } from './dispatch.repository.js';
+import { tripDistance } from './dispatch.rules.js';
 
 type Deps = Pick<
   Cradle,
@@ -233,6 +234,20 @@ export class DriverDispatch {
     return this.deps.assetsService.returnByDriver(
       code,
       trips.map((t) => t.id),
+    );
+  }
+
+  /** D-67 Phase 6: paid km of the trip from its stored GPS points (statement). */
+  async distance(driverId: string, tripId: string) {
+    await this.mine(driverId, tripId);
+    const rows = await this.deps.dispatchRepository.pingsOf(tripId);
+    return tripDistance(
+      rows.map((r) => ({
+        at: r.at,
+        lat: Number(r.lat),
+        lng: Number(r.lng),
+        accuracyM: r.accuracyM,
+      })),
     );
   }
 

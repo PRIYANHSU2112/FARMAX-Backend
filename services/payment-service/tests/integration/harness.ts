@@ -117,7 +117,10 @@ export class FakeWallet {
 
 export const wallet = new FakeWallet();
 
-export const buildTestApp = async (): Promise<FastifyInstance> => {
+/** `extra`: DI overrides (e.g. a redis stub when no redis-cache runs). */
+export const buildTestApp = async (
+  extra: Record<string, unknown> = {},
+): Promise<FastifyInstance> => {
   const app = await buildApp({
     NODE_ENV: 'test',
     LOG_LEVEL: 'silent',
@@ -137,6 +140,7 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
       const u = users.get(token);
       return u === undefined ? Promise.reject(new Error('bad token')) : Promise.resolve(u.user);
     }),
+    ...Object.fromEntries(Object.entries(extra).map(([k, v]) => [k, asValue(v as never)])),
   });
   await app.ready();
   return app;

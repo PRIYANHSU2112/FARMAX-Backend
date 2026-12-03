@@ -1,0 +1,63 @@
+// payment-service feature: payouts (D-67 Phase 6). RazorpayX fund accounts (bank / UPI of a payee,
+// validated by penny drop with a name match) and payouts. Only the last 4 digits of an account are
+// stored; the number itself goes straight to the provider.
+
+model PaymentFundAccount {
+  id                    String    @id @default(uuid(7)) @db.Uuid
+  /// Who owns it (`DRIVER` = logistics driver id).
+  ownerType             String    @db.VarChar(20)
+  ownerId               String    @db.Uuid
+  provider              String    @db.VarChar(20)
+  providerContactId     String    @db.VarChar(40)
+  providerFundAccountId String    @unique @db.VarChar(40)
+  /// BANK_ACCOUNT · VPA
+  accountType           String    @db.VarChar(12)
+  nameOnAccount         String    @db.VarChar(120)
+  ifsc                  String?   @db.VarChar(11)
+  last4                 String?   @db.VarChar(4)
+  vpaMasked             String?   @db.VarChar(80)
+  /// VALIDATING · VERIFIED · FAILED
+  status                String    @db.VarChar(12)
+  providerValidationId  String?   @unique @db.VarChar(40)
+  nameMatch             Boolean?
+  /// NAME_MISMATCH · INVALID_ACCOUNT · VALIDATION_FAILED
+  failureReason         String?   @db.VarChar(40)
+  validatedAt           DateTime?
+  version               Int       @default(0)
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([ownerType, ownerId])
+  @@map("payment_fund_accounts")
+}
+
+model PaymentPayout {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  /// e.g. LOGISTICS_STATEMENT
+  sourceType       String    @db.VarChar(30)
+  /// Caller's idempotency key (one payout per sourceRef, ever).
+  sourceRef        String    @unique @db.VarChar(80)
+  fundAccountId    String    @db.Uuid
+  amountPaise      Int
+  /// IMPS · UPI
+  mode             String    @db.VarChar(6)
+  narration        String    @db.VarChar(30)
+  provider         String    @db.VarChar(20)
+  providerPayoutId String?   @unique @db.VarChar(40)
+  /// CREATED · QUEUED · PROCESSING · PROCESSED · FAILED · REVERSED (ranked, forward only)
+  status           String    @db.VarChar(12)
+  statusReason     String?   @db.VarChar(200)
+  utr              String?   @db.VarChar(40)
+  attempts         Int       @default(0)
+  nextAttemptAt    DateTime?
+  queuedAt         DateTime?
+  processedAt      DateTime?
+  failedAt         DateTime?
+  version          Int       @default(0)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([status, updatedAt])
+  @@index([fundAccountId])
+  @@map("payment_payouts")
+}

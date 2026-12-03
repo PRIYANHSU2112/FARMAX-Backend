@@ -25,6 +25,8 @@ export const queueConnection = (url: string): ConnectionOptions => {
  *   refund-status       every 15 min PROCESSING > 1 h → gateway refetch; stale claims recovered
  *   reconcile-pending   every 60 s   open payments older than reconcileAfterSeconds → refetch
  *   expire-intents      every 60 s   open payments past expiresAt → live check → EXPIRED
+ *   payout-sync         every 60 s   CREATED payouts due → RazorpayX (backoff); QUEUED / PROCESSING
+ *                                    untouched 30 min → refetch; alert while QUEUED (low balance)
  */
 export class JobsRuntime {
   private queue: Queue | undefined;
@@ -46,6 +48,7 @@ export class JobsRuntime {
     await every('refund-status', 15 * 60_000);
     await every('reconcile-pending', 60_000);
     await every('expire-intents', 60_000);
+    await every('payout-sync', 60_000);
 
     this.worker = new Worker(
       JOBS_QUEUE,
@@ -61,6 +64,8 @@ export class JobsRuntime {
             return this.cradle.paymentsService.reconcilePending();
           case 'expire-intents':
             return this.cradle.paymentsService.expireDue();
+          case 'payout-sync':
+            return this.cradle.payoutsService.syncDue();
           default:
             logger.warn({ job: job.name }, 'unknown payment job');
             return undefined;

@@ -29,6 +29,9 @@ model LgxTripView {
   /// End of shift asked warehouse to complete the trip while stops were still syncing (retried by the
   /// delivery-sync job until warehouse completes it).
   completionRequestedAt DateTime?
+  /// D-67 Phase 6: warehouse confirmed the trip's asset returns (`dispatch.trip_assets_reconciled.v1`).
+  assetsReconciledAt DateTime?
+  lostAssets         Int       @default(0)
   updatedAt         DateTime  @updatedAt
 
   @@index([driverId, status])

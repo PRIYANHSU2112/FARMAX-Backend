@@ -6,12 +6,14 @@ import { indiaDayStart } from '../../middleware/http.js';
 import type { DriversService } from '../drivers/index.js';
 import type { SettingsService } from '../settings/index.js';
 import { type ShiftsService, shiftView } from '../shifts/index.js';
+import type { StatementsService } from '../statements/index.js';
 import { DONE, type TripsService, kmBetween } from '../trips/index.js';
 
 interface Deps {
   driversService: DriversService;
   shiftsService: ShiftsService;
   tripsService: TripsService;
+  statementsService: StatementsService;
   settingsService: SettingsService;
   warehouseClient: WarehouseClient;
   logger: Logger;
@@ -22,7 +24,7 @@ const DAY = 86_400_000;
 /**
  * Driver home (D-67 §3.1) in one call. Warehouse parts (counters, next pickup, route, recent
  * deliveries) degrade to null / empty when warehouse is unreachable; weather (Phase 8),
- * earnings (Phase 6) and referral (Future) are null for now.
+ * referral (Future) is null.
  */
 export class HomeService {
   constructor(private readonly deps: Deps) {}
@@ -113,8 +115,7 @@ export class HomeService {
               })),
             },
       deliveries: recent?.items ?? [],
-      // Phase 6 (statements).
-      earnings: null,
+      earnings: await this.deps.statementsService.homeCard(d.driverId).catch(() => null),
       referral: null,
       eligibility: me.eligibility,
       consentRequired: me.consent.location.required,
