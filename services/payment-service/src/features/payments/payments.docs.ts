@@ -115,8 +115,29 @@ export const PAYMENT_DOCS = {
     },
     errors: [400, 404, 422, 503],
     errorExamples: {
-      400: { message: 'Invalid payment signature', details: { reason: 'SIGNATURE_INVALID' } },
+      400: [
+        { message: 'Invalid payment signature', details: { reason: 'SIGNATURE_INVALID' } },
+        {
+          message: 'This payment was not found at the payment gateway',
+          details: { reason: 'GATEWAY_PAYMENT_NOT_FOUND' },
+        },
+      ],
     },
+  },
+  refresh: {
+    tag: PAYMENTS_TAG,
+    summary: 'Refresh payment status from the gateway ("Check Status Now")',
+    description:
+      'Recovery after the checkout callback was lost (app closed, network drop, verify timeout): for an OPEN payment the server re-reads every attempt on its gateway order and applies it through the same idempotent path as verify / webhooks / the reconcile job (captured wins over failed; never double-applies). A closed payment is returned as stored. Own payments only; any other id answers 404.',
+    auth: AUTH_CUSTOMER,
+    rateLimit: '20 per user per minute',
+    success: {
+      status: 200,
+      description: 'Payment after refresh',
+      data: paymentSchema,
+      example: ok(example),
+    },
+    errors: [404, 422, 429, 503],
   },
   mockSucceed: {
     tag: PAYMENTS_TAG,
