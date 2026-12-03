@@ -391,6 +391,15 @@ export class PaymentsService {
     try {
       gp = await this.deps.gateway.fetchPayment(input.providerPaymentId);
     } catch (err) {
+      // The gateway answered "no such payment" (Razorpay 400 BAD_REQUEST_ERROR): a client-side
+      // problem, not an outage — refuse with a definite 4xx so the app stops retrying verify and
+      // falls back to the status refresh. Retryable failures stay 503; other refusals 502.
+      if (err instanceof GatewayError && !err.retryable && err.code === 'BAD_REQUEST_ERROR') {
+        this.deps.logger.warn({ paymentId: id }, 'verify: payment unknown to the gateway');
+        throw new BadRequestError('This payment was not found at the payment gateway', {
+          details: { reason: 'GATEWAY_PAYMENT_NOT_FOUND' },
+        });
+      }
       throw gatewayFailure(err);
     }
     if (gp.orderId !== p.providerOrderId)
@@ -399,6 +408,23 @@ export class PaymentsService {
         'Payment / gateway order mismatch',
       );
     return toPaymentView(await this.applyGatewayPayment(p.id, gp, 'verify'));
+  }
+
+  /**
+   * Buyer "Check status now" (recovery after a lost callback, app kill or network drop): re-reads
+   * the gateway for the buyer's own OPEN payment through the same idempotent path as the reconcile
+   * job. A closed payment is returned as stored (no gateway call).
+   */
+  async refreshForUser(user: AuthUser, id: string): Promise<PaymentView> {
+    const p = await this.owned(user, id);
+    if (!isOpen(p)) return toPaymentView(p);
+    const after = await this.liveStatus(p.id);
+    if (after.status !== p.status)
+      this.deps.logger.info(
+        { paymentId: p.id, from: p.status, to: after.status, source: 'buyer-refresh' },
+        'payment status refreshed from the gateway',
+      );
+    return toPaymentView(after);
   }
 
   /**
@@ -498,6 +524,10 @@ export class PaymentsService {
             'captured amount differs from the order amount',
           );
         await this.emitCaptured(tx, updated, gp, ctx);
+        this.deps.logger.info(
+          { paymentId, from: p.status, to: 'CAPTURED', source, amountMismatch: mismatch },
+          'payment captured',
+        );
         return updated;
       }
 
@@ -511,6 +541,10 @@ export class PaymentsService {
             attemptCount: { increment: 1 },
           },
           tx,
+        );
+        this.deps.logger.info(
+          { paymentId, from: p.status, to: 'FAILED', source, errorCode: gp.errorCode },
+          'payment attempt failed',
         );
         if (p.purpose === 'VET_SERVICE')
           await emitPaymentEvent(

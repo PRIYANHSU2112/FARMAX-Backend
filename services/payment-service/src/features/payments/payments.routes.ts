@@ -64,6 +64,15 @@ export const paymentsRoutes: FastifyPluginAsync = async (app) => {
     async (req) => ok(await svc(req).verify(userOf(req), req.params.id, req.body)),
   );
 
+  app.post<{ Params: IdParams }>(
+    '/:id/refresh',
+    {
+      schema: { ...getPaymentSchema, ...routeDocs(PAYMENT_DOCS.refresh) },
+      preHandler: customerWrite('payment-refresh', 20),
+    },
+    async (req) => ok(await svc(req).refreshForUser(userOf(req), req.params.id)),
+  );
+
   // Mock gateway checkout: registered ONLY when PAYMENT_PROVIDER=mock (refused in prod).
   if (app.diContainer.resolve('config').PAYMENT_PROVIDER !== 'mock') return;
   app.post<{ Params: IdParams; Body: MockPayInput }>(

@@ -109,6 +109,23 @@ describe.skipIf(DB_URL === undefined)('payments against Postgres (mock gateway)'
     ).toBe(403);
   });
 
+  it('verify: a correctly signed id the gateway does not know → 400, payment stays open', async () => {
+    const user = customer();
+    const p = await createPayment(app, { userId: user });
+    const ghost = 'pay_GhostNotAtGateway';
+    const res = await call(app, 'POST', `/payments/${p.paymentId}/verify`, {
+      user,
+      payload: {
+        providerOrderId: p.providerOrderId,
+        providerPaymentId: ghost,
+        signature: mock().signCheckout(p.providerOrderId, ghost),
+      },
+    });
+    expect(res.statusCode, res.body).toBe(400);
+    expect(errorOf(res).details?.reason).toBe('GATEWAY_PAYMENT_NOT_FOUND');
+    expect((await paymentRow(app, p.paymentId)).status).toBe('PENDING');
+  });
+
   it('a failed attempt marks FAILED; paying again on the same gateway order succeeds', async () => {
     const user = customer();
     const p = await createPayment(app, { userId: user });
@@ -170,6 +187,35 @@ describe.skipIf(DB_URL === undefined)('payments against Postgres (mock gateway)'
       status: 'CAPTURED',
       cardLast4: '4242',
     });
+  });
+
+  it('buyer refresh (lost callback): applies a gateway-only capture; owner-only; idempotent', async () => {
+    const user = customer();
+    const p = await createPayment(app, { userId: user });
+    // Nothing happened at the gateway yet: refresh keeps it open.
+    const before = await call(app, 'POST', `/payments/${p.paymentId}/refresh`, { user });
+    expect(before.statusCode, before.body).toBe(200);
+    expect(data<Payment>(before).status).toBe('PENDING');
+    // The buyer paid, but the app never got the callback and no webhook arrived.
+    await mock().simulatePayment({
+      orderId: p.providerOrderId,
+      amountPaise: p.amountPaise,
+      currency: 'INR',
+      outcome: 'captured',
+      method: 'upi',
+    });
+    expect(
+      (await call(app, 'POST', `/payments/${p.paymentId}/refresh`, { user: customer() }))
+        .statusCode,
+    ).toBe(404);
+    const after = await call(app, 'POST', `/payments/${p.paymentId}/refresh`, { user });
+    expect(after.statusCode, after.body).toBe(200);
+    expect(data<Payment>(after).status).toBe('CAPTURED');
+    // Refresh again → same state, still exactly one capture event.
+    expect(
+      data<Payment>(await call(app, 'POST', `/payments/${p.paymentId}/refresh`, { user })).status,
+    ).toBe('CAPTURED');
+    expect(await outboxEvents(app, 'payment.captured.v1', p.paymentId)).toHaveLength(1);
   });
 
   it('expiry: an unpaid payment EXPIRES; one captured at the gateway is captured instead', async () => {
