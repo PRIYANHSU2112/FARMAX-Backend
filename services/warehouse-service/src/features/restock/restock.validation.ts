@@ -130,6 +130,32 @@ export const transfersQuery = {
   }),
 };
 
+const TAG = Joi.string().trim().min(3).max(40).allow(null);
+
+/** D-67 Phase 7: boxes of a dispatched transfer (before the truck leaves). */
+export const packSchema = {
+  ...idParam,
+  body: Joi.object({
+    packages: Joi.array()
+      .items(
+        Joi.object({
+          packageType: Joi.string()
+            .valid('BAG', 'BOX', 'PALLET', 'DRUM', 'CAN', 'CASK', 'TANK')
+            .required(),
+          shipperTag: TAG,
+          loggerSerial: TAG,
+          sealNo: TAG,
+          coolantCount: Joi.number().integer().min(0).max(50),
+          tempMinC: Joi.number().min(-40).max(40).allow(null),
+          tempMaxC: Joi.number().min(-40).max(60).allow(null),
+        }),
+      )
+      .min(1)
+      .max(200)
+      .required(),
+  }),
+};
+
 export const receiveSchema = {
   ...idParam,
   body: Joi.object({

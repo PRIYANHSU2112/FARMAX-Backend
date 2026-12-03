@@ -78,6 +78,34 @@ export interface Stop {
   };
 }
 
+/** D-67 Phase 7: a node drop of a TRANSFER trip (one per destination warehouse). */
+export interface Drop {
+  seq: number;
+  /** Destination warehouse id (the DROP custody's stopRef). */
+  stopRef: string;
+  warehouse: Manifest['warehouse'];
+  dropCustodyStatus: string;
+  transfers: {
+    transferId: string;
+    trNo: string;
+    status: string;
+    dropCustodyStatus: string;
+    lines: number;
+  }[];
+  packages: {
+    packageId: string;
+    boxNo: number;
+    packageType: string;
+    shipperTag: string | null;
+    loggerSerial: string | null;
+    sealNo: string | null;
+    coolantCount: number;
+    tempRange: { minC: number | null; maxC: number | null };
+    transferId: string;
+    trNo: string;
+  }[];
+}
+
 export interface Manifest {
   tripId: string;
   tripNo: string;
@@ -101,6 +129,8 @@ export interface Manifest {
   vehicle: { id: string; regNo: string; vehicleClass: string; refrigerated: boolean } | null;
   lastPosition: { lat: number; lng: number; at: string } | null;
   stops: Stop[];
+  /** TRANSFER trips only (empty otherwise). */
+  drops?: Drop[];
 }
 
 export interface DeliveryRow {

@@ -6,6 +6,8 @@ enum LegalDocKind {
   TERMS
   REFUND_POLICY
   SHIPPING_POLICY
+  /// D-67: driver payout policy (driver app: daily payouts, TDS, bank changes).
+  PAYOUT_POLICY
 }
 
 enum LegalDocStatus {

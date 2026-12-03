@@ -8,6 +8,7 @@ import { BANK_AREA, bankAdminModule, driverBankModule } from '../features/bank/i
 import { CLOSING_AREA, closingModule } from '../features/closing/index.js';
 import {
   CUSTODY_AREA,
+  DROP_AREA,
   custodyAdminModule,
   custodyModule,
   driverCustodyModule,
@@ -106,6 +107,10 @@ const DRIVER_AREAS: [string, string][] = [
   [TRIPS_AREA, 'My trips, accept / decline, Back at depot, route and navigation.'],
   [DELIVERIES_AREA, 'My deliveries and the Scan tab.'],
   [CUSTODY_AREA, 'Pickup stepper: scan, condition, logger readings, issues, submit.'],
+  [
+    DROP_AREA,
+    'Transfer trucks: the same steps at each destination node (destination supervisor confirms).',
+  ],
   [
     VISITS_AREA,
     'At the farm: stop detail, code, seals, photos, lines, cold check, confirm, cannot deliver.',

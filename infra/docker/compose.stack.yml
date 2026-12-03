@@ -263,7 +263,7 @@ services:
     <<: *service
     build: { <<: *build, args: { SERVICE: payment-service } }
     image: farmx/payment-service:local
-    # PAYMENT_PROVIDER / RAZORPAY_* come from the root .env (mock by default; refused in prod).
+    # PAYMENT_PROVIDER / RAZORPAY_* and PAYOUT_PROVIDER / RAZORPAYX_* come from the root .env (mock by default; refused in prod).
     environment: { <<: *env, PAYMENT_SERVICE_PORT: 3009 }
     depends_on:
       <<: *db-deps

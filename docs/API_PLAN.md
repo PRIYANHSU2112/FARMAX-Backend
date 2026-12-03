@@ -281,7 +281,7 @@ among live rows. Products will later reference it through a plain indexed (D-21)
 | CRUD     | `/admin/nodes` · `/admin/vehicles` · `/admin/drivers` · `/admin/assets`             | ADM, FLT           | masters, documents, calibration              |
 | CRUD     | `/procurement/quotations` · `/purchase-orders` · `/receipts` · `/transfers`         | P7, P9/P10         | PO approval bands, GRN, 3-way match          |
 
-## 8a. Driver app (logistics-service :3018) — 🟡 Phases 1–5 of 9 built (D-67)
+## 8a. Driver app (logistics-service :3018) — ✅ all 9 phases built (D-67; screen map: docs/logistics/README.md)
 
 Gateway `/v1/driver-app/*` (driver: `LOGISTICS_PARTNER` linked to an ACTIVE driver profile, own data only),
 `/v1/logistics/*` (warehouse panel, scoped to the home warehouse; pool drivers / vehicles GLOBAL only) and
@@ -317,6 +317,16 @@ transfer trucks (7), notifications / weather / docs (8), admin-panel screens (9)
 | GET/POST            | `/logistics/visits` · `/{id}` · `/live` · `/stops/{shipmentId}/override-deliver`                                                                          | `drivers.view` / `logistics.delivery_override` | stops needing LOG, evidence, live board, override                   |
 | GET/POST/PATCH      | `/admin/logistics/checklist-templates` · `/{id}`                                                                                                          | `logistics.settings_manage` (G)                | vehicle checklist templates                                         |
 | POST                | `/wms/dispatch/trips/{id}/asset-returns/confirm` (warehouse-service)                                                                                      | `logistics.assets_manage`                      | unreturned shippers / loggers → LOST + reconciled event             |
+| GET                 | `/driver-app/wallet` · `/wallet/chart` · `/wallet/transactions` · `/wallet/statements/{id}`                                                               | driver                                         | balances, chart, statements, payout breakdown (TDS line)            |
+| GET/PUT             | `/driver-app/bank` · `GET /driver-app/bank/ifsc/{code}`                                                                                                   | driver                                         | payout bank / UPI (penny drop; change = 48 h + approval)            |
+| GET/POST/PUT/DELETE | `/driver-app/trips/{tripId}/drops/{stopRef}/custody` (+ the pickup steps)                                                                                 | driver                                         | node drop of a transfer truck                                       |
+| GET                 | `/logistics/statements` · `/{id}` (also admin)                                                                                                            | `logistics.statements_view`                    | daily statements (from / to required)                               |
+| POST                | `/admin/logistics/statements/approve` · `/{id}/hold` · `/release` · `/reject` · `/adjustments` · `/retry-payout`                                          | `logistics.statements_approve` (G)             | finance (approver ≠ adjuster)                                       |
+| PATCH/GET           | `/admin/logistics/drivers/{driverId}/tds` · `/admin/logistics/tds?month`                                                                                  | `logistics.statements_approve` / `_view` (G)   | 194C(6) exemption, TDS CSV (26Q)                                    |
+| CRUD                | `/admin/logistics/rate-cards`                                                                                                                             | `logistics.fare_rate_manage` (G)               | rate cards (no overlap per scope)                                   |
+| GET/POST            | `/admin/logistics/bank-accounts` · `/{id}/approve` · `/reject`                                                                                            | `logistics.bank_change_approve` (G)            | bank change approvals                                               |
+| POST                | `/wms/dispatch/transfer-trips` · `/wms/stock/transfers/{id}/packages` · `/wms/assets/move` (warehouse-service)                                            | dispatch / transfer / assets keys              | transfer trucks, transfer boxes, empties back                       |
+| POST                | `/internal/payouts/fund-accounts` · `/internal/payouts` (payment-service) · `/webhooks/razorpayx`                                                         | service token / signed                         | RazorpayX fund accounts + payouts                                   |
 
 The panel routes above also exist under `/admin/logistics/*` (same handlers, GLOBAL grants). Models:
 `LgxDriverProfile`, `LgxVehicleCompliance`, `LgxDocument`, `LgxTripView`, `LgxSetting`, `LgxAuditLog`,

@@ -1,6 +1,7 @@
 import type { Logger } from '@farmx/common/logger';
 
 import type { Manifest, WarehouseClient } from '../../adapters/warehouse-client.js';
+import type { WeatherClient } from '../../adapters/weather-client.js';
 import type { Driver } from '../../middleware/guards.js';
 import { indiaDayStart } from '../../middleware/http.js';
 import type { DriversService } from '../drivers/index.js';
@@ -16,6 +17,7 @@ interface Deps {
   statementsService: StatementsService;
   settingsService: SettingsService;
   warehouseClient: WarehouseClient;
+  weatherClient: WeatherClient;
   logger: Logger;
 }
 
@@ -23,7 +25,7 @@ const DAY = 86_400_000;
 
 /**
  * Driver home (D-67 §3.1) in one call. Warehouse parts (counters, next pickup, route, recent
- * deliveries) degrade to null / empty when warehouse is unreachable; weather (Phase 8),
+ * deliveries) degrade to null / empty when warehouse is unreachable; weather is cached (null on a miss),
  * referral (Future) is null.
  */
 export class HomeService {
@@ -34,6 +36,10 @@ export class HomeService {
       this.deps.logger.warn({ err, what }, 'home: part unavailable');
       return null;
     });
+  }
+
+  private weatherAt(p: { lat: number; lng: number } | null) {
+    return p === null ? Promise.resolve(null) : this.deps.weatherClient.at(p);
   }
 
   async home(d: Driver) {
@@ -72,8 +78,8 @@ export class HomeService {
         vehicle: me.vehicle,
       },
       node: me.warehouse,
-      // Phase 8 (weather job per node).
-      weather: null,
+      // Cached per ~11 km cell; null until the first refresh lands (never blocks the home).
+      weather: await this.weatherAt(here ?? node),
       counters,
       nextPickup: !beforeDeparture
         ? null

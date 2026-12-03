@@ -4,5 +4,6 @@ export * from './error-handler.js';
 export * from './internal-auth.js';
 export * from './validate.js';
 export * from './request-context.js';
+export * from './metrics.js';
 export * from './request-timing.js';
 export * from './security.js';

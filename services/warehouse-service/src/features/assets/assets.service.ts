@@ -268,13 +268,22 @@ export class AssetsService {
     actor: { userId: string },
     s: { id: string; warehouseId: string },
     boxes: readonly PackBox[],
+    on: 'shipment' | 'transfer' = 'shipment',
   ): Promise<void> {
-    const prev = await this.repo.lockPackedOf(tx, [s.id]);
+    const shipment = on === 'shipment';
+    const ref = shipment ? { shipmentId: s.id } : { transferId: s.id };
+    const prev = shipment
+      ? await this.repo.lockPackedOf(tx, [s.id])
+      : await this.repo.lockPackedOf(tx, [], [s.id]);
     for (const a of prev)
-      await this.repo.update(tx, a.id, { status: 'AVAILABLE', currentShipmentId: null });
+      await this.repo.update(tx, a.id, {
+        status: 'AVAILABLE',
+        currentShipmentId: null,
+        currentTransferId: null,
+      });
     await this.repo.addMovements(
       tx,
-      prev.map((a) => this.move(a, 'UNPACK', 'AVAILABLE', actor.userId, { shipmentId: s.id })),
+      prev.map((a) => this.move(a, 'UNPACK', 'AVAILABLE', actor.userId, ref)),
     );
     const wanted = boxes.flatMap((b) => [
       ...(b.shipperTag === null ? [] : [{ tag: b.shipperTag, kind: 'SHIPPER' as const }]),
@@ -313,15 +322,19 @@ export class AssetsService {
     for (const w of wanted) {
       const a = rows.get(w.tag);
       if (a !== undefined)
-        await this.repo.update(tx, a.id, { status: 'PACKED', currentShipmentId: s.id });
+        await this.repo.update(
+          tx,
+          a.id,
+          shipment
+            ? { status: 'PACKED', currentShipmentId: s.id }
+            : { status: 'PACKED', currentTransferId: s.id },
+        );
     }
     await this.repo.addMovements(
       tx,
       wanted.flatMap((w) => {
         const a = rows.get(w.tag);
-        return a === undefined
-          ? []
-          : [this.move(a, 'PACK', 'PACKED', actor.userId, { shipmentId: s.id })];
+        return a === undefined ? [] : [this.move(a, 'PACK', 'PACKED', actor.userId, ref)];
       }),
     );
   }
@@ -329,9 +342,14 @@ export class AssetsService {
   /** Confirmed pickup custody: the trip's PACKED assets → ISSUED (once per custody). */
   async issueForTrip(
     tx: Tx,
-    t: { tripId: string; custodyId: string; shipmentIds: readonly string[] },
+    t: {
+      tripId: string;
+      custodyId: string;
+      shipmentIds: readonly string[];
+      transferIds?: readonly string[];
+    },
   ): Promise<number> {
-    const rows = await this.repo.lockPackedOf(tx, t.shipmentIds);
+    const rows = await this.repo.lockPackedOf(tx, t.shipmentIds, t.transferIds ?? []);
     for (const a of rows)
       await this.repo.update(tx, a.id, {
         status: 'ISSUED',
@@ -343,6 +361,7 @@ export class AssetsService {
       rows.map((a) =>
         this.move(a, 'ISSUE', 'ISSUED', null, {
           shipmentId: a.currentShipmentId,
+          transferId: a.currentTransferId,
           tripId: t.tripId,
           custodyId: t.custodyId,
         }),
@@ -459,7 +478,13 @@ export class AssetsService {
     kind: string,
     to: AssetStatus,
     actorUserId: string | null,
-    ref: { shipmentId?: string | null; tripId?: string | null; custodyId?: string | null },
+    ref: {
+      shipmentId?: string | null;
+      transferId?: string | null;
+      tripId?: string | null;
+      custodyId?: string | null;
+      toWarehouseId?: string | null;
+    },
   ): MovementInput {
     return {
       assetId: a.id,
@@ -470,8 +495,75 @@ export class AssetsService {
       shipmentId: ref.shipmentId ?? null,
       tripId: ref.tripId ?? null,
       custodyId: ref.custodyId ?? null,
+      transferId: ref.transferId ?? null,
+      toWarehouseId: ref.toWarehouseId ?? null,
       actorUserId,
     };
+  }
+
+  /**
+   * D-67 Phase 7: a received transfer's shippers / loggers MOVE to the destination warehouse and go
+   * to cleaning there (they may then be packed at the destination; empties go back with a move).
+   */
+  async receiveTransfer(
+    tx: Tx,
+    t: { transferId: string; toWarehouseId: string },
+    actorUserId: string | null,
+  ): Promise<number> {
+    const rows = await this.repo.lockOnTransfer(tx, t.transferId);
+    for (const a of rows)
+      await this.repo.update(tx, a.id, {
+        warehouseId: t.toWarehouseId,
+        status: 'IN_CLEANING',
+        currentShipmentId: null,
+        currentTransferId: null,
+        currentTripId: null,
+        currentCustodyId: null,
+      });
+    await this.repo.addMovements(
+      tx,
+      rows.map((a) =>
+        this.move(a, 'MOVE', 'IN_CLEANING', actorUserId, {
+          transferId: t.transferId,
+          tripId: a.currentTripId,
+          toWarehouseId: t.toWarehouseId,
+        }),
+      ),
+    );
+    return rows.length;
+  }
+
+  /** Empty shippers / loggers sent to another warehouse (audited; in-transit tracking is Future). */
+  async moveTo(caller: Caller, input: { assetIds: string[]; toWarehouseId: string; note: string }) {
+    return this.deps.runInTransaction(async (tx) => {
+      const rows = await this.repo.lockByIds(tx, input.assetIds);
+      if (rows.length !== new Set(input.assetIds).size) throw new NotFoundError('Asset');
+      for (const a of rows) {
+        caller.access.require(KEY, a.warehouseId);
+        if (!['AVAILABLE', 'IN_CLEANING', 'QUARANTINE'].includes(a.status))
+          throw new ConflictError(`${a.tag} is ${a.status}`, {
+            details: { reason: 'ASSET_IN_USE', tag: a.tag, status: a.status },
+          });
+        if (a.warehouseId === input.toWarehouseId)
+          throw refuse('SAME_WAREHOUSE', `${a.tag} is already there`, { tag: a.tag });
+        await this.repo.update(tx, a.id, { warehouseId: input.toWarehouseId });
+      }
+      await this.repo.addMovements(
+        tx,
+        rows.map((a) => ({
+          ...this.move(a, 'MOVE', a.status, caller.userId, { toWarehouseId: input.toWarehouseId }),
+          note: input.note,
+        })),
+      );
+      for (const a of rows)
+        await this.audit(tx, caller, 'asset.moved', a.id, {
+          tag: a.tag,
+          from: a.warehouseId,
+          to: input.toWarehouseId,
+          note: input.note,
+        });
+      return { moved: rows.length, toWarehouseId: input.toWarehouseId };
+    });
   }
 
   private audit(tx: Tx, caller: Caller, action: string, targetId: string, after: object) {

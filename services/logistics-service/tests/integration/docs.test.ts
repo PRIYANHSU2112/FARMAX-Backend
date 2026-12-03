@@ -71,6 +71,14 @@ describe('OpenAPI spec (merged by the gateway)', () => {
       ['get', '/driver-app/shifts/current/end-sheet'],
       ['post', '/driver-app/shifts/current/returns/scan'],
       ['post', '/driver-app/shifts/current/end'],
+      // Phase 7: node drop of a transfer truck
+      ['get', '/driver-app/trips/{tripId}/drops/{stopRef}/custody'],
+      ['post', '/driver-app/trips/{tripId}/drops/{stopRef}/custody/scans'],
+      ['delete', '/driver-app/trips/{tripId}/drops/{stopRef}/custody/scans/{packageId}'],
+      ['put', '/driver-app/trips/{tripId}/drops/{stopRef}/custody/condition'],
+      ['post', '/driver-app/trips/{tripId}/drops/{stopRef}/custody/issues'],
+      ['post', '/driver-app/trips/{tripId}/drops/{stopRef}/custody/readings'],
+      ['post', '/driver-app/trips/{tripId}/drops/{stopRef}/custody/submit'],
       // Phase 6: wallet, bank, statements, rate cards
       ['get', '/driver-app/wallet'],
       ['get', '/driver-app/wallet/chart'],

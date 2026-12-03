@@ -4,7 +4,7 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { type Audience, audRead, audWrite, callerOf } from '../../middleware/guards.js';
 import { type Paging, pageBody } from '../../middleware/paging.js';
 import { restockDocs } from './restock.docs.js';
-import type { RequestInput } from './restock.service.js';
+import type { RequestInput, RestockService } from './restock.service.js';
 import * as V from './restock.validation.js';
 
 const svc = (req: FastifyRequest) => req.diScope.resolve('restockService');
@@ -125,6 +125,11 @@ export const restockRoutes =
       '/stock/transfers/:id',
       { schema: { ...V.idParam, ...routeDocs(D.transfer) }, preHandler: r('inventory.view') },
       async (req) => ok(await svc(req).transferView(callerOf(req), id(req))),
+    );
+    app.post<{ Body: { packages: Parameters<RestockService['pack']>[2] } }>(
+      '/stock/transfers/:id/packages',
+      { schema: { ...V.packSchema, ...routeDocs(D.pack) }, preHandler: w('inventory.transfer') },
+      async (req) => ok(await svc(req).pack(callerOf(req), id(req), req.body.packages)),
     );
     app.post<{
       Body: {

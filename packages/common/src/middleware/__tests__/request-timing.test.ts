@@ -1,16 +1,19 @@
-import Fastify from 'fastify';
+import Fastify, { LogController } from 'fastify';
 import { pino } from 'pino';
 import { describe, expect, it } from 'vitest';
 
 import { requestTimingPlugin } from '../request-timing.js';
 
-async function build(slowMs: number) {
+async function build(slowMs: number, level = 'warn') {
   const lines: Record<string, unknown>[] = [];
   const logger = pino(
-    { level: 'warn' },
+    { level },
     { write: (line: string) => void lines.push(JSON.parse(line) as Record<string, unknown>) },
   );
-  const app = Fastify({ loggerInstance: logger });
+  const app = Fastify({
+    loggerInstance: logger,
+    logController: new LogController({ disableRequestLogging: true }),
+  });
   await app.register(requestTimingPlugin, { serviceName: 'order-service', slowMs });
   app.get('/orders/:id', () => ({ ok: true }));
   app.get('/proxied', (_request, reply) => {
@@ -45,5 +48,14 @@ describe('request timing', () => {
       statusCode: 200,
     });
     expect(JSON.stringify(lines[0])).not.toContain('9876543210');
+  });
+  it('logs every other request once at info, by route', async () => {
+    const { app, lines } = await build(60_000, 'info');
+    await app.inject({ url: '/orders/0193a5f2?phone=9876543210' });
+    const hits = lines.filter((l) => l.msg === 'request completed');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ route: '/orders/:id', method: 'GET', statusCode: 200 });
+    expect(typeof hits[0]?.ms).toBe('number');
+    expect(JSON.stringify(hits[0])).not.toContain('9876543210');
   });
 });

@@ -22,7 +22,8 @@ export interface CreateLoggerOptions {
  */
 export function createLogger(options: CreateLoggerOptions): Logger {
   const appEnv = options.appEnv ?? 'local';
-  const pretty = options.pretty ?? appEnv === 'local';
+  // The local Docker stack sets LOG_PRETTY=false so Loki gets JSON.
+  const pretty = options.pretty ?? (appEnv === 'local' && process.env.LOG_PRETTY !== 'false');
 
   const loggerOptions = {
     level: options.level ?? 'info',

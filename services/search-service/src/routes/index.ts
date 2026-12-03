@@ -18,7 +18,7 @@ import {
  */
 export const features: readonly ServiceModule[] = [indexingModule, searchModule, searchAdminModule];
 
-/** `/metrics` (Prometheus text, scraped on the service port). */
+/** Scrape collectors of `/metrics` (the route itself comes from @farmx/common, fed by `metrics`). */
 export const opsRoutes: FastifyPluginAsync = async (app) => {
   const metrics = app.diContainer.resolve('metrics');
   metrics.onScrape(async () => {
@@ -29,10 +29,6 @@ export const opsRoutes: FastifyPluginAsync = async (app) => {
   metrics.onScrape(async () => {
     const ratio = await app.diContainer.resolve('indexStore').diskUsedRatio();
     if (ratio !== null) metrics.diskUsedRatio.set(ratio);
-  });
-  app.get('/metrics', { schema: { hide: true }, logLevel: 'warn' }, async (_request, reply) => {
-    const body = await metrics.render();
-    return reply.header('content-type', metrics.contentType).send(body);
   });
 };
 

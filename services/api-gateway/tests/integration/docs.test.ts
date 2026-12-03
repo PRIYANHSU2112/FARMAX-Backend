@@ -51,8 +51,12 @@ describe('single Swagger at the gateway', () => {
       tags: { name: string }[];
       info: { description: string };
     }>();
-    expect(Object.keys(spec.paths)).toEqual(['/v1/catalog/categories']);
-    expect(spec.tags.map((t) => t.name)).toEqual(['Catalog · Categories']);
+    // Plus the gateway's own route (System Monitoring), which is never fetched.
+    expect(Object.keys(spec.paths)).toEqual([
+      '/v1/admin/system/overview',
+      '/v1/catalog/categories',
+    ]);
+    expect(spec.tags.map((t) => t.name)).toEqual(['Catalog · Categories', 'System Monitoring']);
     expect(spec.info.description).toContain('`auth-service`');
     expect(spec.info.description).toContain('unavailable');
   });

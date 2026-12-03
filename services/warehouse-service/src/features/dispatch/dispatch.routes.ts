@@ -125,6 +125,15 @@ export const dispatchRoutes =
     write('post', '/dispatch/trips', V.tripCreate, D.tripCreate, ASSIGN, async (req, reply) =>
       reply.code(201).send(ok(await svc(req).createTrip(callerOf(req), b(req)))),
     );
+    write(
+      'post',
+      '/dispatch/transfer-trips',
+      V.transferTripCreate,
+      D.transferTripCreate,
+      ASSIGN,
+      async (req, reply) =>
+        reply.code(201).send(ok(await svc(req).createTransferTrip(callerOf(req), b(req)))),
+    );
     get('/dispatch/trips', V.tripsQuery, D.trips, async (req) =>
       pageBody(await svc(req).trips(callerOf(req), filters(req), paging(req))),
     );

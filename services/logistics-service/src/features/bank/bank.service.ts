@@ -8,6 +8,7 @@ import type { BankInput, PaymentClient } from '../../adapters/payment-client.js'
 import { type Caller, type Driver, actorOf, driverActorOf } from '../../middleware/guards.js';
 import { conflict } from '../../middleware/http.js';
 import type { AuditService } from '../audit/index.js';
+import type { DriversService } from '../drivers/index.js';
 import type { SettingsService } from '../settings/index.js';
 import type { BankRepository, BankRow } from './bank.repository.js';
 
@@ -17,6 +18,7 @@ interface Deps {
   mediaClient: MediaClient;
   settingsService: SettingsService;
   auditService: AuditService;
+  driversService: DriversService;
   runInTransaction: RunInTransaction;
   logger: Logger;
 }
@@ -309,17 +311,18 @@ export class BankService {
     return this.deps.bankRepository.expirePassbooks(tx, driverId);
   }
 
-  private emit(
+  private async emit(
     tx: Tx,
     b: Pick<BankRow, 'id' | 'driverId' | 'status' | 'isChange'>,
     correlationId: string,
   ) {
-    return emitLogisticsEvent(
+    await emitLogisticsEvent(
       tx,
       'logistics.bank_account_status_changed.v1',
       {
         bankAccountId: b.id,
         driverId: b.driverId,
+        userId: await this.deps.driversService.userIdOf(b.driverId, tx),
         status: b.status,
         isChange: b.isChange,
         at: new Date().toISOString(),

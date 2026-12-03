@@ -39,8 +39,13 @@ const TRANSFER = {
   etaAt: true,
   receivedAt: true,
   receivedBy: true,
+  tripId: true,
+  appDriverTrip: true,
+  departedAt: true,
+  dropCustodyStatus: true,
   version: true,
   lines: { orderBy: { lineNo: 'asc' } },
+  packages: { orderBy: { boxNo: 'asc' } },
 } as const satisfies Prisma.WmsTransferSelect;
 export type TransferRow = Prisma.WmsTransferGetPayload<{ select: typeof TRANSFER }>;
 
@@ -187,6 +192,69 @@ export class RestockRepository {
     return withPrismaErrors(() =>
       (tx ?? this.db).wmsTransfer.findUnique({ where: { id }, select: TRANSFER }),
     );
+  }
+
+  // ── D-67 Phase 7: transfers on TRANSFER trips ──
+
+  /** Locks transfers in id order (trip planning). */
+  async lockTransfers(tx: Tx, ids: readonly string[]): Promise<TransferRow[]> {
+    const sorted = [...ids].sort();
+    for (const id of sorted)
+      await tx.$queryRaw`SELECT 1 FROM "warehouse_transfers" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    return tx.wmsTransfer.findMany({ where: { id: { in: sorted } }, select: TRANSFER });
+  }
+
+  async attachTrip(tx: Tx, ids: readonly string[], tripId: string, appDriverTrip: boolean) {
+    await tx.wmsTransfer.updateMany({
+      where: { id: { in: [...ids] } },
+      data: { tripId, appDriverTrip },
+    });
+  }
+
+  /** A cancelled trip releases its (not yet departed) transfers. */
+  async detachTrip(tx: Tx, tripId: string) {
+    await tx.wmsTransfer.updateMany({
+      where: { tripId, departedAt: null },
+      data: { tripId: null, appDriverTrip: false, dropCustodyStatus: 'NONE', dropCustodyId: null },
+    });
+  }
+
+  async setTripDriver(tx: Tx, tripId: string, appDriverTrip: boolean) {
+    await tx.wmsTransfer.updateMany({ where: { tripId }, data: { appDriverTrip } });
+  }
+
+  async markDeparted(tx: Tx, tripId: string) {
+    await tx.wmsTransfer.updateMany({ where: { tripId }, data: { departedAt: new Date() } });
+  }
+
+  async setDropCustody(
+    tx: Tx,
+    tripId: string,
+    destWarehouseId: string,
+    status: string,
+    custodyId: string | null,
+  ) {
+    await tx.wmsTransfer.updateMany({
+      where: { tripId, destWarehouseId, status: { in: ['IN_TRANSIT', 'PARTIALLY_RECEIVED'] } },
+      data: { dropCustodyStatus: status, dropCustodyId: custodyId },
+    });
+  }
+
+  forTrip(tripId: string, tx?: Tx): Promise<TransferRow[]> {
+    return (tx ?? this.db).wmsTransfer.findMany({
+      where: { tripId },
+      select: TRANSFER,
+      orderBy: { trNo: 'asc' },
+    });
+  }
+
+  async replacePackages(
+    tx: Tx,
+    transferId: string,
+    rows: readonly Omit<Prisma.WmsTransferPackageCreateManyInput, 'transferId'>[],
+  ) {
+    await tx.wmsTransferPackage.deleteMany({ where: { transferId } });
+    await tx.wmsTransferPackage.createMany({ data: rows.map((r) => ({ ...r, transferId })) });
   }
 
   async lockTransfer(tx: Tx, id: string): Promise<TransferRow | null> {

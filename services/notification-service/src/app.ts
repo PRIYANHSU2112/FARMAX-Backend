@@ -6,7 +6,7 @@ import type { FastifyInstance } from 'fastify';
 
 import { docsEnabled, loadConfig } from './config/index.js';
 import { createAppContainer } from './container.js';
-import { createDocsOptions, features, opsRoutes } from './routes/index.js';
+import { createDocsOptions, features } from './routes/index.js';
 
 /** config → logger → container → features. Builds the app WITHOUT listening (tests use this). */
 export function createServiceOptions(env: NodeJS.ProcessEnv = process.env): ServiceOptions {
@@ -24,7 +24,8 @@ export function createServiceOptions(env: NodeJS.ProcessEnv = process.env): Serv
     logger,
     container,
     modules: features,
-    routes: opsRoutes,
+    // Queue / delivery metrics share the /metrics registry with the HTTP ones.
+    metrics: container.cradle.metrics,
     // JSON-only API with small bodies.
     bodyLimit: 65_536,
     healthChecks: {

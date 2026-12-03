@@ -18,6 +18,7 @@ type Deps = Pick<
   | 'stockQuality'
   | 'auditService'
   | 'assetsService'
+  | 'restockService'
   | 'fulfilmentDelivery'
   | 'runInTransaction'
   | 'logger'
@@ -152,7 +153,69 @@ export class DriverDispatch {
         const s = stops.get(id);
         return s === undefined ? [] : [{ seq: i + 1, ...s }];
       }),
+      drops: t.transfers.length === 0 ? [] : await this.drops(t.id),
     };
+  }
+
+  /**
+   * D-67 Phase 7: one node drop per destination warehouse of a TRANSFER trip, with its transfers
+   * and boxes (the pickup and the drop custody scan them).
+   */
+  private async drops(tripId: string) {
+    const transfers = await this.deps.restockService.forTrip(tripId);
+    const dests = [...new Set(transfers.map((x) => x.destWarehouseId))];
+    const homes = new Map(
+      (await this.deps.warehousesService.findMany(dests)).map((w) => [w.id, w] as const),
+    );
+    return dests.map((destId, i) => {
+      const w = homes.get(destId);
+      const mine = transfers.filter((x) => x.destWarehouseId === destId);
+      return {
+        seq: i + 1,
+        stopRef: destId,
+        warehouse:
+          w === undefined
+            ? null
+            : {
+                id: w.id,
+                code: w.code,
+                name: w.name,
+                city: w.city,
+                district: w.district,
+                lat: num(w.latitude),
+                lng: num(w.longitude),
+              },
+        dropCustodyStatus: mine.every((x) => x.dropCustodyStatus === 'ACCEPTED')
+          ? 'ACCEPTED'
+          : mine.some((x) => x.dropCustodyStatus === 'SUBMITTED')
+            ? 'SUBMITTED'
+            : 'NONE',
+        transfers: mine.map((x) => ({
+          transferId: x.id,
+          trNo: x.trNo,
+          status: x.status,
+          dropCustodyStatus: x.dropCustodyStatus,
+          lines: x.lines.length,
+        })),
+        packages: mine.flatMap((x) =>
+          x.packages.map((p) => ({
+            packageId: p.id,
+            boxNo: p.boxNo,
+            packageType: p.packageType,
+            shipperTag: p.shipperTag,
+            loggerSerial: p.loggerSerial,
+            sealNo: p.sealNo,
+            coolantCount: p.coolantCount,
+            tempRange: {
+              minC: p.tempMinC === null ? null : Number(p.tempMinC),
+              maxC: p.tempMaxC === null ? null : Number(p.tempMaxC),
+            },
+            transferId: x.id,
+            trNo: x.trNo,
+          })),
+        ),
+      };
+    });
   }
 
   /** The shipment's DEPARTED trip of this driver (stop actions); 404 otherwise. */
@@ -454,9 +517,18 @@ export class DriverDispatch {
         t.shipments.map((s) => s.shipmentId),
       );
       const open = [...stops.values()].filter((s) => !RESOLVED.has(s.status));
-      if (open.length > 0)
+      const openDrops =
+        t.transfers.length === 0
+          ? []
+          : (await this.deps.restockService.forTrip(tripId, tx)).filter(
+              (x) => x.status === 'IN_TRANSIT' && x.dropCustodyStatus !== 'ACCEPTED',
+            );
+      if (open.length > 0 || openDrops.length > 0)
         throw new ConflictError('Some stops are not finished yet', {
-          details: { reason: 'OPEN_STOPS', shipmentNos: open.map((s) => s.shipmentNo) },
+          details: {
+            reason: 'OPEN_STOPS',
+            shipmentNos: [...open.map((s) => s.shipmentNo), ...openDrops.map((x) => x.trNo)],
+          },
         });
       const at = new Date();
       await repo.updateTrip(tx, tripId, { status: 'COMPLETED', completedAt: at });
@@ -489,7 +561,8 @@ export class DriverDispatch {
    * departed (a late event after a reassignment is ignored). Replays are no-ops.
    */
   async applyCustody(tx: Tx, e: LogisticsCustodyChangedV1): Promise<void> {
-    if (e.kind !== 'PICKUP' || e.status !== 'ACCEPTED') return;
+    if (e.kind === 'DROP') return this.applyDrop(tx, e);
+    if (e.status !== 'ACCEPTED') return;
     const repo = this.deps.dispatchRepository;
     const t = await repo.lockTrip(tx, e.tripId);
     if (t === null) return;
@@ -508,6 +581,7 @@ export class DriverDispatch {
       tripId: t.id,
       custodyId: e.custodyId,
       shipmentIds: t.shipments.map((s) => s.shipmentId),
+      transferIds: t.transfers.map((x) => x.transferId),
     });
     await this.deps.auditService.record(
       tx,
@@ -517,6 +591,34 @@ export class DriverDispatch {
         targetType: 'trip',
         targetId: t.id,
         after: { custodyId: e.custodyId, driverId: e.driverId, assetsIssued: issued },
+      },
+    );
+  }
+
+  /** D-67 Phase 7: the destination supervisor's decision on a node drop (current driver only). */
+  private async applyDrop(tx: Tx, e: LogisticsCustodyChangedV1): Promise<void> {
+    const t = await this.deps.dispatchRepository.lockTrip(tx, e.tripId);
+    if (t?.driverId !== e.driverId || t.status !== 'DEPARTED') {
+      this.deps.logger.info(
+        { tripId: e.tripId, custodyId: e.custodyId },
+        'stale drop custody ignored',
+      );
+      return;
+    }
+    await this.deps.restockService.applyDropCustody(tx, {
+      tripId: t.id,
+      destWarehouseId: e.stopRef,
+      status: e.status,
+      custodyId: e.custodyId,
+    });
+    await this.deps.auditService.record(
+      tx,
+      { userId: null, ip: null, requestId: e.custodyId },
+      {
+        action: 'dispatch.drop_custody',
+        targetType: 'trip',
+        targetId: t.id,
+        after: { custodyId: e.custodyId, destWarehouseId: e.stopRef, status: e.status },
       },
     );
   }

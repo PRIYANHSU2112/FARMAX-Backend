@@ -240,6 +240,12 @@ export class DriversService {
     return new Map(rows.map((v) => [v.vehicleId, v.regNo] as const));
   }
 
+  /** App login of a driver for notifications (null: no app login or deleted). */
+  async userIdOf(driverId: string, tx?: Tx): Promise<string | null> {
+    const p = await this.deps.driversRepository.profile(driverId, tx);
+    return p?.deletedAt === null ? p.userId : null;
+  }
+
   /** Driver id of an app login, deleted profiles included (user.deleted.v1). */
   async driverIdOfUser(tx: Tx, userId: string): Promise<string | null> {
     return (await this.deps.driversRepository.profileByUser(tx, userId))?.driverId ?? null;

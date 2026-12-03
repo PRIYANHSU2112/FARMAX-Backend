@@ -45,6 +45,14 @@ export const assetsTransition = {
   }),
 };
 
+export const assetsMove = {
+  body: Joi.object({
+    assetIds: Joi.array().items(ID.required()).min(1).max(100).unique().required(),
+    toWarehouseId: ID.required(),
+    note: Joi.string().trim().min(3).max(300).required(),
+  }),
+};
+
 export const calibrationCreate = {
   ...idParams,
   body: Joi.object({

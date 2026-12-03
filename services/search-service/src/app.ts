@@ -33,6 +33,8 @@ export function createServiceOptions(env: NodeJS.ProcessEnv = process.env): Serv
       opensearch: () => container.cradle.indexStore.healthCheck(),
     },
     routes: opsRoutes,
+    // Search / index metrics share the /metrics registry with the HTTP ones.
+    metrics: container.cradle.metrics,
     docs: docsEnabled(config) ? createDocsOptions(config) : false,
   };
 }

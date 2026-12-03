@@ -5,11 +5,12 @@ import type { DispatchTripChangedV1 } from '@farmx/infra/events';
 
 import { emitLogisticsEvent } from '../../adapters/events.js';
 import type { MediaClient } from '../../adapters/media-client.js';
-import type { Manifest, WarehouseClient } from '../../adapters/warehouse-client.js';
+import type { Drop, Manifest, WarehouseClient } from '../../adapters/warehouse-client.js';
 import { type Caller, type Driver, actorOf, driverActorOf } from '../../middleware/guards.js';
 import { conflict, versionConflict } from '../../middleware/http.js';
 import { listWhere } from '../../middleware/scope.js';
 import { type AuditService, SYSTEM } from '../audit/index.js';
+import type { DriversService } from '../drivers/index.js';
 import type { ExceptionsService } from '../exceptions/index.js';
 import type { ReadingsService } from '../readings/index.js';
 import type { SettingsService } from '../settings/index.js';
@@ -32,6 +33,7 @@ interface Deps {
   warehouseClient: WarehouseClient;
   mediaClient: MediaClient;
   auditService: AuditService;
+  driversService: DriversService;
   runInTransaction: RunInTransaction;
   logger: Logger;
 }
@@ -58,8 +60,26 @@ export interface Box {
   tempRange: { minC: number | null; maxC: number | null };
 }
 
-export const boxesOf = (m: Manifest): Box[] =>
-  m.stops.flatMap((s) =>
+/** D-67 Phase 7: boxes of one node drop (transfer boxes; label `<trNo>-<boxNo>`). */
+export const dropBoxes = (drop: Drop): Box[] =>
+  drop.packages.map((p) => ({
+    packageId: p.packageId,
+    boxNo: p.boxNo,
+    label: `${p.trNo}-${String(p.boxNo)}`,
+    shipperTag: p.shipperTag,
+    loggerSerial: p.loggerSerial,
+    sealNo: p.sealNo,
+    shipmentId: p.transferId,
+    shipmentNo: p.trNo,
+    cold: p.loggerSerial !== null,
+    holdActive: false,
+    tempRange: p.tempRange,
+  }));
+
+/** Every box loaded at the origin: shipment boxes + transfer boxes (TRANSFER trips). */
+export const boxesOf = (m: Manifest): Box[] => [
+  ...(m.drops ?? []).flatMap(dropBoxes),
+  ...m.stops.flatMap((s) =>
     s.packages.map((p) => ({
       packageId: p.packageId,
       boxNo: p.boxNo,
@@ -73,7 +93,17 @@ export const boxesOf = (m: Manifest): Box[] =>
       holdActive: s.holdActive,
       tempRange: p.tempRange,
     })),
-  );
+  ),
+];
+
+/** Where a custody happens: PICKUP at the origin node, DROP at a destination node. */
+interface Stop {
+  kind: 'PICKUP' | 'DROP';
+  stopRef: string;
+  warehouseId: string;
+  node: Manifest['warehouse'];
+  boxes: Box[];
+}
 
 /** A scanned code → box: shipper tag, box label `<shipmentNo>-<n>` or `<shipmentNo>/<n>`. */
 export const matchBox = (boxes: readonly Box[], raw: string): Box | undefined => {
@@ -113,25 +143,51 @@ export class CustodyService {
     return this.deps.custodyRepository;
   }
 
-  /** My trip + its manifest; writes need it before departure. */
-  private async tripOf(d: Driver, tripId: string, forWrite: boolean) {
+  private stopOf(kind: string, stopRef: string, t: TripViewRow, m: Manifest): Stop {
+    if (kind === 'PICKUP')
+      return {
+        kind: 'PICKUP',
+        stopRef: t.warehouseId,
+        warehouseId: t.warehouseId,
+        node: m.warehouse,
+        boxes: boxesOf(m),
+      };
+    const drop = (m.drops ?? []).find((x) => x.stopRef === stopRef);
+    if (drop === undefined) throw new NotFoundError('Drop');
+    return {
+      kind: 'DROP',
+      stopRef,
+      warehouseId: stopRef,
+      node: drop.warehouse,
+      boxes: dropBoxes(drop),
+    };
+  }
+
+  /**
+   * My trip + its manifest + the custody stop. A pickup is written before departure; a node drop
+   * (D-67 Phase 7, `stopRef` = destination warehouse) while the trip is on the road.
+   */
+  private async tripOf(d: Driver, tripId: string, forWrite: boolean, stopRef?: string) {
     const t = await this.deps.tripsService.mine(d.driverId, tripId);
-    if (forWrite && !OPEN_TRIP.includes(t.status))
+    const kind = stopRef === undefined ? 'PICKUP' : 'DROP';
+    const open = kind === 'PICKUP' ? OPEN_TRIP.includes(t.status) : t.status === 'DEPARTED';
+    if (forWrite && !open)
       throw conflict('TRIP_NOT_OPEN', `The trip is ${t.status}`, { status: t.status });
     const m = await this.deps.tripsService.manifest(d.driverId, tripId);
-    return { t, m, boxes: boxesOf(m) };
+    return { t, m, stop: this.stopOf(kind, stopRef ?? t.warehouseId, t, m) };
   }
 
   // ── driver ──
 
   /** The pickup stepper: Scan → Condition → Temperature → Accept (`step`), with every box. */
-  async view(d: Driver, tripId: string) {
-    const { t, m, boxes } = await this.tripOf(d, tripId, false);
-    const c = await this.repo.live(tripId, 'PICKUP', t.warehouseId);
-    return this.assemble(c, t, m, boxes);
+  async view(d: Driver, tripId: string, stopRef?: string) {
+    const { t, stop } = await this.tripOf(d, tripId, false, stopRef);
+    const c = await this.repo.live(tripId, stop.kind, stop.stopRef);
+    return this.assemble(c, t, stop);
   }
 
-  private async assemble(c: CustodyRow | null, t: TripViewRow, m: Manifest, boxes: readonly Box[]) {
+  private async assemble(c: CustodyRow | null, t: TripViewRow, stop: Stop) {
+    const { boxes } = stop;
     const [scans, issues, readings, rules] = await Promise.all([
       c === null ? [] : this.repo.scans(c.id),
       c === null ? [] : this.repo.issues(c.id),
@@ -160,10 +216,11 @@ export class CustodyService {
                 : 'ACCEPT';
     return {
       custodyId: c?.id ?? null,
-      kind: 'PICKUP' as const,
+      kind: stop.kind,
+      stopRef: stop.stopRef,
       status: c?.status ?? 'NOT_STARTED',
       step,
-      node: m.warehouse,
+      node: stop.node,
       tripId: t.tripId,
       tripNo: t.tripNo,
       tripStatus: t.status,
@@ -187,17 +244,18 @@ export class CustodyService {
   }
 
   /** The live DRAFT (created on the first scan) under the row lock. */
-  private async draft(tx: Tx, d: Driver, t: TripViewRow, boxes: readonly Box[], create: boolean) {
-    const existing = await this.repo.live(t.tripId, 'PICKUP', t.warehouseId, tx);
+  private async draft(tx: Tx, d: Driver, t: TripViewRow, stop: Stop, create: boolean) {
+    const { boxes } = stop;
+    const existing = await this.repo.live(t.tripId, stop.kind, stop.stopRef, tx);
     if (existing === null && !create)
       throw conflict('CUSTODY_NOT_STARTED', 'Scan the first box to start the pickup');
     const c =
       existing ??
       (await this.repo.openOrGet(tx, {
         tripId: t.tripId,
-        kind: 'PICKUP',
-        stopRef: t.warehouseId,
-        warehouseId: t.warehouseId,
+        kind: stop.kind,
+        stopRef: stop.stopRef,
+        warehouseId: stop.warehouseId,
         driverId: d.driverId,
         vehicleId: t.vehicleId,
         assignmentVersion: t.assignmentVersion,
@@ -208,13 +266,15 @@ export class CustodyService {
       throw conflict('CUSTODY_LOCKED', `The pickup is ${locked?.status ?? 'gone'}`, {
         status: locked?.status,
       });
-    if (existing === null) await this.deps.tripsService.setCustodyStatus(tx, t.tripId, 'DRAFT');
+    if (existing === null && stop.kind === 'PICKUP')
+      await this.deps.tripsService.setCustodyStatus(tx, t.tripId, 'DRAFT');
     return locked;
   }
 
   /** Step 1: scan a box (shipper tag or box label). */
-  async scan(d: Driver, tripId: string, code: string) {
-    const { t, m, boxes } = await this.tripOf(d, tripId, true);
+  async scan(d: Driver, tripId: string, code: string, stopRef?: string) {
+    const { t, stop } = await this.tripOf(d, tripId, true, stopRef);
+    const { boxes } = stop;
     const box = matchBox(boxes, code);
     if (box === undefined)
       throw refuse('UNKNOWN_SHIPPER', 'This box is not on your trip', { code });
@@ -223,7 +283,7 @@ export class CustodyService {
         shipmentNo: box.shipmentNo,
       });
     const c = await this.deps.runInTransaction(async (tx) => {
-      const c = await this.draft(tx, d, t, boxes, true);
+      const c = await this.draft(tx, d, t, stop, true);
       if (
         !(await this.repo.addScan(tx, {
           custodyId: c.id,
@@ -237,32 +297,37 @@ export class CustodyService {
         });
       return c;
     });
-    return this.assemble(c, t, m, boxes);
+    return this.assemble(c, t, stop);
   }
 
-  async unscan(d: Driver, tripId: string, packageId: string) {
-    const { t, m, boxes } = await this.tripOf(d, tripId, true);
+  async unscan(d: Driver, tripId: string, packageId: string, stopRef?: string) {
+    const { t, stop } = await this.tripOf(d, tripId, true, stopRef);
     const c = await this.deps.runInTransaction(async (tx) => {
-      const c = await this.draft(tx, d, t, boxes, false);
+      const c = await this.draft(tx, d, t, stop, false);
       if (!(await this.repo.removeScan(tx, c.id, packageId))) throw new NotFoundError('Scan');
       return c;
     });
-    return this.assemble(c, t, m, boxes);
+    return this.assemble(c, t, stop);
   }
 
   /** Step 2: condition checks (every item of the `custody` setting). */
-  async condition(d: Driver, tripId: string, checks: { key: string; ok: boolean }[]) {
-    const { t, m, boxes } = await this.tripOf(d, tripId, true);
+  async condition(
+    d: Driver,
+    tripId: string,
+    checks: { key: string; ok: boolean }[],
+    stopRef?: string,
+  ) {
+    const { t, stop } = await this.tripOf(d, tripId, true, stopRef);
     const rules = await this.deps.settingsService.get('custody');
     const unknown = checks.filter((x) => !rules.conditionItems.some((i) => i.key === x.key));
     if (unknown.length > 0)
       throw refuse('UNKNOWN_CHECK', 'Unknown condition check', { keys: unknown.map((x) => x.key) });
     const c = await this.deps.runInTransaction(async (tx) => {
-      const c = await this.draft(tx, d, t, boxes, false);
+      const c = await this.draft(tx, d, t, stop, false);
       await this.repo.transition(tx, c.id, ['DRAFT'], null, { checks });
       return { ...c, checks };
     });
-    return this.assemble(c, t, m, boxes);
+    return this.assemble(c, t, stop);
   }
 
   /** "Report damage or missing goods": blocks submit until the supervisor resolves it. */
@@ -270,8 +335,10 @@ export class CustodyService {
     d: Driver,
     tripId: string,
     input: { type: string; packageIds: string[]; note?: string; photoReceipts?: string[] },
+    stopRef?: string,
   ) {
-    const { t, m, boxes } = await this.tripOf(d, tripId, true);
+    const { t, stop } = await this.tripOf(d, tripId, true, stopRef);
+    const { boxes } = stop;
     const unknown = input.packageIds.filter((id) => !boxes.some((b) => b.packageId === id));
     if (unknown.length > 0)
       throw refuse('UNKNOWN_SHIPPER', 'A box is not on your trip', { packageIds: unknown });
@@ -285,7 +352,7 @@ export class CustodyService {
       ),
     );
     const c = await this.deps.runInTransaction(async (tx) => {
-      const c = await this.draft(tx, d, t, boxes, true);
+      const c = await this.draft(tx, d, t, stop, true);
       const issue = await this.repo.addIssue(tx, {
         custodyId: c.id,
         type: input.type,
@@ -300,8 +367,8 @@ export class CustodyService {
           refType: 'custody_issue',
           refId: issue.id,
           severity: 'HIGH',
-          title: `Pickup ${input.type.toLowerCase().replace('_', ' ')} reported on ${t.tripNo}`,
-          warehouseId: t.warehouseId,
+          title: `${stop.kind === 'PICKUP' ? 'Pickup' : 'Node drop'} ${input.type.toLowerCase().replace('_', ' ')} reported on ${t.tripNo}`,
+          warehouseId: stop.warehouseId,
           driverId: d.driverId,
           tripId,
           details: {
@@ -315,7 +382,7 @@ export class CustodyService {
       );
       return c;
     });
-    return this.assemble(c, t, m, boxes);
+    return this.assemble(c, t, stop);
   }
 
   /** Step 3: one logger reading per cold box (out of range → TEMP_EXCURSION exception). */
@@ -334,8 +401,10 @@ export class CustodyService {
       source: 'MANUAL' | 'BLE' | 'NFC';
       photoReceipt?: string;
     },
+    stopRef?: string,
   ) {
-    const { t, boxes } = await this.tripOf(d, tripId, true);
+    const { t, stop } = await this.tripOf(d, tripId, true, stopRef);
+    const { boxes } = stop;
     const box = boxes.find((b) => b.packageId === input.packageId);
     if (box === undefined) throw refuse('UNKNOWN_SHIPPER', 'This box is not on your trip');
     if (box.loggerSerial !== input.loggerSerial.toUpperCase())
@@ -353,7 +422,7 @@ export class CustodyService {
             true,
           );
     return this.deps.runInTransaction(async (tx) => {
-      const c = await this.draft(tx, d, t, boxes, false);
+      const c = await this.draft(tx, d, t, stop, false);
       const scans = await this.repo.scans(c.id, tx);
       if (!scans.some((s) => s.packageId === box.packageId))
         throw conflict('NOT_SCANNED', `Scan ${box.label} first`);
@@ -363,7 +432,7 @@ export class CustodyService {
           custodyId: c.id,
           packageId: box.packageId,
           loggerSerial: box.loggerSerial ?? input.loggerSerial,
-          stage: 'PICKUP',
+          stage: stop.kind,
           currentC: input.currentC,
           minC: input.minC ?? null,
           maxC: input.maxC ?? null,
@@ -384,12 +453,13 @@ export class CustodyService {
             refType: 'reading',
             refId: reading.readingId,
             severity: 'HIGH',
-            title: `Logger ${reading.loggerSerial} at ${String(reading.currentC)} °C at pickup (${box.label})`,
-            warehouseId: t.warehouseId,
+            title: `Logger ${reading.loggerSerial} at ${String(reading.currentC)} °C at ${stop.kind === 'PICKUP' ? 'pickup' : 'the node drop'} (${box.label})`,
+            warehouseId: stop.warehouseId,
             driverId: d.driverId,
             tripId,
-            shipmentId: box.shipmentId,
-            details: { custodyId: c.id, stage: 'PICKUP', reading },
+            // Transfer boxes carry a transfer id here, never a shipment.
+            shipmentId: t.shipmentIds.includes(box.shipmentId) ? box.shipmentId : null,
+            details: { custodyId: c.id, stage: stop.kind, reading },
           },
           d.requestId,
         );
@@ -401,9 +471,11 @@ export class CustodyService {
   async submit(
     d: Driver,
     tripId: string,
-    input: { mileageStartKm: number; lat: number; lng: number },
+    input: { mileageStartKm?: number; lat: number; lng: number },
+    stopRef?: string,
   ) {
-    const { t, m, boxes } = await this.tripOf(d, tripId, true);
+    const { t, stop } = await this.tripOf(d, tripId, true, stopRef);
+    const { boxes } = stop;
     const shift = await this.deps.shiftsService.openOf(d.driverId);
     if (shift === null) throw conflict('SHIFT_REQUIRED', 'Start your shift first');
     if (t.vehicleId !== null && shift.vehicleId !== t.vehicleId)
@@ -413,7 +485,7 @@ export class CustodyService {
       );
     const rules = await this.deps.settingsService.get('custody');
     const c = await this.deps.runInTransaction(async (tx) => {
-      const c = await this.draft(tx, d, t, boxes, false);
+      const c = await this.draft(tx, d, t, stop, false);
       const [scans, issues, readings] = await Promise.all([
         this.repo.scans(c.id, tx),
         this.repo.issues(c.id, tx),
@@ -458,7 +530,7 @@ export class CustodyService {
           'TEMP_EXCURSION',
           'A temperature excursion is open; LOG must clear it first',
         );
-      if (shift.coldBlocked && expected.some((b) => b.cold))
+      if (stop.kind === 'PICKUP' && shift.coldBlocked && expected.some((b) => b.cold))
         throw refuse('COLD_BLOCKED', 'Cold loads are blocked on this shift', {
           reasons: shift.coldBlockedReasons,
         });
@@ -466,7 +538,7 @@ export class CustodyService {
       if (
         !(await this.repo.transition(tx, c.id, ['DRAFT'], null, {
           status: 'SUBMITTED',
-          mileageStartKm: input.mileageStartKm,
+          mileageStartKm: input.mileageStartKm ?? null,
           submittedAt: at,
           submittedLat: input.lat.toFixed(6),
           submittedLng: input.lng.toFixed(6),
@@ -474,7 +546,8 @@ export class CustodyService {
         }))
       )
         throw versionConflict(c.version);
-      await this.deps.tripsService.setCustodyStatus(tx, tripId, 'SUBMITTED');
+      if (stop.kind === 'PICKUP')
+        await this.deps.tripsService.setCustodyStatus(tx, tripId, 'SUBMITTED');
       await this.emit(tx, c, 'SUBMITTED', [], d.requestId);
       await this.deps.auditService.record(tx, driverActorOf(d), {
         action: 'custody.submitted',
@@ -487,10 +560,15 @@ export class CustodyService {
         ...c,
         status: 'SUBMITTED' as const,
         submittedAt: at,
-        mileageStartKm: input.mileageStartKm,
+        mileageStartKm: input.mileageStartKm ?? null,
       };
     });
-    return this.assemble(c, t, m, boxes);
+    return this.assemble(c, t, stop);
+  }
+
+  /** Statements: confirmed node drops per trip. */
+  acceptedDrops(tripIds: readonly string[]): Promise<Map<string, number>> {
+    return this.repo.acceptedDrops(tripIds);
   }
 
   // ── supervisor (origin node) ──
@@ -544,7 +622,7 @@ export class CustodyService {
       this.deps.warehouseClient.drivers([c.driverId]),
     ]);
     if (t === null) throw new NotFoundError('Trip');
-    const view = await this.assemble(c, t, m, boxesOf(m));
+    const view = await this.assemble(c, t, this.stopOf(c.kind, c.stopRef, t, m));
     return {
       ...view,
       driver: { driverId: c.driverId, name: names.get(c.driverId)?.name ?? null },
@@ -565,7 +643,9 @@ export class CustodyService {
       if (c.status !== 'SUBMITTED')
         throw conflict('NOT_SUBMITTED', `The pickup is ${c.status}`, { status: c.status });
       const t = await this.deps.tripsService.find(c.tripId);
-      if (t?.assignmentVersion !== c.assignmentVersion || !OPEN_TRIP.includes(t.status))
+      const live =
+        c.kind === 'PICKUP' ? OPEN_TRIP.includes(t?.status ?? '') : t?.status === 'DEPARTED';
+      if (t?.assignmentVersion !== c.assignmentVersion || !live)
         throw conflict(
           'CUSTODY_STALE',
           'The trip was reassigned or has left; the driver must pick up again',
@@ -579,7 +659,8 @@ export class CustodyService {
         }))
       )
         throw versionConflict(c.version);
-      await this.deps.tripsService.setCustodyStatus(tx, c.tripId, 'ACCEPTED');
+      if (c.kind === 'PICKUP')
+        await this.deps.tripsService.setCustodyStatus(tx, c.tripId, 'ACCEPTED');
       const scans = await this.repo.scans(id, tx);
       await this.emit(
         tx,
@@ -623,7 +704,7 @@ export class CustodyService {
         }))
       )
         throw versionConflict(c.version);
-      await this.deps.tripsService.setCustodyStatus(tx, c.tripId, 'DRAFT');
+      if (c.kind === 'PICKUP') await this.deps.tripsService.setCustodyStatus(tx, c.tripId, 'DRAFT');
       await this.emit(tx, c, 'REJECTED', [], caller.requestId);
       await this.deps.auditService.record(tx, actorOf(caller), {
         action: 'custody.sent_back',
@@ -712,14 +793,15 @@ export class CustodyService {
       await this.deps.tripsService.setCustodyStatus(tx, s.tripId, null);
   }
 
-  private emit(
+  private async emit(
     tx: Tx,
     c: CustodyRow,
     status: 'SUBMITTED' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED',
     packageIds: string[],
     correlationId: string,
   ) {
-    return emitLogisticsEvent(
+    const userId = await this.deps.driversService.userIdOf(c.driverId, tx);
+    await emitLogisticsEvent(
       tx,
       'logistics.custody_changed.v1',
       {
@@ -732,6 +814,7 @@ export class CustodyService {
         vehicleId: c.vehicleId,
         assignmentVersion: c.assignmentVersion,
         packageIds,
+        userId,
         at: new Date().toISOString(),
       },
       correlationId,

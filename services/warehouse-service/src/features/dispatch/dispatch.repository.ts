@@ -4,7 +4,10 @@ import type { Cradle } from '@fastify/awilix';
 
 import type { WarehouseScope } from '../../middleware/access.js';
 
-const TRIP = { shipments: { orderBy: { seq: 'asc' } } } as const satisfies Prisma.WmsTripInclude;
+const TRIP = {
+  shipments: { orderBy: { seq: 'asc' } },
+  transfers: { orderBy: { seq: 'asc' } },
+} as const satisfies Prisma.WmsTripInclude;
 export type TripRow = Prisma.WmsTripGetPayload<{ include: typeof TRIP }>;
 export type RouteRow = Prisma.WmsDispatchRouteGetPayload<object>;
 export type VehicleRow = Prisma.WmsVehicleGetPayload<object>;
@@ -231,6 +234,13 @@ export class DispatchRepository {
     const row = await this.trip(t.id, tx);
     if (row === null) throw new Error('trip vanished');
     return row;
+  }
+
+  /** D-67 Phase 7: the restock transfers of a TRANSFER trip. */
+  async addTripTransfers(tx: Tx, tripId: string, transferIds: readonly string[]): Promise<void> {
+    await tx.wmsTripTransfer.createMany({
+      data: transferIds.map((transferId, i) => ({ tripId, transferId, seq: i + 1 })),
+    });
   }
 
   async addTripShipments(

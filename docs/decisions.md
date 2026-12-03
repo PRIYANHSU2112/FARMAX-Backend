@@ -929,7 +929,7 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
 - **Deviations from the plan (phases 4–8):** cycle orders are created at Pay, not 3 days ahead by a job; one pack size per Rx line; a post-confirm return is seen only as `order.cancelled` (there is no return event yet); PDFs are rendered on request from immutable snapshots instead of stored; OTP-style masked call and video stay as planned (VOICE mock in dev, off in prod; VIDEO Future). Future / null until a source exists: vet reply time, consignment number, product images in the order context, shed history, follow-up reminders, cycle delivery notes, WhatsApp.
 - **Deviations from the plan text:** no VET role is seeded (auth seeds only `super_admin`; roles are made in the admin panel, and doctors get `vet.consult` there); permissions, settings, the realtime outbox and the doc-number counters arrive with the phases that first use them (no placeholder code). Migration `20261226100000_vet_service_flocks` is applied to the local DB (5433) only, not Neon.
 
-### D-67 · logistics-service (:3018): driver app — Phases 1–5 (of 9)
+### D-67 · logistics-service (:3018): driver app — Phases 1–9 (complete)
 
 - **Plan:** rev 3 approved 2026-12-02 after two external reviews (51 points checked against the
   code). Build stops: STOP 2 after Phase 1 (this), STOP 3 before money (Phase 6: the CA confirms TDS
@@ -1039,13 +1039,53 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
   - no `logistics.trip_completion_requested.v1`: a direct warehouse call + job retry instead.
 - **Permissions (Phases 3–5):** `logistics.custody_ack`, `logistics.assets_manage`,
   `logistics.exceptions_manage` (GLOBAL or WAREHOUSE); run `pnpm db:seed`.
-- **Migrations (9):**
+- **Phase 6 (2026-12-03), earnings and payouts:**
+  - payment-service `payouts` feature: RazorpayX adapter + mock (refused in prod), fund accounts
+    (penny drop, name match with initials; only the last 4 digits stored), payouts keyed by the
+    caller's `sourceRef` (provider idempotency key = payout id), signed `/webhooks/razorpayx`,
+    forward-only status (QUEUED < PROCESSING < PROCESSED / FAILED < REVERSED), `payout-sync` job
+    (send with backoff, refetch after 30 min, alert while QUEUED), events
+    `payout.status_changed.v1` / `payout.fund_account_status_changed.v1`;
+  - warehouse `GET /internal/wms/driver/trips/{id}/distance`: GPS km from the trip's stored points
+    (accuracy ≤ 50 m, jumps > 120 km/h skipped, largest gap);
+  - logistics rate cards (`logistics.fare_rate_manage`; EXCLUDE no-overlap per scope; most
+    specific card wins), daily statements (DRAFT at shift end → hourly settle → finance → APPROVED
+    → RazorpayX), TDS per driver type with catch-up and 194C(6) exemption, odometer cap, km review,
+    carry-forward, asset-loss deductions (late ones go to the next statement), wallet APIs, bank
+    accounts (48 h cooling + approval for changes, payouts held meanwhile, passbook ≤ 7 days), TDS
+    CSV. Keys `logistics.statements_view` (GW), `logistics.statements_approve`,
+    `logistics.bank_change_approve` (G).
+- **Phase 7, transfer trucks:** `WmsTripType.TRANSFER`, `WmsTripTransfer`, transfer boxes
+  (`WmsTransferPackage` + assets packed on a transfer), `POST /wms/dispatch/transfer-trips`, pickup
+  issues the transfer boxes, the manifest's `drops` (one per destination), node-drop custody
+  (kind DROP, `stopRef` = destination; destination supervisor confirms), receive guard
+  (`DROP_CUSTODY_REQUIRED` for app-driver trips only), shippers / loggers MOVE to the destination
+  on receipt (cleaning) and `POST /wms/assets/move` for empties, completion waits for every drop,
+  statements pay `perTransferDropPaise` per confirmed drop.
+- **Phase 8, notifications / support / weather:** notification rules + 16 templates (new trip,
+  documents, custody, statements, bank incl. a mandatory security notice for changes, HIGH / CRITICAL
+  exceptions to LOG or finance); `logistics.trip_assigned.v1`; events carry the driver's `userId`;
+  support legal kind `PAYOUT_POLICY`; home weather from Open-Meteo (no key, cached per ~11 km
+  cell, refreshed in the background); `docs/logistics/README.md`.
+- **Phase 9, admin panel:** 13 logistics screens + 2 boards + settings object
+  (`admin-panel/src/screens/defs/logistics.ts`), transfer trucks / asset returns / app access /
+  transfer boxes on the warehouse screens; `check:api`: 968 admin operations, 0 unbound.
+- **Deviations (Phases 6–9):** transfer boxes are their own table (`WmsTransferPackage`), not a
+  nullable `WmsPackage.shipmentId`; the TDS exemption is a finance toggle with a reason (no
+  `TDS_DECLARATION` document type yet); weather is cache-aside (no scheduled job); fund accounts are
+  not deactivated after account deletion (they stay usable for unpaid statements; deactivation is
+  Future); SUSPEND_PENDING suspension is not built (suspend applies at once, Phase 1).
+- **Migrations (16):**
   - Phase 1: `20261231100000_logistics_foundation`, `…100100_index_trips_one_active_driver`,
     `…100200_index_trips_one_active_vehicle`, `…100300_index_drivers_app_user`;
   - Phases 2–5: `20261231110000_logistics_shifts`, `20261231120000_logistics_custody_assets`,
     `20261231130000_logistics_visits`, `…130100_index_pods_source_ref`,
     `20261231140000_logistics_shift_end`;
-  - indexes are CONCURRENTLY, one per file.
+  - Phases 6–8: `20261231150000_payment_payouts`, `20261231150100_logistics_money`,
+    `20261231160000_warehouse_transfer_trips`, `…160100_index_assets_current_transfer`,
+    `…160200_index_transfers_trip`, `20261231170000_notification_logistics`,
+    `20261231170100_support_payout_policy`;
+  - indexes on existing tables are CONCURRENTLY, one per file.
 
   Docker / WSL is hung, so they were applied **only to a private throwaway Postgres 18
   (127.0.0.1:5434)** for the DB tests. They are not on local Docker 5433 and not on Neon.

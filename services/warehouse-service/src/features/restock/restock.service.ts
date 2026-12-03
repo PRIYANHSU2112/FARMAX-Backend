@@ -55,6 +55,7 @@ export class RestockService {
       | 'warehousesService'
       | 'runInTransaction'
       | 'auditService'
+      | 'assetsService'
     >,
   ) {}
 
@@ -424,6 +425,119 @@ export class RestockService {
     return this.transferView(caller, transferId);
   }
 
+  // ── D-67 Phase 7: transfer trucks ──
+
+  /**
+   * Source packs a dispatched transfer into boxes / shippers (with loggers) before the truck
+   * leaves; shippers and loggers must be AVAILABLE here (calibrated loggers). Repacking replaces
+   * the boxes and frees the old assets.
+   */
+  async pack(
+    caller: Caller,
+    transferId: string,
+    packages: {
+      packageType: 'BAG' | 'BOX' | 'PALLET' | 'DRUM' | 'CAN' | 'CASK' | 'TANK';
+      shipperTag?: string | null;
+      loggerSerial?: string | null;
+      sealNo?: string | null;
+      coolantCount?: number;
+      tempMinC?: number | null;
+      tempMaxC?: number | null;
+    }[],
+  ) {
+    await this.deps.runInTransaction(async (tx) => {
+      const t = await this.repo.lockTransfer(tx, transferId);
+      if (t === null) throw new NotFoundError('Transfer');
+      caller.access.require('inventory.transfer', t.sourceWarehouseId);
+      if (t.status !== 'IN_TRANSIT' || t.departedAt !== null)
+        throw this.state('Boxes can be changed only before the truck leaves');
+      const boxes = packages.map((p, i) => ({
+        boxNo: i + 1,
+        packageType: p.packageType,
+        shipperTag: p.shipperTag?.trim().toUpperCase() ?? null,
+        loggerSerial: p.loggerSerial?.trim().toUpperCase() ?? null,
+        sealNo: p.sealNo ?? null,
+        coolantCount: p.coolantCount ?? 0,
+        tempMinC: p.tempMinC ?? null,
+        tempMaxC: p.tempMaxC ?? null,
+        createdBy: caller.userId,
+      }));
+      await this.repo.replacePackages(tx, transferId, boxes);
+      await this.deps.assetsService.packForShipment(
+        tx,
+        { userId: caller.userId },
+        { id: transferId, warehouseId: t.sourceWarehouseId },
+        boxes,
+        'transfer',
+      );
+      await this.deps.auditService.record(tx, actorOf(caller), {
+        action: 'transfer.packed',
+        targetType: 'transfer',
+        targetId: transferId,
+        after: { boxes: boxes.length },
+      });
+    });
+    return this.transferView(caller, transferId);
+  }
+
+  /** Dispatch: transfers of the trip's warehouse, in transit, on no other trip → this trip. */
+  async attachToTrip(
+    tx: Tx,
+    transferIds: readonly string[],
+    trip: { id: string; warehouseId: string },
+    appDriverTrip: boolean,
+  ): Promise<TransferRow[]> {
+    const rows = await this.repo.lockTransfers(tx, transferIds);
+    if (rows.length !== new Set(transferIds).size) throw new NotFoundError('Transfer');
+    const bad = rows.filter(
+      (t) =>
+        t.status !== 'IN_TRANSIT' ||
+        t.sourceWarehouseId !== trip.warehouseId ||
+        t.departedAt !== null ||
+        (t.tripId !== null && t.tripId !== trip.id),
+    );
+    if (bad.length > 0)
+      throw new ValidationError([
+        {
+          path: 'body.transferIds',
+          message: `not available for this trip: ${bad.map((t) => t.trNo).join(', ')}`,
+        },
+      ]);
+    await this.repo.attachTrip(tx, transferIds, trip.id, appDriverTrip);
+    return rows;
+  }
+
+  detachTrip(tx: Tx, tripId: string) {
+    return this.repo.detachTrip(tx, tripId);
+  }
+
+  setTripDriver(tx: Tx, tripId: string, appDriverTrip: boolean) {
+    return this.repo.setTripDriver(tx, tripId, appDriverTrip);
+  }
+
+  markDeparted(tx: Tx, tripId: string) {
+    return this.repo.markDeparted(tx, tripId);
+  }
+
+  /** logistics.custody_changed.v1 for a node drop (destination supervisor's decision). */
+  applyDropCustody(
+    tx: Tx,
+    c: { tripId: string; destWarehouseId: string; status: string; custodyId: string },
+  ) {
+    const status = c.status === 'ACCEPTED' || c.status === 'SUBMITTED' ? c.status : 'NONE';
+    return this.repo.setDropCustody(
+      tx,
+      c.tripId,
+      c.destWarehouseId,
+      status,
+      status === 'NONE' ? null : c.custodyId,
+    );
+  }
+
+  forTrip(tripId: string, tx?: Tx) {
+    return this.repo.forTrip(tripId, tx);
+  }
+
   /** Destination receives a transfer: IN_TRANSIT → QC hold (same batch / owner), with a CN. */
   async receive(
     caller: Caller,
@@ -440,6 +554,18 @@ export class RestockService {
       caller.access.require('inventory.receive', t.destWarehouseId);
       if (t.status !== 'IN_TRANSIT' && t.status !== 'PARTIALLY_RECEIVED')
         throw this.state('The transfer is already closed');
+      // D-67: a FarmX app driver hands over first (destination supervisor confirms the drop).
+      if (t.appDriverTrip && t.dropCustodyStatus !== 'ACCEPTED')
+        throw new ConflictError("Confirm the driver's node drop before receiving", {
+          details: { reason: 'DROP_CUSTODY_REQUIRED', dropCustodyStatus: t.dropCustodyStatus },
+        });
+      // Shippers / loggers move to this warehouse (cleaning) with the first receipt.
+      if (t.status === 'IN_TRANSIT')
+        await this.deps.assetsService.receiveTransfer(
+          tx,
+          { transferId: t.id, toWarehouseId: t.destWarehouseId },
+          caller.userId,
+        );
       if (input.lines.length === 0 && input.close !== true)
         throw new ValidationError([
           { path: 'body.lines', message: 'add a received line or close the transfer' },

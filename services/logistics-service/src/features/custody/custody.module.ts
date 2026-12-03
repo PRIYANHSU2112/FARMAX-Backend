@@ -4,7 +4,7 @@ import { asClass, asFunction } from 'awilix';
 import type { EventHandlerMap } from '../../adapters/events.js';
 import { createCustodyEventHandlers } from './custody.events.js';
 import { CustodyRepository } from './custody.repository.js';
-import { custodyRoutes, driverCustodyRoutes } from './custody.routes.js';
+import { custodyRoutes, driverCustodyRoutes, driverDropRoutes } from './custody.routes.js';
 import { CustodyService } from './custody.service.js';
 
 declare module '@fastify/awilix' {
@@ -26,7 +26,10 @@ export const driverCustodyModule = defineModule({
       custodyEventHandlers: asFunction(createCustodyEventHandlers).singleton(),
     });
   },
-  routes: driverCustodyRoutes,
+  routes: async (app, opts) => {
+    await driverCustodyRoutes(app, opts);
+    await driverDropRoutes(app, opts);
+  },
 });
 
 /** Supervisor queue `/logistics/custody` (scoped). */

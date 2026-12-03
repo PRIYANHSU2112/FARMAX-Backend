@@ -113,4 +113,15 @@ export class CustodyRepository {
       ...(cursor === undefined ? {} : { cursor: { id: cursor }, skip: 1 }),
     });
   }
+
+  /** D-67 Phase 7: confirmed node drops per trip (statements pay per drop). */
+  async acceptedDrops(tripIds: readonly string[]): Promise<Map<string, number>> {
+    if (tripIds.length === 0) return new Map();
+    const rows = await this.deps.db.lgxCustody.groupBy({
+      by: ['tripId'],
+      where: { tripId: { in: [...tripIds] }, kind: 'DROP', status: 'ACCEPTED' },
+      _count: { _all: true },
+    });
+    return new Map(rows.map((x) => [x.tripId, x._count._all] as const));
+  }
 }

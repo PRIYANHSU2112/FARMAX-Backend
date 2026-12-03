@@ -29,6 +29,8 @@ enum WmsDriverType {
 enum WmsTripType {
   STANDARD
   BULK
+  /// D-67 Phase 7: mother warehouse → depots, carrying restock transfers (no shipments).
+  TRANSFER
 }
 
 enum WmsTripStatus {
@@ -184,6 +186,7 @@ model WmsTrip {
   updatedAt            DateTime      @updatedAt
 
   shipments WmsTripShipment[]
+  transfers WmsTripTransfer[]
 
   @@index([warehouseId, status, plannedDepartAt(sort: Desc)])
   @@index([vehicleId, status])
@@ -192,6 +195,18 @@ model WmsTrip {
 }
 
 /// Many-to-many: one consignment may use two trucks; one truck carries many consignments.
+/// D-67 Phase 7: restock transfers on a TRANSFER trip (one node drop per destination warehouse).
+model WmsTripTransfer {
+  tripId     String  @db.Uuid
+  transferId String  @db.Uuid
+  seq        Int
+  trip       WmsTrip @relation(fields: [tripId], references: [id], onDelete: Cascade)
+
+  @@id([tripId, transferId])
+  @@index([transferId])
+  @@map("warehouse_dispatch_trip_transfers")
+}
+
 model WmsTripShipment {
   tripId     String   @db.Uuid
   shipmentId String   @db.Uuid

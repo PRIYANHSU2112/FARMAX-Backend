@@ -181,7 +181,7 @@ services:
     environment: { <<: *env, PORT: 3008, INVENTORY_SERVICE_PORT: 3008 }
     depends_on: *deps
 
-  # PAYMENT_PROVIDER / RAZORPAY_* come from .env (mock is refused in prod).
+  # PAYMENT_PROVIDER / RAZORPAY_* and PAYOUT_PROVIDER / RAZORPAYX_* come from .env (mock is refused in prod).
   payment-service:
     <<: *app
     build: { context: ., dockerfile: Dockerfile, args: { SERVICE_NAME: payment-service } }

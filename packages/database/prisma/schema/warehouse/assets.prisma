@@ -35,6 +35,8 @@ model WmsAsset {
   currentShipmentId String?        @db.Uuid
   currentTripId     String?        @db.Uuid
   currentCustodyId  String?        @db.Uuid
+  /// D-67 Phase 7: packed on a restock transfer (moves to the destination on receipt).
+  currentTransferId String?        @db.Uuid
   note              String?        @db.VarChar(300)
   version           Int            @default(0)
   createdBy         String?        @db.Uuid
@@ -44,6 +46,7 @@ model WmsAsset {
   @@index([warehouseId, kind, status])
   @@index([currentShipmentId])
   @@index([currentTripId])
+  @@index([currentTransferId])
   @@map("warehouse_assets")
 }
 
@@ -60,6 +63,7 @@ model WmsAssetMovement {
   shipmentId    String?         @db.Uuid
   tripId        String?         @db.Uuid
   custodyId     String?         @db.Uuid
+  transferId    String?         @db.Uuid
   actorUserId   String?         @db.Uuid
   note          String?         @db.VarChar(300)
   at            DateTime        @default(now())

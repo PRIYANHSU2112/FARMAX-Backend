@@ -18,6 +18,7 @@ import { conflict, indiaToday, toDate, ymd } from '../../middleware/http.js';
 import { listWhere, requireAt } from '../../middleware/scope.js';
 import type { AuditService } from '../audit/index.js';
 import type { BankService } from '../bank/index.js';
+import type { CustodyService } from '../custody/index.js';
 import type { DriversService } from '../drivers/index.js';
 import type { ExceptionsService } from '../exceptions/index.js';
 import type { RateCardsService } from '../ratecards/index.js';
@@ -48,6 +49,7 @@ interface Deps {
   driversService: DriversService;
   rateCardsService: RateCardsService;
   bankService: BankService;
+  custodyService: CustodyService;
   exceptionsService: ExceptionsService;
   settingsService: SettingsService;
   warehouseClient: WarehouseClient;
@@ -120,6 +122,7 @@ export class StatementsService {
         ),
     );
     const visits = await d.visitsService.ofTrips(trips.map((t) => t.tripId));
+    const drops = await d.custodyService.acceptedDrops(trips.map((t) => t.tripId));
     const vehicles = new Map(
       (
         await d.driversService.vehicleFacts([
@@ -148,7 +151,7 @@ export class StatementsService {
         largestGapMin: km.largestGapMin,
         delivered: mine.filter((v) => v.status === 'DELIVERED').length,
         failed: mine.filter((v) => v.status === 'FAILED').length,
-        drops: 0,
+        drops: drops.get(t.tripId) ?? 0,
         lostAssets: t.lostAssets,
         rates,
       });
@@ -980,17 +983,18 @@ export class StatementsService {
     return { periodTotalPaise: bars.reduce((n, b) => n + b.amountPaise, 0), bars };
   }
 
-  private emit(
+  private async emit(
     tx: Tx,
     s: Pick<StatementRow, 'id' | 'driverId' | 'date' | 'status' | 'payablePaise'>,
     correlationId: string,
   ) {
-    return emitLogisticsEvent(
+    await emitLogisticsEvent(
       tx,
       'logistics.statement_status_changed.v1',
       {
         statementId: s.id,
         driverId: s.driverId,
+        userId: await this.deps.driversService.userIdOf(s.driverId, tx),
         date: ymd(s.date) ?? '',
         status: s.status,
         payablePaise: s.payablePaise,

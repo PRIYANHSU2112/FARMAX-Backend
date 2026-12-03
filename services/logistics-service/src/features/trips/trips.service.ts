@@ -222,7 +222,7 @@ export class TripsService {
   async route(d: Driver, at: Point | null) {
     const t = await this.activeOf(d.driverId);
     if (t === null)
-      return { trip: null, progress: { done: 0, total: 0 }, plannedKm: null, stops: [] };
+      return { trip: null, progress: { done: 0, total: 0 }, plannedKm: null, stops: [], drops: [] };
     const [m, geo] = await Promise.all([
       this.manifest(d.driverId, t.tripId),
       this.deps.settingsService.get('geo'),
@@ -233,9 +233,11 @@ export class TripsService {
         : { lat: m.warehouse.lat, lng: m.warehouse.lng };
     const from = at ?? (m.status === 'DEPARTED' ? (m.lastPosition ?? node) : node);
     const eta = estimate(from, m.stops, geo, new Date());
+    const drops = m.drops ?? [];
     return {
       trip: {
         tripId: m.tripId,
+        type: m.type,
         tripNo: m.tripNo,
         status: m.status,
         driverResponse: m.driverResponse,
@@ -244,7 +246,12 @@ export class TripsService {
         plannedDepartAt: m.plannedDepartAt,
         departedAt: m.departedAt,
       },
-      progress: { done: m.stops.filter((s) => DONE.has(s.status)).length, total: m.stops.length },
+      progress: {
+        done:
+          m.stops.filter((s) => DONE.has(s.status)).length +
+          drops.filter((x) => x.dropCustodyStatus === 'ACCEPTED').length,
+        total: m.stops.length + drops.length,
+      },
       plannedKm: plannedKm(node, m.stops, geo.roadFactor),
       stops: m.stops.map((s) => ({
         seq: s.seq,
@@ -265,6 +272,21 @@ export class TripsService {
         attemptNo: s.attemptNo,
         distanceKm: eta.get(s.shipmentId)?.distanceKm ?? null,
         etaAt: eta.get(s.shipmentId)?.etaAt ?? null,
+      })),
+      // D-67 Phase 7: node drops of a transfer truck (hand over with the drop custody stepper).
+      drops: drops.map((x) => ({
+        seq: x.seq,
+        stopType: 'NODE' as const,
+        stopRef: x.stopRef,
+        name: x.warehouse?.name ?? null,
+        city: x.warehouse?.city ?? null,
+        lat: x.warehouse?.lat ?? null,
+        lng: x.warehouse?.lng ?? null,
+        transfers: x.transfers.map((tr) => tr.trNo),
+        boxes: x.packages.length,
+        cold: x.packages.some((p) => p.loggerSerial !== null),
+        dropCustodyStatus: x.dropCustodyStatus,
+        done: x.dropCustodyStatus === 'ACCEPTED',
       })),
     };
   }

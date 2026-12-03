@@ -22,6 +22,8 @@ export interface BaseConfig {
   SHUTDOWN_TIMEOUT_MS: number;
   /** Requests that take longer are logged as `slow request`. */
   SLOW_REQUEST_MS?: number;
+  /** Prometheus `/metrics` on the service port. Default on. */
+  METRICS_ENABLED?: boolean;
 }
 
 export const baseEnvSchema = Joi.object<BaseConfig>({
@@ -42,4 +44,5 @@ export const baseEnvSchema = Joi.object<BaseConfig>({
     .default('info'),
   SHUTDOWN_TIMEOUT_MS: Joi.number().integer().min(1000).max(120_000).default(25_000),
   SLOW_REQUEST_MS: Joi.number().integer().min(1).max(60_000).default(300),
+  METRICS_ENABLED: Joi.boolean().truthy('1').falsy('0').default(true),
 });

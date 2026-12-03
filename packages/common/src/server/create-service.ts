@@ -6,6 +6,8 @@ import {
   genRequestId,
   jsonSerializerCompiler,
   joiValidatorCompiler,
+  type MetricsSource,
+  metricsPlugin,
   requestContextPlugin,
   requestTimingPlugin,
   securityPlugin,
@@ -16,6 +18,7 @@ import Fastify, {
   type FastifyBaseLogger,
   type FastifyInstance,
   type FastifyPluginAsync,
+  LogController,
 } from 'fastify';
 
 import { type HealthCheck, type LifecycleState, healthRoutes } from './health.js';
@@ -63,6 +66,8 @@ export interface ServiceOptions {
   bodyLimit?: number;
   /** Trust `X-Forwarded-*` (services sit behind NGINX / the gateway). Default `true`. */
   trustProxy?: boolean;
+  /** The service's own Prometheus metrics, served at `/metrics` together with the HTTP ones. */
+  metrics?: MetricsSource;
 }
 
 export interface StartServiceOptions extends ServiceOptions {
@@ -73,7 +78,7 @@ export interface StartServiceOptions extends ServiceOptions {
 /**
  * Builds a fully configured Fastify app without listening (use `app.inject()` in tests).
  *
- * Registration order: Joi compilers → request context → request timing → error handler → auth context →
+ * Registration order: Joi compilers → request context → request timing → error handler → metrics → auth context →
  * security (helmet, CORS) → module providers + Awilix DI → docs → health routes → module routes.
  */
 export async function buildService(options: ServiceOptions): Promise<FastifyInstance> {
@@ -88,7 +93,11 @@ export async function buildService(options: ServiceOptions): Promise<FastifyInst
     loggerInstance: options.logger as FastifyBaseLogger,
     genReqId: genRequestId,
     requestIdHeader: false,
-    requestIdLogLabel: 'requestId',
+    // request-timing logs one line per request by route pattern; Fastify's own lines carry raw URLs.
+    logController: new LogController({
+      disableRequestLogging: true,
+      requestIdLogLabel: 'requestId',
+    }),
     trustProxy: options.trustProxy ?? true,
     bodyLimit: options.bodyLimit ?? 1_048_576,
     keepAliveTimeout: 72_000,
@@ -107,6 +116,13 @@ export async function buildService(options: ServiceOptions): Promise<FastifyInst
       : { slowMs: options.config.SLOW_REQUEST_MS }),
   });
   await app.register(errorHandlerPlugin);
+  // After the error handler: the /metrics route keeps the standard error envelope.
+  if (options.config.METRICS_ENABLED !== false) {
+    await app.register(metricsPlugin, {
+      serviceName: options.config.SERVICE_NAME,
+      ...(options.metrics ? { source: options.metrics } : {}),
+    });
+  }
   await app.register(authContextPlugin);
   await app.register(securityPlugin, { corsOrigins: options.corsOrigins ?? [] });
 

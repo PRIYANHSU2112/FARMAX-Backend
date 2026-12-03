@@ -77,8 +77,4 @@ export class Metrics {
     await Promise.allSettled(this.collectors.map((collect) => collect()));
     return this.registry.metrics();
   }
-
-  get contentType(): string {
-    return this.registry.contentType;
-  }
 }

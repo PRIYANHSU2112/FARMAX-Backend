@@ -11,6 +11,8 @@ export interface DocsAggregatorOptions {
   /** Per-service fetch timeout. Default 2 s. */
   timeoutMs?: number;
   fetch?: typeof fetch;
+  /** Specs that are not fetched (the gateway's own routes). */
+  extra?: readonly FetchedSpec[];
 }
 
 /**
@@ -44,7 +46,7 @@ export class DocsAggregator {
 
   private async build(): Promise<OpenApiDoc> {
     const fetched = await Promise.all(this.options.sources.map((source) => this.fetchOne(source)));
-    const { doc, collisions } = mergeSpecs(fetched, {
+    const { doc, collisions } = mergeSpecs([...fetched, ...(this.options.extra ?? [])], {
       title: 'FarmX API',
       version: this.options.version,
     });

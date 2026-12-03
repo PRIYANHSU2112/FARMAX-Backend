@@ -26,8 +26,6 @@ export interface NotificationConfig extends BaseConfig {
   RABBITMQ_URL: string;
   EVENTS_ENABLED: boolean;
   JOBS_ENABLED: boolean;
-  /** Prometheus `/metrics` on the service port (never routed by the gateway). */
-  METRICS_ENABLED: boolean;
   /** Parallel fan-out jobs per replica. */
   FANOUT_CONCURRENCY: number;
   /**
@@ -110,7 +108,6 @@ const schema = Joi.object<NotificationConfig>({
     .default('amqp://farmx:farmx@localhost:5672'),
   EVENTS_ENABLED: flag().default(offInTests),
   JOBS_ENABLED: flag().default(offInTests),
-  METRICS_ENABLED: flag().default(true),
   FANOUT_CONCURRENCY: Joi.number().integer().min(1).max(32).default(4),
   PUSH_PROVIDER: provider(['fcm', 'console', 'none'], 'fcm'),
   FCM_SERVICE_ACCOUNT_JSON: Joi.string()

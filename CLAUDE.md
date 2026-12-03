@@ -47,8 +47,8 @@
 - Ads · liquidation · leads (Book a Sales Call) · content/news · support tickets · notifications ·
   reports/audit · finance/GST.
 - **Built today:** see `docs/PROGRESS.md` (auth, media, farm, catalog, product, user, order,
-  inventory, payment, notification, call, wallet, support, warehouse, quality, vet and search
-  services).
+  inventory, payment, notification, call, wallet, support, warehouse, quality, vet, search and
+  logistics services).
 
 ## Tech stack
 
@@ -87,7 +87,7 @@ services/<svc>/tests/{unit,integration}     services/_template = copy for a new 
                     · order-service :3007 · inventory-service :3008 · payment-service :3009
                     · notification-service :3010 · call-service :3011 · wallet-service :3012
                     · support-service :3013 · warehouse-service :3014 · quality-service :3015
-                    · vet-service :3016 · search-service :3017
+                    · vet-service :3016 · search-service :3017 · logistics-service :3018
 infra/docker        compose.yml (+ compose.prod.yml)     docs/ · implementation-plan/
 ```
 
@@ -163,6 +163,9 @@ API docs (all services, one page): `http://localhost:3000/api-docs` · spec: `ht
 - Support (D-55, `docs/decisions.md`): support-service tickets + live chat; the ONE WebSocket layer
   is `@farmx/infra/realtime` (mount it for any future socket); Delete Account lives in auth-service.
 - `docs/warehouse/`: warehouse portal (D-56): screen → API map for Login + Multi-Warehouse.
+- `docs/logistics/README.md`: logistics-service (D-67, driver app): screen → API map, operating
+  paths (request help, earnings, bank change, transfer trucks), deploy checklist (PII keys,
+  RazorpayX payouts, TDS sign-off).
 - `docs/search.md`: search-service (D-66): OpenSearch indexes, sync rules (task lease / fence,
   `asOf` versions), APIs, runbook (reindex, failed tasks, disk), deploy checklist. An owner that
   adds a searchable field changes its `/internal/…/search-docs` route and `indexing.indexes.ts`.

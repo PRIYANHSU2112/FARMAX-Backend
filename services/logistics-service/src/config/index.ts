@@ -23,6 +23,9 @@ export interface LogisticsConfig extends BaseConfig {
   WAREHOUSE_SERVICE_URL: string;
   /** payment-service: driver fund accounts + payouts (`/internal/payouts/*`, D-67 Phase 6). */
   PAYMENT_SERVICE_URL: string;
+  /** Home weather card (Open-Meteo, no key; only a ~11 km grid point leaves FarmX). */
+  WEATHER_ENABLED: boolean;
+  WEATHER_API_URL: string;
   /** Shared service-to-service token (≥ 32 chars). Unset → `/internal/*` calls are off. */
   INTERNAL_SERVICE_TOKEN?: string;
   RABBITMQ_URL: string;
@@ -64,6 +67,8 @@ const schema = Joi.object<LogisticsConfig>({
   MEDIA_SERVICE_URL: http('http://localhost:3002'),
   WAREHOUSE_SERVICE_URL: http('http://localhost:3014'),
   PAYMENT_SERVICE_URL: http('http://localhost:3009'),
+  WEATHER_ENABLED: Joi.boolean().truthy('1').falsy('0').default(offInTests),
+  WEATHER_API_URL: http('https://api.open-meteo.com/v1/forecast'),
   INTERNAL_SERVICE_TOKEN: Joi.string().min(32),
   RABBITMQ_URL: Joi.string()
     .uri({ scheme: ['amqp', 'amqps'] })

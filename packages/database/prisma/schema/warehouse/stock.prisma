@@ -570,13 +570,44 @@ model WmsTransfer {
   etaAt             DateTime?
   receivedAt        DateTime?
   receivedBy        String?           @db.Uuid
+  /// D-67 Phase 7: the TRANSFER trip carrying it (null = sent without a FarmX trip).
+  tripId            String?           @db.Uuid
+  /// The trip's driver uses the app: receiving needs the drop custody ACCEPTED first.
+  appDriverTrip     Boolean           @default(false)
+  /// Set when the trip departs (no more packing).
+  departedAt        DateTime?
+  /// NONE · SUBMITTED · ACCEPTED (destination supervisor confirmed the node drop).
+  dropCustodyStatus String            @default("NONE") @db.VarChar(10)
+  dropCustodyId     String?           @db.Uuid
   version           Int               @default(0)
 
-  lines WmsTransferLine[]
+  lines    WmsTransferLine[]
+  packages WmsTransferPackage[]
 
   @@index([destWarehouseId, status, etaAt])
   @@index([sourceWarehouseId, status])
+  @@index([tripId])
   @@map("warehouse_transfers")
+}
+
+/// D-67 Phase 7: boxes / shippers of a transfer (the pickup and node-drop custody scan them).
+model WmsTransferPackage {
+  id           String         @id @default(uuid(7)) @db.Uuid
+  transferId   String         @db.Uuid
+  boxNo        Int
+  packageType  WmsPackageType @default(BOX)
+  shipperTag   String?        @db.VarChar(40)
+  loggerSerial String?        @db.VarChar(40)
+  sealNo       String?        @db.VarChar(40)
+  coolantCount Int            @default(0)
+  tempMinC     Decimal?       @db.Decimal(5, 1)
+  tempMaxC     Decimal?       @db.Decimal(5, 1)
+  createdBy    String?        @db.Uuid
+  createdAt    DateTime       @default(now())
+  transfer     WmsTransfer    @relation(fields: [transferId], references: [id], onDelete: Cascade)
+
+  @@unique([transferId, boxNo])
+  @@map("warehouse_transfer_packages")
 }
 
 model WmsTransferLine {

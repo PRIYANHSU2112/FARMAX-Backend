@@ -86,11 +86,23 @@ export class AssetsRepository {
     return this.lockIds(tx, Prisma.sql`"id" = ANY(${[...ids]}::uuid[])`);
   }
 
-  lockPackedOf(tx: Tx, shipmentIds: readonly string[]): Promise<AssetRow[]> {
-    if (shipmentIds.length === 0) return Promise.resolve([]);
+  lockPackedOf(
+    tx: Tx,
+    shipmentIds: readonly string[],
+    transferIds: readonly string[] = [],
+  ): Promise<AssetRow[]> {
+    if (shipmentIds.length === 0 && transferIds.length === 0) return Promise.resolve([]);
     return this.lockIds(
       tx,
-      Prisma.sql`"currentShipmentId" = ANY(${[...shipmentIds]}::uuid[]) AND "status" = 'PACKED'`,
+      Prisma.sql`("currentShipmentId" = ANY(${[...shipmentIds]}::uuid[]) OR "currentTransferId" = ANY(${[...transferIds]}::uuid[])) AND "status" = 'PACKED'`,
+    );
+  }
+
+  /** D-67 Phase 7: assets travelling with a transfer (packed or issued to its trip). */
+  lockOnTransfer(tx: Tx, transferId: string): Promise<AssetRow[]> {
+    return this.lockIds(
+      tx,
+      Prisma.sql`"currentTransferId" = ${transferId}::uuid AND "status" IN ('PACKED', 'ISSUED')`,
     );
   }
 

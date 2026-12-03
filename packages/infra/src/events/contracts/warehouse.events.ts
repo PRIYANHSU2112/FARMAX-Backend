@@ -366,7 +366,7 @@ export interface DispatchTripChangedV1 {
   tripId: string;
   tripNo: string;
   warehouseId: string;
-  type: 'STANDARD' | 'BULK';
+  type: 'STANDARD' | 'BULK' | 'TRANSFER';
   status: DispatchTripStatusV1;
   driverId: string | null;
   vehicleId: string | null;

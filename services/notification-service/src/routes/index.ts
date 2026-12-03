@@ -1,5 +1,4 @@
 import type { DocsOptions, ServiceModule } from '@farmx/common/server';
-import type { FastifyPluginAsync } from 'fastify';
 
 import type { NotificationConfig } from '../config/index.js';
 import { audienceModule } from '../features/audience/index.js';
@@ -21,7 +20,8 @@ import { TEMPLATES_TAG, templatesModule } from '../features/templates/index.js';
  *   /v1/notifications/*                → /notifications/*                  any signed-in user (own inbox)
  *   /v1/admin/notifications/*          → /admin/notifications/*            staff
  *   /v1/admin/notification-templates/* → /admin/notification-templates/*   staff
- * `/metrics` is never routed by the gateway.
+ * `/metrics` (shared plugin in @farmx/common, fed by `metrics` from the container) is never routed
+ * by the gateway.
  */
 export const features: readonly ServiceModule[] = [
   auditModule,
@@ -33,16 +33,6 @@ export const features: readonly ServiceModule[] = [
   devicesModule,
   eventsModule,
 ];
-
-/** `/metrics` (Prometheus text). Off when METRICS_ENABLED=0. */
-export const opsRoutes: FastifyPluginAsync = async (app) => {
-  if (!app.diContainer.resolve('config').METRICS_ENABLED) return;
-  app.get('/metrics', { schema: { hide: true }, logLevel: 'warn' }, async (_request, reply) => {
-    const metrics = app.diContainer.resolve('metrics');
-    const body = await metrics.render();
-    return reply.header('content-type', metrics.contentType).send(body);
-  });
-};
 
 /** Spec only (`/api-docs.json`); the gateway merges it into the single FarmX Swagger UI. */
 export const createDocsOptions = (config: NotificationConfig): DocsOptions => ({

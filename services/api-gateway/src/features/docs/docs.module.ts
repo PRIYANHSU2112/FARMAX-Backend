@@ -2,6 +2,7 @@ import type { Logger } from '@farmx/common/logger';
 import { type ServiceModule, defineModule, registerDocsUi } from '@farmx/common/server';
 
 import type { GatewayConfig } from '../../config/index.js';
+import { SYSTEM_OPENAPI } from '../system/index.js';
 import type { DocsSource } from './docs.merge.js';
 import { DocsAggregator } from './docs.service.js';
 
@@ -140,6 +141,17 @@ export const createDocsModule = (config: GatewayConfig, logger: Logger): Service
     sources: createDocsSources(config),
     logger,
     version: config.SERVICE_VERSION,
+    extra: [
+      {
+        source: {
+          service: 'api-gateway',
+          baseUrl: '',
+          publicPrefix: '/v1',
+          summary: 'System Monitoring: health of every service (Super Admin)',
+        },
+        spec: SYSTEM_OPENAPI,
+      },
+    ],
   });
   return defineModule({
     name: 'docs',

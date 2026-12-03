@@ -96,6 +96,13 @@ export const dispatchDocs = (aud: 'panel' | 'admin') => {
       description:
         'Shipments of one warehouse (allocated … ready), vehicle (capacity check), driver, carrier, route / stops, dock door, planned departure. One consignment may ride several trucks (many-to-many). 409 VEHICLE_BUSY / DRIVER_BUSY.',
     }),
+    transferTripCreate: D('Plan a transfer truck', 'logistics.dispatch_assign', {
+      status: 201,
+      data: any,
+      errors: [404, 409, 422],
+      description:
+        "D-67 Phase 7: a TRANSFER trip (mother warehouse → depots) carrying dispatched restock transfers of this warehouse that are on no other trip (422 lists the others). One node drop per destination; the pickup custody scans the transfers' boxes, and with an app driver each destination supervisor confirms the node drop before the transfer can be received (409 `DROP_CUSTODY_REQUIRED` on receive). Cancelling the trip frees its transfers for another truck.",
+    }),
     trips: D('Trips', 'fulfilment.view', {
       paginated: true,
       data: list,

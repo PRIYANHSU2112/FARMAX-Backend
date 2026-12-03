@@ -54,6 +54,24 @@ export const submitBody = {
   }),
 };
 
+/** D-67 Phase 7: the same steps at a node drop (`stopRef` = destination warehouse id). */
+const dropParams = Joi.object({ tripId: ID.required(), stopRef: ID.required() });
+export const drop = {
+  view: { params: dropParams },
+  scan: { ...scanBody, params: dropParams },
+  unscan: { params: dropParams.keys({ packageId: ID.required() }) },
+  condition: { ...conditionBody, params: dropParams },
+  issue: { ...issueBody, params: dropParams },
+  reading: { ...readingBody, params: dropParams },
+  submit: {
+    params: dropParams,
+    body: Joi.object({
+      lat: Joi.number().min(-90).max(90).required(),
+      lng: Joi.number().min(-180).max(180).required(),
+    }),
+  },
+};
+
 export const custodyQuery = {
   querystring: Joi.object({
     warehouseId: ID,

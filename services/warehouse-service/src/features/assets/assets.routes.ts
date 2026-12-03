@@ -55,6 +55,11 @@ export const assetsRoutes =
       },
       async (req) => ok(await svc(req).transition(callerOf(req), req.body)),
     );
+    app.post<{ Body: { assetIds: string[]; toWarehouseId: string; note: string } }>(
+      '/assets/move',
+      { schema: { ...V.assetsMove, ...routeDocs(D.move) }, preHandler: audWrite(aud, KEY) },
+      async (req) => ok(await svc(req).moveTo(callerOf(req), req.body)),
+    );
     app.post<{
       Params: { id: string };
       Body: {

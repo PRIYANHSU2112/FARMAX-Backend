@@ -177,11 +177,17 @@ export const restockDocs = (aud: 'panel' | 'admin') => {
         "Transfers from or to the caller's warehouses, newest first. `direction` with `warehouseId`: `in` (to it) or `out` (from it). Keyset paging (`cursor`).",
     }),
     transfer: d('Transfer detail', 'inventory.view', { data: transfer }),
+    pack: d('Pack a transfer into boxes (source)', 'inventory.transfer', {
+      data: transfer,
+      errors: [404, 409, 422],
+      description:
+        'D-67 Phase 7: boxes / shippers (with loggers and seals) of a dispatched transfer, before its TRANSFER trip leaves. Shippers and loggers must be AVAILABLE at the source (loggers calibrated); repacking replaces the boxes and frees the old assets. The driver scans these boxes at pickup and at the node drop.',
+    }),
     receive: d('Receive a transfer (destination)', 'inventory.receive', {
       data: transfer,
       errors: [404, 409, 422],
       description:
-        'Per transfer line: received qty (≤ remaining) and put-away bin. Same batch and owner land in QC hold at the destination with a CN; request lines get the received qty. `close: true` closes the transfer even if short (the shortfall stays on the transfer as a transit loss, audited). Empty `lines` is allowed only with `close`.',
+        'Per transfer line: received qty (≤ remaining) and put-away bin. Same batch and owner land in QC hold at the destination with a CN; request lines get the received qty. `close: true` closes the transfer even if short (the shortfall stays on the transfer as a transit loss, audited). Empty `lines` is allowed only with `close`. D-67: a transfer on a FarmX app-driver trip needs the node drop confirmed first (409 `DROP_CUSTODY_REQUIRED`); its shippers / loggers move to this warehouse (cleaning) with the first receipt.',
     }),
   };
 };

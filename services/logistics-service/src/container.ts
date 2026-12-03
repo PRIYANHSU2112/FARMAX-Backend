@@ -12,6 +12,7 @@ import { JobsRuntime } from './adapters/jobs.js';
 import { MediaClient } from './adapters/media-client.js';
 import { PiiCrypto } from './adapters/pii-crypto.js';
 import { PaymentClient } from './adapters/payment-client.js';
+import { WeatherClient } from './adapters/weather-client.js';
 import { WarehouseClient } from './adapters/warehouse-client.js';
 import type { LogisticsConfig } from './config/index.js';
 
@@ -29,6 +30,8 @@ declare module '@fastify/awilix' {
     warehouseClient: WarehouseClient;
     /** payment-service: fund accounts + payouts (D-67 Phase 6). */
     paymentClient: PaymentClient;
+    /** Home weather card (Open-Meteo, cached per grid cell). */
+    weatherClient: WeatherClient;
     /** PAN / document numbers: AES-256-GCM + keyed HMAC (D-24). */
     piiCrypto: PiiCrypto;
     tokenVerifier: TokenVerifier;
@@ -78,6 +81,14 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     ).singleton(),
     paymentClient: asFunction(
       (cradle: Cradle) => new PaymentClient({ config: cradle.config }),
+    ).singleton(),
+    weatherClient: asFunction(
+      (cradle: Cradle) =>
+        new WeatherClient({
+          config: cradle.config,
+          logger: cradle.logger,
+          redis: () => cradle.redis,
+        }),
     ).singleton(),
     piiCrypto: asFunction(({ config: cfg, logger: log }: Cradle) => {
       if (cfg.LOGISTICS_PII_ENC_KEY !== undefined && cfg.LOGISTICS_PII_HMAC_KEY !== undefined)

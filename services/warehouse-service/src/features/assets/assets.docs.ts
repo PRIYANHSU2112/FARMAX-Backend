@@ -35,6 +35,17 @@ export const assetsDocs = (aud: 'panel' | 'admin') => {
         reuseLimit: 200,
       },
     }),
+    move: D('Send empty assets to another warehouse', {
+      data: any,
+      errors: [404, 409, 422],
+      description:
+        'D-67 Phase 7: empty shippers / loggers (AVAILABLE, IN_CLEANING or QUARANTINE) go back to the mother warehouse or to another depot: the register moves them at once (movement MOVE, audited with the note). Assets on a received transfer move automatically. In-transit tracking of empties is Future.',
+      requestExample: {
+        assetIds: ['0193a5f2-7c1e-7b2a-9f00-1a2b3c4d8b10'],
+        toWarehouseId: '0193a5f2-7c1e-7b2a-9f00-1a2b3c4d9c03',
+        note: 'Empties back to the mother warehouse on TRP-2612-0050',
+      },
+    }),
     transition: D('Move assets', {
       data: list,
       errors: [404, 409, 422],

@@ -194,6 +194,29 @@ export const driverCustodyDocs: Record<
   },
 };
 
+/** D-67 Phase 7: the node-drop stepper (same steps at the destination; `stopRef` = destination). */
+export const DROP_AREA = 'Node drop';
+const DROP_NOTE =
+  " **Node drop of a TRANSFER trip** (`/drops/{stopRef}/custody`, `stopRef` = destination warehouse id): written while the trip is DEPARTED; the boxes are the transfers' boxes (labels `<trNo>-<boxNo>`); readings are stage DROP (min / max required); the destination supervisor confirms, then the transfer can be received.";
+const dropDoc = (doc: RouteDocs, summary: string): RouteDocs => ({
+  ...doc,
+  tag: DRIVER_TAG(DROP_AREA),
+  summary,
+  description: `${doc.description ?? ''}${DROP_NOTE}`,
+});
+export const dropDocs: Record<keyof typeof driverCustodyDocs, RouteDocs> = {
+  view: dropDoc(driverCustodyDocs.view, 'Node drop stepper'),
+  scan: dropDoc(driverCustodyDocs.scan, 'Scan a box at the node drop'),
+  unscan: dropDoc(driverCustodyDocs.unscan, 'Undo a node-drop scan'),
+  condition: dropDoc(driverCustodyDocs.condition, 'Node drop condition checks'),
+  issue: dropDoc(driverCustodyDocs.issue, 'Report damage / missing at the node drop'),
+  reading: dropDoc(driverCustodyDocs.reading, 'Logger reading at the node drop'),
+  submit: {
+    ...dropDoc(driverCustodyDocs.submit, 'Hand over at the node'),
+    requestExample: { lat: 16.75, lng: 81.68 },
+  },
+};
+
 export const custodyDocs = (
   aud: Audience,
 ): {

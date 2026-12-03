@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { INTERNAL_TOKEN_HEADER } from '@farmx/common/middleware';
+
 import {
   DB_URL,
+  INTERNAL_TOKEN,
   buildTestApp,
   call,
   data,
+  deliver,
   errorOf,
   inventoryCutover,
   outbox,
@@ -533,5 +537,207 @@ describe.skipIf(DB_URL === undefined)('D-57a W4 screens + restock against Postgr
     expect(tr.find((t) => t.from === 'PACKED' && t.to === 'DISPATCHED')).toMatchObject({
       requiredEvent: 'Dispatch checks passed',
     });
+  });
+  it('D-67 Phase 7: transfer truck — boxes on the transfer, TRANSFER trip, pickup issues them, receive waits for the node drop, assets move with it', async () => {
+    const db = app.diContainer.resolve('db');
+    const boss = staff([
+      ...ALL,
+      'logistics.dispatch_assign',
+      'logistics.fleet_manage',
+      'logistics.assets_manage',
+      'fulfilment.view',
+    ]);
+    const r = await receive(S.id, [
+      { variantId: A, batchNo: `T7-${TAG}`, expiryDate: '2027-01-02', qty: 6, binId: S.bins[0] },
+    ]);
+    for (const l of data<{ lines: { batchId: string }[] }>(r).lines)
+      await call(app, 'POST', '/wms/stock/quality/release', admin, {
+        warehouseId: S.id,
+        batchId: l.batchId,
+      });
+    const req = data<Req>(
+      await call(app, 'POST', '/wms/stock/restock-requests', boss, {
+        type: 'TRANSFER',
+        destWarehouseId: D.id,
+        sourceWarehouseId: S.id,
+        requiredBy: '2026-12-31',
+        lines: [{ variantId: A, requestedQty: 4 }],
+      }),
+    );
+    await call(app, 'POST', `/wms/stock/restock-requests/${req.id}/submit`, boss);
+    await call(app, 'POST', `/admin/wms/stock/restock-requests/${req.id}/approve`, admin2);
+    const sent = await call(
+      app,
+      'POST',
+      `/wms/stock/restock-requests/${req.id}/dispatch`,
+      boss,
+      {},
+    );
+    expect(sent.statusCode, sent.body).toBe(201);
+    const tr = data<{ id: string; trNo: string; lines: { lineNo: number; qty: number }[] }>(sent);
+
+    // Boxes: one shipper with a calibrated logger.
+    const key = randomUUID().slice(0, 6).toUpperCase();
+    const [shipper, logger] = [`SHT-${key}`, `LGT-${key}`];
+    await call(app, 'POST', '/wms/assets', boss, {
+      warehouseId: S.id,
+      kind: 'SHIPPER',
+      tags: [shipper],
+    });
+    await call(app, 'POST', '/wms/assets', boss, {
+      warehouseId: S.id,
+      kind: 'LOGGER',
+      tags: [logger],
+    });
+    const loggerRow = await db.wmsAsset.findFirstOrThrow({ where: { tag: logger } });
+    await call(app, 'POST', `/wms/assets/${loggerRow.id}/calibrations`, boss, {
+      calibratedAt: new Date().toISOString().slice(0, 10),
+      validUntil: new Date(Date.now() + 365 * 86_400_000).toISOString().slice(0, 10),
+      certificateNo: 'CAL-7',
+    });
+    const packed = await call(app, 'POST', `/wms/stock/transfers/${tr.id}/packages`, boss, {
+      packages: [
+        {
+          packageType: 'BOX',
+          shipperTag: shipper,
+          loggerSerial: logger,
+          sealNo: 'T-1',
+          tempMinC: 2,
+          tempMaxC: 8,
+        },
+      ],
+    });
+    expect(packed.statusCode, packed.body).toBe(200);
+    const assets = () =>
+      db.wmsAsset.findMany({ where: { tag: { in: [shipper, logger] } }, orderBy: { tag: 'asc' } });
+    expect((await assets()).map((a) => [a.status, a.currentTransferId])).toEqual([
+      ['PACKED', tr.id],
+      ['PACKED', tr.id],
+    ]);
+
+    // App driver + vehicle of the source warehouse.
+    const driver = data<{ id: string }>(
+      await call(app, 'POST', '/wms/dispatch/drivers', boss, {
+        name: 'IT Transfer Driver',
+        phone: `+9192${String(Math.floor(Math.random() * 90_000_000) + 10_000_000)}`,
+        warehouseId: S.id,
+        appAccess: true,
+      }),
+    ).id;
+    const vehicle = data<{ id: string }>(
+      await call(app, 'POST', '/wms/dispatch/vehicles', boss, {
+        regNo: `AP37T${TAG}`,
+        warehouseId: S.id,
+        vehicleClass: 'TRUCK',
+        capacityKg: 9000,
+      }),
+    ).id;
+    for (const [subjectType, subjectId] of [
+      ['DRIVER', driver],
+      ['VEHICLE', vehicle],
+    ] as const)
+      await deliver(app, 'logistics.eligibility_changed.v1', {
+        subjectType,
+        subjectId,
+        eligible: true,
+        coldEligible: true,
+        reasons: [],
+        validUntil: null,
+        version: 1,
+      });
+    const created = await call(app, 'POST', '/wms/dispatch/transfer-trips', boss, {
+      warehouseId: S.id,
+      transferIds: [tr.id],
+      driverId: driver,
+      vehicleId: vehicle,
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const trip = data<{ id: string; type: string }>(created);
+    expect(trip.type).toBe('TRANSFER');
+    const twice = await call(app, 'POST', '/wms/dispatch/transfer-trips', boss, {
+      warehouseId: S.id,
+      transferIds: [tr.id],
+    });
+    expect(twice.statusCode).toBe(422);
+
+    const internal = (method: 'GET' | 'POST', url: string, payload?: object) =>
+      app.inject({
+        method,
+        url: `/internal/wms/driver${url}`,
+        headers: { [INTERNAL_TOKEN_HEADER]: INTERNAL_TOKEN },
+        ...(payload === undefined ? {} : { payload }),
+      });
+    const manifest = data<{
+      stops: unknown[];
+      drops: {
+        stopRef: string;
+        packages: { label?: string; shipperTag: string; trNo: string }[];
+      }[];
+    }>(await internal('GET', `/trips/${trip.id}/manifest?driverId=${driver}`));
+    expect(manifest.stops).toEqual([]);
+    expect(manifest.drops).toEqual([
+      expect.objectContaining({
+        stopRef: D.id,
+        packages: [expect.objectContaining({ shipperTag: shipper, trNo: tr.trNo })],
+      }),
+    ]);
+
+    const t0 = await db.wmsTrip.findUniqueOrThrow({ where: { id: trip.id } });
+    const custody = (kind: 'PICKUP' | 'DROP', stopRef: string) =>
+      deliver(app, 'logistics.custody_changed.v1', {
+        custodyId: randomUUID(),
+        tripId: trip.id,
+        kind,
+        stopRef,
+        status: 'ACCEPTED',
+        driverId: driver,
+        vehicleId: vehicle,
+        assignmentVersion: t0.assignmentVersion,
+        packageIds: [],
+        at: new Date().toISOString(),
+      });
+    await custody('PICKUP', S.id);
+    expect(
+      (await assets()).every((a) => a.status === 'ISSUED' && a.currentTripId === trip.id),
+    ).toBe(true);
+    const dep = await call(app, 'POST', `/wms/dispatch/trips/${trip.id}/depart`, boss, {});
+    expect(dep.statusCode, dep.body).toBe(200);
+    // Too late to repack once the truck left.
+    expect(
+      (
+        await call(app, 'POST', `/wms/stock/transfers/${tr.id}/packages`, boss, {
+          packages: [{ packageType: 'BOX' }],
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    const receiveAll = () =>
+      call(app, 'POST', `/wms/stock/transfers/${tr.id}/receive`, boss, {
+        lines: tr.lines.map((l) => ({ lineNo: l.lineNo, receivedQty: l.qty, binId: D.bins[0] })),
+      });
+    expect(errorOf(await receiveAll()).details?.reason).toBe('DROP_CUSTODY_REQUIRED');
+    const complete = () =>
+      internal('POST', `/trips/${trip.id}/complete`, { driverId: driver, reason: 'BACK_AT_DEPOT' });
+    expect(errorOf(await complete()).details?.reason).toBe('OPEN_STOPS');
+
+    await custody('DROP', D.id);
+    const got = await receiveAll();
+    expect(got.statusCode, got.body).toBe(200);
+    const moved = await assets();
+    expect(moved.map((a) => [a.warehouseId, a.status, a.currentTransferId])).toEqual([
+      [D.id, 'IN_CLEANING', null],
+      [D.id, 'IN_CLEANING', null],
+    ]);
+    expect(await db.wmsAssetMovement.count({ where: { transferId: tr.id, kind: 'MOVE' } })).toBe(2);
+    expect((await complete()).statusCode).toBe(200);
+
+    // Empties go back to the mother warehouse.
+    const back = await call(app, 'POST', '/wms/assets/move', boss, {
+      assetIds: moved.map((a) => a.id),
+      toWarehouseId: S.id,
+      note: 'Empties back on the next truck',
+    });
+    expect(back.statusCode, back.body).toBe(200);
+    expect((await assets()).every((a) => a.warehouseId === S.id)).toBe(true);
   });
 });

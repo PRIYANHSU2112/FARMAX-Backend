@@ -181,6 +181,20 @@ export const tripCreate = {
     note: Joi.string().trim().max(500).allow(null),
   }),
 };
+/** D-67 Phase 7: a TRANSFER trip carrying dispatched restock transfers of this warehouse. */
+export const transferTripCreate = {
+  body: Joi.object({
+    warehouseId: ID.required(),
+    transferIds: Joi.array().items(ID).min(1).max(50).unique().required(),
+    vehicleId: ID.allow(null),
+    driverId: ID.allow(null),
+    carrierId: ID.allow(null),
+    dockDoorId: ID.allow(null),
+    plannedDepartAt: Joi.date().iso().allow(null),
+    etaAt: Joi.date().iso().allow(null),
+    note: Joi.string().trim().max(500).allow(null),
+  }),
+};
 export const tripsQuery = {
   querystring: Joi.object({
     warehouseId: ID,

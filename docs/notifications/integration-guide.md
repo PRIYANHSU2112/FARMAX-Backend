@@ -125,6 +125,15 @@ const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
    On tap: deep link (section 2) and `POST /v1/notifications/{notificationId}/read`. Delivery is
    at-least-once: if the same `notificationId` arrives twice, show it once.
 
+**Admin panel web push (built 2026-12-03).** Firebase project `farmx-90294`. Server: `PUSH_PROVIDER=fcm` +
+`FCM_SERVICE_ACCOUNT_JSON` (base64 service-account JSON) in `.env` / Dokploy Environment. Panel:
+`src/lib/push.ts` (lazy Firebase, `VAPID_KEY` there; empty = push off) + `public/push-sw.js` (plain
+worker: shows `notification` or, for data-only messages, `data.title/body`; default title
+"FarmX Admin"). Profile sheet → Browser notifications → Enable registers `platform: WEB, app: ADMIN`;
+re-registered silently on each sign-in when the browser already allowed it. Sign-out deletes the
+device row and unsubscribes; a session that ends any other way unsubscribes only, and the next send
+gets UNREGISTERED and revokes the row. Needs HTTPS (or localhost).
+
 ## 5. Notification settings screen
 
 ```http

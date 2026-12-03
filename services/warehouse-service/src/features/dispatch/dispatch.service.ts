@@ -89,6 +89,7 @@ export class DispatchService {
       | 'runInTransaction'
       | 'auditService'
       | 'assetsService'
+      | 'restockService'
     >,
   ) {}
 
@@ -610,6 +611,91 @@ export class DispatchService {
     return this.trip(caller, id);
   }
 
+  /**
+   * D-67 Phase 7: a TRANSFER trip (mother warehouse → depots) carrying dispatched restock
+   * transfers of this warehouse. One node drop per destination; the destination supervisor
+   * confirms each drop before the transfer can be received (app drivers). Cold = a box has a logger.
+   */
+  async createTransferTrip(
+    caller: Caller,
+    input: {
+      warehouseId: string;
+      transferIds: string[];
+      vehicleId?: string | null;
+      driverId?: string | null;
+      carrierId?: string | null;
+      dockDoorId?: string | null;
+      plannedDepartAt?: string | null;
+      etaAt?: string | null;
+      note?: string | null;
+    },
+  ) {
+    await this.deps.warehousesService.requireVisible(
+      caller,
+      input.warehouseId,
+      'logistics.dispatch_assign',
+    );
+    const id = await this.busyOnRace(input.driverId ?? null, input.vehicleId ?? null, () =>
+      this.deps.runInTransaction(async (tx) => {
+        await this.assertFree(tx, input.vehicleId ?? null, input.driverId ?? null);
+        const vehicle =
+          input.vehicleId == null ? null : await this.repo.vehicle(input.vehicleId, tx);
+        if (input.vehicleId != null && vehicle === null) throw new NotFoundError('Vehicle');
+        const driver = input.driverId == null ? null : await this.repo.driver(input.driverId, tx);
+        const t = await this.repo.createTrip(
+          tx,
+          {
+            tripNo: await this.deps.stockService.nextDocNo(tx, 'TRP'),
+            warehouseId: input.warehouseId,
+            type: 'TRANSFER',
+            vehicleId: input.vehicleId ?? null,
+            driverId: input.driverId ?? null,
+            carrierId: input.carrierId ?? vehicle?.carrierId ?? null,
+            dockDoorId: input.dockDoorId ?? null,
+            plannedDepartAt: input.plannedDepartAt == null ? null : new Date(input.plannedDepartAt),
+            etaAt: input.etaAt == null ? null : new Date(input.etaAt),
+            note: input.note ?? null,
+            createdBy: caller.userId,
+          },
+          [],
+        );
+        const transfers = await this.deps.restockService.attachToTrip(
+          tx,
+          input.transferIds,
+          { id: t.id, warehouseId: input.warehouseId },
+          driver?.appUserId != null,
+        );
+        await this.repo.addTripTransfers(tx, t.id, input.transferIds);
+        await this.assertAssignable(tx, input.warehouseId, {
+          driverId: input.driverId ?? null,
+          vehicleId: input.vehicleId ?? null,
+          newDriver: true,
+          newVehicle: true,
+          cold: transfers.some((x) => x.packages.some((p) => p.loggerSerial !== null)),
+        });
+        const dests = await this.deps.warehousesService.findMany([
+          ...new Set(transfers.map((x) => x.destWarehouseId)),
+        ]);
+        await this.repo.updateTrip(tx, t.id, {
+          routeStops: dests.map((w) => ({
+            name: w.name,
+            lat: w.latitude === null ? null : Number(w.latitude),
+            lng: w.longitude === null ? null : Number(w.longitude),
+            warehouseId: w.id,
+          })),
+        });
+        await this.audit(tx, caller, 'dispatch.trip_created', t.id, {
+          tripNo: t.tripNo,
+          type: 'TRANSFER',
+          transfers: transfers.map((x) => x.trNo),
+        });
+        await this.emitTrip(tx, t.id, ['CREATED'], caller);
+        return t.id;
+      }),
+    );
+    return this.trip(caller, id);
+  }
+
   async trips(
     caller: Caller,
     q: { warehouseId?: string; status?: string; type?: string; vehicleId?: string; q?: string },
@@ -849,10 +935,12 @@ export class DispatchService {
       throw new ConflictError('Assign a vehicle and a driver before departure', {
         details: { reason: 'VEHICLE_OR_DRIVER_MISSING' },
       });
+    const transferTrip = pre.type === 'TRANSFER';
     const invoices = await this.deps.fulfilmentFloor.prepareInvoices(
       pre.shipments.map((s) => s.shipmentId),
       caller.userId,
     );
+    const transferBoxes = transferTrip ? await this.deps.restockService.forTrip(pre.id) : [];
     await this.deps.runInTransaction(async (tx) => {
       const t = await this.lockTrip(tx, caller, id);
       if (t.status !== 'PLANNED' && t.status !== 'LOADING')
@@ -861,7 +949,7 @@ export class DispatchService {
         throw new ConflictError('Assign a vehicle and a driver before departure', {
           details: { reason: 'VEHICLE_OR_DRIVER_MISSING' },
         });
-      if (t.shipments.length === 0)
+      if (t.shipments.length === 0 && t.transfers.length === 0)
         throw new ConflictError('The trip has no shipments', { details: { reason: 'EMPTY_TRIP' } });
       // D-67: documents can expire between planning and the gate (app drivers only).
       const facts = await this.deps.fulfilmentQueries.shipmentFacts(
@@ -872,7 +960,9 @@ export class DispatchService {
         vehicleId: t.vehicleId,
         newDriver: true,
         newVehicle: true,
-        cold: facts.some((f) => f.coldRequired),
+        cold:
+          facts.some((f) => f.coldRequired) ||
+          transferBoxes.some((x) => x.packages.some((p) => p.loggerSerial !== null)),
       });
       // D-67: an app driver leaves only with the pickup custody confirmed for THIS assignment.
       const driver = await this.repo.driver(t.driverId, tx);
@@ -904,6 +994,7 @@ export class DispatchService {
         loadedPct: 100,
         ...(input.etaAt == null ? {} : { etaAt: new Date(input.etaAt) }),
       });
+      if (transferTrip) await this.deps.restockService.markDeparted(tx, id);
       await this.audit(tx, caller, 'dispatch.trip_departed', id, {
         tripNo: t.tripNo,
         shipments: dispatched,
@@ -957,6 +1048,8 @@ export class DispatchService {
       // D-67: shippers / loggers handed to the driver go back to PACKED (boxes stay packed).
       if (t.custodyStatus === 'ACCEPTED')
         await this.deps.assetsService.unissueForTrip(tx, id, caller.userId);
+      // D-67 Phase 7: its transfers wait for another truck.
+      if (t.transfers.length > 0) await this.deps.restockService.detachTrip(tx, id);
       await this.audit(tx, caller, 'dispatch.trip_cancelled', id, {}, reason);
       await this.emitTrip(tx, id, ['STATUS'], caller);
     });
@@ -1031,6 +1124,11 @@ export class DispatchService {
         });
         if ((driverChanges || vehicleChanges) && t.custodyStatus === 'ACCEPTED')
           await this.deps.assetsService.unissueForTrip(tx, id, caller.userId);
+        // D-67 Phase 7: the destination's receive guard follows the trip's current driver.
+        if (driverChanges && t.transfers.length > 0) {
+          const next = input.driverId == null ? null : await this.repo.driver(input.driverId, tx);
+          await this.deps.restockService.setTripDriver(tx, id, next?.appUserId != null);
+        }
         await this.audit(
           tx,
           caller,

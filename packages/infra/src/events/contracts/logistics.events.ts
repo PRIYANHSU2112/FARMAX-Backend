@@ -19,6 +19,7 @@ export const LOGISTICS_EVENTS = {
   exceptionRaised: 'logistics.exception_raised.v1',
   statementStatusChanged: 'logistics.statement_status_changed.v1',
   bankAccountStatusChanged: 'logistics.bank_account_status_changed.v1',
+  tripAssigned: 'logistics.trip_assigned.v1',
 } as const;
 
 export type LogisticsEventType = (typeof LOGISTICS_EVENTS)[keyof typeof LOGISTICS_EVENTS];
@@ -84,6 +85,8 @@ export interface LogisticsCustodyChangedV1 {
   assignmentVersion: number;
   /** Packages handed over (ACCEPTED). */
   packageIds: string[];
+  /** The driver's app login (notifications; absent from older producers). */
+  userId?: string | null;
   at: string;
 }
 
@@ -101,9 +104,22 @@ export interface LogisticsExceptionRaisedV1 {
 }
 
 /** D-67 Phase 6: a daily earning statement changed status (wallet push, finance alerts). */
+/** D-67 Phase 8: a trip was assigned to an app driver (push: "New trip"). */
+export interface LogisticsTripAssignedV1 {
+  tripId: string;
+  tripNo: string;
+  driverId: string;
+  userId: string;
+  warehouseId: string;
+  plannedDepartAt: string | null;
+  at: string;
+}
+
 export interface LogisticsStatementStatusChangedV1 {
   statementId: string;
   driverId: string;
+  /** The driver's app login (null: no app / deleted) — notifications. */
+  userId: string | null;
   /** Shift date (YYYY-MM-DD, Asia/Kolkata). */
   date: string;
   status: string;
@@ -115,6 +131,7 @@ export interface LogisticsStatementStatusChangedV1 {
 export interface LogisticsBankAccountStatusChangedV1 {
   bankAccountId: string;
   driverId: string;
+  userId: string | null;
   status: string;
   isChange: boolean;
   at: string;
@@ -128,6 +145,7 @@ export interface LogisticsEventMap {
   'logistics.exception_raised.v1': LogisticsExceptionRaisedV1;
   'logistics.statement_status_changed.v1': LogisticsStatementStatusChangedV1;
   'logistics.bank_account_status_changed.v1': LogisticsBankAccountStatusChangedV1;
+  'logistics.trip_assigned.v1': LogisticsTripAssignedV1;
 }
 
 export type LogisticsEvent<T extends LogisticsEventType = LogisticsEventType> = EventEnvelope<

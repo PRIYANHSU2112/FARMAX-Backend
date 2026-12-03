@@ -23,21 +23,20 @@ const plugin: FastifyPluginCallback<RequestTimingOptions> = (app, options, done)
   });
   app.addHook('onResponse', (request, reply, next) => {
     const ms = Math.round(reply.elapsedTime);
-    if (ms >= slowMs)
-      request.log.warn(
-        {
-          // The route pattern, never the address: ids and search terms stay out of the log.
-          route: request.routeOptions.url ?? 'unknown',
-          method: request.method,
-          statusCode: reply.statusCode,
-          ms,
-        },
-        'slow request',
-      );
+    // One line per request. The route pattern, never the address: ids and search terms stay out
+    // of the log. requestId and service come from the logger bindings.
+    const hit = {
+      route: request.routeOptions.url ?? 'unmatched',
+      method: request.method,
+      statusCode: reply.statusCode,
+      ms,
+    };
+    if (ms >= slowMs) request.log.warn(hit, 'slow request');
+    else request.log.info(hit, 'request completed');
     next();
   });
   done();
 };
 
-/** `Server-Timing` on every answer (visible in the browser) and a warning for slow requests. */
+/** `Server-Timing` on every answer (visible in the browser) and one log line per request (warn when slow). */
 export const requestTimingPlugin = fp(plugin, { name: '@farmx/request-timing' });

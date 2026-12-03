@@ -12,7 +12,8 @@ import {
   driverWrite,
 } from '../../middleware/guards.js';
 import { sendIdempotent } from '../../middleware/idempotency.js';
-import { custodyDocs, driverCustodyDocs as A } from './custody.docs.js';
+import { custodyDocs, driverCustodyDocs as A, dropDocs } from './custody.docs.js';
+import type { CustodyService } from './custody.service.js';
 import * as V from './custody.validation.js';
 
 interface TripParams {
@@ -91,6 +92,83 @@ export const driverCustodyRoutes: FastifyPluginAsync = async (app) => {
     async (req, reply) =>
       sendIdempotent(req, reply, 'custody.submit', 200, () =>
         service().submit(driverOf(req), req.params.tripId, req.body),
+      ),
+  );
+};
+
+interface DropParams {
+  Params: { tripId: string; stopRef: string };
+}
+
+/**
+ * D-67 Phase 7: node drop of a TRANSFER trip, `/driver-app/trips/:tripId/drops/:stopRef/custody/*`
+ * (stopRef = destination warehouse). Same steps as the pickup, while the trip is DEPARTED; the
+ * destination supervisor confirms (then the transfer can be received).
+ */
+export const driverDropRoutes: FastifyPluginAsync = async (app) => {
+  const service = () => app.diContainer.resolve('custodyService');
+  const base = '/trips/:tripId/drops/:stopRef/custody';
+  const D = dropDocs;
+  app.get<DropParams>(
+    base,
+    { schema: { ...V.drop.view, ...routeDocs(D.view) }, preHandler: driverRead },
+    async (req) => ok(await service().view(driverOf(req), req.params.tripId, req.params.stopRef)),
+  );
+  app.post<DropParams & { Body: { code: string } }>(
+    `${base}/scans`,
+    { schema: { ...V.drop.scan, ...routeDocs(D.scan) }, preHandler: driverWrite },
+    async (req, reply) =>
+      sendIdempotent(req, reply, 'drop.scan', 200, () =>
+        service().scan(driverOf(req), req.params.tripId, req.body.code, req.params.stopRef),
+      ),
+  );
+  app.delete<{ Params: { tripId: string; stopRef: string; packageId: string } }>(
+    `${base}/scans/:packageId`,
+    { schema: { ...V.drop.unscan, ...routeDocs(D.unscan) }, preHandler: driverWrite },
+    async (req) =>
+      ok(
+        await service().unscan(
+          driverOf(req),
+          req.params.tripId,
+          req.params.packageId,
+          req.params.stopRef,
+        ),
+      ),
+  );
+  app.put<DropParams & { Body: { checks: { key: string; ok: boolean }[] } }>(
+    `${base}/condition`,
+    { schema: { ...V.drop.condition, ...routeDocs(D.condition) }, preHandler: driverWrite },
+    async (req, reply) =>
+      sendIdempotent(req, reply, 'drop.condition', 200, () =>
+        service().condition(driverOf(req), req.params.tripId, req.body.checks, req.params.stopRef),
+      ),
+  );
+  app.post<
+    DropParams & {
+      Body: { type: string; packageIds: string[]; note?: string; photoReceipts?: string[] };
+    }
+  >(
+    `${base}/issues`,
+    { schema: { ...V.drop.issue, ...routeDocs(D.issue) }, preHandler: driverWrite },
+    async (req, reply) =>
+      sendIdempotent(req, reply, 'drop.issue', 200, () =>
+        service().raiseIssue(driverOf(req), req.params.tripId, req.body, req.params.stopRef),
+      ),
+  );
+  app.post<DropParams & { Body: Parameters<CustodyService['reading']>[2] }>(
+    `${base}/readings`,
+    { schema: { ...V.drop.reading, ...routeDocs(D.reading) }, preHandler: driverWrite },
+    async (req, reply) =>
+      sendIdempotent(req, reply, 'drop.reading', 200, () =>
+        service().reading(driverOf(req), req.params.tripId, req.body, req.params.stopRef),
+      ),
+  );
+  app.post<DropParams & { Body: { lat: number; lng: number } }>(
+    `${base}/submit`,
+    { schema: { ...V.drop.submit, ...routeDocs(D.submit) }, preHandler: driverWrite },
+    async (req, reply) =>
+      sendIdempotent(req, reply, 'drop.submit', 200, () =>
+        service().submit(driverOf(req), req.params.tripId, req.body, req.params.stopRef),
       ),
   );
 };

@@ -5,11 +5,14 @@ import { type ServiceUrls, serviceUrlsSchema } from './services.js';
 export interface GatewayConfig extends BaseConfig, ServiceUrls {
   /** The single Swagger UI (all services) at /api-docs. Default: on, except APP_ENV=prod. */
   DOCS_ENABLED?: boolean;
+  /** RabbitMQ status on the Super Admin System Monitoring page (TCP connect only). */
+  RABBITMQ_URL?: string;
 }
 
 const schema = Joi.object<GatewayConfig>({
   ...serviceUrlsSchema,
   DOCS_ENABLED: Joi.boolean().truthy('1').falsy('0'),
+  RABBITMQ_URL: Joi.string().uri({ scheme: ['amqp', 'amqps'] }),
 });
 
 /** The gateway listens on 3000 (`GATEWAY_PORT` overrides) and always identifies as `api-gateway`. */
