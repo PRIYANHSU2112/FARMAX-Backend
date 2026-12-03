@@ -6,7 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { ServiceUrls } from '../../src/config/services.js';
-import { SystemOverview, createSystemModule } from '../../src/features/system/index.js';
+import { SystemOverview, TopApis, createSystemModule } from '../../src/features/system/index.js';
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -17,9 +17,40 @@ const ROLES: Record<string, { roleKey: string; scopeType: string }[]> = {
   'Bearer staff': [{ roleKey: 'warehouse_manager', scopeType: 'GLOBAL' }],
 };
 
+const vector = (rows: [Record<string, string>, string][]) =>
+  json(200, {
+    status: 'success',
+    data: { resultType: 'vector', result: rows.map(([metric, v]) => ({ metric, value: [1, v] })) },
+  });
+const ORDERS = { service: 'order-service', method: 'GET', route: '/admin/orders' };
+const VERIFY = { service: 'payment-service', method: 'POST', route: '/payments/verify' };
+const SEARCH = { service: 'search-service', method: 'GET', route: '/search' };
+
+/** Prometheus at http://prom: answers each of the 4 fixed Top APIs queries. */
+const prometheus = (url: string) => {
+  const q = new URL(url).searchParams.get('query') ?? '';
+  if (q.includes('histogram_quantile'))
+    return vector([
+      [SEARCH, '0.08'],
+      [ORDERS, '0.4125'],
+      [VERIFY, 'NaN'],
+    ]);
+  if (q.includes('_count'))
+    return vector([
+      [ORDERS, '380.4'],
+      [SEARCH, '1200'],
+    ]);
+  if (q.includes('status_code=~"5.."')) return vector([[VERIFY, '7']]);
+  return vector([
+    [VERIFY, '300'],
+    [ORDERS, '1500'],
+  ]);
+};
+
 /** auth is healthy, order has Redis down, search does not answer. */
 const fakeFetch = (async (input: string | URL, init?: RequestInit) => {
   const url = input.toString();
+  if (url.startsWith('http://prom/')) return prometheus(url);
   if (url === 'http://auth/me') {
     const token = new Headers(init?.headers).get('authorization') ?? '';
     if (token === 'Bearer down') throw new TypeError('fetch failed');
@@ -43,7 +74,7 @@ const config = {
 } as unknown as ServiceUrls;
 
 let app: FastifyInstance | undefined;
-const build = async () => {
+const build = async (extra: { PROMETHEUS_URL?: string } = {}) => {
   app = await buildService({
     config: {
       NODE_ENV: 'test',
@@ -57,7 +88,7 @@ const build = async () => {
     },
     logger: createLogger({ service: 'api-gateway', level: 'silent', pretty: false }),
     container: createContainer<Cradle>({ strict: true }),
-    modules: [createSystemModule(config, { fetch: fakeFetch })],
+    modules: [createSystemModule({ ...config, ...extra }, { fetch: fakeFetch })],
   });
   return app;
 };
@@ -116,6 +147,59 @@ describe('GET /v1/admin/system/overview', () => {
       rabbitmq: 'unknown',
     });
     expect(res.body).not.toContain('password');
+  });
+});
+
+describe('GET /v1/admin/system/top-apis', () => {
+  const topApis = (authorization: string) =>
+    app!.inject({ url: '/v1/admin/system/top-apis', headers: { authorization } });
+
+  it('ranks the slowest routes and the routes with most 5xx, per service', async () => {
+    await build({ PROMETHEUS_URL: 'http://prom' });
+    expect((await topApis('Bearer staff')).statusCode).toBe(403);
+    const res = await topApis('Bearer super');
+    expect(res.statusCode).toBe(200);
+    const { data } = res.json<{ data: Record<string, unknown> }>();
+    expect(data).toMatchObject({
+      available: true,
+      // NaN (no traffic) is dropped; seconds → ms; sorted slowest first.
+      slowest: [
+        { ...ORDERS, p95Ms: 413, calls: 380 },
+        { ...SEARCH, p95Ms: 80, calls: 1200 },
+      ],
+      errors: [{ ...VERIFY, errors: 7, errorRatePct: 2.3 }],
+    });
+  });
+
+  it('is "not available" (empty, still 200) without Prometheus', async () => {
+    await build();
+    const res = await topApis('Bearer super');
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ data: { available: false, slowest: [], errors: [] } });
+  });
+});
+
+describe('TopApis', () => {
+  it('reports "not available" when Prometheus fails, never an error', async () => {
+    const down = new TopApis({
+      prometheusUrl: 'http://prom',
+      fetch: () => Promise.resolve(json(503, {})),
+    });
+    expect(await down.get()).toMatchObject({ available: false, slowest: [], errors: [] });
+  });
+
+  it('only sends its own fixed queries (no caller input)', async () => {
+    const seen: string[] = [];
+    const service = new TopApis({
+      prometheusUrl: 'http://prom',
+      fetch: ((input: string | URL) => {
+        seen.push(new URL(input.toString()).searchParams.get('query') ?? '');
+        return Promise.resolve(prometheus(input.toString()));
+      }) as typeof fetch,
+    });
+    await Promise.all([service.get(), service.get()]);
+    expect(seen).toHaveLength(4); // 4 queries, once for both callers
+    expect(seen.every((q) => q.includes('service!="api-gateway"'))).toBe(true);
   });
 });
 

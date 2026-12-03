@@ -90,27 +90,38 @@ export const rollUp = (services: readonly ServiceHealth[], check: string): Infra
 };
 
 /**
+ * One result reused for `ttlMs`; concurrent callers share one in-flight load, so callers cannot
+ * multiply the work behind it (health probes, Prometheus queries).
+ */
+export const cachedLoader = <T>(ttlMs: number, load: () => Promise<T>): (() => Promise<T>) => {
+  let cached: { at: number; value: T } | undefined;
+  let inflight: Promise<T> | undefined;
+  return () => {
+    if (cached !== undefined && Date.now() - cached.at < ttlMs)
+      return Promise.resolve(cached.value);
+    inflight ??= load()
+      .then((value) => {
+        cached = { at: Date.now(), value };
+        return value;
+      })
+      .finally(() => {
+        inflight = undefined;
+      });
+    return inflight;
+  };
+};
+
+/**
  * Health of every FarmX service for the Super Admin page: `/health/live` + `/health/ready` of each
- * upstream in parallel, rolled up per dependency. One result is reused for `ttlMs` and concurrent
- * callers share one in-flight build, so callers cannot multiply the probes.
+ * upstream in parallel, rolled up per dependency. Cached for `ttlMs` (default 5 s).
  */
 export class SystemOverview {
-  private cached: { at: number; data: SystemOverviewData } | undefined;
-  private inflight: Promise<SystemOverviewData> | undefined;
+  readonly get: () => Promise<SystemOverviewData>;
   private readonly fetchFn: typeof fetch;
 
   constructor(private readonly options: SystemOverviewOptions) {
     this.fetchFn = options.fetch ?? fetch;
-  }
-
-  get(): Promise<SystemOverviewData> {
-    if (this.cached !== undefined && Date.now() - this.cached.at < (this.options.ttlMs ?? 5_000)) {
-      return Promise.resolve(this.cached.data);
-    }
-    this.inflight ??= this.build().finally(() => {
-      this.inflight = undefined;
-    });
-    return this.inflight;
+    this.get = cachedLoader(options.ttlMs ?? 5_000, () => this.build());
   }
 
   private async build(): Promise<SystemOverviewData> {
@@ -128,7 +139,7 @@ export class SystemOverview {
     };
     const services = [self, ...probed];
     const count = (status: ServiceStatus) => services.filter((s) => s.status === status).length;
-    const data: SystemOverviewData = {
+    return {
       checkedAt: new Date().toISOString(),
       summary: {
         total: services.length,
@@ -144,8 +155,6 @@ export class SystemOverview {
         rabbitmq,
       },
     };
-    this.cached = { at: Date.now(), data };
-    return data;
   }
 
   private async probe(target: HealthTarget): Promise<ServiceHealth> {

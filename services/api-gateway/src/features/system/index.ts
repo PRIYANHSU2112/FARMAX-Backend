@@ -1,4 +1,5 @@
-// Public API of the system feature (Super Admin health overview, D-68).
+// Public API of the system feature (Super Admin System Monitoring, D-68).
 export { createSystemModule, healthTargets, requireSuperAdmin } from './system.module.js';
 export { SYSTEM_OPENAPI } from './system.docs.js';
-export { type SystemOverviewData, SystemOverview, rollUp } from './system.service.js';
+export { type SystemOverviewData, SystemOverview, cachedLoader, rollUp } from './system.service.js';
+export { type TopApisData, TopApis } from './system.top-apis.js';

@@ -31,7 +31,7 @@
     "joi-to-swagger": "catalog:",
     "pino": "catalog:",
     "pino-pretty": "catalog:",
-    "prom-client": "^15.1.3"
+    "prom-client": "catalog:"
   },
   "devDependencies": {
     "@farmx/tsconfig": "workspace:*",

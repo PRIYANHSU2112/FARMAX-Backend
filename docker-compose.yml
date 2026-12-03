@@ -44,6 +44,8 @@ x-env: &env
   VET_SERVICE_URL: http://vet-service:3016
   SEARCH_SERVICE_URL: http://search-service:3017
   LOGISTICS_SERVICE_URL: http://logistics-service:3018
+  # Top APIs on admin System Monitoring (D-68); unreachable = "not available" (profile off).
+  PROMETHEUS_URL: http://prometheus:9090
 
 x-app: &app
   restart: unless-stopped

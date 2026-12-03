@@ -99,5 +99,94 @@ export const SYSTEM_OPENAPI = {
         },
       },
     },
+    '/admin/system/top-apis': {
+      get: {
+        tags: ['System Monitoring'],
+        summary: 'Slowest APIs and APIs with the most server errors',
+        operationId: 'getSystemTopApis',
+        description:
+          'Super Admin only (role `super_admin`, GLOBAL scope). From Prometheus, per service (the gateway only knows URL prefixes): the 10 routes with the highest p95 time in the last 15 minutes, and the 10 routes with the most 5xx answers in the last hour. Cached 15 s. `available: false` (empty lists) when the monitoring stack is off or Prometheus does not answer.',
+        security: [{ bearerAuth: [] }],
+        responses: {
+          200: {
+            description: 'Top APIs',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    success: { type: 'boolean', enum: [true] },
+                    data: {
+                      type: 'object',
+                      properties: {
+                        available: { type: 'boolean' },
+                        checkedAt: { type: 'string', format: 'date-time' },
+                        slowest: {
+                          type: 'array',
+                          items: {
+                            type: 'object',
+                            properties: {
+                              service: { type: 'string' },
+                              method: { type: 'string' },
+                              route: { type: 'string', description: 'Route pattern, never ids' },
+                              p95Ms: { type: 'integer' },
+                              calls: {
+                                type: 'integer',
+                                description: 'Calls in the last 15 minutes',
+                              },
+                            },
+                          },
+                        },
+                        errors: {
+                          type: 'array',
+                          items: {
+                            type: 'object',
+                            properties: {
+                              service: { type: 'string' },
+                              method: { type: 'string' },
+                              route: { type: 'string', description: 'Route pattern, never ids' },
+                              errors: { type: 'integer', description: '5xx in the last hour' },
+                              errorRatePct: { type: 'number', description: '0–100' },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+                example: {
+                  success: true,
+                  data: {
+                    available: true,
+                    checkedAt: '2026-12-03T09:30:00.000Z',
+                    slowest: [
+                      {
+                        service: 'order-service',
+                        method: 'GET',
+                        route: '/admin/orders',
+                        p95Ms: 412,
+                        calls: 380,
+                      },
+                    ],
+                    errors: [
+                      {
+                        service: 'payment-service',
+                        method: 'POST',
+                        route: '/payments/verify',
+                        errors: 7,
+                        errorRatePct: 2.3,
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+          401: { description: 'No token, or an invalid / expired / revoked token' },
+          403: { description: 'Not a Super Admin (GLOBAL)' },
+          503: { description: 'auth-service did not answer the sign-in check within 2 s' },
+        },
+      },
+    },
   },
 };

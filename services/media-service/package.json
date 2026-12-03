@@ -32,6 +32,7 @@
     "joi-to-swagger": "catalog:",
     "pino": "catalog:",
     "pino-pretty": "catalog:",
+    "prom-client": "catalog:",
     "sharp": "catalog:"
   },
   "devDependencies": {

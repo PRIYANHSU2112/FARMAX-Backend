@@ -30,6 +30,8 @@ catalog:
   joi-to-swagger: ^6.2.0
   pino: ^10.4.0
   pino-pretty: ^13.2.0
+  # /metrics in @farmx/common (D-68): every service lists it, since tsup bundles common's source.
+  prom-client: ^15.1.3
   # Pinned exactly: the "latest" npm tag points at an 8.0 release candidate.
   prisma: 7.10.1
   tsup: ^9.0.0

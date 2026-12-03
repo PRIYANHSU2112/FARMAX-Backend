@@ -953,7 +953,10 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
   of every upstream in parallel, statuses only, cached 5 s with one in-flight build. Infra roll-up:
   all up / all down / mixed = degraded / unknown; RabbitMQ by TCP connect. Admin panel page
   "System Monitoring" (GLOBAL super_admin only) with auto refresh and an "Open Grafana" button
-  (`VITE_GRAFANA_URL`); no embedding (no iframe, no framing headers).
+  (`VITE_GRAFANA_URL`); no embedding (no iframe, no framing headers). Top APIs: gateway
+  `GET /v1/admin/system/top-apis` runs 4 fixed PromQL queries on `PROMETHEUS_URL` (slowest p95 /
+  15 min, most 5xx / 1 h, per service; cached 15 s; `available: false` when Prometheus is off);
+  Logs / Graphs deep links per service card and per Top APIs row.
 - **Not done:** alert rules / notifications, Grafana embedding, Neon metrics.
 
 ### D-67 · logistics-service (:3018): driver app — Phases 1–9 (complete)

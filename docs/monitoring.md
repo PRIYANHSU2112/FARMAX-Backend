@@ -2,10 +2,10 @@
 
 Two places to look:
 
-| Where                               | Who                  | What                                                                                                         |
-| ----------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------ |
-| **Admin panel › System Monitoring** | Super Admin (GLOBAL) | Green / amber / red card per service, Postgres / Redis / OpenSearch / RabbitMQ, auto refresh, "Open Grafana" |
-| **Grafana** (own login)             | Ops / developers     | 4 dashboards: traffic lights, API speed and errors, live logs, queues                                        |
+| Where                               | Who                  | What                                                                                                                                                                 |
+| ----------------------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Admin panel › System Monitoring** | Super Admin (GLOBAL) | Green / amber / red card per service, Postgres / Redis / OpenSearch / RabbitMQ, **Top APIs** (slowest p95, most 5xx), Logs / Graphs links into Grafana, auto refresh |
+| **Grafana** (own login)             | Ops / developers     | 4 dashboards: traffic lights, API speed and errors, live logs, queues                                                                                                |
 
 ```
 every service ── /metrics ──► Prometheus ──┐
@@ -24,6 +24,16 @@ admin panel ── GET /v1/admin/system/overview ──► gateway ──► /he
   `Authorization: Bearer <METRICS_TOKEN>` gets in (401 otherwise). Prometheus sends that header.
 - Logs: one JSON line per API call — `"msg":"request completed"` (or `"slow request"`, warn) with
   `service`, `route`, `method`, `statusCode`, `ms`, `requestId`. No URL, query, IP or body.
+
+### Admin page: Top APIs and Grafana links
+
+- `GET /v1/admin/system/top-apis` (gateway, Super Admin GLOBAL) reads Prometheus
+  (`PROMETHEUS_URL`, set to `http://prometheus:9090` in both compose files): the 10 slowest
+  routes (p95, last 15 minutes, with call count) and the 10 routes with the most 5xx (last hour,
+  with error %), per service. Fixed queries only; cached 15 s. Monitoring profile off →
+  `available: false` and the page says the stack is needed.
+- With `VITE_GRAFANA_URL` set, every service card has **Logs** (dashboard 3 filtered on the service)
+  and **Graphs** (dashboard 2), and every Top APIs row has **Logs** (filtered on service + route).
 
 ## Local (Docker Desktop)
 

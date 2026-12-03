@@ -5,6 +5,7 @@ import type { preHandlerAsyncHookHandler } from 'fastify';
 
 import type { ServiceUrls } from '../../config/services.js';
 import { type HealthTarget, SystemOverview } from './system.service.js';
+import { TopApis } from './system.top-apis.js';
 
 const UNAVAILABLE = 'Sign-in check unavailable';
 
@@ -51,22 +52,31 @@ export const healthTargets = (config: ServiceUrls): HealthTarget[] =>
       url: String(url),
     }));
 
-/** `GET /v1/admin/system/overview`: health of every service for the admin System Monitoring page. */
+/**
+ * The admin System Monitoring page (Super Admin GLOBAL):
+ *   GET /v1/admin/system/overview   health of every service and its dependencies
+ *   GET /v1/admin/system/top-apis   slowest routes and routes with the most 5xx (Prometheus)
+ */
 export const createSystemModule = (
-  config: ServiceUrls & { RABBITMQ_URL?: string | undefined },
+  config: ServiceUrls & { RABBITMQ_URL?: string | undefined; PROMETHEUS_URL?: string | undefined },
   deps: { fetch?: typeof fetch } = {},
 ): ServiceModule => {
+  const fetchOption = deps.fetch === undefined ? {} : { fetch: deps.fetch };
   const overview = new SystemOverview({
     targets: healthTargets(config),
     rabbitmqUrl: config.RABBITMQ_URL,
-    ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+    ...fetchOption,
   });
+  const topApis = new TopApis({ prometheusUrl: config.PROMETHEUS_URL, ...fetchOption });
   const guard = requireSuperAdmin(config.AUTH_SERVICE_URL, deps.fetch);
   return defineModule({
     name: 'system',
     routes: async (app) => {
       app.get('/v1/admin/system/overview', { preHandler: guard }, async () =>
         ok(await overview.get()),
+      );
+      app.get('/v1/admin/system/top-apis', { preHandler: guard }, async () =>
+        ok(await topApis.get()),
       );
     },
   });
