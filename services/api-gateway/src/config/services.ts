@@ -18,6 +18,8 @@ export interface ServiceUrls {
   WAREHOUSE_SERVICE_URL: string;
   QUALITY_SERVICE_URL: string;
   VET_SERVICE_URL: string;
+  SEARCH_SERVICE_URL: string;
+  LOGISTICS_SERVICE_URL: string;
 }
 
 const url = (fallback: string) =>
@@ -42,4 +44,6 @@ export const serviceUrlsSchema = {
   WAREHOUSE_SERVICE_URL: url('http://localhost:3014'),
   QUALITY_SERVICE_URL: url('http://localhost:3015'),
   VET_SERVICE_URL: url('http://localhost:3016'),
+  SEARCH_SERVICE_URL: url('http://localhost:3017'),
+  LOGISTICS_SERVICE_URL: url('http://localhost:3018'),
 };

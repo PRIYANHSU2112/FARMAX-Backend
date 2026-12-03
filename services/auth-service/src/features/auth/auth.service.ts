@@ -19,6 +19,7 @@ import {
   type AdminLoginResult,
   type AuthTokens,
   type AuthUserSummary,
+  type LoginApp,
   MFA_CHALLENGE_TTL_SECONDS,
   type MfaEnrollmentResponse,
   type OtpSendResult,
@@ -60,6 +61,10 @@ const mask = (identifier: string): string =>
 const isUsable = (user: LoginUserRecord): boolean =>
   user.deletedAt === null && user.status === 'ACTIVE';
 
+/** OTP login: the farmer app is for customers, the driver app for logistics partners (D-67). */
+const appMatches = (user: LoginUserRecord, app: LoginApp): boolean =>
+  user.userType === (app === 'DRIVER' ? 'LOGISTICS_PARTNER' : 'CUSTOMER');
+
 /** PENDING_DELETION gets its own reason: the app offers "Restore my account" (recovery flow). */
 const inactiveError = (user: LoginUserRecord): ForbiddenError =>
   user.status === 'PENDING_DELETION'
@@ -84,25 +89,38 @@ export class AuthService {
 
   // ── Customer: mobile + OTP ───────────────────────────────────────────────────────────────
 
-  /** Always the same response (no account enumeration). Rate limits run in the route. */
-  async sendLoginOtp(phone: string, meta: RequestMeta): Promise<OtpSendResult> {
+  /**
+   * Always the same response (no account enumeration). Rate limits run in the route. The SMS is
+   * only sent when the phone may sign in to that app (D-67): the farmer app for a new phone or a
+   * customer, the driver app for an existing logistics partner; otherwise the cooldown still runs.
+   */
+  async sendLoginOtp(phone: string, app: LoginApp, meta: RequestMeta): Promise<OtpSendResult> {
+    const existing = await this.deps.usersService.findByPhone(phone);
+    const deliver = existing === null ? app === 'CUSTOMER' : appMatches(existing, app);
     const result = await this.deps.otpService.issue('login', phone, (code) =>
-      this.deps.smsSender.send(
-        phone,
-        `${code} is your FarmX login code. Valid for 5 minutes. Do not share it.`,
-      ),
+      deliver
+        ? this.deps.smsSender.send(
+            phone,
+            `${code} is your FarmX ${app === 'DRIVER' ? 'Driver ' : ''}login code. Valid for 5 minutes. Do not share it.`,
+          )
+        : Promise.resolve(),
     );
     await this.event({
       type: 'OTP_SENT',
       success: true,
       identifier: mask(phone),
       ...this.metaOf(meta),
-      metadata: { purpose: 'login' },
+      metadata: { purpose: 'login', app, delivered: deliver },
     });
     return { sent: true, ...result };
   }
 
-  async verifyLoginOtp(phone: string, code: string, meta: RequestMeta): Promise<AuthTokens> {
+  async verifyLoginOtp(
+    phone: string,
+    code: string,
+    app: LoginApp,
+    meta: RequestMeta,
+  ): Promise<AuthTokens> {
     const outcome = await this.deps.otpService.verify('login', phone, code);
     if (outcome !== 'ok') {
       await this.event({
@@ -114,18 +132,24 @@ export class AuthService {
       });
       throw new UnauthorizedError(INVALID_CODE);
     }
-    const { user, created } = await this.deps.usersService.findOrCreateByVerifiedPhone(phone);
-    if (user.userType !== 'CUSTOMER') {
-      // Staff and vendors must use password + MFA; an OTP alone is not enough for them.
+    // The account must belong to the app: the farmer app never logs in (or creates) on a phone of
+    // another account type, the driver app never creates an account. Both get the same generic
+    // error, so the account type is never revealed (D-67). Staff use password + MFA.
+    const existing = await this.deps.usersService.findByPhone(phone);
+    const mismatch = existing === null ? app === 'DRIVER' : !appMatches(existing, app);
+    if (mismatch) {
       await this.event({
         type: 'LOGIN_FAILED',
         success: false,
-        userId: user.id,
-        reason: 'otp_not_allowed',
+        userId: existing?.id ?? null,
+        identifier: existing === null ? mask(phone) : null,
+        reason: 'app_mismatch',
         ...this.metaOf(meta),
+        metadata: { app },
       });
-      throw new ForbiddenError('Use the admin login for this account');
+      throw new UnauthorizedError(INVALID_CODE);
     }
+    const { user, created } = await this.deps.usersService.findOrCreateByVerifiedPhone(phone);
     if (!isUsable(user)) {
       await this.event({
         type: 'LOGIN_FAILED',
@@ -616,15 +640,21 @@ export class AuthService {
     ]);
 
     const isCustomer = user.userType === 'CUSTOMER';
+    // D-67: a driver's session lasts one shift (PRD 2.3), then a fresh OTP on the bound device.
+    const isDriver = user.userType === 'LOGISTICS_PARTNER';
     const idleMinutes = isCustomer
       ? config.CUSTOMER_SESSION_IDLE_DAYS * 24 * 60
-      : Math.min(
-          access.sessionIdleMinutes ?? config.ADMIN_SESSION_IDLE_MINUTES,
-          config.ADMIN_SESSION_IDLE_MINUTES,
-        );
+      : isDriver
+        ? config.DRIVER_SESSION_HOURS * 60
+        : Math.min(
+            access.sessionIdleMinutes ?? config.ADMIN_SESSION_IDLE_MINUTES,
+            config.ADMIN_SESSION_IDLE_MINUTES,
+          );
     const absoluteSeconds = isCustomer
       ? config.CUSTOMER_SESSION_MAX_DAYS * 86_400
-      : config.ADMIN_SESSION_MAX_HOURS * 3_600;
+      : isDriver
+        ? config.DRIVER_SESSION_HOURS * 3_600
+        : config.ADMIN_SESSION_MAX_HOURS * 3_600;
 
     const session = await sessionsService.createSession({
       userId: user.id,
@@ -634,7 +664,7 @@ export class AuthService {
       // Activity is only seen at a refresh, and the panel refreshes after its access token ended. So
       // the idle clock of staff starts there: an idle limit as short as the token lifetime must not
       // make every refresh fail (D-65).
-      idleSeconds: idleMinutes * 60 + (isCustomer ? 0 : ACCESS_TOKEN_TTL_SECONDS),
+      idleSeconds: idleMinutes * 60 + (isCustomer || isDriver ? 0 : ACCESS_TOKEN_TTL_SECONDS),
       absoluteSeconds,
       mfaVerifiedAt,
     });

@@ -649,13 +649,39 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
         description: 'Deliver an assigned shipment with the customer OTP and proof of delivery',
         scopes: GW,
       },
+      {
+        key: 'logistics.custody_ack',
+        description: 'Confirm or send back a driver pickup / drop custody at the node (D-67)',
+        scopes: GW,
+      },
+      {
+        key: 'logistics.assets_manage',
+        description: 'Manage cold-chain assets: shippers, loggers, calibrations, cleaning (D-67)',
+        scopes: GW,
+      },
+      {
+        key: 'logistics.exceptions_manage',
+        description: 'View, acknowledge and resolve logistics control-tower exceptions (D-67)',
+        scopes: GW,
+      },
+      {
+        key: 'logistics.settings_manage',
+        description: 'Change driver-app settings and resync logistics projections (D-67)',
+        sensitive: true,
+        scopes: G,
+      },
     ],
   },
   {
     module: 'drivers',
     label: 'Driver app & fleet',
     permissions: [
-      { key: 'drivers.view', description: 'View drivers, vehicles and documents', scopes: GRO },
+      {
+        key: 'drivers.view',
+        description: 'View drivers, vehicles and documents',
+        // D-67: WAREHOUSE too (supervisors see the drivers and vehicles of their warehouse).
+        scopes: GWO,
+      },
       {
         key: 'drivers.manage',
         description: 'Verify, activate or suspend logistics partners',
@@ -666,6 +692,12 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
         key: 'drivers.pod_submit',
         description: 'Submit delivery OTP, POD and evidence',
         scopes: ['OWN'],
+      },
+      {
+        key: 'drivers.documents_review',
+        description:
+          'Approve or reject driver and vehicle documents (D-67; the reviewer is never the uploader)',
+        scopes: GW,
       },
     ],
   },
@@ -955,6 +987,20 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
         description:
           'Lab catalog, pickup slots and lab bookings: status updates, results entry and release',
         sensitive: true,
+        scopes: G,
+      },
+    ],
+  },
+  {
+    // D-66 search-service. What staff FIND is governed by the domain keys (catalogue.view,
+    // warehouse.view, inventory.view, orders.view, vets.view / vets.consult); this key is the
+    // operations console only.
+    module: 'search',
+    label: 'Search',
+    permissions: [
+      {
+        key: 'search.admin',
+        description: 'Search indexes: health, reindex, failed tasks and search analytics',
         scopes: G,
       },
     ],

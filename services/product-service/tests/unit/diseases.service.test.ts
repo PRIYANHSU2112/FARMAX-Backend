@@ -23,7 +23,8 @@ const disease = (over: Record<string, unknown> = {}) => ({
 });
 
 const setup = () => {
-  const tx = {};
+  // Disease writes put a `product.disease_changed.v1` row in the outbox (D-66 search re-index).
+  const tx = { outboxEvent: { create: vi.fn((args: unknown) => Promise.resolve(args)) } };
   const repo = {
     activeAll: vi.fn(() =>
       Promise.resolve([disease(), disease({ id: 'd2', slug: 'crd', name: 'CRD' })]),
@@ -118,6 +119,10 @@ describe('DiseasesService — admin writes', () => {
       expect.objectContaining({ action: 'disease.create', targetType: 'disease' }),
     );
     expect(redis.incr).toHaveBeenCalledTimes(1);
+    // Same transaction as the write: search re-reads the disease after commit.
+    expect(JSON.stringify(tx.outboxEvent.create.mock.calls[0]?.[0])).toContain(
+      'product.disease_changed.v1',
+    );
   });
 
   it('create: an explicit slug used by a LIVE disease → 409 SLUG_TAKEN', async () => {

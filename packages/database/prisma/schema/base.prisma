@@ -51,6 +51,8 @@
 //                             WithdrawalCourse, DoseLog, NudgeDismissal,
 //                             Lab, LabTestCategory, LabTest, LabPickupSlot, LabBooking, LabBookingItem, LabResult, LabEvent,
 //                             VetReview
+//   search/*.prisma           search-service (D-66): SearchIndexTask (coalescing index tasks, lease-fenced),
+//                             SearchAuditLog (append-only), SearchQueryLog (analytics + history)
 //   <service>/…          add a folder per new service
 
 generator client {

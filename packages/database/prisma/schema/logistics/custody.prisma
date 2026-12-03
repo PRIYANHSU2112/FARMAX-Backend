@@ -1,0 +1,118 @@
+// logistics-service feature: custody (D-67 Phase 3). Pickup (and, Phase 7, node-drop) custody:
+// the driver scans every box, checks condition, reads the loggers and submits; the supervisor of
+// the node confirms (ACCEPTED → warehouse issues the assets) or sends it back (→ DRAFT).
+// Partial unique (SQL): one DRAFT / SUBMITTED / ACCEPTED custody per (trip, kind, stopRef).
+
+enum LgxCustodyKind {
+  PICKUP
+  DROP
+}
+
+enum LgxCustodyStatus {
+  DRAFT
+  SUBMITTED
+  ACCEPTED
+  CANCELLED
+}
+
+model LgxCustody {
+  id                String           @id @default(uuid(7)) @db.Uuid
+  tripId            String           @db.Uuid
+  kind              LgxCustodyKind
+  /// PICKUP = origin warehouse id; DROP = destination warehouse id. Never null (unique key).
+  stopRef           String           @db.Uuid
+  /// Node that confirms (scope of the supervisor queue).
+  warehouseId       String           @db.Uuid
+  driverId          String           @db.Uuid
+  vehicleId         String?          @db.Uuid
+  /// Warehouse trip assignment this custody belongs to (stale after a reassignment).
+  assignmentVersion Int
+  status            LgxCustodyStatus @default(DRAFT)
+  expectedCount     Int
+  /// Condition checks [{key, ok}] (step 2).
+  checks            Json?
+  mileageStartKm    Int?
+  submittedAt       DateTime?
+  submittedLat      Decimal?         @db.Decimal(9, 6)
+  submittedLng      Decimal?         @db.Decimal(9, 6)
+  decidedAt         DateTime?
+  decidedBy         String?          @db.Uuid
+  /// Last "send back" reason from the supervisor (the driver fixes and submits again).
+  rejectReason      String?          @db.VarChar(300)
+  rejectCount       Int              @default(0)
+  cancelReason      String?          @db.VarChar(60)
+  version           Int              @default(0)
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  @@index([tripId])
+  @@index([warehouseId, status, submittedAt])
+  @@index([driverId, createdAt(sort: Desc)])
+  @@map("logistics_custody")
+}
+
+model LgxCustodyScan {
+  custodyId String   @db.Uuid
+  /// warehouse `WmsPackage.id`.
+  packageId String   @db.Uuid
+  shipmentId String  @db.Uuid
+  code      String   @db.VarChar(60)
+  scannedAt DateTime @default(now())
+
+  @@id([custodyId, packageId])
+  @@map("logistics_custody_scans")
+}
+
+model LgxCustodyIssue {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  custodyId      String    @db.Uuid
+  /// DAMAGE · MISSING · SEAL_BROKEN · LEAK · OTHER
+  type           String    @db.VarChar(12)
+  packageIds     String[]  @db.Uuid
+  note           String?   @db.VarChar(500)
+  /// [{key, sha256, storedSha256}] evidence photos.
+  photos         Json      @default("[]")
+  /// OPEN · RESOLVED
+  status         String    @default("OPEN") @db.VarChar(10)
+  /// ACCEPT_AS_IS · REMOVE_PACKAGES · REPACKED (supervisor)
+  resolution     String?   @db.VarChar(20)
+  resolutionNote String?   @db.VarChar(500)
+  resolvedBy     String?   @db.Uuid
+  resolvedAt     DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([custodyId, status])
+  @@map("logistics_custody_issues")
+}
+
+/// One logger reading at a stage. The allowed range is frozen from the package at reading time.
+model LgxTempReading {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  custodyId     String?  @db.Uuid
+  /// Phase 4: handover readings belong to a stop visit.
+  visitId       String?  @db.Uuid
+  packageId     String   @db.Uuid
+  loggerSerial  String   @db.VarChar(40)
+  /// PICKUP · HANDOVER · DROP
+  stage         String   @db.VarChar(10)
+  currentC      Decimal  @db.Decimal(5, 1)
+  minC          Decimal? @db.Decimal(5, 1)
+  maxC          Decimal? @db.Decimal(5, 1)
+  rangeMinC     Decimal? @db.Decimal(5, 1)
+  rangeMaxC     Decimal? @db.Decimal(5, 1)
+  /// COMPLIANT · EXCURSION · DATA_INCOMPLETE
+  status        String   @db.VarChar(16)
+  loggerStarted Boolean  @default(true)
+  batteryPct    Int?
+  readAt        DateTime
+  receivedAt    DateTime @default(now())
+  /// MANUAL · BLE · NFC
+  source        String   @db.VarChar(8)
+  photoKey      String?  @db.VarChar(300)
+  photoSha256   String?  @db.Char(64)
+
+  @@unique([loggerSerial, stage, readAt])
+  @@index([custodyId])
+  @@index([visitId])
+  @@map("logistics_temp_readings")
+}

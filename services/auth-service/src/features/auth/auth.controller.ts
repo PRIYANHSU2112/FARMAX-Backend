@@ -4,7 +4,7 @@ import type { AuthUser } from '@farmx/common/types';
 import type { Cradle } from '@fastify/awilix';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
-import type { DevicePlatform, RequestMeta } from './auth.types.js';
+import type { DevicePlatform, LoginApp, RequestMeta } from './auth.types.js';
 
 interface DeviceBody {
   deviceId?: string;
@@ -38,13 +38,22 @@ export class AuthController {
     this.authService = authService;
   }
 
-  async otpSend(request: FastifyRequest<{ Body: { phone: string } }>) {
-    return ok(await this.authService.sendLoginOtp(request.body.phone, metaOf(request)));
+  async otpSend(request: FastifyRequest<{ Body: { phone: string; app: LoginApp } }>) {
+    return ok(
+      await this.authService.sendLoginOtp(request.body.phone, request.body.app, metaOf(request)),
+    );
   }
 
-  async otpVerify(request: FastifyRequest<{ Body: { phone: string; code: string } & DeviceBody }>) {
+  async otpVerify(
+    request: FastifyRequest<{ Body: { phone: string; code: string; app: LoginApp } & DeviceBody }>,
+  ) {
     return ok(
-      await this.authService.verifyLoginOtp(request.body.phone, request.body.code, metaOf(request)),
+      await this.authService.verifyLoginOtp(
+        request.body.phone,
+        request.body.code,
+        request.body.app,
+        metaOf(request),
+      ),
     );
   }
 

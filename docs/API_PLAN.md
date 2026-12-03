@@ -134,6 +134,16 @@ More fields, admin view only: `/admin/orders` + `userId`, `farmId`, `farmName`; 
 
 ## 3. Catalogue, pricing, promotions, search
 
+**Unified search: ✅ built in search-service :3017 (D-66, delivery 1).** `GET /v1/search`
+(products, medicines, diseases, warehouses, inventory, orders, prescriptions; modes auto / exact /
+keyword / semantic / hybrid; grouped by type; ACL from the token), `GET /v1/search/suggest`,
+`GET|DELETE /v1/search/history`, admin `/v1/admin/search/indexes`, `/indexes/{name}/reindex`,
+`/tasks`, `/tasks/retry`, `/analytics` (`search.admin`). Internal hydration routes (hidden):
+`/internal/products/search-docs`, `/internal/orders/search-docs`,
+`/internal/wms/warehouses/search-docs`, `/internal/wms/stock/search-docs`, `/internal/vet/search-docs`.
+Models `SearchIndexTask`, `SearchAuditLog`, `SearchQueryLog`. Details: [search.md](search.md).
+The product-service storefront search below stays as it is.
+
 **Categories: ✅ built in catalog-service.** Public routes: `/v1/catalog/categories`, `/{slug}` and
 `/{slug}/subcategories`. Admin routes: `/v1/admin/catalog/categories` (list, tree, get, history,
 create, update, move, reorder, delete). Details:
@@ -270,6 +280,50 @@ among live rows. Products will later reference it through a plain indexed (D-21)
 | GET      | `/t/{signedToken}` · `/coa/{consignmentNo}`                                         | PUB                | tracking link, public COA verification       |
 | CRUD     | `/admin/nodes` · `/admin/vehicles` · `/admin/drivers` · `/admin/assets`             | ADM, FLT           | masters, documents, calibration              |
 | CRUD     | `/procurement/quotations` · `/purchase-orders` · `/receipts` · `/transfers`         | P7, P9/P10         | PO approval bands, GRN, 3-way match          |
+
+## 8a. Driver app (logistics-service :3018) — 🟡 Phases 1–5 of 9 built (D-67)
+
+Gateway `/v1/driver-app/*` (driver: `LOGISTICS_PARTNER` linked to an ACTIVE driver profile, own data only),
+`/v1/logistics/*` (warehouse panel, scoped to the home warehouse; pool drivers / vehicles GLOBAL only) and
+`/v1/admin/logistics/*` (GLOBAL). Driver login: `POST /v1/auth/auth/otp/send|verify` with `app=DRIVER`.
+Later phases (plan rev 3): shifts, trips and home (2), pickup custody, assets, cold chain (3), delivery
+handover + confirm saga (4), end shift and returns (5), earnings, TDS and RazorpayX payouts (6, after STOP 3),
+transfer trucks (7), notifications / weather / docs (8), admin-panel screens (9).
+
+| Method              | Path                                                                                                                                                      | Permission                                     | Purpose                                                             |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------- |
+| GET/PATCH           | `/driver-app/me`                                                                                                                                          | driver                                         | profile, photo (receipt), vehicle, consent state, eligibility       |
+| POST                | `/driver-app/consents`                                                                                                                                    | driver                                         | location tracking consent (current version)                         |
+| GET/POST            | `/driver-app/documents` · `GET /driver-app/documents/{id}`                                                                                                | driver                                         | My Documents (driver + default vehicle), upload, file link          |
+| GET                 | `/logistics/drivers` · `/{driverId}` · `/logistics/vehicles` · `/{vehicleId}`                                                                             | `drivers.view`                                 | compliance lists / detail with eligibility                          |
+| GET/POST            | `/logistics/documents` · `GET /{id}`                                                                                                                      | `drivers.view` / `logistics.fleet_manage`      | review queue, detail (full number for reviewers), staff upload      |
+| POST                | `/logistics/documents/{id}/approve` · `/reject`                                                                                                           | `drivers.documents_review`                     | four-eyes review → eligibility → warehouse                          |
+| GET/PATCH           | `/admin/logistics/settings` · `/settings/{key}`                                                                                                           | `logistics.settings_manage` (G)                | documents notice days, eligibility rules, consent version           |
+| POST                | `/admin/logistics/projections/resync`                                                                                                                     | `logistics.settings_manage` (G)                | rebuild fleet / trip copies (job)                                   |
+| GET                 | `/admin/logistics/audit`                                                                                                                                  | `drivers.view` (G)                             | append-only audit                                                   |
+| GET/POST            | `/driver-app/shift/start-sheet` · `POST /driver-app/shifts` · `GET /shifts/current`                                                                       | driver                                         | Start Shift sheet, start (checklist, odometer photo), running shift |
+| POST                | `/driver-app/pings`                                                                                                                                       | driver                                         | GPS points (≤ 200) → warehouse attribution; 503 = retry             |
+| GET/POST            | `/driver-app/trips` · `/{tripId}/accept` · `/decline` · `/back-at-depot`                                                                                  | driver                                         | my trips, response, completion request                              |
+| GET                 | `/driver-app/route` · `/stops/{shipmentId}/navigation` · `/home` · `/contacts`                                                                            | driver                                         | route, navigation, home screen, help contacts                       |
+| GET                 | `/driver-app/deliveries` · `/{shipmentId}` · `/scan/{code}`                                                                                               | driver                                         | My deliveries (tabs, search), Scan tab                              |
+| GET/POST/PUT/DELETE | `/driver-app/trips/{tripId}/custody` (+ `/scans` · `/scans/{packageId}` · `/condition` · `/issues` · `/readings` · `/submit`)                             | driver                                         | pickup stepper                                                      |
+| GET/POST            | `/driver-app/stops/{shipmentId}` (+ `/contact` · `/start` · `/arrive` · `/otp/verify` · `/otp/resend`)                                                    | driver                                         | stop detail, start, arrive, verify-only delivery code               |
+| GET/PUT/POST        | `/driver-app/stops/{shipmentId}/handover` (+ `/request-override` · `/seals` · `/photos/{slot}` · `/lines` · `/temperature` · `/confirm`) · `GET /receipt` | driver                                         | handover stepper, confirm saga, receipt                             |
+| GET/POST            | `/driver-app/failure-reasons` · `/stops/{shipmentId}/contact-attempts` · `/fail`                                                                          | driver                                         | cannot deliver (per attempt)                                        |
+| GET/POST            | `/driver-app/shifts/current/end-sheet` · `/returns/scan` · `/end`                                                                                         | driver                                         | End Shift sheet, shipper / logger returns, end shift                |
+| GET                 | `/logistics/shifts` · `/{id}`                                                                                                                             | `drivers.view`                                 | shifts: checklist answers, odometer photos, last position           |
+| GET/POST            | `/logistics/custody` · `/{id}` · `/{id}/confirm` · `/reject` · `/issues/{issueId}/resolve`                                                                | `logistics.custody_ack`                        | supervisor queue (origin warehouse)                                 |
+| GET/POST            | `/logistics/exceptions` · `/{id}` · `/acknowledge` · `/resolve`                                                                                           | `logistics.exceptions_manage`                  | control-tower queue                                                 |
+| GET/POST            | `/logistics/visits` · `/{id}` · `/live` · `/stops/{shipmentId}/override-deliver`                                                                          | `drivers.view` / `logistics.delivery_override` | stops needing LOG, evidence, live board, override                   |
+| GET/POST/PATCH      | `/admin/logistics/checklist-templates` · `/{id}`                                                                                                          | `logistics.settings_manage` (G)                | vehicle checklist templates                                         |
+| POST                | `/wms/dispatch/trips/{id}/asset-returns/confirm` (warehouse-service)                                                                                      | `logistics.assets_manage`                      | unreturned shippers / loggers → LOST + reconciled event             |
+
+The panel routes above also exist under `/admin/logistics/*` (same handlers, GLOBAL grants). Models:
+`LgxDriverProfile`, `LgxVehicleCompliance`, `LgxDocument`, `LgxTripView`, `LgxSetting`, `LgxAuditLog`,
+`LgxChecklistTemplate`, `LgxShift`, `LgxCustody` (+ scans, issues), `LgxTempReading`,
+`LgxException`, `LgxStopVisit`, `LgxContactAttempt`
+(`packages/database/prisma/schema/logistics/`). Warehouse additions: `WmsDriver.appUserId | driverType |
+defaultVehicleId | eligible…`, `WmsVehicle.eligible…`, `WmsTrip.assignmentVersion`.
 
 ## 8b. Warehouse portal (warehouse-service :3014) — ✅ built (D-56: Login + W2)
 

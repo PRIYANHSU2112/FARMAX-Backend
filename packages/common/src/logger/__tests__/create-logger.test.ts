@@ -56,6 +56,22 @@ describe('createLogger', () => {
     expect(line).toContain('"host":"x"');
   });
 
+  it('redacts bank and identity numbers (D-67)', () => {
+    const { lines, destination } = capture();
+    const logger = createLogger({ service: 'logistics-service', appEnv: 'prod', destination });
+
+    logger.info({
+      body: { accountNumber: '123456789012', upiId: 'ravi@oksbi' },
+      kyc: { pan: 'AKLPK7741Q', aadhaar: '123412341234' },
+      ifsc: 'SBIN0001234',
+    });
+
+    const line = JSON.stringify(lines[0]);
+    for (const secret of ['123456789012', 'ravi@oksbi', 'AKLPK7741Q', '123412341234'])
+      expect(line).not.toContain(secret);
+    expect(line).toContain('SBIN0001234');
+  });
+
   it('respects the log level', () => {
     const { lines, destination } = capture();
     const logger = createLogger({ service: 's', appEnv: 'prod', level: 'warn', destination });

@@ -1,0 +1,12 @@
+// logistics-service feature: settings (D-67). Versioned key/value settings (document due-soon
+// days, retention …); see settings.rules.ts for the value shapes and defaults.
+
+model LgxSetting {
+  key             String   @id @db.VarChar(60)
+  value           Json
+  version         Int      @default(0)
+  updatedByUserId String?  @db.Uuid
+  updatedAt       DateTime @updatedAt
+
+  @@map("logistics_settings")
+}

@@ -1,0 +1,87 @@
+// logistics-service feature: visits (D-67 Phase 4). One delivery attempt at a farm: start → arrive
+// → verify OTP (or request help) → seals, photos, lines, cold check → confirm. The confirm saga
+// freezes the evidence (CONFIRMING) and delivers in warehouse with `sourceRef` = visit id; a
+// permanent refusal → SYNC_REJECTED (LOG override / return). Unique per (shipment, attempt).
+
+enum LgxVisitStatus {
+  STARTED
+  ARRIVED
+  VERIFIED
+  AWAITING_OVERRIDE
+  CONFIRMING
+  OVERRIDE_PENDING
+  SYNC_REJECTED
+  DELIVERED
+  FAILING
+  FAILED
+}
+
+model LgxStopVisit {
+  id                 String         @id @default(uuid(7)) @db.Uuid
+  tripId             String         @db.Uuid
+  shipmentId         String         @db.Uuid
+  /// Warehouse delivery attempt (1 = first; from the manifest).
+  attemptNo          Int
+  driverId           String         @db.Uuid
+  warehouseId        String         @db.Uuid
+  status             LgxVisitStatus @default(STARTED)
+  startedAt          DateTime       @default(now())
+  arrivedAt          DateTime?
+  arrivedLat         Decimal?       @db.Decimal(9, 6)
+  arrivedLng         Decimal?       @db.Decimal(9, 6)
+  distanceFromDropM  Int?
+  otpVerifiedAt      DateTime?
+  /// Request help (no OTP): NO_PHONE · OTP_LOCKED · NO_NETWORK · OTHER.
+  overrideReason     String?        @db.VarChar(20)
+  overrideNote       String?        @db.VarChar(500)
+  /// Evidence: seals [{packageId, result}], photos {slot: {key, sha256, storedSha256, lat, lng, capturedAt}},
+  /// lines [{lineNo, delivered, short, damaged, refused, reason}], Rx confirmed line numbers.
+  seals              Json?
+  noDamageLeakShortage Boolean?
+  photos             Json           @default("{}")
+  lines              Json?
+  rxConfirmedLineNos Int[]          @default([])
+  receiverName       String?        @db.VarChar(120)
+  handoverPoint      String?        @db.VarChar(120)
+  signatureKey       String?        @db.VarChar(300)
+  /// Time of the handover: device capture time, the device clock skew, the corrected time, server receipt.
+  capturedAt         DateTime?
+  skewMs             Int?
+  occurredAt         DateTime?
+  receivedAt         DateTime?
+  /// DEVICE (skew-corrected) · SERVER (out of bounds, receipt time used)
+  timeSource         String?        @db.VarChar(8)
+  /// Warehouse sync of the confirm / fail: PENDING · DONE · REJECTED.
+  warehouseSync      String?        @db.VarChar(10)
+  syncAttempts       Int            @default(0)
+  nextSyncAt         DateTime?
+  lastError          String?        @db.VarChar(300)
+  failureReason      String?        @db.VarChar(30)
+  failureNote        String?        @db.VarChar(500)
+  failurePhotos      Json           @default("[]")
+  failedAt           DateTime?
+  deliveredAt        DateTime?
+  version            Int            @default(0)
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  @@unique([shipmentId, attemptNo])
+  @@index([tripId])
+  @@index([driverId, startedAt(sort: Desc)])
+  @@index([status, nextSyncAt])
+  @@index([warehouseId, status])
+  @@map("logistics_stop_visits")
+}
+
+model LgxContactAttempt {
+  id       String   @id @default(uuid(7)) @db.Uuid
+  visitId  String   @db.Uuid
+  /// CALL · SMS · WHATSAPP · DOOR
+  channel  String   @db.VarChar(10)
+  /// NO_ANSWER · BUSY · SWITCHED_OFF · WRONG_NUMBER · REACHED
+  outcome  String   @db.VarChar(14)
+  at       DateTime @default(now())
+
+  @@index([visitId, at])
+  @@map("logistics_contact_attempts")
+}

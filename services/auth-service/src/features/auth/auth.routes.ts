@@ -4,6 +4,7 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { byBodyField, byIp, rateLimit } from '../../middleware/rate-limit.js';
 import { requireAuth, requireAuthAllowingEnrollment } from '../../middleware/require-auth.js';
 import { AUTH_DOCS } from './auth.docs.js';
+import type { LoginApp } from './auth.types.js';
 import {
   acceptInvitationSchema,
   adminLoginSchema,
@@ -27,7 +28,7 @@ const controller = (request: FastifyRequest) => request.diScope.resolve('authCon
  * Limits run after validation, on redis-cache (one round trip per rule).
  */
 export const authRoutes: FastifyPluginAsync = async (app) => {
-  app.post<{ Body: { phone: string } }>(
+  app.post<{ Body: { phone: string; app: LoginApp } }>(
     '/auth/otp/send',
     {
       schema: { ...otpSendSchema, ...routeDocs(AUTH_DOCS.otpSend) },
@@ -45,7 +46,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     (request) => controller(request).otpSend(request),
   );
 
-  app.post<{ Body: { phone: string; code: string } }>(
+  app.post<{ Body: { phone: string; code: string; app: LoginApp } }>(
     '/auth/otp/verify',
     {
       schema: { ...otpVerifySchema, ...routeDocs(AUTH_DOCS.otpVerify) },

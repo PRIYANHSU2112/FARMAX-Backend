@@ -929,6 +929,164 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
 - **Deviations from the plan (phases 4–8):** cycle orders are created at Pay, not 3 days ahead by a job; one pack size per Rx line; a post-confirm return is seen only as `order.cancelled` (there is no return event yet); PDFs are rendered on request from immutable snapshots instead of stored; OTP-style masked call and video stay as planned (VOICE mock in dev, off in prod; VIDEO Future). Future / null until a source exists: vet reply time, consignment number, product images in the order context, shed history, follow-up reminders, cycle delivery notes, WhatsApp.
 - **Deviations from the plan text:** no VET role is seeded (auth seeds only `super_admin`; roles are made in the admin panel, and doctors get `vet.consult` there); permissions, settings, the realtime outbox and the doc-number counters arrive with the phases that first use them (no placeholder code). Migration `20261226100000_vet_service_flocks` is applied to the local DB (5433) only, not Neon.
 
+### D-67 · logistics-service (:3018): driver app — Phases 1–5 (of 9)
+
+- **Plan:** rev 3 approved 2026-12-02 after two external reviews (51 points checked against the
+  code). Build stops: STOP 2 after Phase 1 (this), STOP 3 before money (Phase 6: the CA confirms TDS
+  per driver type; the RazorpayX account and low-balance alerts are ready). Everyone (EMPLOYEE /
+  PARTNER / THREE_PL) is paid through RazorpayX, daily, after finance approval; paid km = trip km only.
+- **Ownership:** warehouse-service keeps the fleet master (carriers, vehicles, drivers, trips),
+  delivery state (OTP, POD, W3 exceptions), transfers, the packaging asset register and the
+  temperature-class map. logistics-service owns the driver app's data: compliance documents, consent,
+  later shifts, custody, readings, evidence, driver exceptions, earnings and TDS.
+- **Driver login (auth):** `app` on `/auth/otp/send|verify` (`CUSTOMER` default, `DRIVER`).
+  DRIVER signs in only an existing ACTIVE `LOGISTICS_PARTNER` (never creates one; 14 h session,
+  `DRIVER_SESSION_HOURS`); CUSTOMER never signs in or creates an account on another type's phone.
+  A mismatch either way = the same generic "invalid or expired code". Drivers need their own phone:
+  `POST /internal/staff/logistics-partners` answers 409 `PHONE_IN_USE` for a farmer's number.
+- **Warehouse fleet:** NEW `WmsDriver.appUserId` (unique; one driver per login, 409
+  `APP_ACCOUNT_IN_USE`). The legacy `userId` staff link keeps its old meaning; every D-67 rule
+  (eligibility, custody swap refusal, phone lock, suspend sync with auth) keys off `appUserId`, so
+  legacy and 3PL-link drivers work as before. Also `driverType`, `defaultVehicleId`, eligibility
+  flags, `WmsTrip.assignmentVersion`. Home-warehouse guard (`DRIVER_/VEHICLE_OTHER_WAREHOUSE`; no home
+  = shared pool). Partial unique indexes: one PLANNED / LOADING / DEPARTED trip per driver and per
+  vehicle (`assertFree` alone read without a lock). Moving / stopping a busy driver or vehicle → 409.
+  A DEPARTED app-driver trip cannot swap driver or vehicle (409 `CUSTODY_TRANSFER_REQUIRED`).
+- **Eligibility:** computed in logistics-service from VERIFIED, in-date documents and the
+  `eligibility` setting (default: driver = licence + Aadhaar; cold = + cold-chain training; vehicle =
+  insurance, permit, PUC, fitness; cold vehicle = refrigerated). A recompute holds the driver / vehicle
+  row lock (`FOR UPDATE`). Warehouse stores the highest `version` only and checks it for app drivers.
+- **Documents:** Aadhaar = last 4 digits only (the full number is refused; masked image); PAN and
+  other numbers AES-256-GCM + keyed HMAC + mask (keyId 1, `LOGISTICS_PII_*`); one live driver per PAN;
+  reviewer ≠ uploader (403 `SAME_PERSON`); the full number is shown only to a reviewer while
+  UNDER_REVIEW; the old VERIFIED document stays valid until its replacement is approved; hourly
+  expiry + "due soon" notices at 30 / 7 / 1 days (once per mark); expiry blocks only new trips.
+- **Permissions:** `drivers.view` may now be held at a WAREHOUSE (scope GWO); new
+  `drivers.documents_review` and `logistics.settings_manage` (run `pnpm db:seed`). **Deviation:** no
+  DRIVER role / `drivers.app` key (the seed policy creates only super_admin): the driver guard is user
+  type `LOGISTICS_PARTNER` + an ACTIVE, linked driver profile.
+- **Other deviations:** documents carry the owner's `warehouseId` (review scope; it follows the
+  owner on fleet events); audit `targetId` is VARCHAR(60) (it also holds setting keys).
+- **Phase 2 (2026-12-03), shifts / trips / home:** checklist templates (built-in default; an
+  ACTIVE template replaces it). Start Shift needs location, consent, eligibility, an odometer photo
+  and the checklist. Cold-only problems open the shift `coldBlocked`, block the vehicle and raise
+  READINESS_FAILED. One OPEN shift per driver and per vehicle (partial uniques). Auto-close every
+  10 min: 14 h, or 36 h with a DEPARTED trip (LONG_SHIFT at 14 h). Trips: accept / decline
+  (`logistics.trip_response.v1`; decline refused once custody is SUBMITTED / ACCEPTED), route,
+  navigation, Back at depot. Warehouse completes a trip when every stop is resolved and the driver
+  is within 300 m of the node or taps the button. Pings outside the shift are dropped. Warehouse
+  attributes each point to its running trip: out-of-order points are stored, the last position
+  only moves forward, and warehouse down → 503 with nothing acknowledged. Home, deliveries, scan
+  and help contacts.
+- **Phase 3, pickup custody / assets / cold chain:** warehouse `/wms/assets` (register,
+  calibrations, transitions; `logistics.assets_manage`). Pack checks run in the same transaction:
+  - the asset is available at this node and the logger calibration is in date;
+  - box range = the intersection of the lines' temperature classes (422
+    `INCOMPATIBLE_TEMPERATURE_CLASSES`);
+  - HAZ never goes with CC_* or feed (422 `HAZ_SEGREGATION`);
+  - cold boxes need assets when `requireColdAssets` is on.
+
+  Custody stepper (scan, condition, issues, logger readings, submit) with `stopRef` NOT NULL and
+  one live custody per (trip, kind, stopRef). Supervisor queue: confirm / reject (back to DRAFT) /
+  resolve issue (`logistics.custody_ack`). `logistics.custody_changed.v1` ACCEPTED → warehouse
+  marks the custody and issues the PACKED assets, once per custody (unique ISSUE movement). Stale
+  events (driver / vehicle / assignmentVersion mismatch) are ignored. Reassign or cancel before
+  departure resets custody, ISSUED → PACKED. An app-driver trip departs only with custody ACCEPTED
+  (`CUSTODY_NOT_ACCEPTED`). Exceptions queue: one open per type + subject, acknowledge / resolve
+  (`logistics.exceptions_manage`), `logistics.exception_raised.v1`.
+
+- **Phase 4, delivery:** stop detail (hold banner, batches; receiver phone only while the stop is
+  active), start, arrive (geofence informational). Verify-only OTP: resend after verify → 409
+  `ALREADY_VERIFIED`. Handover steps:
+  - seals (bad seal → SEAL_MISMATCH);
+  - ≥ 2 photos, each with both hashes;
+  - lines + Rx;
+  - final cold check per logger (TEMP_EXCURSION).
+
+  Confirm saga: visit CONFIRMING → warehouse deliver with `sourceRef` = visit id (unique
+  `WmsPod.sourceRef`). A timeout → 202, then the `delivery-sync` job retries with backoff (after
+  24 h → DELIVERY_SYNC_STUCK). A refusal → SYNC_REJECTED + DELIVERY_SYNC_REJECTED. Request help →
+  AWAITING_OVERRIDE → OVERRIDE_PENDING + OTP_OVERRIDE_REQUESTED → LOG `override-deliver`
+  (`logistics.delivery_override`, warehouse second-person approval). Cannot deliver: contact
+  attempts, then fail, idempotent per attempt (409 `STALE_ATTEMPT`). Live board and evidence
+  views. Handover time = capturedAt + device skew (`X-Device-Time`), bounded; out of bounds →
+  SERVER time.
+
+- **Phase 5, end of shift:** End Shift sheet: the shift's trips with delivered / rescheduled /
+  still-syncing counts, stops without an outcome, assets issued vs returned, start odometer.
+  Return scans: warehouse ISSUED → RETURNED under the asset row lock (`UNKNOWN_ASSET`,
+  `NOT_ON_YOUR_TRIP`, 409 `ALREADY_RETURNED`). End shift:
+  - 409 `OPEN_STOPS` only for stops with no outcome. CONFIRMING, FAILING, OVERRIDE_PENDING,
+    SYNC_REJECTED and AWAITING_OVERRIDE count as done.
+  - Odometer ≥ start, plus the photo. The shift row is locked.
+  - The running trip gets `completionRequestedAt` in the same transaction. Warehouse completes it
+    right away, or the `delivery-sync` job does once the last stop syncs. The mark clears on
+    COMPLETED, CANCELLED or reassignment.
+  - Unreturned shippers / loggers → ASSET_UNRETURNED per trip (never blocks).
+
+  Warehouse `POST /wms/dispatch/trips/{id}/asset-returns/confirm` (`logistics.assets_manage`,
+  reason) marks the still-ISSUED assets LOST and emits `dispatch.trip_assets_reconciled.v1`
+  (deductions come in Phase 6).
+
+- **Deviations (Phases 2–5):**
+  - deliveries are read live from warehouse (internal driver routes + a 20 s manifest cache), with
+    no `LgxDeliveryView` copy;
+  - failure reasons and help contacts are settings (`delivery`, `contacts`), not tables;
+  - an out-of-range pickup reading is stored as EXCURSION + TEMP_EXCURSION instead of a 422, so the
+    evidence is kept;
+  - the planned asset-id columns on custody / trips were dropped (`WmsAssetMovement` links them);
+  - end of shift is its own feature (`closing`, avoids a shifts ↔ visits cycle);
+  - no `logistics.trip_completion_requested.v1`: a direct warehouse call + job retry instead.
+- **Permissions (Phases 3–5):** `logistics.custody_ack`, `logistics.assets_manage`,
+  `logistics.exceptions_manage` (GLOBAL or WAREHOUSE); run `pnpm db:seed`.
+- **Migrations (9):**
+  - Phase 1: `20261231100000_logistics_foundation`, `…100100_index_trips_one_active_driver`,
+    `…100200_index_trips_one_active_vehicle`, `…100300_index_drivers_app_user`;
+  - Phases 2–5: `20261231110000_logistics_shifts`, `20261231120000_logistics_custody_assets`,
+    `20261231130000_logistics_visits`, `…130100_index_pods_source_ref`,
+    `20261231140000_logistics_shift_end`;
+  - indexes are CONCURRENTLY, one per file.
+
+  Docker / WSL is hung, so they were applied **only to a private throwaway Postgres 18
+  (127.0.0.1:5434)** for the DB tests. They are not on local Docker 5433 and not on Neon.
+
+### D-66 · search-service (:3017): unified search on OpenSearch, delivery 1 of 2
+
+- **Scope (user, 2026-12-02):** delivery 1 = search over products, medicines, diseases,
+  warehouses, inventory, orders and prescriptions (exact / keyword / semantic / hybrid), sync,
+  suggest, history, admin indexes / reindex / tasks / analytics. Delivery 2 (separate plan) = verified
+  KB documents (upload + maker ≠ checker, no URL fetching) + RAG assistant with citations for farmers
+  and staff. Plan rev 4 after three external review rounds. Details: `docs/search.md`.
+- **Stores:** OpenSearch 3.x self-hosted in local AND prod compose (user choice; `mem_limit 2g`,
+  security plugin off, internal network only; prod needs host `vm.max_map_count=262144`). Search
+  tables live in the shared `farmx` DB (`schema/search/*`). OpenSearch is derived data: rebuilt by
+  reindex, no backup.
+- **AI providers:** vectors always come from OpenAI (`text-embedding-3-small`, 512-d), whichever
+  provider writes answers — the Claude API has no embeddings endpoint and the user declined Voyage.
+  `AI_PROVIDER=openai|anthropic` (answers only) arrives with the assistant in delivery 2:
+  `client.beta.messages.create` + server-side fallback beta, `text` blocks only, store `response.model`.
+- **Sync = trigger + re-read:** events only queue `search_index_tasks`; the worker re-reads the owner's
+  `/internal/…/search-docs` (one REPEATABLE READ, READ ONLY snapshot via `readSnapshot` in
+  `@farmx/database`; `asOf` = owner DB clock in µs = OpenSearch external version for every write and
+  delete). No version-column migrations in other services (`WmsStockSummary` has none).
+- **Task rules:** a new event never steals a RUNNING row (only `generation` moves); claim also takes
+  expired leases; attempts counted at claim (crash loops end FAILED after 8); one lease token per
+  batch, heartbeat 30 s, every bulk / alias swap / finish fenced by the token; bulk 409 and delete 404
+  = success; REINDEX has its own LIMIT-1 loop and answers 409 while PENDING / RUNNING.
+- **Owner changes:** product-service emits `product.updated.v1` from `lockAndLoad` (every product
+  write) and `product.disease_changed.v1` on disease writes; warehouse-service serves warehouses and
+  stock on separate paths (separate features); vet-service reads the issuing vet's login through
+  `vetsService.briefs` (near-static link, outside the snapshot).
+- **Access:** the filter comes from the token only and sits inside both the BM25 query and the kNN
+  pre-filter. Prescriptions follow vet-service's keys (`vets.view` all, `vets.consult` own), not
+  `prescriptions.view`. New key `search.admin` (operations only).
+- **Deviations from the plan text:** one parallel `_search` per type instead of `_msearch` (each
+  request carries its own `search_pipeline`); the ACL is written into every sub-query instead of the
+  hybrid-level `filter` (works on every OpenSearch version; the E2E leak test proves it); no
+  autocannon script (latency measured in the E2E test against real OpenSearch); history items keep
+  the search time (rows are batch-inserted). Migration `20261230100000_search_service` applied to the
+  local DB (5433) only — not Neon.
+
 ### D-65 · Staff sessions last 12 hours; the refresh token always outlives the access token
 
 - **Cause of the admin auto logout:** `super_admin` had a 15 min idle limit, exactly the access token lifetime. The panel refreshes after a 401, so the refresh token had always expired by then (`IDLE_TIMEOUT`).

@@ -25,6 +25,8 @@ export type AuditTarget =
   | 'vendor'
   | 'restock_request'
   | 'transfer'
+  // D-67 cold-chain assets
+  | 'asset'
   // D-57b fulfilment
   | 'order'
   | 'hold'

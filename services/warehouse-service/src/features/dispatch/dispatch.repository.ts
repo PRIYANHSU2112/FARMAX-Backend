@@ -257,6 +257,80 @@ export class DispatchRepository {
     await tx.wmsTripShipment.delete({ where: { tripId_shipmentId: { tripId, shipmentId } } });
   }
 
+  /** D-67: new trip version for a change that does not touch the trip row (shipments), then read. */
+  async touchTrip(tx: Tx, id: string): Promise<TripRow> {
+    await tx.wmsTrip.update({
+      where: { id },
+      data: { version: { increment: 1 } },
+      select: { id: true },
+    });
+    const row = await this.trip(id, tx);
+    if (row === null) throw new Error('trip vanished');
+    return row;
+  }
+
+  /** D-67: logistics eligibility flags; only a newer version is applied. No master-data version bump. */
+  async applyEligibility(
+    tx: Tx,
+    e: {
+      subjectType: 'DRIVER' | 'VEHICLE';
+      subjectId: string;
+      eligible: boolean;
+      coldEligible: boolean;
+      reasons: string[];
+      version: number;
+    },
+  ): Promise<void> {
+    const data = {
+      eligible: e.eligible,
+      coldEligible: e.coldEligible,
+      eligibilityReasons: e.reasons,
+      eligibilityVersion: e.version,
+    };
+    const where = { id: e.subjectId, eligibilityVersion: { lt: e.version } };
+    if (e.subjectType === 'DRIVER') await tx.wmsDriver.updateMany({ where, data });
+    else await tx.wmsVehicle.updateMany({ where, data });
+  }
+
+  /** D-67 resync paging (logistics projections): by id, after the last id of the previous page. */
+  syncDrivers(after: string | undefined, take: number): Promise<DriverRow[]> {
+    return withPrismaErrors(() =>
+      this.db.wmsDriver.findMany({
+        ...(after === undefined ? {} : { where: { id: { gt: after } } }),
+        orderBy: { id: 'asc' },
+        take,
+      }),
+    );
+  }
+
+  syncVehicles(after: string | undefined, take: number): Promise<VehicleRow[]> {
+    return withPrismaErrors(() =>
+      this.db.wmsVehicle.findMany({
+        ...(after === undefined ? {} : { where: { id: { gt: after } } }),
+        orderBy: { id: 'asc' },
+        take,
+      }),
+    );
+  }
+
+  /** Trips still running, or created since `since` (closed history older than that is not needed). */
+  syncTrips(after: string | undefined, take: number, since: Date): Promise<TripRow[]> {
+    return withPrismaErrors(() =>
+      this.db.wmsTrip.findMany({
+        where: {
+          ...(after === undefined ? {} : { id: { gt: after } }),
+          OR: [
+            { status: { in: ['PLANNED', 'LOADING', 'DEPARTED'] } },
+            { createdAt: { gte: since } },
+          ],
+        },
+        include: TRIP,
+        orderBy: { id: 'asc' },
+        take,
+      }),
+    );
+  }
+
   async updateTrip(tx: Tx | undefined, id: string, data: Prisma.WmsTripUncheckedUpdateInput) {
     await (tx ?? this.db).wmsTrip.update({
       where: { id },
@@ -411,6 +485,176 @@ export class DispatchRepository {
   }
 
   // ── pings (partitioned) ──
+
+  // ── D-67 driver app (internal routes for logistics-service) ──
+
+  tripByNo(tripNo: string): Promise<TripRow | null> {
+    return withPrismaErrors(() => this.db.wmsTrip.findUnique({ where: { tripNo }, include: TRIP }));
+  }
+
+  /** The driver's running trip and those completed since `since` (asset returns). */
+  recentTripsOf(driverId: string, since: Date) {
+    return withPrismaErrors(() =>
+      this.db.wmsTrip.findMany({
+        where: {
+          driverId,
+          OR: [{ status: 'DEPARTED' }, { status: 'COMPLETED', completedAt: { gte: since } }],
+        },
+        select: { id: true },
+      }),
+    );
+  }
+
+  /** The driver's trips that ran during [from, to] (pings are attributed to them). */
+  runningTripsOf(tx: Tx, driverId: string, from: Date, to: Date) {
+    return tx.wmsTrip.findMany({
+      where: {
+        driverId,
+        status: { in: ['DEPARTED', 'COMPLETED'] },
+        departedAt: { not: null, lte: to },
+        OR: [{ completedAt: null }, { completedAt: { gte: from } }],
+      },
+      select: {
+        id: true,
+        warehouseId: true,
+        status: true,
+        departedAt: true,
+        completedAt: true,
+        lastPingAt: true,
+      },
+    });
+  }
+
+  /** Many pings at once; an exact repeat (same trip + time) is ignored. */
+  async addPings(
+    tx: Tx,
+    rows: readonly {
+      tripId: string;
+      at: Date;
+      lat: number;
+      lng: number;
+      speedKmh: number | null;
+      accuracyM: number | null;
+    }[],
+  ): Promise<number> {
+    if (rows.length === 0) return 0;
+    const values = rows.map(
+      (r) =>
+        Prisma.sql`(${r.tripId}::uuid, ${r.at}, ${r.lat}, ${r.lng}, ${r.speedKmh}, ${r.accuracyM}, 'DRIVER_APP')`,
+    );
+    return tx.$executeRaw`INSERT INTO "warehouse_dispatch_trip_pings" ("tripId", "at", "lat", "lng", "speedKmh", "accuracyM", "source")
+      VALUES ${Prisma.join(values)} ON CONFLICT DO NOTHING`;
+  }
+
+  /** Last known position moves only forward in time (late points never move it back). */
+  async advanceLastPosition(
+    tx: Tx,
+    tripId: string,
+    p: { at: Date; lat: number; lng: number; speedKmh: number | null },
+  ): Promise<void> {
+    await tx.wmsTrip.updateMany({
+      where: { id: tripId, OR: [{ lastPingAt: null }, { lastPingAt: { lt: p.at } }] },
+      data: {
+        lastPingAt: p.at,
+        lastLat: p.lat.toFixed(6),
+        lastLng: p.lng.toFixed(6),
+        lastSpeedKmh: p.speedKmh === null ? null : p.speedKmh.toFixed(1),
+      },
+    });
+  }
+
+  /** The driver's answer, only for the CURRENT assignment of a running trip. */
+  async applyDriverResponse(
+    tx: Tx,
+    e: {
+      tripId: string;
+      driverId: string;
+      assignmentVersion: number;
+      response: string;
+      reason: string | null;
+      at: string;
+    },
+  ): Promise<boolean> {
+    const { count } = await tx.wmsTrip.updateMany({
+      where: {
+        id: e.tripId,
+        driverId: e.driverId,
+        assignmentVersion: e.assignmentVersion,
+        status: { in: ['PLANNED', 'LOADING', 'DEPARTED'] },
+      },
+      data: {
+        driverResponse: e.response,
+        driverResponseAt: new Date(e.at),
+        driverResponseReason: e.reason,
+      },
+    });
+    return count === 1;
+  }
+
+  /**
+   * Shipments on the driver's (not cancelled) trips, newest trip first, keyset by
+   * (trip createdAt, shipment id). Read-only join of dispatch + fulfilment tables.
+   */
+  driverDeliveries(
+    driverId: string,
+    f: { statuses?: readonly string[]; q?: string; after?: { t: Date; s: string } },
+    take: number,
+  ) {
+    const q = f.q === undefined ? null : `%${f.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    return this.db.$queryRaw<
+      {
+        shipmentId: string;
+        shipmentNo: string;
+        status: string;
+        cold: boolean;
+        units: number;
+        outForDeliveryAt: Date | null;
+        deliveredAt: Date | null;
+        updatedAt: Date;
+        tripId: string;
+        tripNo: string;
+        tripCreatedAt: Date;
+        customerName: string | null;
+        farmName: string | null;
+        village: string | null;
+        district: string | null;
+        boxes: number;
+      }[]
+    >`
+      SELECT s."id" AS "shipmentId", s."shipmentNo", s."status"::text AS "status", s."coldRequired" AS "cold",
+             s."unitCount" AS "units", s."outForDeliveryAt", s."deliveredAt", s."updatedAt",
+             t."id" AS "tripId", t."tripNo", t."createdAt" AS "tripCreatedAt",
+             o."customerName", o."farmName", o."shipTo"->>'village' AS "village", o."district",
+             (SELECT count(*)::int FROM "warehouse_packages" p WHERE p."shipmentId" = s."id") AS "boxes"
+        FROM "warehouse_dispatch_trip_shipments" ts
+        JOIN "warehouse_dispatch_trips" t ON t."id" = ts."tripId"
+        JOIN "warehouse_shipments" s ON s."id" = ts."shipmentId"
+        LEFT JOIN "warehouse_orders" o ON o."orderId" = s."orderId"
+       WHERE t."driverId" = ${driverId}::uuid AND t."status" <> 'CANCELLED'
+         ${f.statuses === undefined ? Prisma.empty : Prisma.sql`AND s."status"::text = ANY(${[...f.statuses]})`}
+         ${q === null ? Prisma.empty : Prisma.sql`AND (s."shipmentNo" ILIKE ${q} OR o."customerName" ILIKE ${q} OR o."farmName" ILIKE ${q} OR t."tripNo" ILIKE ${q})`}
+         ${f.after === undefined ? Prisma.empty : Prisma.sql`AND (t."createdAt", s."id") < (${f.after.t}, ${f.after.s}::uuid)`}
+       ORDER BY t."createdAt" DESC, s."id" DESC
+       LIMIT ${take}`;
+  }
+
+  /** Today's counters of a driver (home tiles). */
+  async driverSummary(driverId: string, from: Date, to: Date) {
+    const [r] = await this.db.$queryRaw<
+      { toPickUp: number; inTransit: number; delivered: number; failed: number }[]
+    >`
+      SELECT
+        count(*) FILTER (WHERE t."status" IN ('PLANNED', 'LOADING') AND s."status" = 'READY_TO_DISPATCH')::int AS "toPickUp",
+        count(*) FILTER (WHERE t."status" = 'DEPARTED' AND s."status" IN ('DISPATCHED', 'OUT_FOR_DELIVERY'))::int AS "inTransit",
+        count(*) FILTER (WHERE s."status" IN ('DELIVERED', 'FULFILLED') AND s."deliveredAt" >= ${from} AND s."deliveredAt" < ${to})::int AS "delivered",
+        count(*) FILTER (WHERE s."status" = 'DELIVERY_FAILED' AND s."updatedAt" >= ${from} AND s."updatedAt" < ${to})::int AS "failed"
+        FROM "warehouse_dispatch_trip_shipments" ts
+        JOIN "warehouse_dispatch_trips" t ON t."id" = ts."tripId"
+        JOIN "warehouse_shipments" s ON s."id" = ts."shipmentId"
+       WHERE t."driverId" = ${driverId}::uuid AND t."status" <> 'CANCELLED'
+         AND (t."status" IN ('PLANNED', 'LOADING', 'DEPARTED') OR t."completedAt" >= ${from})`;
+    return r ?? { toPickUp: 0, inTransit: 0, delivered: 0, failed: 0 };
+  }
 
   async lastPingAt(tx: Tx, tripId: string): Promise<Date | null> {
     const [r] = await tx.$queryRaw<{ at: Date }[]>`

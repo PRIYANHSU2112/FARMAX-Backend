@@ -48,6 +48,7 @@ import {
   PRESCRIPTIONS_AREA,
   prescriptionsAdminModule,
   prescriptionsDoctorModule,
+  prescriptionsInternalModule,
   prescriptionsModule,
 } from '../features/prescriptions/index.js';
 import { realtimeModule } from '../features/realtime/index.js';
@@ -109,6 +110,7 @@ export const features: readonly ServiceModule[] = [
   prescriptionsModule,
   prescriptionsDoctorModule,
   prescriptionsAdminModule,
+  prescriptionsInternalModule,
   dispensingModule,
   dispensingInternalModule,
   dispensingAdminModule,

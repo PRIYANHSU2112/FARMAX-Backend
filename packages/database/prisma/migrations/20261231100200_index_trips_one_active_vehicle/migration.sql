@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX CONCURRENTLY "warehouse_dispatch_trips_one_active_vehicle_key" ON "warehouse_dispatch_trips"("vehicleId") WHERE "status" IN ('PLANNED', 'LOADING', 'DEPARTED') AND "vehicleId" IS NOT NULL;

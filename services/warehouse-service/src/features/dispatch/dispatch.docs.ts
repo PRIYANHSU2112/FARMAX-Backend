@@ -54,27 +54,40 @@ export const dispatchDocs = (aud: 'panel' | 'admin') => {
       status: 201,
       data: any,
       errors: [409, 422],
-      description: '409 DUPLICATE_REG_NO.',
+      description:
+        '409 DUPLICATE_REG_NO. `warehouseId` null = shared pool (any warehouse may assign).',
     }),
     vehiclePatch: D('Update vehicle', 'logistics.fleet_manage', {
       data: any,
       errors: [404, 409, 422],
-      description: IF_VERSION,
+      description:
+        IF_VERSION +
+        ' D-67: a vehicle on an active trip keeps its home warehouse (409 VEHICLE_BUSY); moving it needs logistics.fleet_manage at both warehouses.',
     }),
     drivers: D('Drivers', 'fulfilment.view', {
       data: list,
       description:
-        'Own-fleet drivers may have a staff account (`userId`); 3PL drivers use trip links (Phase 4b).',
+        'Home-warehouse drivers plus the shared pool (`warehouseId` null). `appUserId` set = the driver uses the driver app (D-67; one driver per login); the legacy `userId` staff link is unrelated; 3PL drivers without it use trip links. `eligible` / `coldEligible` / `eligibilityReasons` come from logistics-service documents and gate trips of app drivers only.',
     }),
     driverCreate: D('Create driver', 'logistics.fleet_manage', {
       status: 201,
       data: any,
-      errors: [422],
+      errors: [404, 409, 422, 503],
+      description:
+        'D-67: `appAccess: true` also creates the driver-app login (phone OTP, E.164; 10-digit numbers get +91). 409 PHONE_IN_USE = the phone belongs to another FarmX account (a farmer, staff …): the driver needs their own number. `driverType` EMPLOYEE · PARTNER · THREE_PL. `defaultVehicleId` must be at the same warehouse or in the pool (422 VEHICLE_OTHER_WAREHOUSE).',
     }),
     driverPatch: D('Update driver', 'logistics.fleet_manage', {
       data: any,
-      errors: [404, 409, 422],
-      description: IF_VERSION,
+      errors: [404, 409, 422, 503],
+      description:
+        IF_VERSION +
+        ' D-67: status INACTIVE / MAINTENANCE suspends the app login and ends its sessions (ACTIVE re-activates it); a driver on an active trip neither moves nor stops (409 DRIVER_BUSY); the phone of an app driver cannot change here (409 PHONE_LOCKED).',
+    }),
+    driverAppAccess: D('Give app access (driver app login)', 'logistics.fleet_manage', {
+      data: any,
+      errors: [404, 409, 503],
+      description:
+        'D-67: creates (or links) the LOGISTICS_PARTNER login for an existing driver; the driver then signs in to the driver app with a phone OTP. Idempotent (already linked → the driver as is). 409 PHONE_IN_USE when the phone belongs to another FarmX account.',
     }),
     tripCreate: D('Plan a trip', 'logistics.dispatch_assign', {
       status: 201,
@@ -123,6 +136,12 @@ export const dispatchDocs = (aud: 'panel' | 'admin') => {
     cancel: D('Cancel trip (before departure)', 'logistics.dispatch_assign', {
       data: any,
       errors: [404, 409, 422],
+    }),
+    assetReturns: D('Confirm the asset returns of a trip', 'logistics.assets_manage', {
+      data: any,
+      errors: [404, 409, 422],
+      description:
+        'D-67 end of day: shippers / loggers of the trip that the driver did not return become LOST (audited, reason); `dispatch.trip_assets_reconciled.v1` lets logistics deduct them (Phase 6). Returned ones wait for cleaning.',
     }),
     reassign: D('Reassign vehicle / driver', 'logistics.dispatch_assign', {
       data: any,

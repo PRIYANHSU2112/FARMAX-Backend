@@ -198,6 +198,42 @@ export class AuthClient {
     return this.call<{ revoked: number }>('POST', '/internal/staff/assignments/revoke', body);
   }
 
+  /**
+   * D-67: create or link the driver-app login (LOGISTICS_PARTNER, phone OTP). 409 PHONE_IN_USE
+   * when the phone belongs to another FarmX account. auth re-checks logistics.fleet_manage.
+   */
+  upsertLogisticsPartner(body: {
+    phone: string;
+    fullName: string;
+    warehouseId: string | null;
+    actorUserId: string;
+    requestId: string;
+  }) {
+    return this.call<{ userId: string; created: boolean; status: string }>(
+      'POST',
+      '/internal/staff/logistics-partners',
+      body,
+    );
+  }
+
+  /** D-67: suspend / re-activate a driver-app login (suspending ends every session at once). */
+  setLogisticsPartnerStatus(
+    userId: string,
+    body: {
+      status: 'ACTIVE' | 'SUSPENDED';
+      reason: string;
+      warehouseId: string | null;
+      actorUserId: string;
+      requestId: string;
+    },
+  ) {
+    return this.call<{ status: string }>(
+      'PATCH',
+      `/internal/staff/logistics-partners/${userId}/status`,
+      body,
+    );
+  }
+
   /** D-57b step-up: the person's current TOTP code (single use; 5 wrong codes → locked 15 min). */
   verifyStepUp(userId: string, code: string) {
     return this.call<{ valid: boolean; locked: boolean }>('POST', '/internal/staff/mfa/verify', {
@@ -207,7 +243,7 @@ export class AuthClient {
   }
 
   /** One internal call; non-2xx → the same AppError; no answer → 503. Contacts cache dropped. */
-  private async call<T>(method: 'GET' | 'POST', path: string, body?: object): Promise<T> {
+  private async call<T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: object): Promise<T> {
     const { config, logger } = this.deps;
     if (config.INTERNAL_SERVICE_TOKEN === undefined)
       throw new ServiceUnavailableError('Staff directory is not configured');

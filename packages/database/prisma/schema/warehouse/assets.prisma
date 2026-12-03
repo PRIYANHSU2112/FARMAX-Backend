@@ -1,0 +1,84 @@
+// warehouse-service feature: assets (D-67 Phase 3). Reusable cold-chain packaging: insulated
+// shippers, temperature loggers, coolant packs. Packing assigns them (AVAILABLE → PACKED), the
+// pickup custody issues them (→ ISSUED, keyed by custody), returns come back (→ RETURNED), cleaning
+// counts a reuse (→ IN_CLEANING → AVAILABLE). Movements are append-only.
+
+enum WmsAssetKind {
+  SHIPPER
+  LOGGER
+  COOLANT
+}
+
+enum WmsAssetStatus {
+  AVAILABLE
+  PACKED
+  ISSUED
+  RETURNED
+  IN_CLEANING
+  QUARANTINE
+  LOST
+  RETIRED
+}
+
+model WmsAsset {
+  id                String         @id @default(uuid(7)) @db.Uuid
+  warehouseId       String         @db.Uuid
+  kind              WmsAssetKind
+  /// Printed tag / logger serial (scanned at packing, pickup and return).
+  tag               String         @unique @db.VarChar(40)
+  status            WmsAssetStatus @default(AVAILABLE)
+  reuseCount        Int            @default(0)
+  /// null = no limit.
+  reuseLimit        Int?
+  /// Loggers: calibration valid through this date (null = never calibrated).
+  calibratedUntil   DateTime?      @db.Date
+  currentShipmentId String?        @db.Uuid
+  currentTripId     String?        @db.Uuid
+  currentCustodyId  String?        @db.Uuid
+  note              String?        @db.VarChar(300)
+  version           Int            @default(0)
+  createdBy         String?        @db.Uuid
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  @@index([warehouseId, kind, status])
+  @@index([currentShipmentId])
+  @@index([currentTripId])
+  @@map("warehouse_assets")
+}
+
+/// Append-only (trigger). ISSUE is unique per (asset, custody): a replayed custody event is a no-op.
+model WmsAssetMovement {
+  id            String          @id @default(uuid(7)) @db.Uuid
+  assetId       String          @db.Uuid
+  /// CREATE · PACK · UNPACK · ISSUE · UNISSUE · RETURN · CLEAN · READY · LOST · QUARANTINE · RETIRE · RESTORE · MOVE
+  kind          String          @db.VarChar(12)
+  fromStatus    WmsAssetStatus?
+  toStatus      WmsAssetStatus
+  warehouseId   String          @db.Uuid
+  toWarehouseId String?         @db.Uuid
+  shipmentId    String?         @db.Uuid
+  tripId        String?         @db.Uuid
+  custodyId     String?         @db.Uuid
+  actorUserId   String?         @db.Uuid
+  note          String?         @db.VarChar(300)
+  at            DateTime        @default(now())
+
+  @@index([assetId, at])
+  @@index([tripId])
+  @@map("warehouse_asset_movements")
+}
+
+model WmsAssetCalibration {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  assetId       String   @db.Uuid
+  calibratedAt  DateTime @db.Date
+  validUntil    DateTime @db.Date
+  certificateNo String?  @db.VarChar(60)
+  mediaKey      String?  @db.VarChar(300)
+  createdBy     String?  @db.Uuid
+  createdAt     DateTime @default(now())
+
+  @@index([assetId, validUntil])
+  @@map("warehouse_asset_calibrations")
+}

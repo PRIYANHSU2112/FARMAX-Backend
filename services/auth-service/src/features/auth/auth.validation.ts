@@ -2,6 +2,7 @@ import Joi from 'joi';
 
 import {
   DEVICE_PLATFORMS,
+  LOGIN_APPS,
   OTP_LENGTH,
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,
@@ -39,10 +40,16 @@ const device = {
     .meta({ className: 'DevicePlatform' }),
 };
 
-export const otpSendSchema = { body: Joi.object({ phone: phone.required() }) };
+/** D-67: which app signs in. A phone of the other app's account type gets the generic error. */
+const app = Joi.string()
+  .valid(...LOGIN_APPS)
+  .default('CUSTOMER')
+  .description('CUSTOMER = farmer app (default) · DRIVER = logistics (driver) app');
+
+export const otpSendSchema = { body: Joi.object({ phone: phone.required(), app }) };
 
 export const otpVerifySchema = {
-  body: Joi.object({ phone: phone.required(), code: otpCode.required(), ...device }),
+  body: Joi.object({ phone: phone.required(), code: otpCode.required(), app, ...device }),
 };
 
 export const adminLoginSchema = {

@@ -39,6 +39,8 @@ x-env: &env
   WAREHOUSE_SERVICE_URL: http://warehouse-service:3014
   QUALITY_SERVICE_URL: http://quality-service:3015
   VET_SERVICE_URL: http://vet-service:3016
+  SEARCH_SERVICE_URL: http://search-service:3017
+  LOGISTICS_SERVICE_URL: http://logistics-service:3018
 
 x-app: &app
   restart: unless-stopped
@@ -253,6 +255,52 @@ services:
     environment: { <<: *env, PORT: 3016, VET_SERVICE_PORT: 3016 }
     depends_on: *deps
 
+  # ── Search index (D-66). Internal network only (no host port), security plugin off. ──
+  # Host prerequisite: sysctl vm.max_map_count=262144 (mmap stays on in production).
+  # Derived data: an admin reindex rebuilds it from the owner services (no backup needed).
+  opensearch:
+    image: opensearchproject/opensearch:${OPENSEARCH_VERSION:-3.1.0}
+    container_name: farmx-opensearch
+    restart: unless-stopped
+    <<: *log
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: 'true'
+      DISABLE_INSTALL_DEMO_CONFIG: 'true'
+      OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g
+    # An OOM kills only OpenSearch, never the other containers on this server.
+    mem_limit: 2g
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'curl -fs "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s" || exit 1',
+        ]
+      interval: 10s
+      timeout: 8s
+      retries: 30
+
+  search-service:
+    <<: *app
+    container_name: farmx-search-service
+    build: { context: ., dockerfile: Dockerfile, args: { SERVICE_NAME: search-service } }
+    environment:
+      { <<: *env, PORT: 3017, SEARCH_SERVICE_PORT: 3017, OPENSEARCH_URL: http://opensearch:9200 }
+    depends_on:
+      <<: *deps
+      opensearch: { condition: service_healthy }
+
+  logistics-service:
+    <<: *app
+    container_name: farmx-logistics-service
+    build: { context: ., dockerfile: Dockerfile, args: { SERVICE_NAME: logistics-service } }
+    environment: { <<: *env, PORT: 3018, LOGISTICS_SERVICE_PORT: 3018 }
+    depends_on: *deps
+
   # ── Public API Gateway (host port ${HOST_PORT:-3090} → 3000) ──
   # depends_on = "started", not "healthy": one broken service must not take the whole API down.
   api-gateway:
@@ -279,8 +327,11 @@ services:
       - warehouse-service
       - quality-service
       - vet-service
+      - search-service
+      - logistics-service
 
 volumes:
   postgres-data:
   redis-queue-data:
   rabbitmq-data:
+  opensearch-data:

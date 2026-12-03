@@ -16,6 +16,13 @@ const SENSITIVE_KEYS = [
   'otp',
   'cardNumber',
   'cvv',
+  // D-67: bank and identity numbers (drivers' payout + KYC forms).
+  'accountNumber',
+  'aadhaar',
+  'aadhaarNumber',
+  'pan',
+  'panNumber',
+  'upiId',
 ] as const;
 
 const HTTP_PATHS = [

@@ -18,11 +18,14 @@ import { createOrderEventHandlers } from './orders.events.js';
 import { OrderLifecycle } from './orders.lifecycle.js';
 import { OrdersRepository } from './orders.repository.js';
 import { ordersInternalRoutes, ordersRoutes } from './orders.routes.js';
+import { OrdersSearchRepository } from './orders.search.repository.js';
 import { OrdersService } from './orders.service.js';
 
 declare module '@fastify/awilix' {
   interface Cradle {
     ordersRepository: OrdersRepository;
+    /** D-66 search-service hydration (`/internal/orders/search-docs`). */
+    ordersSearchRepository: OrdersSearchRepository;
     ordersService: OrdersService;
     ordersAdminService: OrdersAdminService;
     orderCancelService: OrderCancelService;
@@ -45,6 +48,7 @@ export const ordersModule = defineModule({
   register: (container) => {
     container.register({
       ordersRepository: asClass(OrdersRepository).singleton(),
+      ordersSearchRepository: asClass(OrdersSearchRepository).singleton(),
       ordersService: asClass(OrdersService).singleton(),
       ordersAdminService: asClass(OrdersAdminService).singleton(),
       orderCancelService: asClass(OrderCancelService).singleton(),

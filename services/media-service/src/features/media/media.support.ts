@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 import {
@@ -27,7 +27,10 @@ export type ScanStatus = 'CLEAN' | 'REENCODED' | 'UNSCANNED';
  * address proof and photo (D-56, verified by warehouse-service); vet_document = vet registration /
  * degree certificates and freelance-application files (D-63, vet-service); vet_clinical = photos,
  * MP4 video and PDFs a farmer shares with a vet for a consultation (D-63 phase 3; the only private
- * purpose that accepts video). Each has its own folder.
+ * purpose that accepts video); driver_document = driver / vehicle compliance documents,
+ * logistics_evidence = delivery and pickup evidence photos, bank_proof = a driver's passbook /
+ * cancelled cheque, deleted once the bank account is verified (D-67, logistics-service). Each has
+ * its own folder.
  */
 export const PRIVATE_PURPOSES = [
   'support',
@@ -36,6 +39,9 @@ export const PRIVATE_PURPOSES = [
   'gate_document',
   'vet_document',
   'vet_clinical',
+  'driver_document',
+  'logistics_evidence',
+  'bank_proof',
 ] as const;
 export type PrivatePurpose = (typeof PRIVATE_PURPOSES)[number];
 const FOLDER: Record<PrivatePurpose, string> = {
@@ -45,6 +51,9 @@ const FOLDER: Record<PrivatePurpose, string> = {
   gate_document: 'gate',
   vet_document: 'vet',
   vet_clinical: 'vet-clinical',
+  driver_document: 'driver',
+  logistics_evidence: 'logistics',
+  bank_proof: 'bank-proof',
 };
 
 /** Private purposes that accept MP4 video (stored as uploaded; transcoding is Future). */
@@ -69,6 +78,10 @@ export interface SupportUpload {
   height?: number;
   fileName: string | null;
   scanStatus: ScanStatus;
+  /** sha256 hex of the bytes RECEIVED (before re-encoding): the app compares it with its own hash. */
+  sha256: string;
+  /** sha256 hex of the stored object (differs from sha256 when the image was re-encoded). */
+  storedSha256: string;
   /** Signed proof for support-service (who uploaded what, scanned how). Opaque to the app. */
   receipt: string;
   receiptExpiresAt: string;
@@ -127,6 +140,10 @@ export class SupportUploads {
         `Files must be at most ${String(maxBytes / (1024 * 1024))} MB`,
       );
 
+    // Hash of the exact bytes received (D-67 evidence: the driver app hashes what it uploads).
+    const sha256 = createHash('sha256')
+      .update(await readFile(file.path))
+      .digest('hex');
     let body: Buffer;
     let contentType: string;
     let extension: string;
@@ -150,6 +167,7 @@ export class SupportUploads {
       scanStatus = await this.scan(body);
     }
 
+    const storedSha256 = createHash('sha256').update(body).digest('hex');
     const key = `${this.prefixOf(purpose)}${uuidv7()}.${extension}`;
     try {
       await this.deps.storage.putPrivateObject({ key, body, contentType });
@@ -168,6 +186,8 @@ export class SupportUploads {
         size: body.length,
         fileName,
         scanStatus,
+        sha256,
+        storedSha256,
         exp,
       },
       secret,
@@ -184,6 +204,8 @@ export class SupportUploads {
       ...dimensions,
       fileName,
       scanStatus,
+      sha256,
+      storedSha256,
       receipt,
       receiptExpiresAt: new Date(exp * 1000).toISOString(),
     };

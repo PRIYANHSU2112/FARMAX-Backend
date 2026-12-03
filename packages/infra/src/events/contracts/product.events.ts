@@ -1,7 +1,8 @@
 /**
  * Event contracts PUBLISHED by product-service (producer-owned, docs/event-contracts.md).
- * Consumers: inventory-service (inventory items), logistics master sync (FR-PRD-001), search,
- * order-service (variant read model for offers and GST).
+ * Consumers: inventory-service (inventory items), logistics master sync (FR-PRD-001), search-service
+ * (D-66: `updated`, `disease_changed` and the variant / status events), order-service (variant
+ * read model for offers and GST).
  */
 import type { EventEnvelope } from '../envelope.js';
 
@@ -15,6 +16,8 @@ export const PRODUCT_EVENTS = {
   productSuspended: 'product.suspended.v1',
   reviewModerated: 'product.review_moderated.v1',
   ratingChanged: 'product.rating_changed.v1',
+  productUpdated: 'product.updated.v1',
+  diseaseChanged: 'product.disease_changed.v1',
 } as const;
 
 export type ProductEventType = (typeof PRODUCT_EVENTS)[keyof typeof PRODUCT_EVENTS];
@@ -102,6 +105,16 @@ export interface RatingChangedV1 {
   sequence: number;
 }
 
+/** D-66: any product write (fields, flags, status, media, links) → search re-reads it. Ids only. */
+export interface ProductUpdatedV1 {
+  productId: string;
+}
+
+/** D-66: a disease ("Shop by Problem") was created, edited or deleted → search re-reads it. */
+export interface DiseaseChangedV1 {
+  diseaseId: string;
+}
+
 export interface ProductEventMap {
   'product.variant_created.v1': VariantCreatedV1;
   'product.variant_updated.v1': VariantUpdatedV1;
@@ -110,6 +123,8 @@ export interface ProductEventMap {
   'product.suspended.v1': ProductStatusChangedV1;
   'product.review_moderated.v1': ReviewModeratedV1;
   'product.rating_changed.v1': RatingChangedV1;
+  'product.updated.v1': ProductUpdatedV1;
+  'product.disease_changed.v1': DiseaseChangedV1;
 }
 
 export type ProductEvent<T extends ProductEventType = ProductEventType> = EventEnvelope<

@@ -45,8 +45,29 @@ const staff = (c: Caller): FlowActor => ({
   access: c.access,
 });
 
-/** Who delivers: a staff user (with grants) or a 3PL driver trip link (checked by dispatch). */
-export type DeliveryActor = { kind: 'staff'; caller: Caller } | { kind: 'driver'; tripId: string };
+/**
+ * Who delivers: a staff user (with grants), a 3PL driver trip link, or (D-67) a driver-app driver
+ * through logistics-service (trip ownership checked by dispatch).
+ */
+export type DeliveryActor =
+  | { kind: 'staff'; caller: Caller }
+  | { kind: 'driver'; tripId: string }
+  | { kind: 'app'; driverId: string; tripId: string };
+
+/** D-67 evidence of a driver-app handover (media keys already verified by logistics-service). */
+export interface AppHandover {
+  sourceRef: string;
+  receiverName: string;
+  receivedLines?: { lineNo: number; qty: number }[];
+  mediaKeys: string[];
+  signatureKey: string | null;
+  lat?: number | null;
+  lng?: number | null;
+  occurredAt: string;
+  tempStatus?: string | null;
+  arrivalTempC?: number | null;
+  handoverPoint?: string | null;
+}
 
 /**
  * Delivery (D-57b Phase 4b, D-40): out for delivery → OTP; deliver with the customer's OTP + POD
@@ -188,7 +209,9 @@ export class FulfilmentDelivery {
         attempts,
         ...(attempts >= maxAttempts ? { lockedAt: new Date() } : {}),
       });
-      return attempts >= maxAttempts ? ('LOCKED' as const) : ('INVALID' as const);
+      return attempts >= maxAttempts
+        ? ('LOCKED' as const)
+        : ({ invalid: maxAttempts - attempts } as const);
     });
     if (outcome === 'OK') return;
     if (outcome === 'NOT_ISSUED')
@@ -203,10 +226,13 @@ export class FulfilmentDelivery {
       throw new AppError(ErrorCode.CONFLICT, 'The delivery code expired; send a new one', 410, {
         details: { reason: 'OTP_EXPIRED' },
       });
-    throw new ValidationError(
-      [{ path: 'body.otp', message: 'is not correct' }],
-      'Wrong delivery code',
-    );
+    throw new AppError(ErrorCode.VALIDATION_ERROR, 'Wrong delivery code', 422, {
+      details: {
+        reason: 'OTP_INVALID',
+        attemptsLeft: outcome.invalid,
+        issues: [{ path: 'body.otp', message: 'is not correct' }],
+      },
+    });
   }
 
   // ── deliver ──
@@ -341,6 +367,217 @@ export class FulfilmentDelivery {
       });
     });
     return this.state(shipmentId);
+  }
+
+  // ── D-67 driver app (called by dispatch after the trip-ownership check) ──
+
+  /**
+   * Start a stop: OUT_FOR_DELIVERY + a fresh code for the customer (a re-attempt after a failure
+   * too). Repeating it while out for delivery changes nothing (no new code).
+   */
+  async startForApp(actor: { kind: 'app'; driverId: string; tripId: string }, shipmentId: string) {
+    await this.deps.runInTransaction(async (tx) => {
+      const s = await this.lock(tx, actor, shipmentId, '');
+      if (s.status === 'OUT_FOR_DELIVERY') return;
+      if (s.holdActive)
+        throw new AppError(ErrorCode.CONFLICT, 'On hold: do not hand over', 423, {
+          details: { reason: 'ON_HOLD' },
+        });
+      if (s.status !== 'DISPATCHED' && s.status !== 'DELIVERY_FAILED')
+        throw new ConflictError(`A ${s.status} shipment cannot go out for delivery`, {
+          details: { reason: 'INVALID_STATE', status: s.status },
+        });
+      await this.issueOtp(tx, s, false);
+      await this.deps.shipmentFlow.move(
+        tx,
+        s,
+        'OUT_FOR_DELIVERY',
+        this.flowActor(actor),
+        'OUT_FOR_DELIVERY',
+      );
+    });
+    return this.otpState(shipmentId);
+  }
+
+  /** Verify-only: the code is checked (tries counted) and remembered for this attempt. */
+  async verifyForApp(shipmentId: string, otp: string) {
+    const s = await this.repo.shipment(shipmentId);
+    if (s === null) throw new NotFoundError('Shipment');
+    if (s.status !== 'OUT_FOR_DELIVERY')
+      throw new ConflictError('The shipment is not out for delivery', {
+        details: { reason: 'INVALID_STATE', status: s.status },
+      });
+    const o = await this.repo.otp(shipmentId);
+    if (o?.verifiedAt == null) {
+      const max = await this.deps.fulfilmentSettings.get(
+        'fulfilment.otpMaxAttempts',
+        s.warehouseId,
+      );
+      await this.verifyOtp(shipmentId, otp, max);
+      await this.deps.runInTransaction((tx) =>
+        this.repo.updateOtp(tx, shipmentId, { verifiedAt: new Date() }),
+      );
+    }
+    return this.otpState(shipmentId);
+  }
+
+  /** New code for the customer (cooldown, max resends); refused once the code is verified. */
+  async resendForApp(shipmentId: string) {
+    await this.deps.runInTransaction(async (tx) => {
+      const s = await this.repo.lockShipment(tx, shipmentId);
+      if (s === null) throw new NotFoundError('Shipment');
+      if (s.status !== 'OUT_FOR_DELIVERY')
+        throw new ConflictError('The shipment is not out for delivery', {
+          details: { reason: 'INVALID_STATE' },
+        });
+      const o = await this.repo.lockOtp(tx, s.id);
+      if (o?.verifiedAt != null)
+        throw new ConflictError('The code is already verified', {
+          details: { reason: 'ALREADY_VERIFIED' },
+        });
+      const set = await this.deps.fulfilmentSettings.all(s.warehouseId);
+      if (o !== null) {
+        if (Date.now() - o.lastSentAt.getTime() < set['fulfilment.otpResendCooldownSec'] * 1000)
+          throw new ConflictError('Wait before sending a new code', {
+            details: {
+              reason: 'OTP_COOLDOWN',
+              resendAvailableAt: new Date(
+                o.lastSentAt.getTime() + set['fulfilment.otpResendCooldownSec'] * 1000,
+              ).toISOString(),
+            },
+          });
+        if (o.resendCount >= set['fulfilment.otpMaxResends'])
+          throw new ConflictError('No more codes can be sent; request help', {
+            details: { reason: 'OTP_RESEND_LIMIT' },
+          });
+      }
+      await this.issueOtp(tx, s, true);
+      await this.deps.shipmentFlow.note(tx, s, 'OTP_RESENT', { type: 'DRIVER', id: null }, null);
+    });
+    return this.otpState(shipmentId);
+  }
+
+  /** Code state for the driver screen (never the code itself). */
+  async otpState(shipmentId: string) {
+    const [s, o] = await Promise.all([this.repo.shipment(shipmentId), this.repo.otp(shipmentId)]);
+    if (s === null) throw new NotFoundError('Shipment');
+    const set = await this.deps.fulfilmentSettings.all(s.warehouseId);
+    return {
+      shipmentId,
+      status: s.status,
+      attemptNo: s.status === 'DELIVERY_FAILED' ? s.deliveryAttempts : s.deliveryAttempts + 1,
+      otp:
+        o === null
+          ? null
+          : {
+              verified: o.verifiedAt !== null,
+              verifiedAt: o.verifiedAt?.toISOString() ?? null,
+              locked: o.lockedAt !== null,
+              expired: o.expiresAt.getTime() < Date.now(),
+              attemptsLeft: Math.max(set['fulfilment.otpMaxAttempts'] - o.attempts, 0),
+              resendsLeft: Math.max(set['fulfilment.otpMaxResends'] - o.resendCount, 0),
+              resendAvailableAt: new Date(
+                o.lastSentAt.getTime() + set['fulfilment.otpResendCooldownSec'] * 1000,
+              ).toISOString(),
+            },
+    };
+  }
+
+  /**
+   * The driver-app confirm saga: delivered with the verified code, idempotent on `sourceRef` (a
+   * retry after a crash / timeout returns the first result). Hold → 423, wrong state → 409.
+   */
+  async deliverForApp(
+    actor: { kind: 'app'; driverId: string; tripId: string },
+    shipmentId: string,
+    input: AppHandover,
+  ) {
+    const done = await this.repo.podBySource(input.sourceRef);
+    if (done !== null) return this.state(shipmentId);
+    await this.deps.runInTransaction(async (tx) => {
+      const s = await this.lock(tx, actor, shipmentId, '');
+      if (s.holdActive)
+        throw new AppError(ErrorCode.CONFLICT, 'On hold: do not hand over', 423, {
+          details: { reason: 'ON_HOLD' },
+        });
+      if (s.status !== 'OUT_FOR_DELIVERY')
+        throw new ConflictError(`A ${s.status} shipment cannot be delivered`, {
+          details: { reason: 'INVALID_STATE', status: s.status },
+        });
+      const o = await this.repo.lockOtp(tx, s.id);
+      if (o?.verifiedAt == null)
+        throw new ConflictError('The delivery code is not verified', {
+          details: { reason: 'OTP_NOT_VERIFIED' },
+        });
+      await this.complete(tx, s, actor, {
+        ...input,
+        byOtp: true,
+        otpVerifiedAt: o.verifiedAt,
+        occurredAt: new Date(input.occurredAt),
+      });
+    });
+    return this.state(shipmentId);
+  }
+
+  /**
+   * LOG override for a driver-app visit (no code; reason; logistics checked the GLOBAL
+   * `logistics.delivery_override` of `actorUserId`): the driver's stored evidence, the W3.10 second
+   * approval still applies. Idempotent on `sourceRef`.
+   */
+  async overrideForApp(
+    actor: { kind: 'app'; driverId: string; tripId: string },
+    shipmentId: string,
+    input: AppHandover & { actorUserId: string; reason: string },
+  ) {
+    const done = await this.repo.podBySource(input.sourceRef);
+    if (done !== null) return this.state(shipmentId);
+    await this.deps.runInTransaction(async (tx) => {
+      const s = await this.lock(tx, actor, shipmentId, '');
+      if (s.status !== 'OUT_FOR_DELIVERY' && s.status !== 'DISPATCHED')
+        throw new ConflictError(`A ${s.status} shipment cannot be delivered`, {
+          details: { reason: 'INVALID_STATE', status: s.status },
+        });
+      await this.complete(tx, s, actor, {
+        ...input,
+        byOtp: false,
+        otpVerifiedAt: null,
+        overrideReason: input.reason,
+        overrideBy: input.actorUserId,
+        occurredAt: new Date(input.occurredAt),
+      });
+      await this.deps.auditService.record(
+        tx,
+        { userId: input.actorUserId, ip: null, requestId: input.sourceRef },
+        {
+          action: 'delivery.override',
+          targetType: 'shipment',
+          targetId: s.id,
+          after: { receiverName: input.receiverName, via: 'DRIVER_APP' },
+          reason: input.reason,
+        },
+      );
+    });
+    return this.state(shipmentId);
+  }
+
+  /**
+   * Driver-app failure, idempotent per attempt: `attemptNo` must be the current attempt; a replay of
+   * the attempt that already failed answers 200; any other attempt → 409 STALE_ATTEMPT.
+   */
+  async failForApp(
+    actor: { kind: 'app'; driverId: string; tripId: string },
+    shipmentId: string,
+    input: { attemptNo: number; reason: string; note?: string | null },
+  ) {
+    const s = await this.repo.shipment(shipmentId);
+    if (s === null) throw new NotFoundError('Shipment');
+    if (s.status === 'DELIVERY_FAILED' && s.deliveryAttempts === input.attemptNo)
+      return this.state(shipmentId);
+    if (s.deliveryAttempts + 1 !== input.attemptNo)
+      throw new ConflictError('This delivery attempt is no longer current', {
+        details: { reason: 'STALE_ATTEMPT', currentAttempt: s.deliveryAttempts + 1 },
+      });
+    return this.failed(actor, shipmentId, { reason: input.reason, note: input.note ?? null });
   }
 
   /** Failed delivery comes back: units land in RETURNED (inspection then restocks them). */
@@ -916,6 +1153,13 @@ export class FulfilmentDelivery {
       byOtp: boolean;
       otpVerifiedAt: Date | null;
       overrideReason?: string;
+      /** D-67 internal override: the LOG user who decided (no staff caller here). */
+      overrideBy?: string | null;
+      sourceRef?: string | null;
+      occurredAt?: Date | null;
+      tempStatus?: string | null;
+      arrivalTempC?: number | null;
+      handoverPoint?: string | null;
     },
   ) {
     const received = s.lines.map((l) => {
@@ -953,12 +1197,20 @@ export class FulfilmentDelivery {
       lng: d.lng == null ? null : d.lng.toFixed(6),
       byOtp: d.byOtp,
       otpVerifiedAt: d.otpVerifiedAt,
-      overrideBy: d.byOtp || actor.kind !== 'staff' ? null : actor.caller.userId,
+      overrideBy: d.byOtp
+        ? null
+        : (d.overrideBy ?? (actor.kind === 'staff' ? actor.caller.userId : null)),
       overrideReason: d.overrideReason ?? null,
       onTime,
       deliveredBy: actor.kind === 'staff' ? actor.caller.userId : null,
-      deliveredVia: actor.kind === 'staff' ? 'STAFF' : 'DRIVER_LINK',
+      deliveredVia:
+        actor.kind === 'staff' ? 'STAFF' : actor.kind === 'app' ? 'DRIVER_APP' : 'DRIVER_LINK',
       deliveredAt: now,
+      sourceRef: d.sourceRef ?? null,
+      occurredAt: d.occurredAt ?? null,
+      tempStatus: d.tempStatus ?? null,
+      arrivalTempC: d.arrivalTempC == null ? null : d.arrivalTempC.toFixed(1),
+      handoverPoint: d.handoverPoint ?? null,
     });
     await this.deps.shipmentFlow.move(
       tx,

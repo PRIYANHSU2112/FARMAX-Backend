@@ -112,6 +112,14 @@ export const dispatchRoutes =
     write('patch', '/dispatch/drivers/:id', V.driverPatch, D.driverPatch, FLEET, async (req) =>
       ok(await svc(req).updateDriver(callerOf(req), id(req), b(req))),
     );
+    write(
+      'post',
+      '/dispatch/drivers/:id/app-access',
+      V.idParams,
+      D.driverAppAccess,
+      FLEET,
+      async (req) => ok(await svc(req).grantAppAccess(callerOf(req), id(req))),
+    );
 
     // trips
     write('post', '/dispatch/trips', V.tripCreate, D.tripCreate, ASSIGN, async (req, reply) =>
@@ -172,6 +180,21 @@ export const dispatchRoutes =
     );
     write('post', '/dispatch/trips/:id/cancel', V.cancelSchema, D.cancel, ASSIGN, async (req) =>
       ok(await svc(req).cancel(callerOf(req), id(req), b<{ reason: string }>(req).reason)),
+    );
+    write(
+      'post',
+      '/dispatch/trips/:id/asset-returns/confirm',
+      V.cancelSchema,
+      D.assetReturns,
+      'logistics.assets_manage',
+      async (req) =>
+        ok(
+          await svc(req).confirmAssetReturns(
+            callerOf(req),
+            id(req),
+            b<{ reason: string }>(req).reason,
+          ),
+        ),
     );
     write(
       'post',

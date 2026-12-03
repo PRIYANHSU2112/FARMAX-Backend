@@ -12,6 +12,7 @@ import { StockQueries } from './stock.queries.js';
 import { StockReadRepository } from './stock.read.repository.js';
 import { stockReadRoutes } from './stock.read.routes.js';
 import { StockRepository } from './stock.repository.js';
+import { StockSearchRepository } from './stock.search.repository.js';
 import type { Audience } from '../../middleware/guards.js';
 import type { FastifyPluginAsync } from 'fastify';
 import { stockRoutes } from './stock.routes.js';
@@ -41,6 +42,8 @@ declare module '@fastify/awilix' {
     stockEventHandlers: EventHandlerMap;
     stockQualityRepository: StockQualityRepository;
     stockQuality: StockQuality;
+    /** D-66 search-service hydration (`/internal/wms/stock/search-docs`). */
+    stockSearchRepository: StockSearchRepository;
   }
 }
 
@@ -62,6 +65,7 @@ export const stockModule = defineModule({
       stockEventHandlers: asFunction(createStockEventHandlers).singleton(),
       stockQualityRepository: asClass(StockQualityRepository).singleton(),
       stockQuality: asClass(StockQuality).singleton(),
+      stockSearchRepository: asClass(StockSearchRepository).singleton(),
     });
   },
   routes: routesFor('panel'),

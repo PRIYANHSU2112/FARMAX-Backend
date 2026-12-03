@@ -31,6 +31,8 @@ export interface AuthConfig extends BaseConfig {
   ADMIN_SESSION_MAX_HOURS: number;
   CUSTOMER_SESSION_IDLE_DAYS: number;
   CUSTOMER_SESSION_MAX_DAYS: number;
+  /** D-67 driver app (LOGISTICS_PARTNER): one shift-long session, then a new OTP login (PRD 2.3). */
+  DRIVER_SESSION_HOURS: number;
   /**
    * Exact origins of the admin panel (comma separated) that may use the cookie session routes,
    * e.g. `https://admin.example.com`. Unset outside local = the cookie routes refuse everyone.
@@ -119,6 +121,7 @@ const schema = Joi.object<AuthConfig>({
   ADMIN_SESSION_MAX_HOURS: Joi.number().integer().min(1).max(72).default(12),
   CUSTOMER_SESSION_IDLE_DAYS: Joi.number().integer().min(1).max(90).default(30),
   CUSTOMER_SESSION_MAX_DAYS: Joi.number().integer().min(1).max(365).default(90),
+  DRIVER_SESSION_HOURS: Joi.number().integer().min(1).max(36).default(14),
   ADMIN_PANEL_ORIGIN: Joi.when('APP_ENV', {
     is: 'local',
     then: Joi.string().custom(origins).default('http://localhost:5173'),

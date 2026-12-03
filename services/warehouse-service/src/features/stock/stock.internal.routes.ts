@@ -4,6 +4,8 @@ import { ok } from '@farmx/common/response';
 import type { FastifyPluginAsync } from 'fastify';
 import Joi from 'joi';
 
+import type { StockSearchDocsQuery } from './stock.search.repository.js';
+
 /**
  * D-60 `/internal/wms/*` (service-to-service, never routed by the gateway): the shared token is
  * checked in onRequest, before validation. No routes when INTERNAL_SERVICE_TOKEN is unset.
@@ -31,5 +33,23 @@ export const stockInternalRoutes: FastifyPluginAsync = async (app) => {
       if (trace === null) throw new NotFoundError('Unit');
       return ok(trace);
     },
+  );
+  // D-66 search-service hydration: stock totals per warehouse × variant (`<wh>:<variant>` ids).
+  const KEY = Joi.string().pattern(/^[0-9a-fA-F-]{36}:[0-9a-fA-F-]{36}$/);
+  app.get<{ Querystring: StockSearchDocsQuery }>(
+    '/stock/search-docs',
+    {
+      schema: {
+        hide: true,
+        querystring: Joi.object({
+          kind: Joi.string().valid('stock').required(),
+          ids: Joi.array().items(KEY.required()).single().min(1).max(100),
+          after: KEY,
+          limit: Joi.number().integer().min(1).max(200).default(200),
+        }).oxor('ids', 'after'),
+      },
+      onRequest: [internalAuth(token)],
+    },
+    async (req) => ok(await req.diScope.resolve('stockSearchRepository').page(req.query)),
   );
 };

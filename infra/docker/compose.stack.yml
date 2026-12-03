@@ -41,6 +41,8 @@ x-env: &env
   WAREHOUSE_SERVICE_URL: http://warehouse-service:3014
   QUALITY_SERVICE_URL: http://quality-service:3015
   VET_SERVICE_URL: http://vet-service:3016
+  SEARCH_SERVICE_URL: http://search-service:3017
+  LOGISTICS_SERVICE_URL: http://logistics-service:3018
 
 x-service: &service
   env_file: ../../.env
@@ -225,6 +227,8 @@ services:
       warehouse-service: { condition: service_healthy }
       quality-service: { condition: service_healthy }
       vet-service: { condition: service_healthy }
+      search-service: { condition: service_healthy }
+      logistics-service: { condition: service_healthy }
     healthcheck:
       <<: *health
       test:
@@ -422,4 +426,46 @@ services:
           'node',
           '-e',
           "fetch('http://127.0.0.1:3016/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
+        ]
+
+  search-service:
+    <<: *service
+    build: { <<: *build, args: { SERVICE: search-service } }
+    image: farmx/search-service:local
+    environment: { <<: *env, SEARCH_SERVICE_PORT: 3017, OPENSEARCH_URL: http://opensearch:9200 }
+    # Unified search (D-66): consumes product / warehouse / order / vet events, hydrates from the
+    # owners' /internal search-docs routes, writes OpenSearch; query log in Postgres.
+    depends_on:
+      <<: *db-deps
+      rabbitmq: { condition: service_healthy }
+      opensearch: { condition: service_healthy }
+    healthcheck:
+      <<: *health
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3017/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
+        ]
+
+  logistics-service:
+    <<: *service
+    build: { <<: *build, args: { SERVICE: logistics-service } }
+    image: farmx/logistics-service:local
+    environment: { <<: *env, LOGISTICS_SERVICE_PORT: 3018 }
+    # Driver app (D-67): consumes warehouse fleet / trip events + user.deleted, publishes eligibility
+    # and document events (outbox); BullMQ document-expiry, resync and recompute jobs.
+    depends_on:
+      <<: *db-deps
+      rabbitmq: { condition: service_healthy }
+      redis-queue: { condition: service_healthy }
+    healthcheck:
+      <<: *health
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3018/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
         ]

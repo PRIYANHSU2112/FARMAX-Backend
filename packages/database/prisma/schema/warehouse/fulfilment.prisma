@@ -394,6 +394,14 @@ model WmsPackage {
   packageType WmsPackageType @default(BOX)
   weightKg    Decimal?       @db.Decimal(10, 3)
   sealed      Boolean        @default(true)
+  /// D-67 cold chain: shipper / logger assigned at packing (asset tags: unique, never change).
+  shipperTag     String?  @db.VarChar(40)
+  loggerSerial   String?  @db.VarChar(40)
+  sealNo         String?  @db.VarChar(40)
+  coolantCount   Int      @default(0)
+  /// Allowed range of the box (intersection of its lines' temperature classes; null = none).
+  tempMinC       Decimal? @db.Decimal(5, 1)
+  tempMaxC       Decimal? @db.Decimal(5, 1)
   createdBy   String?        @db.Uuid
   createdAt   DateTime       @default(now())
 

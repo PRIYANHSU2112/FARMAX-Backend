@@ -1,0 +1,70 @@
+// logistics-service feature: shifts (D-67 Phase 2). A driver's working shift: start checklist,
+// odometer (+ photo), location at start, last known position (pings), auto-close.
+// Partial uniques (SQL): one OPEN shift per driver and one per vehicle.
+
+enum LgxShiftStatus {
+  OPEN
+  CLOSED
+  AUTO_CLOSED
+}
+
+model LgxShift {
+  id                    String         @id @default(uuid(7)) @db.Uuid
+  driverId              String         @db.Uuid
+  vehicleId             String         @db.Uuid
+  /// Driver's home warehouse at start (null = pool driver).
+  warehouseId           String?        @db.Uuid
+  status                LgxShiftStatus @default(OPEN)
+  startedAt             DateTime       @default(now())
+  endedAt               DateTime?
+  startOdometerKm       Int
+  startOdometerPhotoKey String?        @db.VarChar(300)
+  startOdometerSha256   String?        @db.Char(64)
+  /// Checklist used ({code, version}) and the answers [{key, ok, value?}].
+  checklist             Json
+  answers               Json
+  /// Cold-only items failed or driver / vehicle not cold-eligible: no cold loads this shift.
+  coldBlocked           Boolean        @default(false)
+  coldBlockedReasons    String[]       @default([])
+  startLat              Decimal        @db.Decimal(9, 6)
+  startLng              Decimal        @db.Decimal(9, 6)
+  startAccuracyM        Int?
+  lastLat               Decimal?       @db.Decimal(9, 6)
+  lastLng               Decimal?       @db.Decimal(9, 6)
+  lastPingAt            DateTime?
+  /// LONG_SHIFT raised (14 h with a running trip).
+  longShiftFlaggedAt    DateTime?
+  endOdometerKm         Int?
+  endOdometerPhotoKey   String?        @db.VarChar(300)
+  /// DRIVER · AUTO_14H · AUTO_36H · SUSPENDED · ACCOUNT_DELETED
+  closeReason           String?        @db.VarChar(20)
+  version               Int            @default(0)
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  @@index([driverId, startedAt(sort: Desc)])
+  @@index([vehicleId, startedAt(sort: Desc)])
+  @@index([warehouseId, status, startedAt(sort: Desc)])
+  @@index([status, startedAt])
+  @@map("logistics_shifts")
+}
+
+/// Start-of-shift vehicle checklist (PRD FR-DRV-001). `appliesTo` ALL, or REFRIGERATED vehicles only.
+model LgxChecklistTemplate {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  code      String   @unique @db.VarChar(40)
+  name      String   @db.VarChar(120)
+  /// ALL · REFRIGERATED
+  appliesTo String   @db.VarChar(12)
+  /// [{key, label, kind CHECK|NUMBER, required, blocking, coldOnly, min?, max?, unit?}]
+  items     Json
+  /// ACTIVE · RETIRED
+  status    String   @default("ACTIVE") @db.VarChar(10)
+  version   Int      @default(0)
+  updatedBy String?  @db.Uuid
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, appliesTo])
+  @@map("logistics_checklist_templates")
+}

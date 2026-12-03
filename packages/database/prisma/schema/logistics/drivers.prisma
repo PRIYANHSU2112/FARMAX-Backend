@@ -1,0 +1,74 @@
+// logistics-service feature: drivers (D-67). The driver app's own data about each driver and
+// vehicle: a projection of the warehouse fleet master (ids, type, home warehouse; names and phones
+// stay in warehouse-service) plus app consent, photo, PAN (encrypted) and computed eligibility.
+// Only drivers.repository.ts queries these models.
+
+enum LgxDriverType {
+  EMPLOYEE
+  PARTNER
+  THREE_PL
+}
+
+model LgxDriverProfile {
+  /// = warehouse `WmsDriver.id`.
+  driverId               String        @id @db.Uuid
+  /// auth user of the driver app (null = no app account, 3PL token links only).
+  userId                 String?       @unique @db.Uuid
+  /// Home warehouse (null = shared pool).
+  warehouseId            String?       @db.Uuid
+  carrierId              String?       @db.Uuid
+  driverType             LgxDriverType
+  defaultVehicleId       String?       @db.Uuid
+  /// Warehouse fleet status copy: ACTIVE · INACTIVE · MAINTENANCE.
+  fleetStatus            String        @db.VarChar(12)
+  photoKey               String?       @db.VarChar(300)
+  locationConsentVersion Int?
+  locationConsentAt      DateTime?
+  /// PAN: AES-256-GCM (iv|tag|ciphertext), key id, keyed HMAC (dedupe, partial unique in SQL), masked.
+  panCipher              Bytes?
+  panKeyId               Int?          @db.SmallInt
+  panHash                String?       @db.Char(64)
+  panMasked              String?       @db.VarChar(10)
+  /// Aadhaar: only the last 4 digits are ever stored (D-24).
+  aadhaarLast4           String?       @db.Char(4)
+  eligible               Boolean       @default(false)
+  coldEligible           Boolean       @default(false)
+  eligibilityReasons     String[]      @default([])
+  eligibilityValidUntil  DateTime?     @db.Date
+  /// Monotonic; carried by logistics.eligibility_changed.v1 (warehouse keeps the highest).
+  eligibilityVersion     Int           @default(0)
+  /// Warehouse driver `version` of the last applied snapshot (older snapshots are ignored).
+  sourceVersion          Int           @default(-1)
+  /// user.deleted.v1 applied (identity anonymised; statements kept).
+  deletedAt              DateTime?
+  version                Int           @default(0)
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+
+  @@index([warehouseId, eligible])
+  @@map("logistics_driver_profiles")
+}
+
+model LgxVehicleCompliance {
+  /// = warehouse `WmsVehicle.id`.
+  vehicleId             String    @id @db.Uuid
+  regNo                 String    @db.VarChar(20)
+  warehouseId           String?   @db.Uuid
+  carrierId             String?   @db.Uuid
+  vehicleClass          String    @db.VarChar(20)
+  refrigerated          Boolean   @default(false)
+  fleetStatus           String    @db.VarChar(12)
+  eligible              Boolean   @default(false)
+  coldEligible          Boolean   @default(false)
+  eligibilityReasons    String[]  @default([])
+  eligibilityValidUntil DateTime? @db.Date
+  eligibilityVersion    Int       @default(0)
+  sourceVersion         Int       @default(-1)
+  version               Int       @default(0)
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([warehouseId, eligible])
+  @@index([regNo])
+  @@map("logistics_vehicle_compliance")
+}

@@ -1,0 +1,31 @@
+// search-service feature: search (D-66). One log row per search call: analytics AND the caller's
+// history. Suggest calls are never logged.
+
+enum SearchMode {
+  EXACT
+  KEYWORD
+  SEMANTIC
+  HYBRID
+}
+
+/// The query is masked before it is stored (phone numbers, emails and long digit runs → #).
+/// Clearing history or deleting the account sets `userId` to NULL (analytics keep the row);
+/// a daily job deletes rows older than 180 days.
+model SearchQueryLog {
+  id          String     @id @default(uuid(7)) @db.Uuid
+  userId      String?    @db.Uuid
+  /// ANON · CUSTOMER · STAFF
+  callerType  String     @db.VarChar(10)
+  /// Masked, lower-cased, single-spaced (≤ 200 chars).
+  query       String     @db.VarChar(200)
+  types       String[]
+  mode        SearchMode
+  resultCount Int
+  tookMs      Int
+  degraded    Boolean    @default(false)
+  createdAt   DateTime   @default(now())
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([createdAt])
+  @@map("search_query_logs")
+}

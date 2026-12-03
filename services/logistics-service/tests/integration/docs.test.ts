@@ -1,0 +1,120 @@
+import { describe, expect, it } from 'vitest';
+
+import { buildApp } from '../../src/app.js';
+
+describe('OpenAPI spec (merged by the gateway)', () => {
+  it('publishes every logistics route with a summary and tag', async () => {
+    const app = await buildApp({
+      NODE_ENV: 'test',
+      LOG_LEVEL: 'silent',
+      DATABASE_URL: 'postgresql://test:test@localhost:5432/farmx_test',
+    });
+    const res = await app.inject({ method: 'GET', url: '/api-docs.json' });
+    await app.close();
+    expect(res.statusCode).toBe(200);
+    const spec = res.json<{
+      paths: Record<string, Record<string, { summary?: string; tags?: string[] }>>;
+    }>();
+    const stop = '/driver-app/stops/{shipmentId}';
+    const custody = '/driver-app/trips/{tripId}/custody';
+    const expected: [string, string][] = [
+      // Phase 1: profile, consent, documents
+      ['get', '/driver-app/me'],
+      ['patch', '/driver-app/me'],
+      ['post', '/driver-app/consents'],
+      ['get', '/driver-app/documents'],
+      ['post', '/driver-app/documents'],
+      ['get', '/driver-app/documents/{id}'],
+      // Phase 2: shift, trips, route, pings, deliveries, scan, home
+      ['get', '/driver-app/shift/start-sheet'],
+      ['post', '/driver-app/shifts'],
+      ['get', '/driver-app/shifts/current'],
+      ['post', '/driver-app/pings'],
+      ['get', '/driver-app/trips'],
+      ['post', '/driver-app/trips/{tripId}/accept'],
+      ['post', '/driver-app/trips/{tripId}/decline'],
+      ['post', '/driver-app/trips/{tripId}/back-at-depot'],
+      ['get', '/driver-app/route'],
+      ['get', `${stop}/navigation`],
+      ['get', '/driver-app/deliveries'],
+      ['get', '/driver-app/deliveries/{shipmentId}'],
+      ['get', '/driver-app/scan/{code}'],
+      ['get', '/driver-app/home'],
+      ['get', '/driver-app/contacts'],
+      // Phase 3: pickup custody
+      ['get', custody],
+      ['post', `${custody}/scans`],
+      ['delete', `${custody}/scans/{packageId}`],
+      ['put', `${custody}/condition`],
+      ['post', `${custody}/issues`],
+      ['post', `${custody}/readings`],
+      ['post', `${custody}/submit`],
+      // Phase 4: at the farm
+      ['get', stop],
+      ['get', `${stop}/contact`],
+      ['post', `${stop}/start`],
+      ['post', `${stop}/arrive`],
+      ['post', `${stop}/otp/verify`],
+      ['post', `${stop}/otp/resend`],
+      ['post', `${stop}/handover/request-override`],
+      ['put', `${stop}/handover/seals`],
+      ['put', `${stop}/handover/photos/{slot}`],
+      ['put', `${stop}/handover/lines`],
+      ['put', `${stop}/handover/temperature`],
+      ['get', `${stop}/handover`],
+      ['post', `${stop}/handover/confirm`],
+      ['get', `${stop}/receipt`],
+      ['get', '/driver-app/failure-reasons'],
+      ['post', `${stop}/contact-attempts`],
+      ['post', `${stop}/fail`],
+      // Phase 5: end of shift
+      ['get', '/driver-app/shifts/current/end-sheet'],
+      ['post', '/driver-app/shifts/current/returns/scan'],
+      ['post', '/driver-app/shifts/current/end'],
+      // Warehouse panel (scoped) and admin panel (GLOBAL): same handlers
+      ...(['/logistics', '/admin/logistics'] as const).flatMap((p): [string, string][] => [
+        ['get', `${p}/drivers`],
+        ['get', `${p}/drivers/{driverId}`],
+        ['get', `${p}/vehicles`],
+        ['get', `${p}/vehicles/{vehicleId}`],
+        ['get', `${p}/documents`],
+        ['post', `${p}/documents`],
+        ['get', `${p}/documents/{id}`],
+        ['post', `${p}/documents/{id}/approve`],
+        ['post', `${p}/documents/{id}/reject`],
+        ['get', `${p}/shifts`],
+        ['get', `${p}/shifts/{id}`],
+        ['get', `${p}/exceptions`],
+        ['get', `${p}/exceptions/{id}`],
+        ['post', `${p}/exceptions/{id}/acknowledge`],
+        ['post', `${p}/exceptions/{id}/resolve`],
+        ['get', `${p}/custody`],
+        ['get', `${p}/custody/{id}`],
+        ['post', `${p}/custody/{id}/confirm`],
+        ['post', `${p}/custody/{id}/reject`],
+        ['post', `${p}/custody/{id}/issues/{issueId}/resolve`],
+        ['get', `${p}/visits`],
+        ['get', `${p}/visits/{id}`],
+        ['post', `${p}/stops/{shipmentId}/override-deliver`],
+        ['get', `${p}/live`],
+      ]),
+      ['get', '/admin/logistics/settings'],
+      ['patch', '/admin/logistics/settings/{key}'],
+      ['get', '/admin/logistics/checklist-templates'],
+      ['post', '/admin/logistics/checklist-templates'],
+      ['patch', '/admin/logistics/checklist-templates/{id}'],
+      ['post', '/admin/logistics/projections/resync'],
+      ['get', '/admin/logistics/audit'],
+    ];
+    for (const [method, path] of expected)
+      expect(spec.paths[path]?.[method], `${method.toUpperCase()} ${path}`).toBeDefined();
+    // Every published operation (listed or not) carries a summary and exactly one tag.
+    for (const [path, ops] of Object.entries(spec.paths))
+      for (const [method, op] of Object.entries(ops)) {
+        expect(op.summary, `${method.toUpperCase()} ${path} summary`).toBeTruthy();
+        expect(op.tags?.length, `${method.toUpperCase()} ${path} tag`).toBe(1);
+      }
+    // Nothing internal leaks into the public spec.
+    expect(Object.keys(spec.paths).filter((p) => p.startsWith('/internal'))).toEqual([]);
+  });
+});

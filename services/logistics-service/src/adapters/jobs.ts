@@ -1,0 +1,112 @@
+import { ServiceUnavailableError } from '@farmx/common/errors';
+import type { Cradle } from '@fastify/awilix';
+import { type ConnectionOptions, Queue, Worker } from 'bullmq';
+
+export const JOBS_QUEUE = 'logistics-jobs';
+
+/** BullMQ connection options from a redis:// URL (workers need maxRetriesPerRequest null). */
+export const queueConnection = (url: string): ConnectionOptions => {
+  const u = new URL(url);
+  return {
+    host: u.hostname,
+    port: Number(u.port || 6379),
+    ...(u.username === '' ? {} : { username: decodeURIComponent(u.username) }),
+    ...(u.password === '' ? {} : { password: decodeURIComponent(u.password) }),
+    db: u.pathname.length > 1 ? Number(u.pathname.slice(1)) : 0,
+    ...(u.protocol === 'rediss:' ? { tls: {} } : {}),
+    maxRetriesPerRequest: null,
+  };
+};
+
+/** On-demand jobs (one at a time: the fixed jobId dedupes a second request while one waits). */
+export type OnDemandJob = 'projections-resync' | 'eligibility-recompute';
+
+/**
+ * Jobs (one tick across ALL replicas):
+ *   document-expiry        every hour  VERIFIED past valid-until → EXPIRED (+ eligibility), and
+ *                                      30 / 7 / 1-day "due soon" notices
+ *   shift-auto-close       every 10 min OPEN shifts past 14 h (36 h with a running trip) → AUTO_CLOSED
+ *   delivery-sync          every minute CONFIRMING / FAILING stops → warehouse (backoff 1 … 30 min),
+ *                          then trips whose shift ended while stops were syncing → complete
+ *   projections-resync     on demand   page warehouse fleet master → driver / vehicle / trip copies
+ *   eligibility-recompute  on demand   after the eligibility rules change (every driver + vehicle)
+ */
+export class JobsRuntime {
+  private queue: Queue | undefined;
+  private worker: Worker | undefined;
+
+  constructor(private readonly cradle: Cradle) {}
+
+  async start(): Promise<void> {
+    const { config, logger } = this.cradle;
+    const connection = queueConnection(config.REDIS_QUEUE_URL);
+    this.queue = new Queue(JOBS_QUEUE, {
+      connection,
+      defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 },
+    });
+    await this.queue.upsertJobScheduler(
+      'document-expiry',
+      { every: 60 * 60_000 },
+      { name: 'document-expiry' },
+    );
+    await this.queue.upsertJobScheduler(
+      'shift-auto-close',
+      { every: 10 * 60_000 },
+      { name: 'shift-auto-close' },
+    );
+    await this.queue.upsertJobScheduler(
+      'delivery-sync',
+      { every: 60_000 },
+      { name: 'delivery-sync' },
+    );
+    this.worker = new Worker(
+      JOBS_QUEUE,
+      async (job) => {
+        switch (job.name) {
+          case 'document-expiry':
+            return this.cradle.documentsService.expireDue();
+          case 'delivery-sync': {
+            const synced = await this.cradle.visitsService.syncDue();
+            // Trips whose shift ended while stops were syncing complete once those are done.
+            return { synced, trips: await this.cradle.closingService.retryCompletions() };
+          }
+          case 'shift-auto-close':
+            return this.cradle.shiftsService.autoClose();
+          case 'projections-resync':
+            return this.cradle.projectionsService.resync();
+          case 'eligibility-recompute':
+            return this.cradle.documentsService.recomputeAll();
+          default:
+            logger.warn({ job: job.name }, 'unknown logistics job');
+            return undefined;
+        }
+      },
+      { connection, concurrency: 1 },
+    );
+    this.worker.on('failed', (job, err) => {
+      logger.error({ err, job: job?.name }, 'logistics job failed');
+    });
+  }
+
+  /** Queues an on-demand job (503 when jobs are off in this process, e.g. tests). */
+  async enqueue(name: OnDemandJob): Promise<void> {
+    if (this.queue === undefined) throw new ServiceUnavailableError('Background jobs are off');
+    // Removed when done, so the next request can queue the same jobId again.
+    await this.queue.add(
+      name,
+      {},
+      {
+        jobId: name,
+        attempts: 3,
+        backoff: { type: 'exponential', delay: 30_000 },
+        removeOnComplete: true,
+        removeOnFail: true,
+      },
+    );
+  }
+
+  async stop(): Promise<void> {
+    await this.worker?.close();
+    await this.queue?.close();
+  }
+}

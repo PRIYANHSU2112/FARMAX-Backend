@@ -8,11 +8,14 @@ import {
 } from '@farmx/common/errors';
 import { createHash, randomBytes } from 'node:crypto';
 
-import type { Tx } from '@farmx/database';
+import { type Tx, isUniqueViolation } from '@farmx/database';
+import type { DispatchTripChangeV1 } from '@farmx/infra/events';
 import type { Cradle } from '@fastify/awilix';
 
+import { emitWarehouseEvent } from '../../adapters/events.js';
 import type { Caller } from '../../middleware/guards.js';
 import { type Paging, csvCell, offsetOf, toPageResult } from '../../middleware/paging.js';
+import { emitDriverChanged, emitVehicleChanged, tripSnapshot } from './dispatch.events.js';
 import type {
   CarrierRow,
   DriverRow,
@@ -49,6 +52,20 @@ const omitVersion = <T extends { expectedVersion: number }>(i: T): Omit<T, 'expe
 };
 const ACTIVE_TRIP: readonly TripRow['status'][] = ['PLANNED', 'LOADING', 'DEPARTED'];
 
+/** D-67: the driver-app login phone in E.164 (10-digit Indian numbers get +91). */
+const toE164 = (phone: string): string => {
+  const p = phone.replace(/[\s-]/g, '');
+  return p.startsWith('+') ? p : p.length === 10 ? `+91${p}` : `+${p}`;
+};
+
+/** 422 business-rule refusal (clients branch on `details.reason`). */
+const refuse = (reason: string, message: string, extra: Record<string, unknown> = {}) =>
+  new AppError(ErrorCode.VALIDATION_ERROR, message, 422, { details: { reason, ...extra } });
+
+/** P2002 raw, or already mapped to a 409 by withPrismaErrors (the Prisma error is its cause). */
+const isUniqueRace = (error: unknown): boolean =>
+  isUniqueViolation(error) || (error instanceof Error && isUniqueViolation(error.cause));
+
 /**
  * Dispatch (D-57b Phase 4a, own module §2a.9): route master, carriers, vehicles, drivers and
  * trips (many shipments ↔ many trips). Depart = gate-out: every shipment READY_TO_DISPATCH →
@@ -67,9 +84,11 @@ export class DispatchService {
       | 'docksService'
       | 'stockService'
       | 'mediaClient'
+      | 'authClient'
       | 'config'
       | 'runInTransaction'
       | 'auditService'
+      | 'assetsService'
     >,
   ) {}
 
@@ -253,6 +272,7 @@ export class DispatchService {
         createdBy: caller.userId,
       });
       await this.audit(tx, caller, 'dispatch.vehicle_created', v.id, { regNo });
+      await emitVehicleChanged(tx, v, caller.requestId);
       return this.vehicleView(v);
     });
   }
@@ -277,12 +297,26 @@ export class DispatchService {
     if (cur.version !== input.expectedVersion)
       throw new ConflictError('The vehicle changed', { details: { reason: 'VERSION_CONFLICT' } });
     const { capacityKg, ...rest } = omitVersion(input);
+    if (rest.warehouseId !== undefined && rest.warehouseId !== cur.warehouseId) {
+      if (rest.warehouseId !== null)
+        caller.access.require('logistics.fleet_manage', rest.warehouseId);
+      else this.requireAnywhere(caller, 'logistics.fleet_manage');
+      // D-67: a vehicle on an active trip does not change its home warehouse.
+      const busy = await this.deps.runInTransaction((tx) =>
+        this.repo.activeTripOf(tx, 'vehicle', id),
+      );
+      if (busy !== null)
+        throw new ConflictError(`The vehicle is on trip ${busy.tripNo}`, {
+          details: { reason: 'VEHICLE_BUSY', tripNo: busy.tripNo },
+        });
+    }
     return this.deps.runInTransaction(async (tx) => {
       const v = await this.repo.updateVehicle(tx, id, {
         ...rest,
         ...(capacityKg === undefined ? {} : { capacityKg: capacityKg.toFixed(2) }),
       });
       await this.audit(tx, caller, 'dispatch.vehicle_updated', id, input);
+      await emitVehicleChanged(tx, v, caller.requestId);
       return this.vehicleView(v);
     });
   }
@@ -305,25 +339,107 @@ export class DispatchService {
       kycStatus?: DriverRow['kycStatus'];
       carrierId?: string | null;
       warehouseId?: string | null;
+      driverType?: DriverRow['driverType'];
+      defaultVehicleId?: string | null;
+      /** D-67: also create the driver-app login (phone OTP) for this phone. */
+      appAccess?: boolean;
     },
   ) {
     if (input.warehouseId != null)
       caller.access.require('logistics.fleet_manage', input.warehouseId);
     else this.requireAnywhere(caller, 'logistics.fleet_manage');
-    return this.deps.runInTransaction(async (tx) => {
-      const d = await this.repo.createDriver(tx, {
-        name: input.name,
-        phone: input.phone,
-        userId: input.userId ?? null,
-        licenceNo: input.licenceNo ?? null,
-        kycStatus: input.kycStatus ?? 'PENDING',
-        carrierId: input.carrierId ?? null,
-        warehouseId: input.warehouseId ?? null,
-        createdBy: caller.userId,
-      });
-      await this.audit(tx, caller, 'dispatch.driver_created', d.id, { name: d.name });
-      return this.driverView(d);
+    if (input.defaultVehicleId != null)
+      await this.requireHomeVehicle(input.defaultVehicleId, input.warehouseId ?? null);
+    // The app account is created first (HTTP outside the transaction); a retry links the same one.
+    const appUserId =
+      input.appAccess === true
+        ? await this.appAccount(caller, input.name, input.phone, input.warehouseId ?? null)
+        : null;
+    return this.appLoginOnce(() =>
+      this.deps.runInTransaction(async (tx) => {
+        const d = await this.repo.createDriver(tx, {
+          name: input.name,
+          phone: input.phone,
+          userId: input.userId ?? null,
+          appUserId,
+          licenceNo: input.licenceNo ?? null,
+          kycStatus: input.kycStatus ?? 'PENDING',
+          carrierId: input.carrierId ?? null,
+          warehouseId: input.warehouseId ?? null,
+          driverType: input.driverType ?? 'EMPLOYEE',
+          defaultVehicleId: input.defaultVehicleId ?? null,
+          createdBy: caller.userId,
+        });
+        await this.audit(tx, caller, 'dispatch.driver_created', d.id, {
+          name: d.name,
+          driverType: d.driverType,
+          appAccess: appUserId !== null,
+        });
+        await emitDriverChanged(tx, d, caller.requestId);
+        return this.driverView(d);
+      }),
+    );
+  }
+
+  /**
+   * D-67 "Give app access": creates (or links) the driver's LOGISTICS_PARTNER login for an
+   * existing driver. A phone that belongs to another FarmX account → 409 PHONE_IN_USE.
+   */
+  async grantAppAccess(caller: Caller, id: string) {
+    const cur = await this.repo.driver(id);
+    if (cur === null) throw new NotFoundError('Driver');
+    if (cur.warehouseId !== null) caller.access.require('logistics.fleet_manage', cur.warehouseId);
+    else this.requireAnywhere(caller, 'logistics.fleet_manage');
+    if (cur.appUserId !== null) return this.driverView(cur);
+    const appUserId = await this.appAccount(caller, cur.name, cur.phone, cur.warehouseId);
+    return this.appLoginOnce(() =>
+      this.deps.runInTransaction(async (tx) => {
+        const d = await this.repo.updateDriver(tx, id, { appUserId });
+        await this.audit(tx, caller, 'dispatch.driver_app_access_granted', id, { appUserId });
+        await emitDriverChanged(tx, d, caller.requestId);
+        return this.driverView(d);
+      }),
+    );
+  }
+
+  /** One driver per app login: a phone already linked to another driver → 409. */
+  private async appLoginOnce<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (isUniqueRace(error))
+        throw new ConflictError(
+          'This phone already signs in to the driver app for another driver',
+          {
+            details: { reason: 'APP_ACCOUNT_IN_USE' },
+          },
+        );
+      throw error;
+    }
+  }
+
+  private async appAccount(
+    caller: Caller,
+    name: string,
+    phone: string,
+    warehouseId: string | null,
+  ): Promise<string> {
+    const res = await this.deps.authClient.upsertLogisticsPartner({
+      phone: toE164(phone),
+      fullName: name,
+      warehouseId,
+      actorUserId: caller.userId,
+      requestId: caller.requestId,
     });
+    return res.userId;
+  }
+
+  /** A default vehicle must be at the driver's home warehouse or in the pool. */
+  private async requireHomeVehicle(vehicleId: string, warehouseId: string | null) {
+    const v = await this.repo.vehicle(vehicleId);
+    if (v === null) throw new NotFoundError('Vehicle');
+    if (v.warehouseId !== null && v.warehouseId !== warehouseId)
+      throw refuse('VEHICLE_OTHER_WAREHOUSE', 'The vehicle belongs to another warehouse');
   }
 
   async updateDriver(
@@ -338,7 +454,9 @@ export class DispatchService {
       carrierId: string | null;
       warehouseId: string | null;
       status: DriverRow['status'];
-    }> & { expectedVersion: number },
+      driverType: DriverRow['driverType'];
+      defaultVehicleId: string | null;
+    }> & { expectedVersion: number; reason?: string },
   ) {
     const cur = await this.repo.driver(id);
     if (cur === null) throw new NotFoundError('Driver');
@@ -346,10 +464,48 @@ export class DispatchService {
     else this.requireAnywhere(caller, 'logistics.fleet_manage');
     if (cur.version !== input.expectedVersion)
       throw new ConflictError('The driver changed', { details: { reason: 'VERSION_CONFLICT' } });
-    const data = omitVersion(input);
+    const { reason, ...rest } = input;
+    const data = omitVersion(rest);
+    const moving = data.warehouseId !== undefined && data.warehouseId !== cur.warehouseId;
+    const stopping =
+      data.status !== undefined && data.status !== 'ACTIVE' && cur.status === 'ACTIVE';
+    // D-67: a driver with the app logs in with this phone; changing it here would lock them out.
+    if (cur.appUserId !== null && data.phone !== undefined && data.phone !== cur.phone)
+      throw new ConflictError('The driver app logs in with this phone; it cannot be changed here', {
+        details: { reason: 'PHONE_LOCKED' },
+      });
+    if (moving) {
+      if (data.warehouseId != null)
+        caller.access.require('logistics.fleet_manage', data.warehouseId);
+      else this.requireAnywhere(caller, 'logistics.fleet_manage');
+    }
+    const target = data.warehouseId === undefined ? cur.warehouseId : data.warehouseId;
+    if (data.defaultVehicleId != null) await this.requireHomeVehicle(data.defaultVehicleId, target);
+    if (moving || stopping) {
+      // A driver on an active trip neither moves nor stops (reassign or finish the trip first).
+      const busy = await this.deps.runInTransaction((tx) =>
+        this.repo.activeTripOf(tx, 'driver', id),
+      );
+      if (busy !== null)
+        throw new ConflictError(`The driver is on trip ${busy.tripNo}`, {
+          details: { reason: 'DRIVER_BUSY', tripNo: busy.tripNo },
+        });
+    }
+    // D-67: stopping or re-activating a driver suspends / re-activates the app login first
+    // (idempotent, so a failed DB write below is fixed by retrying the same request).
+    const starting = data.status === 'ACTIVE' && cur.status !== 'ACTIVE';
+    if (cur.appUserId !== null && (stopping || starting))
+      await this.deps.authClient.setLogisticsPartnerStatus(cur.appUserId, {
+        status: stopping ? 'SUSPENDED' : 'ACTIVE',
+        reason: reason ?? (stopping ? `driver set ${String(data.status)}` : 'driver re-activated'),
+        warehouseId: target,
+        actorUserId: caller.userId,
+        requestId: caller.requestId,
+      });
     return this.deps.runInTransaction(async (tx) => {
       const d = await this.repo.updateDriver(tx, id, data);
-      await this.audit(tx, caller, 'dispatch.driver_updated', id, data);
+      await this.audit(tx, caller, 'dispatch.driver_updated', id, data, reason ?? null);
+      await emitDriverChanged(tx, d, caller.requestId);
       return this.driverView(d);
     });
   }
@@ -388,57 +544,69 @@ export class DispatchService {
       'QC',
       'READY_TO_DISPATCH',
     ]);
-    const id = await this.deps.runInTransaction(async (tx) => {
-      await this.assertFree(tx, input.vehicleId ?? null, input.driverId ?? null);
-      const vehicle = input.vehicleId == null ? null : await this.repo.vehicle(input.vehicleId, tx);
-      if (input.vehicleId != null && vehicle === null) throw new NotFoundError('Vehicle');
-      const totalKg = facts.reduce((n, f) => n + f.weightKg, 0);
-      if (vehicle !== null && totalKg > Number(vehicle.capacityKg.toString()))
-        throw new ValidationError([
-          {
-            path: 'body.shipmentIds',
-            message: `${String(totalKg)} kg is over the vehicle capacity ${vehicle.capacityKg.toString()} kg`,
-          },
-        ]);
-      const routeId = input.routeId ?? facts.find((f) => f.routeId !== null)?.routeId ?? null;
-      const named = routeId === null ? null : await this.repo.route(routeId, tx);
-      const namedStops = (named?.stops ?? []) as unknown as Stop[];
-      // Named route path first (W3.08); else one stop per drop.
-      const stops: Stop[] =
-        input.routeStops ??
-        (namedStops.length > 0 ? namedStops : null) ??
-        facts.map((f) => ({
-          name: f.destination.formatted ?? f.destination.district ?? f.shipmentNo,
-          lat: f.destination.lat,
-          lng: f.destination.lng,
-          shipmentId: f.id,
-        }));
-      const t = await this.repo.createTrip(
-        tx,
-        {
-          tripNo: await this.deps.stockService.nextDocNo(tx, 'TRP'),
-          warehouseId: input.warehouseId,
-          type: input.type ?? (facts.some((f) => f.isBulk) ? 'BULK' : 'STANDARD'),
-          vehicleId: input.vehicleId ?? null,
+    const cold = facts.some((f) => f.coldRequired);
+    const id = await this.busyOnRace(input.driverId ?? null, input.vehicleId ?? null, () =>
+      this.deps.runInTransaction(async (tx) => {
+        await this.assertFree(tx, input.vehicleId ?? null, input.driverId ?? null);
+        await this.assertAssignable(tx, input.warehouseId, {
           driverId: input.driverId ?? null,
-          carrierId: input.carrierId ?? vehicle?.carrierId ?? null,
-          routeId,
-          dockDoorId: input.dockDoorId ?? null,
-          dockBookingId: input.dockBookingId ?? null,
-          routeStops: stops as unknown as JsonInput,
-          plannedDepartAt: input.plannedDepartAt == null ? null : new Date(input.plannedDepartAt),
-          etaAt: input.etaAt == null ? null : new Date(input.etaAt),
-          note: input.note ?? null,
-          createdBy: caller.userId,
-        },
-        facts.map((f, i) => ({ shipmentId: f.id, seq: i + 1, plannedKg: f.weightKg.toFixed(2) })),
-      );
-      await this.audit(tx, caller, 'dispatch.trip_created', t.id, {
-        tripNo: t.tripNo,
-        shipments: input.shipmentIds,
-      });
-      return t.id;
-    });
+          vehicleId: input.vehicleId ?? null,
+          newDriver: true,
+          newVehicle: true,
+          cold,
+        });
+        const vehicle =
+          input.vehicleId == null ? null : await this.repo.vehicle(input.vehicleId, tx);
+        if (input.vehicleId != null && vehicle === null) throw new NotFoundError('Vehicle');
+        const totalKg = facts.reduce((n, f) => n + f.weightKg, 0);
+        if (vehicle !== null && totalKg > Number(vehicle.capacityKg.toString()))
+          throw new ValidationError([
+            {
+              path: 'body.shipmentIds',
+              message: `${String(totalKg)} kg is over the vehicle capacity ${vehicle.capacityKg.toString()} kg`,
+            },
+          ]);
+        const routeId = input.routeId ?? facts.find((f) => f.routeId !== null)?.routeId ?? null;
+        const named = routeId === null ? null : await this.repo.route(routeId, tx);
+        const namedStops = (named?.stops ?? []) as unknown as Stop[];
+        // Named route path first (W3.08); else one stop per drop.
+        const stops: Stop[] =
+          input.routeStops ??
+          (namedStops.length > 0 ? namedStops : null) ??
+          facts.map((f) => ({
+            name: f.destination.formatted ?? f.destination.district ?? f.shipmentNo,
+            lat: f.destination.lat,
+            lng: f.destination.lng,
+            shipmentId: f.id,
+          }));
+        const t = await this.repo.createTrip(
+          tx,
+          {
+            tripNo: await this.deps.stockService.nextDocNo(tx, 'TRP'),
+            warehouseId: input.warehouseId,
+            type: input.type ?? (facts.some((f) => f.isBulk) ? 'BULK' : 'STANDARD'),
+            vehicleId: input.vehicleId ?? null,
+            driverId: input.driverId ?? null,
+            carrierId: input.carrierId ?? vehicle?.carrierId ?? null,
+            routeId,
+            dockDoorId: input.dockDoorId ?? null,
+            dockBookingId: input.dockBookingId ?? null,
+            routeStops: stops as unknown as JsonInput,
+            plannedDepartAt: input.plannedDepartAt == null ? null : new Date(input.plannedDepartAt),
+            etaAt: input.etaAt == null ? null : new Date(input.etaAt),
+            note: input.note ?? null,
+            createdBy: caller.userId,
+          },
+          facts.map((f, i) => ({ shipmentId: f.id, seq: i + 1, plannedKg: f.weightKg.toFixed(2) })),
+        );
+        await this.audit(tx, caller, 'dispatch.trip_created', t.id, {
+          tripNo: t.tripNo,
+          shipments: input.shipmentIds,
+        });
+        await this.emitTrip(tx, t.id, ['CREATED'], caller);
+        return t.id;
+      }),
+    );
     return this.trip(caller, id);
   }
 
@@ -505,6 +673,14 @@ export class DispatchService {
         'QC',
         'READY_TO_DISPATCH',
       ]);
+      if (facts.some((f) => f.coldRequired))
+        await this.assertAssignable(tx, t.warehouseId, {
+          driverId: t.driverId,
+          vehicleId: t.vehicleId,
+          newDriver: false,
+          newVehicle: false,
+          cold: true,
+        });
       await this.repo.addTripShipments(
         tx,
         id,
@@ -515,6 +691,7 @@ export class DispatchService {
         })),
       );
       await this.audit(tx, caller, 'dispatch.trip_shipments_added', id, { shipmentIds });
+      await this.emitTrip(tx, id, ['SHIPMENTS'], caller);
     });
     return this.trip(caller, id);
   }
@@ -528,6 +705,7 @@ export class DispatchService {
         throw new NotFoundError('Trip shipment');
       await this.repo.removeTripShipment(tx, id, shipmentId);
       await this.audit(tx, caller, 'dispatch.trip_shipment_removed', id, { shipmentId });
+      await this.emitTrip(tx, id, ['SHIPMENTS'], caller);
     });
     return this.trip(caller, id);
   }
@@ -559,6 +737,7 @@ export class DispatchService {
         ...(input.gateIn === true && t.gateInAt === null ? { gateInAt: new Date() } : {}),
         ...(input.loadedPct === undefined ? {} : { loadedPct: input.loadedPct }),
       });
+      if (t.status === 'PLANNED') await this.emitTrip(tx, id, ['STATUS'], caller);
     });
     return this.trip(caller, id);
   }
@@ -684,6 +863,23 @@ export class DispatchService {
         });
       if (t.shipments.length === 0)
         throw new ConflictError('The trip has no shipments', { details: { reason: 'EMPTY_TRIP' } });
+      // D-67: documents can expire between planning and the gate (app drivers only).
+      const facts = await this.deps.fulfilmentQueries.shipmentFacts(
+        t.shipments.map((s) => s.shipmentId),
+      );
+      await this.assertAssignable(tx, t.warehouseId, {
+        driverId: t.driverId,
+        vehicleId: t.vehicleId,
+        newDriver: true,
+        newVehicle: true,
+        cold: facts.some((f) => f.coldRequired),
+      });
+      // D-67: an app driver leaves only with the pickup custody confirmed for THIS assignment.
+      const driver = await this.repo.driver(t.driverId, tx);
+      if (driver?.appUserId != null && t.custodyStatus !== 'ACCEPTED')
+        throw new ConflictError('The pickup custody is not confirmed yet', {
+          details: { reason: 'CUSTODY_NOT_ACCEPTED' },
+        });
       const actor = {
         type: 'STAFF' as const,
         id: caller.userId,
@@ -712,6 +908,7 @@ export class DispatchService {
         tripNo: t.tripNo,
         shipments: dispatched,
       });
+      await this.emitTrip(tx, id, ['STATUS'], caller);
     });
     return {
       ...(await this.trip(caller, id)),
@@ -738,6 +935,7 @@ export class DispatchService {
       // 3PL links stay usable 12 h after completion (late POD), then expire.
       await this.repo.expireLinks(tx, id, new Date(Date.now() + 12 * 3_600_000));
       await this.audit(tx, caller, 'dispatch.trip_completed', id, {});
+      await this.emitTrip(tx, id, ['STATUS'], caller);
     });
     return this.trip(caller, id);
   }
@@ -753,10 +951,31 @@ export class DispatchService {
         status: 'CANCELLED',
         cancelledAt: new Date(),
         note: reason,
+        custodyStatus: 'NONE',
+        custodyId: null,
       });
+      // D-67: shippers / loggers handed to the driver go back to PACKED (boxes stay packed).
+      if (t.custodyStatus === 'ACCEPTED')
+        await this.deps.assetsService.unissueForTrip(tx, id, caller.userId);
       await this.audit(tx, caller, 'dispatch.trip_cancelled', id, {}, reason);
+      await this.emitTrip(tx, id, ['STATUS'], caller);
     });
     return this.trip(caller, id);
+  }
+
+  /** D-67: the warehouse confirms which assets of a completed / departed trip came back. */
+  async confirmAssetReturns(caller: Caller, id: string, reason: string) {
+    const t = await this.repo.trip(id);
+    if (t === null) throw new NotFoundError('Trip');
+    if (t.status !== 'COMPLETED' && t.status !== 'DEPARTED')
+      throw new ConflictError('Returns are confirmed after departure', {
+        details: { reason: 'INVALID_STATE' },
+      });
+    return this.deps.assetsService.confirmReturns(
+      caller,
+      { id: t.id, warehouseId: t.warehouseId, driverId: t.driverId },
+      { reason },
+    );
   }
 
   /** W3.08 Reassign: another vehicle and / or driver (audited, reason). */
@@ -765,28 +984,64 @@ export class DispatchService {
     id: string,
     input: { vehicleId?: string; driverId?: string; reason: string },
   ) {
-    await this.deps.runInTransaction(async (tx) => {
-      const t = await this.lockTrip(tx, caller, id);
-      if (!ACTIVE_TRIP.includes(t.status))
-        throw new ConflictError('The trip is closed', { details: { reason: 'TRIP_LOCKED' } });
-      await this.assertFree(tx, input.vehicleId ?? null, input.driverId ?? null, id);
-      if (input.vehicleId !== undefined && (await this.repo.vehicle(input.vehicleId, tx)) === null)
-        throw new NotFoundError('Vehicle');
-      if (input.driverId !== undefined && (await this.repo.driver(input.driverId, tx)) === null)
-        throw new NotFoundError('Driver');
-      await this.repo.updateTrip(tx, id, {
-        ...(input.vehicleId === undefined ? {} : { vehicleId: input.vehicleId }),
-        ...(input.driverId === undefined ? {} : { driverId: input.driverId }),
-      });
-      await this.audit(
-        tx,
-        caller,
-        'dispatch.trip_reassigned',
-        id,
-        { from: { vehicleId: t.vehicleId, driverId: t.driverId }, to: input },
-        input.reason,
-      );
-    });
+    await this.busyOnRace(input.driverId ?? null, input.vehicleId ?? null, () =>
+      this.deps.runInTransaction(async (tx) => {
+        const t = await this.lockTrip(tx, caller, id);
+        if (!ACTIVE_TRIP.includes(t.status))
+          throw new ConflictError('The trip is closed', { details: { reason: 'TRIP_LOCKED' } });
+        const driverChanges = input.driverId !== undefined && input.driverId !== t.driverId;
+        const vehicleChanges = input.vehicleId !== undefined && input.vehicleId !== t.vehicleId;
+        // D-67: after departure the goods are in the app driver's custody; a swap needs a custody
+        // transfer (Future), so it is refused here.
+        if (t.status === 'DEPARTED' && (driverChanges || vehicleChanges) && t.driverId !== null) {
+          const current = await this.repo.driver(t.driverId, tx);
+          if (current?.appUserId != null)
+            throw new ConflictError(
+              'The goods are in the custody of the app driver; a swap needs a custody transfer',
+              {
+                details: { reason: 'CUSTODY_TRANSFER_REQUIRED' },
+              },
+            );
+        }
+        await this.assertFree(tx, input.vehicleId ?? null, input.driverId ?? null, id);
+        const facts = await this.deps.fulfilmentQueries.shipmentFacts(
+          t.shipments.map((s) => s.shipmentId),
+        );
+        await this.assertAssignable(tx, t.warehouseId, {
+          driverId: input.driverId ?? t.driverId,
+          vehicleId: input.vehicleId ?? t.vehicleId,
+          newDriver: driverChanges,
+          newVehicle: vehicleChanges,
+          cold: facts.some((f) => f.coldRequired),
+        });
+        await this.repo.updateTrip(tx, id, {
+          ...(input.vehicleId === undefined ? {} : { vehicleId: input.vehicleId }),
+          ...(input.driverId === undefined ? {} : { driverId: input.driverId }),
+          ...(driverChanges || vehicleChanges ? { assignmentVersion: { increment: 1 } } : {}),
+          // D-67: a new assignment needs a new answer and a new pickup custody.
+          ...(driverChanges || vehicleChanges
+            ? {
+                driverResponse: null,
+                driverResponseAt: null,
+                driverResponseReason: null,
+                custodyStatus: 'NONE',
+                custodyId: null,
+              }
+            : {}),
+        });
+        if ((driverChanges || vehicleChanges) && t.custodyStatus === 'ACCEPTED')
+          await this.deps.assetsService.unissueForTrip(tx, id, caller.userId);
+        await this.audit(
+          tx,
+          caller,
+          'dispatch.trip_reassigned',
+          id,
+          { from: { vehicleId: t.vehicleId, driverId: t.driverId }, to: input },
+          input.reason,
+        );
+        if (driverChanges || vehicleChanges) await this.emitTrip(tx, id, ['ASSIGNMENT'], caller);
+      }),
+    );
     return this.trip(caller, id);
   }
 
@@ -820,7 +1075,8 @@ export class DispatchService {
         t.warehouseId,
       );
       const last = await this.repo.lastPingAt(tx, id);
-      const stored = last === null || at.getTime() - last.getTime() >= minSec * 1000;
+      // D-67: a late (older) point is kept too; only bursts newer than the interval are thinned.
+      const stored = last === null || at < last || at.getTime() - last.getTime() >= minSec * 1000;
       if (stored)
         await this.repo.addPing(tx, {
           tripId: id,
@@ -832,14 +1088,16 @@ export class DispatchService {
           network: p.network ?? null,
           source,
         });
-      await this.repo.updateTrip(tx, id, {
-        lastPingAt: at,
-        lastLat: p.lat.toFixed(6),
-        lastLng: p.lng.toFixed(6),
-        lastSpeedKmh: p.speedKmh == null ? null : p.speedKmh.toFixed(1),
-        remainingKm: p.remainingKm == null ? null : p.remainingKm.toFixed(1),
-        network: p.network ?? null,
-      });
+      // D-67: a late (older) ping is stored but never moves the last position back.
+      if (t.lastPingAt === null || at > t.lastPingAt)
+        await this.repo.updateTrip(tx, id, {
+          lastPingAt: at,
+          lastLat: p.lat.toFixed(6),
+          lastLng: p.lng.toFixed(6),
+          lastSpeedKmh: p.speedKmh == null ? null : p.speedKmh.toFixed(1),
+          remainingKm: p.remainingKm == null ? null : p.remainingKm.toFixed(1),
+          network: p.network ?? null,
+        });
       return { stored, at };
     });
   }
@@ -1444,6 +1702,10 @@ export class DispatchService {
         netKg: num(t.netKg),
         weightVerified: t.weightVerified,
         lastPingAt: t.lastPingAt,
+        /** D-67: the app driver's answer (ACCEPTED · DECLINED · null = not yet). */
+        driverResponse: t.driverResponse,
+        driverResponseAt: t.driverResponseAt,
+        driverResponseReason: t.driverResponseReason,
         version: t.version,
       };
     });
@@ -1477,6 +1739,80 @@ export class DispatchService {
         issues.push({ path: 'body.shipmentIds', message: `${id} is ${f.status}` });
     }
     if (issues.length > 0) throw new ValidationError(issues);
+  }
+
+  /** D-67: new trip version + `dispatch.trip_changed.v1` snapshot (logistics projection). */
+  private async emitTrip(tx: Tx, id: string, changes: DispatchTripChangeV1[], caller: Caller) {
+    const t = await this.repo.touchTrip(tx, id);
+    await emitWarehouseEvent(
+      tx,
+      'dispatch.trip_changed.v1',
+      tripSnapshot(t, changes),
+      caller.requestId,
+    );
+  }
+
+  /**
+   * D-67 trip guards. A newly assigned driver / vehicle must be ACTIVE and from the trip's
+   * warehouse or the shared pool. Document eligibility (logistics-service) applies only to trips of
+   * app drivers (appUserId set), so legacy and 3PL-link trips keep working unchanged.
+   */
+  private async assertAssignable(
+    tx: Tx,
+    warehouseId: string,
+    o: {
+      driverId: string | null;
+      vehicleId: string | null;
+      newDriver: boolean;
+      newVehicle: boolean;
+      cold: boolean;
+    },
+  ) {
+    const driver = o.driverId === null ? null : await this.repo.driver(o.driverId, tx);
+    if (o.driverId !== null && driver === null) throw new NotFoundError('Driver');
+    const vehicle = o.vehicleId === null ? null : await this.repo.vehicle(o.vehicleId, tx);
+    if (o.vehicleId !== null && vehicle === null) throw new NotFoundError('Vehicle');
+    if (o.newDriver && driver !== null) {
+      if (driver.warehouseId !== null && driver.warehouseId !== warehouseId)
+        throw refuse('DRIVER_OTHER_WAREHOUSE', 'The driver belongs to another warehouse');
+      if (driver.status !== 'ACTIVE')
+        throw refuse('DRIVER_NOT_ACTIVE', `The driver is ${driver.status}`);
+    }
+    if (o.newVehicle && vehicle !== null) {
+      if (vehicle.warehouseId !== null && vehicle.warehouseId !== warehouseId)
+        throw refuse('VEHICLE_OTHER_WAREHOUSE', 'The vehicle belongs to another warehouse');
+      if (vehicle.status !== 'ACTIVE')
+        throw refuse('VEHICLE_NOT_ACTIVE', `The vehicle is ${vehicle.status}`);
+    }
+    if (driver?.appUserId == null) return;
+    if (!driver.eligible || (o.cold && !driver.coldEligible))
+      throw refuse('DRIVER_INELIGIBLE', 'The driver is not cleared for this trip (documents)', {
+        reasons: driver.eligibilityReasons,
+        cold: o.cold,
+      });
+    if (vehicle !== null && (!vehicle.eligible || (o.cold && !vehicle.coldEligible)))
+      throw refuse('VEHICLE_INELIGIBLE', 'The vehicle is not cleared for this trip (documents)', {
+        reasons: vehicle.eligibilityReasons,
+        cold: o.cold,
+      });
+  }
+
+  /**
+   * Two warehouses booking the same pool driver / vehicle at once: the second write hits the
+   * one-active-trip partial unique index. Prisma does not name the index, so re-read which one.
+   */
+  private async busyOnRace<T>(
+    driverId: string | null,
+    vehicleId: string | null,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (!isUniqueRace(error)) throw error;
+      await this.deps.runInTransaction((tx) => this.assertFree(tx, vehicleId, driverId));
+      throw error;
+    }
   }
 
   private async assertFree(

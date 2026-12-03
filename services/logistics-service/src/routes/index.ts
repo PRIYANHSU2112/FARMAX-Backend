@@ -1,0 +1,145 @@
+import type { DocsOptions, ServiceModule } from '@farmx/common/server';
+
+import type { LogisticsConfig } from '../config/index.js';
+import { DRIVER_TAG, tagOf } from '../docs/shared.js';
+import { AUDIT_AREA, auditModule } from '../features/audit/index.js';
+import { CHECKLISTS_AREA, checklistsModule } from '../features/checklists/index.js';
+import { CLOSING_AREA, closingModule } from '../features/closing/index.js';
+import {
+  CUSTODY_AREA,
+  custodyAdminModule,
+  custodyModule,
+  driverCustodyModule,
+} from '../features/custody/index.js';
+import { DELIVERIES_AREA, deliveriesModule } from '../features/deliveries/index.js';
+import {
+  DOCUMENTS_AREA,
+  documentsAdminModule,
+  documentsModule,
+  driverDocumentsModule,
+} from '../features/documents/index.js';
+import {
+  DRIVERS_AREA,
+  PROFILE_AREA,
+  driverAppModule,
+  driversAdminModule,
+  driversModule,
+} from '../features/drivers/index.js';
+import {
+  EXCEPTIONS_AREA,
+  exceptionsAdminModule,
+  exceptionsModule,
+} from '../features/exceptions/index.js';
+import { HOME_AREA, homeModule } from '../features/home/index.js';
+import { PROJECTIONS_AREA, projectionsModule } from '../features/projections/index.js';
+import { readingsModule } from '../features/readings/index.js';
+import { SETTINGS_AREA, settingsModule } from '../features/settings/index.js';
+import {
+  SHIFTS_AREA,
+  driverShiftsModule,
+  shiftsAdminModule,
+  shiftsModule,
+} from '../features/shifts/index.js';
+import { TRIPS_AREA, tripsModule } from '../features/trips/index.js';
+import {
+  VISITS_AREA,
+  driverVisitsModule,
+  visitsAdminModule,
+  visitsModule,
+} from '../features/visits/index.js';
+
+/**
+ * logistics-service (D-67, driver app). The gateway maps
+ *   /v1/driver-app/*         → /driver-app/*         driver app (own data only)
+ *   /v1/logistics/*          → /logistics/*          warehouse panel (scoped to the caller's warehouses)
+ *   /v1/admin/logistics/*    → /admin/logistics/*    admin panel (GLOBAL grants), same handlers
+ */
+export const features: readonly ServiceModule[] = [
+  auditModule,
+  settingsModule,
+  checklistsModule,
+  driverAppModule,
+  driversModule,
+  driversAdminModule,
+  driverDocumentsModule,
+  documentsModule,
+  documentsAdminModule,
+  tripsModule,
+  driverShiftsModule,
+  shiftsModule,
+  shiftsAdminModule,
+  deliveriesModule,
+  homeModule,
+  readingsModule,
+  exceptionsModule,
+  exceptionsAdminModule,
+  driverCustodyModule,
+  custodyModule,
+  custodyAdminModule,
+  driverVisitsModule,
+  visitsModule,
+  visitsAdminModule,
+  closingModule,
+  projectionsModule,
+];
+
+const DRIVER_AREAS: [string, string][] = [
+  [HOME_AREA, 'Home screen and help contacts.'],
+  [PROFILE_AREA, 'My profile, photo, location consent.'],
+  [DOCUMENTS_AREA, 'My Documents (driver + default vehicle), upload.'],
+  [SHIFTS_AREA, 'Start Shift sheet, start, running shift, GPS pings.'],
+  [TRIPS_AREA, 'My trips, accept / decline, Back at depot, route and navigation.'],
+  [DELIVERIES_AREA, 'My deliveries and the Scan tab.'],
+  [CUSTODY_AREA, 'Pickup stepper: scan, condition, logger readings, issues, submit.'],
+  [
+    VISITS_AREA,
+    'At the farm: stop detail, code, seals, photos, lines, cold check, confirm, cannot deliver.',
+  ],
+  [CLOSING_AREA, 'End Shift sheet, shipper / logger returns, end the shift.'],
+];
+
+const PANEL_AREAS: [string, string][] = [
+  [DOCUMENTS_AREA, 'Driver and vehicle documents: review queue (four-eyes), staff upload.'],
+  [DRIVERS_AREA, 'Driver and vehicle compliance: app login, consent, eligibility for trips.'],
+  [SHIFTS_AREA, 'Driver shifts: checklist answers, odometer photos, last position.'],
+  [CUSTODY_AREA, 'Supervisor queue: confirm or send back pickups, resolve reported issues.'],
+  [VISITS_AREA, 'Stops needing LOG, delivery evidence, override-deliver, live board.'],
+  [
+    EXCEPTIONS_AREA,
+    'Control-tower exceptions: custody issues, temperature excursions, readiness, long shifts.',
+  ],
+];
+
+/** Spec only (`/api-docs.json`); the gateway merges it into the single FarmX Swagger UI. */
+export const createDocsOptions = (config: LogisticsConfig): DocsOptions => ({
+  title: 'FarmX Logistics Service API',
+  version: config.SERVICE_VERSION,
+  description:
+    'Driver app and logistics management (D-67): driver profiles and consent, compliance documents with four-eyes review and expiry, eligibility that gates warehouse trips, shifts with the vehicle checklist, trips (accept / decline, route, Back at depot), GPS pings, deliveries, scan and home. Later phases: custody, cold chain, delivery handover, earnings and payouts.',
+  tags: [
+    { name: 'Health', description: 'Public liveness and readiness probes.' },
+    ...DRIVER_AREAS.map(([area, description]) => ({
+      name: DRIVER_TAG(area),
+      description: `Driver app: ${description}`,
+    })),
+    ...(['panel', 'admin'] as const).flatMap((aud) =>
+      PANEL_AREAS.map(([area, description]) => ({
+        name: tagOf(aud, area),
+        description: `${aud === 'admin' ? 'Admin panel (GLOBAL)' : 'Warehouse panel (scoped)'}: ${description}`,
+      })),
+    ),
+    {
+      name: tagOf('admin', CHECKLISTS_AREA),
+      description: 'Admin panel: start-of-shift checklist templates.',
+    },
+    {
+      name: tagOf('admin', SETTINGS_AREA),
+      description: 'Admin panel: driver-app business settings.',
+    },
+    {
+      name: tagOf('admin', PROJECTIONS_AREA),
+      description: 'Admin panel: rebuild the fleet / trip copies from warehouse-service.',
+    },
+    { name: tagOf('admin', AUDIT_AREA), description: 'Admin panel: append-only logistics audit.' },
+  ],
+});

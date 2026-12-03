@@ -1,0 +1,69 @@
+// logistics-service feature: documents (D-67). Driver and vehicle compliance documents (DL,
+// insurance, permit, PUC, fitness, cold-chain training, masked Aadhaar, PAN). Numbers are
+// encrypted + keyed HMAC + masked; files live in media-service (private `driver_document`).
+// Partial uniques (SQL): one UNDER_REVIEW and one VERIFIED row per (ownerType, ownerId, docType).
+
+enum LgxOwnerType {
+  DRIVER
+  VEHICLE
+}
+
+enum LgxDocType {
+  DRIVING_LICENCE
+  VEHICLE_INSURANCE
+  VEHICLE_PERMIT
+  PUC
+  VEHICLE_FITNESS
+  COLD_CHAIN_TRAINING
+  AADHAAR
+  PAN
+}
+
+enum LgxDocStatus {
+  UNDER_REVIEW
+  VERIFIED
+  REJECTED
+  EXPIRED
+  SUPERSEDED
+}
+
+model LgxDocument {
+  id              String       @id @default(uuid(7)) @db.Uuid
+  ownerType       LgxOwnerType
+  ownerId         String       @db.Uuid
+  /// Owner's home warehouse (copied; kept in sync from fleet events). null = shared pool → GLOBAL review only.
+  warehouseId     String?      @db.Uuid
+  docType         LgxDocType
+  /// Document number: AES-256-GCM (iv|tag|ciphertext) + key id; keyed HMAC; masked for display.
+  /// Aadhaar: only the last 4 digits are accepted (numberMasked = XXXX XXXX 1234, no cipher).
+  numberCipher    Bytes?
+  numberKeyId     Int?         @db.SmallInt
+  numberHash      String?      @db.Char(64)
+  numberMasked    String?      @db.VarChar(24)
+  validUntil      DateTime?    @db.Date
+  mediaKey        String       @db.VarChar(300)
+  fileName        String       @db.VarChar(160)
+  size            Int
+  contentType     String       @db.VarChar(60)
+  /// sha256 of the uploaded bytes and of the stored object (media receipt).
+  sha256          String?      @db.Char(64)
+  storedSha256    String?      @db.Char(64)
+  status          LgxDocStatus @default(UNDER_REVIEW)
+  rejectReason    String?      @db.VarChar(300)
+  submittedBy     String       @db.Uuid
+  /// DRIVER · STAFF (maker of the four-eyes rule: reviewer ≠ submittedBy)
+  submittedByType String       @db.VarChar(8)
+  reviewedBy      String?      @db.Uuid
+  reviewedAt      DateTime?
+  /// Last "due soon" notice sent: 30 / 7 / 1 days before validUntil (null = none yet).
+  noticeDays      Int?         @db.SmallInt
+  version         Int          @default(0)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@index([ownerType, ownerId, docType, status])
+  @@index([status, createdAt])
+  @@index([warehouseId, status, createdAt])
+  @@index([status, validUntil])
+  @@map("logistics_documents")
+}

@@ -115,6 +115,20 @@ export const createDocsSources = (config: GatewayConfig): DocsSource[] => [
     summary:
       'Vet consults, chat, prescriptions and lab tests (D-63): sheds, flocks and the bird-count ledger (phase 1)',
   },
+  {
+    service: 'search-service',
+    baseUrl: config.SEARCH_SERVICE_URL,
+    publicPrefix: '/v1',
+    summary:
+      'Unified search (D-66): exact, keyword, semantic and hybrid search over products, medicines, diseases, warehouses, inventory, orders and prescriptions; index operations and search analytics',
+  },
+  {
+    service: 'logistics-service',
+    baseUrl: config.LOGISTICS_SERVICE_URL,
+    publicPrefix: '/v1',
+    summary:
+      'Driver app and logistics management (D-67): driver profiles, consent, compliance documents with four-eyes review, eligibility for warehouse trips, fleet and trip copies',
+  },
 ];
 
 /**

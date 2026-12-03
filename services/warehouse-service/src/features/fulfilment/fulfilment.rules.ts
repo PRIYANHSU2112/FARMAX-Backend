@@ -303,6 +303,14 @@ export interface FulfilmentSettingValues {
   'fulfilment.complianceGuidelinesUrl': string | null;
   'fulfilment.weighTolerancePct': number;
   'fulfilment.pingMinIntervalSec': number;
+  /** D-67: a departed trip with every stop done completes when the driver is this close to the node. */
+  'fulfilment.depotRadiusM': number;
+  /** D-67 temperature class → allowed box range (°C; null = unbounded). */
+  'fulfilment.temperatureRanges': Record<string, { minC: number | null; maxC: number | null }>;
+  /** D-67 root categories of animal feed (never packed with HAZ lines). */
+  'fulfilment.feedRootCategoryIds': string[];
+  /** D-67: cold shipments need a shipper + logger on every box. */
+  'fulfilment.requireColdAssets': boolean;
   'fulfilment.settleOverdueDays': number;
   'fulfilment.otpTtlHours': number;
   'fulfilment.otpMaxAttempts': number;
@@ -351,6 +359,16 @@ export const FULFILMENT_SETTINGS: FulfilmentSettingValues = {
   'fulfilment.complianceGuidelinesUrl': null,
   'fulfilment.weighTolerancePct': 2,
   'fulfilment.pingMinIntervalSec': 30,
+  'fulfilment.depotRadiusM': 300,
+  'fulfilment.temperatureRanges': {
+    AMB: { minC: null, maxC: null },
+    AMB_CTL: { minC: null, maxC: 25 },
+    CC_REF: { minC: 2, maxC: 8 },
+    CC_FRZ: { minC: null, maxC: -15 },
+    HAZ: { minC: null, maxC: null },
+  },
+  'fulfilment.feedRootCategoryIds': [],
+  'fulfilment.requireColdAssets': false,
   'fulfilment.settleOverdueDays': 7,
   'fulfilment.otpTtlHours': 12,
   'fulfilment.otpMaxAttempts': 5,
@@ -364,6 +382,41 @@ export const FULFILMENT_SETTINGS: FulfilmentSettingValues = {
     maxDistanceKm: null,
   },
 };
+
+/**
+ * D-67 box range: the intersection of the lines' temperature-class ranges (unknown class = no
+ * limit). null = the classes cannot share a box (e.g. CC_REF 2–8 °C with CC_FRZ ≤ −15 °C).
+ */
+export function boxRange(
+  classes: readonly string[],
+  ranges: FulfilmentSettingValues['fulfilment.temperatureRanges'],
+): { minC: number | null; maxC: number | null } | null {
+  let minC: number | null = null;
+  let maxC: number | null = null;
+  for (const c of new Set(classes)) {
+    const r = ranges[c];
+    if (r === undefined) continue;
+    if (r.minC !== null) minC = minC === null ? r.minC : Math.max(minC, r.minC);
+    if (r.maxC !== null) maxC = maxC === null ? r.maxC : Math.min(maxC, r.maxC);
+  }
+  return minC !== null && maxC !== null && minC > maxC ? null : { minC, maxC };
+}
+
+/** D-67 FR-WHS-008: hazardous lines never travel with cold-chain or feed lines. */
+export const hazConflict = (
+  lines: readonly {
+    temperatureClass: string;
+    hazardClass: string | null;
+    rootCategoryId: string | null;
+  }[],
+  feedRootCategoryIds: readonly string[],
+): boolean =>
+  lines.some((l) => l.temperatureClass === 'HAZ' || l.hazardClass !== null) &&
+  lines.some(
+    (l) =>
+      l.temperatureClass.startsWith('CC_') ||
+      (l.rootCategoryId !== null && feedRootCategoryIds.includes(l.rootCategoryId)),
+  );
 
 /** Exception SLA from its severity. */
 export const exceptionDue = (

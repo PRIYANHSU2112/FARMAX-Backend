@@ -3,9 +3,26 @@ import { describe, expect, it } from 'vitest';
 import {
   INTERNAL_PATH,
   SERVICE_DOCS_PATH,
+  appendPeer,
   createRouteMap,
   forwardAdminPeer,
 } from '../../src/features/proxy/route-map.js';
+
+describe('appendPeer (routes with forwardPeer: search rate limits per client IP)', () => {
+  const req = { url: '/v1/search?q=x', raw: { socket: { remoteAddress: '203.0.113.9' } } };
+
+  it('appends the caller, so a client-supplied X-Forwarded-For can never be the last hop', () => {
+    expect(appendPeer(req, {})).toEqual({ 'x-forwarded-for': '203.0.113.9' });
+    expect(appendPeer(req, { 'x-forwarded-for': '6.6.6.6' })).toEqual({
+      'x-forwarded-for': '6.6.6.6, 203.0.113.9',
+    });
+  });
+
+  it('leaves the headers alone without a socket address', () => {
+    const headers = { a: 'b' };
+    expect(appendPeer({ url: '/v1/search', raw: { socket: {} } }, headers)).toBe(headers);
+  });
+});
 
 describe('route map', () => {
   it('forwards each public prefix to its service (farm/catalog: narrow prefixes only)', () => {
@@ -27,6 +44,8 @@ describe('route map', () => {
         WAREHOUSE_SERVICE_URL: 'http://warehouse:3014',
         QUALITY_SERVICE_URL: 'http://quality:3015',
         VET_SERVICE_URL: 'http://vet:3016',
+        SEARCH_SERVICE_URL: 'http://search:3017',
+        LOGISTICS_SERVICE_URL: 'http://logistics:3018',
       }),
     ).toEqual([
       { prefix: '/v1/auth', upstream: 'http://auth:3001', rewritePrefix: '' },
@@ -204,6 +223,32 @@ describe('route map', () => {
       {
         prefix: '/v1/vet-service/health',
         upstream: 'http://vet:3016',
+        rewritePrefix: '/health',
+      },
+      {
+        prefix: '/v1/search',
+        upstream: 'http://search:3017',
+        rewritePrefix: '/search',
+        forwardPeer: true,
+      },
+      {
+        prefix: '/v1/admin/search',
+        upstream: 'http://search:3017',
+        rewritePrefix: '/admin/search',
+      },
+      {
+        prefix: '/v1/search-service/health',
+        upstream: 'http://search:3017',
+        rewritePrefix: '/health',
+      },
+      ...['/driver-app', '/logistics', '/admin/logistics'].map((path) => ({
+        prefix: '/v1' + path,
+        upstream: 'http://logistics:3018',
+        rewritePrefix: path,
+      })),
+      {
+        prefix: '/v1/logistics-service/health',
+        upstream: 'http://logistics:3018',
         rewritePrefix: '/health',
       },
     ]);

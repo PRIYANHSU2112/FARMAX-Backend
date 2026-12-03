@@ -1,5 +1,6 @@
 // Public API of the warehouses feature. Other features import ONLY from here.
 export { warehousesModule } from './warehouses.module.js';
+export { warehousesInternalModule } from './warehouses.search.js';
 export type { WarehousesService } from './warehouses.service.js';
 export type { SetupFacts } from './warehouses.rules.js';
 export { usedPct } from './warehouses.rules.js';

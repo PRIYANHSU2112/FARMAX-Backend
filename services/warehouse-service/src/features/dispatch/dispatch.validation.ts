@@ -16,6 +16,8 @@ const STOP = Joi.object({
 });
 const VEHICLE_CLASS = Joi.string().valid('MINI_TRUCK', 'TRUCK', 'HEAVY_TRUCK', 'ANY');
 const FLEET_STATUS = Joi.string().valid('ACTIVE', 'INACTIVE', 'MAINTENANCE');
+/** D-67: EMPLOYEE (FarmX staff) · PARTNER (own-vehicle contractor) · THREE_PL (works for a carrier). */
+const DRIVER_TYPE = Joi.string().valid('EMPLOYEE', 'PARTNER', 'THREE_PL');
 
 export const idParams = { params: Joi.object({ id: ID.required() }) };
 export const shipmentParams = { params: Joi.object({ shipmentId: ID.required() }) };
@@ -130,8 +132,15 @@ export const driverCreate = {
     licenceNo: Joi.string().trim().max(30).allow(null),
     kycStatus: Joi.string().valid('PENDING', 'VERIFIED', 'REJECTED'),
     carrierId: ID.allow(null),
-    warehouseId: ID.allow(null),
-  }),
+    warehouseId: ID.allow(null).description(
+      'Home warehouse; null = shared pool (any warehouse may assign)',
+    ),
+    driverType: DRIVER_TYPE,
+    defaultVehicleId: ID.allow(null),
+    appAccess: Joi.boolean().description(
+      'D-67: also create the driver-app login (phone OTP) for this phone. 409 PHONE_IN_USE when the phone belongs to another FarmX account (a farmer, staff …).',
+    ),
+  }).oxor('userId', 'appAccess'),
 };
 export const driverPatch = {
   ...idParams,
@@ -144,6 +153,13 @@ export const driverPatch = {
     carrierId: ID.allow(null),
     warehouseId: ID.allow(null),
     status: FLEET_STATUS,
+    driverType: DRIVER_TYPE,
+    defaultVehicleId: ID.allow(null),
+    reason: Joi.string()
+      .trim()
+      .min(3)
+      .max(500)
+      .description('Why (audit; required by the app login suspension when status changes)'),
     expectedVersion: VERSION.required(),
   }).min(2),
 };

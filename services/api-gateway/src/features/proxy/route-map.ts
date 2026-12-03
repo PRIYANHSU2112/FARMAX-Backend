@@ -14,6 +14,8 @@ export interface ProxyRoute {
   rewritePrefix: string;
   /** Also proxy WebSocket upgrades under this prefix (support live chat). */
   websocket?: boolean;
+  /** Append the caller's address to X-Forwarded-For (the upstream rate-limits per client IP). */
+  forwardPeer?: boolean;
 }
 
 /**
@@ -211,6 +213,37 @@ export const createRouteMap = (config: ServiceUrls): ProxyRoute[] => [
     upstream: config.VET_SERVICE_URL,
     rewritePrefix: '/health',
   },
+  // search-service (D-66): /search = anonymous, customers and staff (rate-limited per client IP,
+  // so the gateway appends the peer address); /admin/search = admin panel (GLOBAL search.admin).
+  {
+    prefix: '/v1/search',
+    upstream: config.SEARCH_SERVICE_URL,
+    rewritePrefix: '/search',
+    forwardPeer: true,
+  },
+  {
+    prefix: '/v1/admin/search',
+    upstream: config.SEARCH_SERVICE_URL,
+    rewritePrefix: '/admin/search',
+  },
+  {
+    prefix: '/v1/search-service/health',
+    upstream: config.SEARCH_SERVICE_URL,
+    rewritePrefix: '/health',
+  },
+  // logistics-service (D-67): /driver-app = driver app (own data), /logistics = warehouse panel
+  // (scoped), /admin/logistics = admin panel (GLOBAL). Prefixes match whole path segments, so
+  // /v1/logistics never takes /v1/logistics-service/health.
+  ...(['/driver-app', '/logistics', '/admin/logistics'] as const).map((path) => ({
+    prefix: '/v1' + path,
+    upstream: config.LOGISTICS_SERVICE_URL,
+    rewritePrefix: path,
+  })),
+  {
+    prefix: '/v1/logistics-service/health',
+    upstream: config.LOGISTICS_SERVICE_URL,
+    rewritePrefix: '/health',
+  },
 ];
 
 /**
@@ -260,27 +293,34 @@ const decodedPath = (url: string): string => {
   }
 };
 
+interface PeerRequest {
+  url?: string | undefined;
+  raw?: { url?: string | undefined; socket?: { remoteAddress?: string | undefined } };
+}
+
 /**
- * Appends the caller address to X-Forwarded-For, as a reverse proxy must, so auth-service can read
- * the client IP from the right and nobody can fake it. ONLY for the admin cookie session: every
- * other route forwards its headers unchanged.
+ * Appends the caller address to X-Forwarded-For, as a reverse proxy must, so the upstream reads
+ * the client IP from the right and nobody can fake it (routes with `forwardPeer`).
  */
-export function forwardAdminPeer<H extends Record<string, unknown>>(
-  request: {
-    url?: string | undefined;
-    raw?: { url?: string | undefined; socket?: { remoteAddress?: string | undefined } };
-  },
-  headers: H,
-): H {
+export function appendPeer<H extends Record<string, unknown>>(request: PeerRequest, headers: H): H {
   const peer = request.raw?.socket?.remoteAddress;
-  if (peer === undefined || !ADMIN_SESSION_PATH.test(decodedPath(request.url ?? '')))
-    return headers;
+  if (peer === undefined) return headers;
   const sent = headers['x-forwarded-for'];
   const chain = [...(Array.isArray(sent) ? (sent as string[]) : [sent]), peer];
   return {
     ...headers,
     'x-forwarded-for': chain.filter((a) => typeof a === 'string' && a !== '').join(', '),
   };
+}
+
+/** `appendPeer` for the admin cookie session only: every other /v1/auth route is unchanged. */
+export function forwardAdminPeer<H extends Record<string, unknown>>(
+  request: PeerRequest,
+  headers: H,
+): H {
+  return ADMIN_SESSION_PATH.test(decodedPath(request.url ?? ''))
+    ? appendPeer(request, headers)
+    : headers;
 }
 
 /** Service-to-service routes are never reachable through the gateway, whatever the prefix. */
@@ -312,6 +352,7 @@ export const proxyRoutes =
         replyOptions: {
           onError: upstreamErrorHandler(route),
           ...(route.prefix === '/v1/auth' ? { rewriteRequestHeaders: forwardAdminPeer } : {}),
+          ...(route.forwardPeer === true ? { rewriteRequestHeaders: appendPeer } : {}),
         },
         ...(route.websocket === true ? { websocket: true } : {}),
       });

@@ -6,11 +6,15 @@ import type { RoleAssignment } from '../access/index.js';
 import type { AuditActor } from '../audit/index.js';
 import type { LoginUserRecord } from '../users/index.js';
 import {
+  FLEET_MANAGE_PERMISSION,
   type InviteStaffInput,
   type InviteStaffResult,
   type ResendInvitationInput,
   type RevokeStaffInput,
+  type SetLogisticsPartnerStatusInput,
   TEAM_MANAGE_PERMISSION,
+  type UpsertLogisticsPartnerInput,
+  type UpsertLogisticsPartnerResult,
 } from './staff.types.js';
 
 type Deps = Pick<
@@ -261,6 +265,88 @@ export class StaffService {
       : null;
     if (user?.deletedAt !== null) throw new NotFoundError('Team member');
     return user;
+  }
+
+  // ── D-67 driver-app accounts (LOGISTICS_PARTNER) ──────────────────────────────────────────
+
+  /**
+   * Creates the driver's app account, or links the existing driver account with this phone. A
+   * phone of any other account type is refused (409 PHONE_IN_USE): drivers use their own number.
+   */
+  async upsertLogisticsPartner(
+    input: UpsertLogisticsPartnerInput,
+    retried = false,
+  ): Promise<UpsertLogisticsPartnerResult> {
+    const { usersService, auditService, runInTransaction } = this.deps;
+    await this.requireFleetManager(input.actorUserId, input.warehouseId);
+    const existing = await usersService.findByPhone(input.phone);
+    if (existing !== null) {
+      if (existing.userType !== 'LOGISTICS_PARTNER' || existing.deletedAt !== null)
+        throw new ConflictError(
+          'This phone number belongs to another FarmX account; the driver needs their own number',
+          { details: { reason: 'PHONE_IN_USE' } },
+        );
+      return { userId: existing.id, created: false, status: existing.status };
+    }
+    try {
+      const user = await runInTransaction(async (tx) => {
+        const created = await usersService.createLogisticsPartner(
+          {
+            phone: input.phone,
+            fullName: input.fullName.trim(),
+            createdByUserId: input.actorUserId,
+          },
+          tx,
+        );
+        await auditService.record(
+          {
+            actor: this.actor(input.actorUserId, input.requestId),
+            action: 'user.created',
+            targetType: 'user',
+            targetId: created.id,
+            subjectUserId: created.id,
+            after: { userType: 'LOGISTICS_PARTNER', status: created.status },
+            metadata: { source: 'logistics_driver', warehouseId: input.warehouseId },
+          },
+          tx,
+        );
+        return created;
+      });
+      return { userId: user.id, created: true, status: user.status };
+    } catch (error) {
+      // Two "Add driver" calls with the same new phone: the loser re-reads and links the winner.
+      if (!retried && isUniqueRace(error)) return this.upsertLogisticsPartner(input, true);
+      throw error;
+    }
+  }
+
+  /** Suspend / re-activate a driver-app account; suspending ends every session at once. */
+  async setLogisticsPartnerStatus(
+    userId: string,
+    input: SetLogisticsPartnerStatusInput,
+  ): Promise<{ status: string }> {
+    await this.requireFleetManager(input.actorUserId, input.warehouseId);
+    const user = await this.deps.usersService.findLoginUserById(userId);
+    if (user?.userType !== 'LOGISTICS_PARTNER' || user.deletedAt !== null)
+      throw new NotFoundError('Driver account');
+    const view = await this.deps.usersService.changeStatus(
+      userId,
+      { status: input.status, reason: input.reason },
+      this.actor(input.actorUserId, input.requestId),
+    );
+    return { status: view.status };
+  }
+
+  private async requireFleetManager(userId: string, warehouseId: string | null): Promise<void> {
+    const allowed =
+      warehouseId === null
+        ? (await this.deps.accessService.getUserAccess(userId)).permissions.includes(
+            FLEET_MANAGE_PERMISSION,
+          )
+        : (await this.deps.accessService.permissionsAt(userId, warehouseId)).has(
+            FLEET_MANAGE_PERMISSION,
+          );
+    if (!allowed) throw new ForbiddenError('You cannot manage the drivers of this warehouse');
   }
 
   private actor(userId: string, requestId: string | undefined): AuditActor {

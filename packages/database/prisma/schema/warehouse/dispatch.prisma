@@ -19,6 +19,13 @@ enum WmsKycStatus {
   REJECTED
 }
 
+/// D-67: EMPLOYEE (FarmX staff) · PARTNER (own-vehicle contractor) · THREE_PL (works for a carrier).
+enum WmsDriverType {
+  EMPLOYEE
+  PARTNER
+  THREE_PL
+}
+
 enum WmsTripType {
   STANDARD
   BULK
@@ -71,85 +78,110 @@ model WmsCarrier {
 }
 
 model WmsVehicle {
-  id             String          @id @default(uuid(7)) @db.Uuid
-  regNo          String          @unique @db.VarChar(20)
-  carrierId      String?         @db.Uuid
-  warehouseId    String?         @db.Uuid
-  vehicleClass   WmsVehicleClass
-  capacityKg     Decimal         @db.Decimal(10, 2)
-  refrigerated   Boolean         @default(false)
-  sensorsEnabled Boolean         @default(false)
-  status         WmsFleetStatus  @default(ACTIVE)
-  version        Int             @default(0)
-  createdBy      String?         @db.Uuid
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
+  id                 String          @id @default(uuid(7)) @db.Uuid
+  regNo              String          @unique @db.VarChar(20)
+  carrierId          String?         @db.Uuid
+  warehouseId        String?         @db.Uuid
+  vehicleClass       WmsVehicleClass
+  capacityKg         Decimal         @db.Decimal(10, 2)
+  refrigerated       Boolean         @default(false)
+  sensorsEnabled     Boolean         @default(false)
+  status             WmsFleetStatus  @default(ACTIVE)
+  /// D-67 eligibility from logistics-service (documents). Checked only for trips of app drivers.
+  eligible           Boolean         @default(false)
+  coldEligible       Boolean         @default(false)
+  eligibilityReasons String[]        @default([])
+  eligibilityVersion Int             @default(0)
+  version            Int             @default(0)
+  createdBy          String?         @db.Uuid
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
 
   @@index([warehouseId, status])
   @@map("warehouse_dispatch_vehicles")
 }
 
 model WmsDriver {
-  id          String         @id @default(uuid(7)) @db.Uuid
+  id                 String         @id @default(uuid(7)) @db.Uuid
   /// Own-fleet driver with a staff account; null for 3PL drivers (trip links, §2a.8).
-  userId      String?        @db.Uuid
-  name        String         @db.VarChar(120)
-  phone       String         @db.VarChar(20)
-  licenceNo   String?        @db.VarChar(30)
-  kycStatus   WmsKycStatus   @default(PENDING)
-  carrierId   String?        @db.Uuid
-  warehouseId String?        @db.Uuid
-  status      WmsFleetStatus @default(ACTIVE)
-  version     Int            @default(0)
-  createdBy   String?        @db.Uuid
-  createdAt   DateTime       @default(now())
-  updatedAt   DateTime       @updatedAt
+  userId             String?        @db.Uuid
+  name               String         @db.VarChar(120)
+  phone              String         @db.VarChar(20)
+  licenceNo          String?        @db.VarChar(30)
+  kycStatus          WmsKycStatus   @default(PENDING)
+  carrierId          String?        @db.Uuid
+  /// Home warehouse (D-67: null = shared pool, any warehouse may assign).
+  warehouseId        String?        @db.Uuid
+  status             WmsFleetStatus @default(ACTIVE)
+  /// D-67 driver-app login (LOGISTICS_PARTNER user; one driver per login). The legacy `userId`
+  /// staff link above is unrelated: D-67 rules (eligibility, custody, phone lock) key off this.
+  appUserId          String?        @unique @db.Uuid
+  driverType         WmsDriverType  @default(EMPLOYEE)
+  defaultVehicleId   String?        @db.Uuid
+  /// Eligibility from logistics-service (documents). Checked only for app drivers (appUserId set).
+  eligible           Boolean        @default(false)
+  coldEligible       Boolean        @default(false)
+  eligibilityReasons String[]       @default([])
+  eligibilityVersion Int            @default(0)
+  version            Int            @default(0)
+  createdBy          String?        @db.Uuid
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
 
   @@index([warehouseId, status])
   @@map("warehouse_dispatch_drivers")
 }
 
 model WmsTrip {
-  id                String        @id @default(uuid(7)) @db.Uuid
+  id                   String        @id @default(uuid(7)) @db.Uuid
   /// TRP-YYMM-####
-  tripNo            String        @unique @db.VarChar(20)
-  warehouseId       String        @db.Uuid
-  type              WmsTripType   @default(STANDARD)
-  status            WmsTripStatus @default(PLANNED)
-  vehicleId         String?       @db.Uuid
-  driverId          String?       @db.Uuid
-  carrierId         String?       @db.Uuid
-  routeId           String?       @db.Uuid
-  dockDoorId        String?       @db.Uuid
-  dockBookingId     String?       @db.Uuid
+  tripNo               String        @unique @db.VarChar(20)
+  warehouseId          String        @db.Uuid
+  type                 WmsTripType   @default(STANDARD)
+  status               WmsTripStatus @default(PLANNED)
+  vehicleId            String?       @db.Uuid
+  driverId             String?       @db.Uuid
+  carrierId            String?       @db.Uuid
+  routeId              String?       @db.Uuid
+  dockDoorId           String?       @db.Uuid
+  dockBookingId        String?       @db.Uuid
   /// [{name, lat, lng, shipmentId?}] planned stops (route stops + drops).
-  routeStops        Json          @default("[]")
-  loadedPct         Int           @default(0)
-  plannedDepartAt   DateTime?
-  gateInAt          DateTime?
-  loadingStartedAt  DateTime?
-  departedAt        DateTime?
-  etaAt             DateTime?
-  completedAt       DateTime?
-  cancelledAt       DateTime?
-  grossKg           Decimal?      @db.Decimal(12, 2)
-  tareKg            Decimal?      @db.Decimal(12, 2)
-  netKg             Decimal?      @db.Decimal(12, 2)
-  weighSlipNo       String?       @db.VarChar(40)
-  weighSlipMediaKey String?       @db.VarChar(300)
-  weighedAt         DateTime?
-  weightVerified    Boolean?
-  lastPingAt        DateTime?
-  lastLat           Decimal?      @db.Decimal(9, 6)
-  lastLng           Decimal?      @db.Decimal(9, 6)
-  lastSpeedKmh      Decimal?      @db.Decimal(6, 1)
-  remainingKm       Decimal?      @db.Decimal(8, 1)
-  network           String?       @db.VarChar(10)
-  note              String?       @db.VarChar(500)
-  createdBy         String?       @db.Uuid
-  version           Int           @default(0)
-  createdAt         DateTime      @default(now())
-  updatedAt         DateTime      @updatedAt
+  routeStops           Json          @default("[]")
+  loadedPct            Int           @default(0)
+  plannedDepartAt      DateTime?
+  gateInAt             DateTime?
+  loadingStartedAt     DateTime?
+  departedAt           DateTime?
+  etaAt                DateTime?
+  completedAt          DateTime?
+  cancelledAt          DateTime?
+  grossKg              Decimal?      @db.Decimal(12, 2)
+  tareKg               Decimal?      @db.Decimal(12, 2)
+  netKg                Decimal?      @db.Decimal(12, 2)
+  weighSlipNo          String?       @db.VarChar(40)
+  weighSlipMediaKey    String?       @db.VarChar(300)
+  weighedAt            DateTime?
+  weightVerified       Boolean?
+  lastPingAt           DateTime?
+  lastLat              Decimal?      @db.Decimal(9, 6)
+  lastLng              Decimal?      @db.Decimal(9, 6)
+  lastSpeedKmh         Decimal?      @db.Decimal(6, 1)
+  remainingKm          Decimal?      @db.Decimal(8, 1)
+  network              String?       @db.VarChar(10)
+  note                 String?       @db.VarChar(500)
+  /// D-67: goes up only when the driver or vehicle changes (custody events must match it).
+  assignmentVersion    Int           @default(0)
+  /// D-67: the app driver's answer to this assignment (ACCEPTED · DECLINED; cleared on reassign).
+  driverResponse       String?       @db.VarChar(10)
+  driverResponseAt     DateTime?
+  driverResponseReason String?       @db.VarChar(300)
+  /// D-67 pickup custody confirmed by the origin supervisor for THIS assignment (NONE · ACCEPTED).
+  custodyStatus        String        @default("NONE") @db.VarChar(10)
+  custodyId            String?       @db.Uuid
+  createdBy            String?       @db.Uuid
+  version              Int           @default(0)
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
 
   shipments WmsTripShipment[]
 
@@ -184,6 +216,8 @@ model WmsTripPing {
   remainingKm Decimal? @db.Decimal(8, 1)
   network     String?  @db.VarChar(10)
   source      String   @db.VarChar(12)
+  /// D-67: GPS accuracy in metres (driver app).
+  accuracyM   Int?
 
   @@id([tripId, at])
   @@map("warehouse_dispatch_trip_pings")

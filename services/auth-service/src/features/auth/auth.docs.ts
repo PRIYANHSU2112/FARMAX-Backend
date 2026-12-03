@@ -75,10 +75,11 @@ const ok = (data: unknown) => ({ success: true, data });
 export const AUTH_DOCS = {
   otpSend: {
     tag: AUTH_TAG,
-    summary: 'Customer login — send OTP',
+    summary: 'Phone OTP login — send code (farmer or driver app)',
     description:
       'Sends a 6-digit code by SMS (valid 5 min, 5 attempts, resend after 30 s). The response is the same ' +
-      'whether or not the number is registered. Limits: 5/h per number, 20/h per IP.',
+      'whether or not the number is registered. `app`: CUSTOMER (farmer app, default) or DRIVER (logistics app); the SMS goes only to a number that may sign in to that app. ' +
+      'Limits: 5/h per number, 20/h per IP.',
     public: true,
     success: {
       status: 200,
@@ -90,10 +91,11 @@ export const AUTH_DOCS = {
   },
   otpVerify: {
     tag: AUTH_TAG,
-    summary: 'Customer login — verify OTP',
+    summary: 'Phone OTP login — verify code (farmer or driver app)',
     description:
-      'Valid code → session. An unknown number creates a customer account (`isNewUser: true` → onboarding). ' +
-      'Staff/vendor accounts must use the admin login (403).',
+      'Valid code → session. Farmer app (`app=CUSTOMER`): an unknown number creates a customer account (`isNewUser: true` → onboarding). ' +
+      'Driver app (`app=DRIVER`): only an existing active logistics partner signs in (14-hour session); no account is ever created. ' +
+      'A number of another account type gets the same 401 as a wrong code (staff use the admin login).',
     public: true,
     success: {
       status: 200,

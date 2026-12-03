@@ -33,8 +33,10 @@ import {
   shipmentInvoiceSchema,
   shipmentPdfSchema,
   rxLineCancelSchema,
+  searchDocsSchema,
   statusesSchema,
 } from './orders.validation.js';
+import type { OrderSearchDocsQuery } from './orders.search.repository.js';
 
 interface IdParams {
   id: string;
@@ -144,6 +146,12 @@ export const ordersInternalRoutes: FastifyPluginAsync = async (app) => {
     '/status',
     { schema: { hide: true, ...statusesSchema }, onRequest: [guard] },
     async (req) => ok(await svc(req).statuses(req.query.ids.split(','))),
+  );
+  // D-66 search-service hydration (one REPEATABLE READ snapshot; no PII beyond district / PIN).
+  app.get<{ Querystring: OrderSearchDocsQuery }>(
+    '/search-docs',
+    { schema: { hide: true, ...searchDocsSchema }, onRequest: [guard] },
+    async (req) => ok(await req.diScope.resolve('ordersSearchRepository').page(req.query)),
   );
   app.get<{ Params: IdParams }>(
     '/:id',

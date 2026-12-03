@@ -66,6 +66,8 @@ export const CACHE_VERSIONS = {
   warehouse: 'v1',
   quality: 'v1',
   vet: 'v2',
+  search: 'v1',
+  logistics: 'v1',
 } as const;
 
 const authKeyspace = createKeyspace({ service: 'auth', version: CACHE_VERSIONS.auth });
@@ -429,6 +431,38 @@ export const qualityKeys = {
   keyspace: qualityKeyspace,
   rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
     qualityKeyspace.key('rl', action, dimension, value),
+};
+
+const logisticsKeyspace = createKeyspace({
+  service: 'logistics',
+  version: CACHE_VERSIONS.logistics,
+});
+
+/** logistics-service (D-67, driver app). Postgres is the source of truth; Redis holds limits + caches. */
+export const logisticsKeys = {
+  keyspace: logisticsKeyspace,
+  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+    logisticsKeyspace.key('rl', action, dimension, value),
+  /** Stored response of an idempotent write, per user + route + Idempotency-Key. TTL 72 h (offline queue). */
+  idempotency: (userId: string, routeId: string, key: string) =>
+    logisticsKeyspace.key('idem', userId, routeId, key),
+  /** Driver id + status of one auth user (driver-app guard). TTL 60 s; profile writes delete it. */
+  driverOf: (userId: string) => logisticsKeyspace.key('driver', userId),
+  /** Driver-app trip manifest from warehouse (short TTL; dropped on trip events and driver actions). */
+  manifest: (tripId: string) => logisticsKeyspace.key('manifest', tripId),
+};
+
+const searchKeyspace = createKeyspace({ service: 'search', version: CACHE_VERSIONS.search });
+
+/** search-service (D-66). OpenSearch + Postgres hold the data; Redis holds limits and caches. */
+export const searchKeys = {
+  keyspace: searchKeyspace,
+  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+    searchKeyspace.key('rl', action, dimension, value),
+  /** Query embedding, keyed by sha256(model:dims:maskedQuery) hex. TTL 7 days. */
+  queryVector: (hash: string) => searchKeyspace.key('qv', hash),
+  /** Anonymous suggest answer for one prefix hash. TTL 60 s. */
+  suggest: (hash: string) => searchKeyspace.key('sg', hash),
 };
 
 const vetKeyspace = createKeyspace({ service: 'vet', version: CACHE_VERSIONS.vet });

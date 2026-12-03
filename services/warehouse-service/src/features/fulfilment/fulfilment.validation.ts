@@ -228,7 +228,18 @@ export const packSchema = {
             .required(),
           weightKg: Joi.number().min(0).max(100_000).allow(null),
           count: Joi.number().integer().min(1).max(500).default(1),
-        }),
+          // D-67 cold chain: one box per line when a shipper / logger is named.
+          shipperTag: Joi.string().trim().uppercase().max(40),
+          loggerSerial: Joi.string().trim().uppercase().max(40),
+          sealNo: Joi.string().trim().max(40),
+          coolantCount: Joi.number().integer().min(0).max(50).default(0),
+        })
+          .when(Joi.object({ shipperTag: Joi.exist() }).unknown(), {
+            then: Joi.object({ count: Joi.valid(1) }),
+          })
+          .when(Joi.object({ loggerSerial: Joi.exist() }).unknown(), {
+            then: Joi.object({ count: Joi.valid(1) }),
+          }),
       )
       .min(1)
       .max(100)

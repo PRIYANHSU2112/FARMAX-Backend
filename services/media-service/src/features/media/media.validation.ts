@@ -17,9 +17,12 @@ export const uploadSchema = {
         'gate_document',
         'vet_document',
         'vet_clinical',
+        'driver_document',
+        'logistics_evidence',
+        'bank_proof',
       )
       .description(
-        'PRIVATE upload (photo / PDF up to 10 MB, no public URL), returns a signed `receipt`: support = ticket evidence for support-service; staff_document = warehouse staff ID / address proof / photo for warehouse-service (D-56); wms_document = COA, proof of delivery, compliance documents and weigh slips for warehouse-service (D-57); gate_document = gate & weighbridge documents (PO, challan, e-way bill, RC book, permit, insurance, driver licence, weigh slip) for warehouse-service (D-62): up to 25 MB, PDF / JPEG / PNG / TIFF; vet_document = vet registration / degree certificates and freelance-application files for vet-service (D-63); vet_clinical = consultation photos, MP4 video (up to 50 MB, the only private purpose that takes video) and PDFs for vet-service. PDFs are virus-scanned.',
+        'PRIVATE upload (photo / PDF up to 10 MB, no public URL), returns a signed `receipt`: support = ticket evidence for support-service; staff_document = warehouse staff ID / address proof / photo for warehouse-service (D-56); wms_document = COA, proof of delivery, compliance documents and weigh slips for warehouse-service (D-57); gate_document = gate & weighbridge documents (PO, challan, e-way bill, RC book, permit, insurance, driver licence, weigh slip) for warehouse-service (D-62): up to 25 MB, PDF / JPEG / PNG / TIFF; vet_document = vet registration / degree certificates and freelance-application files for vet-service (D-63); vet_clinical = consultation photos, MP4 video (up to 50 MB, the only private purpose that takes video) and PDFs for vet-service. driver_document = driver / vehicle documents, logistics_evidence = pickup and delivery evidence photos, bank_proof = passbook / cancelled cheque (deleted after the bank is verified) for logistics-service (D-67). The receipt carries sha256 (received bytes) and storedSha256 (stored object). PDFs are virus-scanned.',
       ),
   }),
 };

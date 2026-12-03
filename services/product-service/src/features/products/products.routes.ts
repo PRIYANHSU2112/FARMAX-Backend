@@ -1,11 +1,13 @@
 import { splitIds } from '@farmx/common/lookup';
 import { internalAuth } from '@farmx/common/middleware';
+import { ok } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
 import { admin, rateLimit } from '../../middleware/guards.js';
 import { idParams, reasonQuery } from '../../middleware/http.js';
 import { PRODUCT_DOCS } from './products.docs.js';
+import type { SearchDocsQuery } from './products.search.repository.js';
 import type { StatusAction } from './products.status.js';
 import { TRANSITIONS } from './products.status.js';
 import type {
@@ -32,6 +34,7 @@ import {
   publicListSchema,
   referenceBlockSchema,
   referenceParamsSchema,
+  searchDocsSchema,
   slugOrIdSchema,
   statusSchema,
   updateMediaSchema,
@@ -250,5 +253,11 @@ export const productsInternalRoutes: FastifyPluginAsync = async (app) => {
     '/cards',
     { schema: { hide: true, ...productIdsSchema }, preHandler: guard },
     (req) => c(req).internalCards(req),
+  );
+  // D-66 search-service hydration: products / diseases in one REPEATABLE READ snapshot.
+  app.get<{ Querystring: SearchDocsQuery }>(
+    '/search-docs',
+    { schema: { hide: true, ...searchDocsSchema }, preHandler: guard },
+    async (req) => ok(await req.diScope.resolve('productsSearchRepository').page(req.query)),
   );
 };

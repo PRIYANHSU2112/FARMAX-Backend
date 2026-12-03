@@ -78,7 +78,38 @@ services:
       retries: 20
     restart: unless-stopped
 
+  # Search index (D-66 search-service): one node, no replicas. Derived data: a full reindex
+  # rebuilds it from the owner services. Security plugin off; reachable on loopback only.
+  opensearch:
+    image: opensearchproject/opensearch:${OPENSEARCH_VERSION:-3.1.0}
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: 'true'
+      DISABLE_INSTALL_DEMO_CONFIG: 'true'
+      OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g
+      # Local only: Docker Desktop keeps vm.max_map_count low (production keeps mmap on).
+      node.store.allow_mmap: 'false'
+    # An OOM kills only OpenSearch (1 GB heap + native memory for the vector graphs).
+    mem_limit: 2g
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    ports:
+      - '127.0.0.1:${OPENSEARCH_PORT:-9200}:9200'
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'curl -fs "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s" || exit 1',
+        ]
+      interval: 10s
+      timeout: 8s
+      retries: 30
+    restart: unless-stopped
+
 volumes:
   postgres-data:
   redis-queue-data:
   rabbitmq-data:
+  opensearch-data:

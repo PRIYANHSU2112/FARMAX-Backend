@@ -177,6 +177,46 @@ export class UsersService {
     };
   }
 
+  /**
+   * D-67: a driver-app account, created by warehouse-service when Dispatch adds a driver. Phone OTP
+   * only (no password, no MFA); ACTIVE at once — the first OTP login proves the phone.
+   */
+  async createLogisticsPartner(
+    input: { phone: string; fullName: string; createdByUserId: string },
+    tx: Tx,
+  ): Promise<LoginUserRecord> {
+    const created = await this.deps.usersRepository.create(
+      {
+        userType: 'LOGISTICS_PARTNER',
+        email: null,
+        phone: input.phone,
+        username: null,
+        fullName: input.fullName,
+        displayName: null,
+        employeeCode: null,
+        status: 'ACTIVE',
+        statusChangedAt: new Date(),
+        mfaRequired: false,
+        mustChangePassword: false,
+        createdByUserId: input.createdByUserId,
+        registrationSource: 'logistics_driver',
+      },
+      tx,
+    );
+    return {
+      id: created.id,
+      userType: created.userType,
+      status: created.status,
+      deletedAt: created.deletedAt,
+      mfaRequired: created.mfaRequired,
+      mustChangePassword: created.mustChangePassword,
+      email: created.email,
+      phone: created.phone,
+      username: created.username,
+      fullName: created.fullName,
+    };
+  }
+
   /** Invitation accepted: the email is proven and the account becomes ACTIVE. */
   async activateInvitedStaff(userId: string, tx: Tx): Promise<void> {
     const now = new Date();

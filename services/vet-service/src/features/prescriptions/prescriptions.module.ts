@@ -7,6 +7,7 @@ import {
   prescriptionsDoctorRoutes,
   prescriptionsRoutes,
 } from './prescriptions.routes.js';
+import { PrescriptionsSearchRepository } from './prescriptions.search.repository.js';
 import { PrescriptionsService } from './prescriptions.service.js';
 import { PrescriptionsViews } from './prescriptions.views.js';
 
@@ -15,6 +16,8 @@ declare module '@fastify/awilix' {
     prescriptionsRepository: PrescriptionsRepository;
     prescriptionsService: PrescriptionsService;
     prescriptionsViews: PrescriptionsViews;
+    /** D-66 search-service hydration (`/internal/vet/search-docs`). */
+    prescriptionsSearchRepository: PrescriptionsSearchRepository;
   }
 }
 
@@ -27,6 +30,7 @@ export const prescriptionsModule = defineModule({
       prescriptionsRepository: asClass(PrescriptionsRepository).singleton(),
       prescriptionsService: asClass(PrescriptionsService).singleton(),
       prescriptionsViews: asClass(PrescriptionsViews).singleton(),
+      prescriptionsSearchRepository: asClass(PrescriptionsSearchRepository).singleton(),
     });
   },
   routes: prescriptionsRoutes,

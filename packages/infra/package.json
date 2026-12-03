@@ -12,7 +12,8 @@
     "./events": "./src/events/index.ts",
     "./rabbitmq": "./src/events/rabbitmq.ts",
     "./realtime": "./src/realtime/index.ts",
-    "./routing": "./src/routing/index.ts"
+    "./routing": "./src/routing/index.ts",
+    "./search": "./src/search/index.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

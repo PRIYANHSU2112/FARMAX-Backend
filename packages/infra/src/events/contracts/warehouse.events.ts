@@ -35,6 +35,13 @@ export const WAREHOUSE_EVENTS = {
   qualityTaskUpdated: 'warehouse.quality_task_updated.v1',
   /** D-62: an inbound gate entry changed status (W6 receiving, analytics, alerts consume later). */
   gateEntryStatusChanged: 'gate_entry.status_changed.v1',
+  /** D-67: driver master snapshot (logistics-service projection). Ids and codes only. */
+  driverChanged: 'dispatch.driver_changed.v1',
+  /** D-67: vehicle master snapshot (logistics-service projection). */
+  vehicleChanged: 'dispatch.vehicle_changed.v1',
+  /** D-67: trip snapshot (logistics-service projection; driver push on assignment changes). */
+  tripChanged: 'dispatch.trip_changed.v1',
+  tripAssetsReconciled: 'dispatch.trip_assets_reconciled.v1',
 } as const;
 
 export type WarehouseEventType = (typeof WAREHOUSE_EVENTS)[keyof typeof WAREHOUSE_EVENTS];
@@ -316,7 +323,80 @@ export interface GateEntryStatusChangedV1 {
   at: string;
 }
 
+/** EMPLOYEE (FarmX staff) · PARTNER (own-vehicle contractor) · THREE_PL (works for a carrier). */
+export type DispatchDriverTypeV1 = 'EMPLOYEE' | 'PARTNER' | 'THREE_PL';
+export type DispatchFleetStatusV1 = 'ACTIVE' | 'INACTIVE' | 'MAINTENANCE';
+
+/**
+ * Full driver snapshot (keep the highest `version`). `warehouseId` null = shared pool (any
+ * warehouse may assign). `userId` null = no app account (3PL token links only). No name / phone.
+ */
+export interface DispatchDriverChangedV1 {
+  driverId: string;
+  userId: string | null;
+  warehouseId: string | null;
+  carrierId: string | null;
+  driverType: DispatchDriverTypeV1;
+  defaultVehicleId: string | null;
+  status: DispatchFleetStatusV1;
+  version: number;
+}
+
+/** Full vehicle snapshot (keep the highest `version`). */
+export interface DispatchVehicleChangedV1 {
+  vehicleId: string;
+  regNo: string;
+  warehouseId: string | null;
+  carrierId: string | null;
+  vehicleClass: string;
+  refrigerated: boolean;
+  status: DispatchFleetStatusV1;
+  version: number;
+}
+
+export type DispatchTripStatusV1 = 'PLANNED' | 'LOADING' | 'DEPARTED' | 'COMPLETED' | 'CANCELLED';
+/** What a trip write changed. ASSIGNMENT = driver or vehicle (assignmentVersion went up). */
+export type DispatchTripChangeV1 = 'CREATED' | 'ASSIGNMENT' | 'STATUS' | 'SHIPMENTS' | 'SCHEDULE';
+
+/**
+ * Full trip snapshot (keep the highest `version`). `assignmentVersion` goes up only when the
+ * driver or vehicle changes; custody events carry it so a stale custody is never applied.
+ */
+export interface DispatchTripChangedV1 {
+  tripId: string;
+  tripNo: string;
+  warehouseId: string;
+  type: 'STANDARD' | 'BULK';
+  status: DispatchTripStatusV1;
+  driverId: string | null;
+  vehicleId: string | null;
+  assignmentVersion: number;
+  changes: DispatchTripChangeV1[];
+  shipmentIds: string[];
+  plannedDepartAt: string | null;
+  departedAt: string | null;
+  completedAt: string | null;
+  version: number;
+}
+
+/**
+ * D-67: the warehouse confirmed which shippers / loggers of a trip came back. `lostAssetIds` were
+ * not returned (logistics-service may deduct them from the driver's earnings, Phase 6).
+ */
+export interface DispatchTripAssetsReconciledV1 {
+  tripId: string;
+  warehouseId: string;
+  driverId: string | null;
+  returned: number;
+  lostAssetIds: string[];
+  confirmedAt: string;
+}
+
 export interface WarehouseEventMap {
+  'dispatch.driver_changed.v1': DispatchDriverChangedV1;
+  'dispatch.vehicle_changed.v1': DispatchVehicleChangedV1;
+  'dispatch.trip_changed.v1': DispatchTripChangedV1;
+  'dispatch.trip_assets_reconciled.v1': DispatchTripAssetsReconciledV1;
   'gate_entry.status_changed.v1': GateEntryStatusChangedV1;
   'warehouse.receipt_created.v1': WarehouseReceiptCreatedV1;
   'warehouse.shipment_batches.v1': WarehouseShipmentBatchesV1;

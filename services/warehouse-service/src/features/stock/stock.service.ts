@@ -1052,6 +1052,11 @@ export class StockService {
     return this.repo.variants(ids, tx);
   }
 
+  /** Batch rows by id (driver stop detail: batch no. + expiry). */
+  batchRows(ids: readonly string[], tx?: Tx) {
+    return this.repo.batches(ids, tx);
+  }
+
   /** AVAILABLE lots of some SKUs at a warehouse in FEFO order (fulfilment W3.05). */
   async lotsFor(warehouseId: string, variantIds: readonly string[]) {
     return await this.repo.lots(warehouseId, variantIds);

@@ -5,6 +5,8 @@
 enum WmsDeliveredVia {
   STAFF
   DRIVER_LINK
+  /// D-67 logistics-service driver app (confirm saga, `sourceRef` = stop visit).
+  DRIVER_APP
 }
 
 enum WmsExportType {
@@ -56,6 +58,15 @@ model WmsPod {
   deliveredBy        String?         @db.Uuid
   deliveredVia       WmsDeliveredVia @default(STAFF)
   deliveredAt        DateTime        @default(now())
+  /// D-67: the driver-app stop visit that delivered it (unique: the confirm saga retries safely;
+  /// null for staff / 3PL-link deliveries).
+  sourceRef          String?         @unique @db.Uuid
+  /// When the handover happened at the farm (device time, skew-corrected; deliveredAt = when recorded).
+  occurredAt         DateTime?
+  /// Final cold check at handover: COMPLIANT · EXCURSION · DATA_INCOMPLETE · null (no cold box).
+  tempStatus         String?         @db.VarChar(16)
+  arrivalTempC       Decimal?        @db.Decimal(5, 1)
+  handoverPoint      String?         @db.VarChar(120)
 
   @@index([deliveredAt])
   @@map("warehouse_pods")

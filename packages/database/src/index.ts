@@ -17,4 +17,5 @@ export {
   type Tx,
   advisoryXactLock,
   createTransactionRunner,
+  readSnapshot,
 } from './transaction.js';

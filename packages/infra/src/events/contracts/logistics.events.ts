@@ -1,0 +1,112 @@
+/**
+ * Event contracts PUBLISHED by logistics-service (D-67, driver app). Producer-owned,
+ * docs/event-contracts.md. Ids and codes only: never names, phones or document numbers.
+ * Consumers:
+ *  - warehouse-service: `eligibility_changed` (trip assignment / depart guards).
+ *  - warehouse-service: `trip_response` (dispatch board: accepted / declined), `custody_changed`
+ *    (ACCEPTED pickup custody → trip custody + assets ISSUED).
+ *  - notification-service: `document_status_changed` (driver notices), `trip_response` (declines).
+ */
+import type { EventEnvelope } from '../envelope.js';
+
+export const LOGISTICS_EVENT_SOURCE = 'logistics-service';
+
+export const LOGISTICS_EVENTS = {
+  eligibilityChanged: 'logistics.eligibility_changed.v1',
+  documentStatusChanged: 'logistics.document_status_changed.v1',
+  tripResponse: 'logistics.trip_response.v1',
+  custodyChanged: 'logistics.custody_changed.v1',
+  exceptionRaised: 'logistics.exception_raised.v1',
+} as const;
+
+export type LogisticsEventType = (typeof LOGISTICS_EVENTS)[keyof typeof LOGISTICS_EVENTS];
+
+/**
+ * Whether a driver or vehicle may be put on a trip (keep the highest `version` per subject).
+ * `coldEligible` = may also carry cold-chain shipments. `reasons` are codes such as
+ * `DRIVING_LICENCE_EXPIRED`, `PUC_MISSING`, `COLD_CHAIN_TRAINING_EXPIRED`.
+ */
+export interface LogisticsEligibilityChangedV1 {
+  subjectType: 'DRIVER' | 'VEHICLE';
+  subjectId: string;
+  eligible: boolean;
+  coldEligible: boolean;
+  reasons: string[];
+  /** Earliest expiry among the documents that make it eligible (null = none dated). */
+  validUntil: string | null;
+  version: number;
+}
+
+/** What happened to a driver / vehicle document (driver notices). */
+export type LogisticsDocumentChangeV1 =
+  'SUBMITTED' | 'APPROVED' | 'REJECTED' | 'DUE_SOON' | 'EXPIRED';
+
+export interface LogisticsDocumentStatusChangedV1 {
+  documentId: string;
+  ownerType: 'DRIVER' | 'VEHICLE';
+  ownerId: string;
+  /** The driver's auth user to notify (null = vehicle without a driver app user). */
+  userId: string | null;
+  docType: string;
+  change: LogisticsDocumentChangeV1;
+  validUntil: string | null;
+}
+
+/**
+ * The app driver accepted or declined a trip assignment. Applies only while the trip still has
+ * this driver and `assignmentVersion` (a reassignment makes it stale).
+ */
+export interface LogisticsTripResponseV1 {
+  tripId: string;
+  driverId: string;
+  assignmentVersion: number;
+  response: 'ACCEPTED' | 'DECLINED';
+  /** Decline reason (null for ACCEPTED). */
+  reason: string | null;
+  at: string;
+}
+
+/**
+ * Pickup / drop custody moved. Warehouse applies ACCEPTED (PICKUP) only while the trip still has
+ * this driver, vehicle and `assignmentVersion` and has not departed.
+ */
+export interface LogisticsCustodyChangedV1 {
+  custodyId: string;
+  tripId: string;
+  kind: 'PICKUP' | 'DROP';
+  /** Origin (PICKUP) or destination (DROP) warehouse. */
+  stopRef: string;
+  status: 'SUBMITTED' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED';
+  driverId: string;
+  vehicleId: string | null;
+  assignmentVersion: number;
+  /** Packages handed over (ACCEPTED). */
+  packageIds: string[];
+  at: string;
+}
+
+/** A control-tower exception was raised (notification-service alerts LOG / the node). */
+export interface LogisticsExceptionRaisedV1 {
+  exceptionId: string;
+  type: string;
+  severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  refType: string;
+  refId: string;
+  warehouseId: string | null;
+  driverId: string | null;
+  tripId: string | null;
+  shipmentId: string | null;
+}
+
+export interface LogisticsEventMap {
+  'logistics.eligibility_changed.v1': LogisticsEligibilityChangedV1;
+  'logistics.document_status_changed.v1': LogisticsDocumentStatusChangedV1;
+  'logistics.trip_response.v1': LogisticsTripResponseV1;
+  'logistics.custody_changed.v1': LogisticsCustodyChangedV1;
+  'logistics.exception_raised.v1': LogisticsExceptionRaisedV1;
+}
+
+export type LogisticsEvent<T extends LogisticsEventType = LogisticsEventType> = EventEnvelope<
+  T,
+  LogisticsEventMap[T]
+>;

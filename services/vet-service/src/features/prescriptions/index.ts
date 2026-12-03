@@ -10,6 +10,7 @@ export {
   prescriptionsDoctorModule,
   prescriptionsModule,
 } from './prescriptions.module.js';
+export { prescriptionsInternalModule } from './prescriptions.search.js';
 export type { PrescriptionsService } from './prescriptions.service.js';
 export {
   DOSE_UNITS,

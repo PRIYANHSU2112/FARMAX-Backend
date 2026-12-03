@@ -1,0 +1,40 @@
+// logistics-service feature: exceptions (D-67 Phase 3). Control-tower queue for LOG: custody
+// issues, temperature excursions, readiness failures, long shifts … (later phases add delivery sync
+// and payout types). Partial unique (SQL): one open exception per (type, refType, refId).
+
+enum LgxExceptionStatus {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+model LgxException {
+  id          String             @id @default(uuid(7)) @db.Uuid
+  /// CUSTODY_ISSUE · TEMP_EXCURSION · READINESS_FAILED · LONG_SHIFT · CUSTODY_BREAK · …
+  type        String             @db.VarChar(30)
+  /// What it is about (custody, reading, vehicle, shift, trip, visit …); never null.
+  refType     String             @db.VarChar(20)
+  refId       String             @db.Uuid
+  /// LOW · MEDIUM · HIGH · CRITICAL
+  severity    String             @db.VarChar(10)
+  status      LgxExceptionStatus @default(OPEN)
+  warehouseId String?            @db.Uuid
+  driverId    String?            @db.Uuid
+  tripId      String?            @db.Uuid
+  shipmentId  String?            @db.Uuid
+  title       String             @db.VarChar(160)
+  details     Json               @default("{}")
+  raisedAt    DateTime           @default(now())
+  ackBy       String?            @db.Uuid
+  ackAt       DateTime?
+  resolvedBy  String?            @db.Uuid
+  resolvedAt  DateTime?
+  resolution  String?            @db.VarChar(500)
+  version     Int                @default(0)
+
+  @@index([warehouseId, status, raisedAt(sort: Desc)])
+  @@index([status, severity, raisedAt(sort: Desc)])
+  @@index([tripId])
+  @@index([refType, refId])
+  @@map("logistics_exceptions")
+}

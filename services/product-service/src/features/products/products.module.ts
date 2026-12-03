@@ -14,6 +14,7 @@ import { ProductsController } from './products.controller.js';
 import { createProductEventHandlers } from './products.events.js';
 import { ProductsRepository } from './products.repository.js';
 import { productsAdminRoutes, productsInternalRoutes, productsRoutes } from './products.routes.js';
+import { ProductsSearchRepository } from './products.search.repository.js';
 import { ProductsService } from './products.service.js';
 import { StorefrontService } from './products.storefront.js';
 
@@ -26,6 +27,8 @@ declare module '@fastify/awilix' {
     lookupsService: LookupsService;
     lookupsController: LookupsController;
     productsRepository: ProductsRepository;
+    /** D-66 search-service hydration (`/internal/products/search-docs`). */
+    productsSearchRepository: ProductsSearchRepository;
     productsService: ProductsService;
     storefrontService: StorefrontService;
     productsController: ProductsController;
@@ -46,6 +49,7 @@ export const productsModule = defineModule({
       lookupsService: asClass(LookupsService).singleton(),
       lookupsController: asClass(LookupsController).singleton(),
       productsRepository: asClass(ProductsRepository).singleton(),
+      productsSearchRepository: asClass(ProductsSearchRepository).singleton(),
       productsService: asClass(ProductsService).singleton(),
       storefrontService: asClass(StorefrontService).singleton(),
       productsController: asClass(ProductsController).singleton(),

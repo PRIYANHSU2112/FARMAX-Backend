@@ -30,6 +30,45 @@ const delta = (now: number | null, before: number | null) =>
  * readiness, sync status). KPI widgets read the daily counters / indexed counts, cached 20 s
  * (`fresh` bypasses); every widget is its own endpoint.
  */
+/** D-67: one drop of a driver trip (see `driverStops`). */
+export interface DriverStop {
+  shipmentId: string;
+  shipmentNo: string;
+  orderNo: string | null;
+  status: string;
+  holdActive: boolean;
+  cold: boolean;
+  /** The delivery attempt the next visit makes (1 = first). */
+  attemptNo: number;
+  units: number;
+  weightKg: number;
+  boxes: number;
+  /** Boxes: shipper / logger / seal and the allowed range frozen at packing (D-67 Phase 3). */
+  packages: {
+    packageId: string;
+    boxNo: number;
+    packageType: string;
+    shipperTag: string | null;
+    loggerSerial: string | null;
+    sealNo: string | null;
+    coolantCount: number;
+    tempRange: { minC: number | null; maxC: number | null };
+  }[];
+  outForDeliveryAt: string | null;
+  deliveredAt: string | null;
+  customer: { name: string | null; farmName: string | null };
+  address: {
+    line1: string | null;
+    village: string | null;
+    mandal: string | null;
+    district: string | null;
+    pinCode: string | null;
+    formatted: string | null;
+    lat: number | null;
+    lng: number | null;
+  };
+}
+
 export class FulfilmentQueries {
   constructor(
     private readonly deps: Pick<
@@ -37,6 +76,7 @@ export class FulfilmentQueries {
       | 'fulfilmentReadRepository'
       | 'fulfilmentRepository'
       | 'fulfilmentSettings'
+      | 'stockService'
       | 'stockSettings'
       | 'warehousesService'
       | 'docksService'
@@ -622,6 +662,126 @@ export class FulfilmentQueries {
   // ── for the dispatch module (W3.08 / W3.19) ──
 
   /** Shipments with their order facts (staff screens; caller checked by the dispatch module). */
+  /**
+   * D-67 driver app: one drop per shipment (who, where, boxes, attempt), batched (3 queries for
+   * any number of stops). The receiver phone is not here (only while a stop is active, Phase 4).
+   */
+  async driverStops(ids: readonly string[]): Promise<Map<string, DriverStop>> {
+    const repo = this.deps.fulfilmentRepository;
+    const rows = await repo.shipmentsByIds(ids);
+    const [orders, packages] = await Promise.all([
+      repo.dropOrders(rows.map((s) => s.orderId)),
+      repo.packagesOf(rows.map((s) => s.id)),
+    ]);
+    const dec = (v: { toString(): string } | null) => (v === null ? null : Number(v.toString()));
+    const byOrder = new Map(orders.map((o) => [o.orderId, o] as const));
+    return new Map(
+      rows.map((s) => {
+        const o = byOrder.get(s.orderId);
+        const ship = (o?.shipTo ?? {}) as Record<string, unknown>;
+        const text = (k: string) => (typeof ship[k] === 'string' ? ship[k] : null);
+        return [
+          s.id,
+          {
+            shipmentId: s.id,
+            shipmentNo: s.shipmentNo,
+            orderNo: o?.orderNo ?? null,
+            status: s.status,
+            holdActive: s.holdActive,
+            cold: s.coldRequired,
+            attemptNo: s.deliveryAttempts + 1,
+            units: s.unitCount,
+            weightKg: Number(s.weightKg.toFixed(3)),
+            boxes: packages.filter((p) => p.shipmentId === s.id).length,
+            packages: packages
+              .filter((p) => p.shipmentId === s.id)
+              .map((p) => ({
+                packageId: p.id,
+                boxNo: p.boxNo,
+                packageType: p.packageType,
+                shipperTag: p.shipperTag,
+                loggerSerial: p.loggerSerial,
+                sealNo: p.sealNo,
+                coolantCount: p.coolantCount,
+                tempRange: { minC: dec(p.tempMinC), maxC: dec(p.tempMaxC) },
+              })),
+            outForDeliveryAt: s.outForDeliveryAt?.toISOString() ?? null,
+            deliveredAt: s.deliveredAt?.toISOString() ?? null,
+            customer: { name: o?.customerName ?? null, farmName: o?.farmName ?? null },
+            address: {
+              line1: text('line1'),
+              village: text('village'),
+              mandal: text('mandal'),
+              district: o?.district ?? text('district'),
+              pinCode: o?.pinCode ?? text('pinCode'),
+              formatted: text('formatted'),
+              lat: o?.latitude == null ? null : Number(o.latitude.toString()),
+              lng: o?.longitude == null ? null : Number(o.longitude.toString()),
+            },
+          },
+        ] as const;
+      }),
+    );
+  }
+
+  /**
+   * D-67 stop detail: every line with its product facts and the batches / expiry packed for it;
+   * the receiver's phone only while the shipment is out for delivery (PII).
+   */
+  async driverStopDetail(shipmentId: string) {
+    const repo = this.deps.fulfilmentRepository;
+    const s = await repo.shipment(shipmentId);
+    if (s === null) throw new NotFoundError('Shipment');
+    const [order, allocations, variants] = await Promise.all([
+      repo.order(s.orderId),
+      repo.allocations(s.id),
+      this.deps.stockService.variantRows(s.lines.map((l) => l.variantId)),
+    ]);
+    const lots = allocations.filter((a) => a.status !== 'RELEASED');
+    const batches = await this.deps.stockService.batchRows([
+      ...new Set(lots.map((a) => a.batchId)),
+    ]);
+    const byVariant = new Map(variants.map((v) => [v.variantId, v] as const));
+    const byBatch = new Map(batches.map((b) => [b.id, b] as const));
+    return {
+      receiver: {
+        name: order?.customerName ?? null,
+        farmName: order?.farmName ?? null,
+        phone: s.status === 'OUT_FOR_DELIVERY' ? (order?.customerPhone ?? null) : null,
+      },
+      lines: s.lines
+        .filter((l) => l.dispatchedQty > 0 || l.packedQty > 0)
+        .map((l) => {
+          const v = byVariant.get(l.variantId);
+          return {
+            lineNo: l.lineNo,
+            variantId: l.variantId,
+            name: v?.name ?? null,
+            packLabel: v?.packLabel ?? null,
+            imageUrl: v?.imageUrl ?? null,
+            qty: l.dispatchedQty > 0 ? l.dispatchedQty : l.packedQty,
+            rxRequired: v?.isPrescriptionRequired ?? false,
+            temperatureClass: v?.temperatureClass ?? null,
+            lots: lots
+              .filter((a) => a.lineNo === l.lineNo)
+              .map((a) => {
+                const b = byBatch.get(a.batchId);
+                return {
+                  batchNo: b?.batchNo ?? null,
+                  expiry: b?.expiryDate?.toISOString().slice(0, 10) ?? null,
+                  qty: a.qty,
+                };
+              }),
+          };
+        }),
+    };
+  }
+
+  /** D-67 scan: a shipment number → its id (null = not a shipment). */
+  async shipmentIdByNo(shipmentNo: string): Promise<string | null> {
+    return (await this.deps.fulfilmentRepository.shipmentByNo(shipmentNo))?.id ?? null;
+  }
+
   async shipmentFacts(ids: readonly string[]) {
     const rows = await this.deps.fulfilmentRepository.shipmentsByIds(ids);
     const orders = new Map<string, Awaited<ReturnType<Cradle['fulfilmentRepository']['order']>>>();
@@ -639,6 +799,8 @@ export class FulfilmentQueries {
         status: s.status,
         isBulk: s.isBulk,
         holdActive: s.holdActive,
+        /** D-67: cold-chain lines on board (the driver and vehicle must be cold-eligible). */
+        coldRequired: s.coldRequired,
         weightKg: Number(s.weightKg.toFixed(3)),
         value: s.value.toFixed(2),
         units: s.lines.reduce((n, l) => n + l.qty - l.cancelledQty, 0),

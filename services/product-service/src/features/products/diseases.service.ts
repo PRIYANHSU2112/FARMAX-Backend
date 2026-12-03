@@ -3,6 +3,7 @@ import type { Tx } from '@farmx/database';
 import { productKeys } from '@farmx/infra/redis';
 import type { Cradle } from '@fastify/awilix';
 
+import { emitProductEvent } from '../../adapters/events.js';
 import type { Actor } from '../audit/index.js';
 import type {
   CreateDiseaseInput,
@@ -135,6 +136,13 @@ export class DiseasesService {
         after: created,
         reason,
       });
+      // D-66: search-service re-reads the disease.
+      await emitProductEvent(
+        tx,
+        'product.disease_changed.v1',
+        { diseaseId: created.id },
+        actor.requestId,
+      );
       return created;
     });
     await this.invalidate([]);
@@ -169,6 +177,7 @@ export class DiseasesService {
         after: changes,
         reason,
       });
+      await emitProductEvent(tx, 'product.disease_changed.v1', { diseaseId: id }, actor.requestId);
       return updated;
     });
     await this.invalidate(await this.repo.linkedProductSlugs(id).catch(() => []));
@@ -198,6 +207,7 @@ export class DiseasesService {
         before: current,
         reason,
       });
+      await emitProductEvent(tx, 'product.disease_changed.v1', { diseaseId: id }, actor.requestId);
     });
     await this.invalidate(await this.repo.linkedProductSlugs(id).catch(() => []));
   }

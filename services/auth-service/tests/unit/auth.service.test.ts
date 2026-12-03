@@ -25,6 +25,13 @@ const customer: LoginUserRecord = {
   phone: '+919876543210',
   email: null,
 };
+const driver: LoginUserRecord = {
+  ...admin,
+  id: 'u-drv',
+  userType: 'LOGISTICS_PARTNER',
+  phone: '+919876500001',
+  email: null,
+};
 
 function setup(
   overrides: {
@@ -43,6 +50,7 @@ function setup(
       CUSTOMER_SESSION_MAX_DAYS: 90,
       ADMIN_SESSION_IDLE_MINUTES: 30,
       ADMIN_SESSION_MAX_HOURS: 12,
+      DRIVER_SESSION_HOURS: 14,
       MFA_ENFORCED: overrides.mfaEnforced ?? false,
     },
     logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
@@ -59,7 +67,13 @@ function setup(
       ),
     },
     otpService: {
-      issue: vi.fn(() => Promise.resolve({ expiresIn: 300, resendAfter: 30 })),
+      issue: vi.fn<
+        (
+          purpose: string,
+          dest: string,
+          deliver: (code: string) => Promise<void>,
+        ) => Promise<{ expiresIn: number; resendAfter: number }>
+      >(() => Promise.resolve({ expiresIn: 300, resendAfter: 30 })),
       verify: vi.fn(() => Promise.resolve('ok')),
     },
     mfaService: {
@@ -69,6 +83,7 @@ function setup(
     usersService: {
       findLoginUser: vi.fn(() => Promise.resolve(user)),
       findLoginUserById: vi.fn(() => Promise.resolve(user)),
+      findByPhone: vi.fn(() => Promise.resolve(user)),
       findOrCreateByVerifiedPhone: vi.fn(() =>
         Promise.resolve({ user: user ?? customer, created: overrides.created ?? false }),
       ),
@@ -117,7 +132,8 @@ function setup(
 describe('customer OTP login', () => {
   it('a new number creates a customer session with isNewUser', async () => {
     const t = setup({ user: customer, created: true });
-    const tokens = await t.service.verifyLoginOtp('+919876543210', '123456', meta);
+    t.deps.usersService.findByPhone.mockResolvedValueOnce(null);
+    const tokens = await t.service.verifyLoginOtp('+919876543210', '123456', 'CUSTOMER', meta);
     expect(tokens).toMatchObject({
       status: 'authenticated',
       isNewUser: true,
@@ -132,18 +148,85 @@ describe('customer OTP login', () => {
   it('a wrong code → 401 and an OTP_FAILED event, no user lookup', async () => {
     const t = setup({ user: customer });
     t.deps.otpService.verify.mockResolvedValueOnce('invalid');
-    await expect(t.service.verifyLoginOtp('+919876543210', '000000', meta)).rejects.toMatchObject({
+    await expect(
+      t.service.verifyLoginOtp('+919876543210', '000000', 'CUSTOMER', meta),
+    ).rejects.toMatchObject({
       statusCode: 401,
     });
     expect(t.events.map((e) => e.type)).toEqual(['OTP_FAILED']);
     expect(t.deps.usersService.findOrCreateByVerifiedPhone).not.toHaveBeenCalled();
   });
 
-  it('staff cannot log in with an OTP alone (403)', async () => {
+  it('staff cannot log in with an OTP alone: same 401 as a wrong code (type never revealed)', async () => {
     const t = setup({ user: admin });
-    await expect(t.service.verifyLoginOtp('+919876543210', '123456', meta)).rejects.toMatchObject({
-      statusCode: 403,
-    });
+    await expect(
+      t.service.verifyLoginOtp('+919876543210', '123456', 'CUSTOMER', meta),
+    ).rejects.toMatchObject({ statusCode: 401, message: 'Invalid or expired code' });
+    expect(t.deps.usersService.findOrCreateByVerifiedPhone).not.toHaveBeenCalled();
+  });
+
+  it('a driver phone in the farmer app gets the generic 401 and creates nothing (D-67)', async () => {
+    const t = setup({ user: driver });
+    await expect(
+      t.service.verifyLoginOtp('+919876500001', '123456', 'CUSTOMER', meta),
+    ).rejects.toMatchObject({ statusCode: 401 });
+    expect(t.deps.usersService.findOrCreateByVerifiedPhone).not.toHaveBeenCalled();
+    expect(t.events.at(-1)).toMatchObject({ type: 'LOGIN_FAILED', reason: 'app_mismatch' });
+  });
+});
+
+describe('driver OTP login (D-67)', () => {
+  it('an existing logistics partner gets one shift-long session (14 h idle and absolute)', async () => {
+    const t = setup({ user: driver });
+    const tokens = await t.service.verifyLoginOtp('+919876500001', '123456', 'DRIVER', meta);
+    expect(tokens).toMatchObject({ status: 'authenticated', accessToken: 'jwt-full' });
+    expect(t.deps.sessionsService.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ idleSeconds: 14 * 3_600, absoluteSeconds: 14 * 3_600 }),
+    );
+  });
+
+  it('an unknown phone never creates an account in the driver app (401)', async () => {
+    const t = setup({ user: null });
+    await expect(
+      t.service.verifyLoginOtp('+919876500009', '123456', 'DRIVER', meta),
+    ).rejects.toMatchObject({ statusCode: 401, message: 'Invalid or expired code' });
+    expect(t.deps.usersService.findOrCreateByVerifiedPhone).not.toHaveBeenCalled();
+  });
+
+  it('a farmer phone in the driver app gets the same 401', async () => {
+    const t = setup({ user: customer });
+    await expect(
+      t.service.verifyLoginOtp('+919876543210', '123456', 'DRIVER', meta),
+    ).rejects.toMatchObject({ statusCode: 401 });
+    expect(t.deps.sessionsService.createSession).not.toHaveBeenCalled();
+  });
+
+  it('send: no SMS for a phone that may not use the driver app, but the same answer', async () => {
+    const t = setup({ user: customer });
+    t.deps.otpService.issue.mockImplementationOnce(
+      async (_p: string, _d: string, deliver: (c: string) => Promise<void>) => {
+        await deliver('123456');
+        return { expiresIn: 300, resendAfter: 30 };
+      },
+    );
+    const res = await t.service.sendLoginOtp('+919876543210', 'DRIVER', meta);
+    expect(res).toEqual({ sent: true, expiresIn: 300, resendAfter: 30 });
+    expect(t.deps.smsSender.send).not.toHaveBeenCalled();
+  });
+
+  it('send: an existing driver gets the SMS', async () => {
+    const t = setup({ user: driver });
+    t.deps.otpService.issue.mockImplementationOnce(
+      async (_p: string, _d: string, deliver: (c: string) => Promise<void>) => {
+        await deliver('123456');
+        return { expiresIn: 300, resendAfter: 30 };
+      },
+    );
+    await t.service.sendLoginOtp('+919876500001', 'DRIVER', meta);
+    expect(t.deps.smsSender.send).toHaveBeenCalledWith(
+      '+919876500001',
+      expect.stringContaining('FarmX Driver'),
+    );
   });
 });
 

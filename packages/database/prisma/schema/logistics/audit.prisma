@@ -1,0 +1,26 @@
+// logistics-service feature: audit (D-67). Append-only (UPDATE / DELETE blocked by a trigger in
+// the migration SQL); written in the same transaction as the change it describes. Payloads are
+// masked before they are written (no document numbers, phones or bank data).
+
+model LgxAuditLog {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  actorUserId String?  @db.Uuid
+  /// STAFF · DRIVER · SYSTEM
+  actorType   String   @db.VarChar(12)
+  action      String   @db.VarChar(60)
+  targetType  String   @db.VarChar(30)
+  /// Row id, or the setting key for targetType "setting".
+  targetId    String   @db.VarChar(60)
+  warehouseId String?  @db.Uuid
+  before      Json?
+  after       Json?
+  reason      String?  @db.VarChar(500)
+  requestId   String?  @db.VarChar(64)
+  ip          String?  @db.VarChar(45)
+  at          DateTime @default(now())
+
+  @@index([targetType, targetId, at])
+  @@index([actorUserId, at])
+  @@index([at])
+  @@map("logistics_audit_logs")
+}

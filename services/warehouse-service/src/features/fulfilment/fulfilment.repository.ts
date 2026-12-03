@@ -416,6 +416,38 @@ export class FulfilmentRepository {
       await tx.wmsPackage.createMany({ data: rows.map((r) => ({ ...r, shipmentId })) });
   }
 
+  /** D-67 driver app: the boxes of many shipments (custody scans, cold-chain ranges). */
+  packagesOf(shipmentIds: readonly string[]) {
+    if (shipmentIds.length === 0) return Promise.resolve([]);
+    return withPrismaErrors(() =>
+      this.db.wmsPackage.findMany({
+        where: { shipmentId: { in: [...new Set(shipmentIds)] } },
+        orderBy: [{ shipmentId: 'asc' }, { boxNo: 'asc' }],
+      }),
+    );
+  }
+
+  /** D-67 driver app: who and where of many orders (no lines, no phone). */
+  dropOrders(orderIds: readonly string[]) {
+    if (orderIds.length === 0) return Promise.resolve([]);
+    return withPrismaErrors(() =>
+      this.db.wmsFulfilmentOrder.findMany({
+        where: { orderId: { in: [...new Set(orderIds)] } },
+        select: {
+          orderId: true,
+          orderNo: true,
+          customerName: true,
+          farmName: true,
+          shipTo: true,
+          district: true,
+          pinCode: true,
+          latitude: true,
+          longitude: true,
+        },
+      }),
+    );
+  }
+
   packages(shipmentId: string) {
     return withPrismaErrors(() =>
       this.db.wmsPackage.findMany({ where: { shipmentId }, orderBy: { boxNo: 'asc' } }),
@@ -602,6 +634,7 @@ export class FulfilmentRepository {
         expiresAt: data.expiresAt,
         attempts: 0,
         lockedAt: null,
+        verifiedAt: null,
         lastSentAt: new Date(),
         ...(data.resend ? { resendCount: { increment: 1 } } : {}),
       },
@@ -615,6 +648,11 @@ export class FulfilmentRepository {
 
   pod(shipmentId: string, tx?: Tx) {
     return withPrismaErrors(() => (tx ?? this.db).wmsPod.findUnique({ where: { shipmentId } }));
+  }
+
+  /** D-67: the POD a driver-app stop visit created (confirm saga replay). */
+  podBySource(sourceRef: string, tx?: Tx) {
+    return withPrismaErrors(() => (tx ?? this.db).wmsPod.findUnique({ where: { sourceRef } }));
   }
 
   async createPod(tx: Tx, data: Prisma.WmsPodUncheckedCreateInput) {

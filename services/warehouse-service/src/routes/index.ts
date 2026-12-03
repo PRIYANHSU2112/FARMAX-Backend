@@ -1,3 +1,4 @@
+import { ASSETS_AREA, assetsAdminModule, assetsModule } from '../features/assets/index.js';
 import type { DocsOptions, ServiceModule } from '@farmx/common/server';
 
 import type { WarehouseConfig } from '../config/index.js';
@@ -11,7 +12,11 @@ import { ADMIN_RULES_TAG, storageRulesModule } from '../features/storage-rules/i
 import { ADMIN_TEAM_TAG, teamModule } from '../features/team/index.js';
 import { WMS_PORTAL_TAG, portalModule, portalPanelModule } from '../features/portal/index.js';
 import { ADMIN_SERVICE_AREAS_TAG, serviceAreasModule } from '../features/service-areas/index.js';
-import { ADMIN_WAREHOUSES_TAG, warehousesModule } from '../features/warehouses/index.js';
+import {
+  ADMIN_WAREHOUSES_TAG,
+  warehousesInternalModule,
+  warehousesModule,
+} from '../features/warehouses/index.js';
 import {
   CUTOVER_AREA,
   LIFECYCLE_AREA,
@@ -46,6 +51,7 @@ import {
   BULK_AREA,
   DISPATCH_AREA,
   dispatchAdminModule,
+  dispatchInternalModule,
   dispatchModule,
 } from '../features/dispatch/index.js';
 import { ROUTING_AREA, routingAdminModule, routingModule } from '../features/routing/index.js';
@@ -78,6 +84,7 @@ import { wmsTag } from '../docs/shared.js';
 export const features: readonly ServiceModule[] = [
   auditModule,
   warehousesModule,
+  warehousesInternalModule,
   serviceAreasModule,
   storageModule,
   docksModule,
@@ -99,6 +106,9 @@ export const features: readonly ServiceModule[] = [
   complianceAdminModule,
   dispatchModule,
   dispatchAdminModule,
+  dispatchInternalModule,
+  assetsModule,
+  assetsAdminModule,
   driverLinkModule,
   customerShipmentsModule,
   routingModule,
@@ -225,6 +235,11 @@ export const createDocsOptions = (config: WarehouseConfig): DocsOptions => ({
         name: wmsTag(aud, DISPATCH_AREA),
         description:
           'Route master, carriers, vehicles, drivers, trips (many shipments ↔ many trips), loading, manual weighbridge, gate-out (issue), tracking pings, dispatched orders (W3.08).',
+      },
+      {
+        name: wmsTag(aud, ASSETS_AREA),
+        description:
+          'Cold-chain assets (D-67): shippers, temperature loggers (calibration), coolant; packing assigns them, the pickup custody issues them, returns and cleaning count reuses.',
       },
       {
         name: wmsTag(aud, BULK_AREA),

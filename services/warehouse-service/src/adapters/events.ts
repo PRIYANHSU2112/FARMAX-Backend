@@ -40,6 +40,10 @@ export const WAREHOUSE_BINDINGS = [
   'quality.batch_state_changed.v1',
   'quality.decision_requested.v1',
   'quality.decision_retry_requested.v1',
+  // D-67 logistics-service: driver / vehicle eligibility (documents) for the trip guards.
+  'logistics.eligibility_changed.v1',
+  'logistics.trip_response.v1',
+  'logistics.custody_changed.v1',
 ];
 
 export type EventHandlerMap = Partial<
@@ -113,6 +117,7 @@ export class EventsRuntime {
         this.cradle.stockEventHandlers,
         this.cradle.fulfilmentEventHandlers,
         this.cradle.atpEventHandlers,
+        this.cradle.dispatchEventHandlers,
       ),
     });
     this.consumer = new RabbitConsumer({

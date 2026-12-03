@@ -1,0 +1,68 @@
+// search-service feature: indexing (D-66). One coalescing task per indexed entity (or one REINDEX
+// task per alias) + the append-only admin audit trail. All task SQL is raw (the claim needs
+// FOR UPDATE SKIP LOCKED); the partial / CHECK rules live in the migration.
+
+enum SearchTaskType {
+  PRODUCT
+  DISEASE
+  WAREHOUSE
+  STOCK
+  ORDER
+  PRESCRIPTION
+  REINDEX
+}
+
+enum SearchTaskStatus {
+  PENDING
+  RUNNING
+  DONE
+  FAILED
+}
+
+/// Events bump `generation` (a RUNNING row stays RUNNING); the worker claims a batch under one
+/// `leaseToken`, and every heartbeat, fence and finish update matches that token.
+model SearchIndexTask {
+  id                String           @id @default(uuid(7)) @db.Uuid
+  type              SearchTaskType
+  /// uuid · `<warehouseId>:<variantId>` (STOCK) · the alias name (REINDEX).
+  entityId          String           @db.VarChar(80)
+  status            SearchTaskStatus @default(PENDING)
+  /// +1 per event; DONE only when the claimed generation is still the current one.
+  generation        Int              @default(1)
+  claimedGeneration Int?
+  leaseToken        String?          @db.Uuid
+  leaseUntil        DateTime?
+  /// Counted at claim, so a task that crashes the process still reaches FAILED (8 attempts).
+  attempts          Int              @default(0)
+  nextAttemptAt     DateTime         @default(now())
+  lastError         String?          @db.VarChar(500)
+  /// REINDEX: start of the run (catch-up re-queue after the alias swap) and progress counters.
+  startedAt         DateTime?
+  progress          Json?
+  createdAt         DateTime         @default(now())
+  /// Set explicitly by every raw update (event upserts too): the reindex catch-up reads it.
+  updatedAt         DateTime         @default(now())
+
+  @@unique([type, entityId])
+  @@index([status, nextAttemptAt])
+  @@index([type, updatedAt])
+  @@map("search_index_tasks")
+}
+
+/// Append-only (trigger): reindex and retry requests, attributed and with a reason.
+model SearchAuditLog {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  actorUserId String?  @db.Uuid
+  action      String   @db.VarChar(60)
+  targetType  String   @db.VarChar(30)
+  targetId    String   @db.VarChar(80)
+  reason      String?  @db.VarChar(500)
+  details     Json?
+  requestId   String?  @db.VarChar(64)
+  ip          String?  @db.VarChar(45)
+  at          DateTime @default(now())
+
+  @@index([targetType, targetId, at])
+  @@index([at])
+  @@map("search_audit_logs")
+}

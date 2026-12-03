@@ -239,6 +239,7 @@ export const deliver = async (app: FastifyInstance, type: string, data: object):
     app.diContainer.resolve('stockEventHandlers'),
     app.diContainer.resolve('fulfilmentEventHandlers'),
     app.diContainer.resolve('atpEventHandlers'),
+    app.diContainer.resolve('dispatchEventHandlers'),
   )[type];
   if (handler === undefined) throw new Error(`no handler for ${type}`);
   await app.diContainer.resolve('runInTransaction')((tx) =>
@@ -256,6 +257,9 @@ export const deliver = async (app: FastifyInstance, type: string, data: object):
     ),
   );
 };
+
+/** D-67: phone → driver-app user id handed out by the auth stub. */
+export const appLogins = new Map<string, string>();
 
 export const buildTestApp = async (): Promise<FastifyInstance> => {
   const app = await buildApp({
@@ -276,6 +280,15 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
       requireStaffUser: (id: string) => Promise.resolve(contactOf(id)),
       verifyStepUp: (_userId: string, code: string) =>
         Promise.resolve({ valid: code === '123456', locked: false }),
+      // D-67 driver-app logins: one auth user per phone (a second driver with it → APP_ACCOUNT_IN_USE).
+      upsertLogisticsPartner: (b: { phone: string }) => {
+        const known = appLogins.get(b.phone);
+        const userId = known ?? randomUUID();
+        appLogins.set(b.phone, userId);
+        return Promise.resolve({ userId, created: known === undefined });
+      },
+      setLogisticsPartnerStatus: (_userId: string, b: { status: string }) =>
+        Promise.resolve({ status: b.status }),
       ...teamStub,
     } as never),
     // Category checks are skipped when the catalog cannot be read (null).

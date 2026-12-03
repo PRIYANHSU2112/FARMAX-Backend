@@ -352,3 +352,13 @@ export const rxLineCancelSchema = {
     reasonCode: serviceReason,
   }),
 };
+
+/** D-66 internal: search-service hydration (`ids` ≤ 100, or reindex paging with `after`). */
+export const searchDocsSchema = {
+  querystring: Joi.object({
+    kind: Joi.string().valid('order').required(),
+    ids: Joi.array().items(ID.required()).single().min(1).max(100),
+    after: ID,
+    limit: Joi.number().integer().min(1).max(200).default(200),
+  }).oxor('ids', 'after'),
+};

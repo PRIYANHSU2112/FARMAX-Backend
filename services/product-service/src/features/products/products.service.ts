@@ -4,6 +4,7 @@ import {
   NotFoundError,
   ValidationError,
 } from '@farmx/common/errors';
+import { getRequestContext } from '@farmx/common/middleware';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, isUniqueViolation, mapPrismaError, uniqueViolationFields } from '@farmx/database';
 import type { VariantFactsV1 } from '@farmx/infra/events';
@@ -967,6 +968,14 @@ export class ProductsService {
     if (!(await this.repo.lockProduct(tx, id))) throw new NotFoundError('Product');
     const record = await this.loadOrThrow(tx, id);
     if (ifMatch !== undefined && ifMatch !== record.version) throw versionConflict(record.version);
+    // D-66: every product write locks here, so one outbox row tells search-service to re-read it
+    // (commits or rolls back with the write; search reads the committed state later).
+    await emitProductEvent(
+      tx,
+      'product.updated.v1',
+      { productId: id },
+      getRequestContext()?.requestId ?? id,
+    );
     return record;
   }
 

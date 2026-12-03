@@ -16,3 +16,4 @@ export * from './contracts/support.events.js';
 export * from './contracts/warehouse.events.js';
 export * from './contracts/quality.events.js';
 export * from './contracts/vet.events.js';
+export * from './contracts/logistics.events.js';

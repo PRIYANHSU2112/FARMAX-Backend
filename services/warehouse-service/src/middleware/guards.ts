@@ -47,6 +47,8 @@ export const WAREHOUSE_PERMISSIONS = new Set([
   'logistics.delivery_exception_manage',
   'logistics.fleet_manage',
   'logistics.delivery_confirm',
+  // D-67 cold-chain assets (shippers, loggers, coolant)
+  'logistics.assets_manage',
   // D-62 gate & weighbridge
   'gate.view',
   'gate.operate',

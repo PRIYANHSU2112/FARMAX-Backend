@@ -1,4 +1,10 @@
-import { ConflictError, NotFoundError, ValidationError } from '@farmx/common/errors';
+import {
+  AppError,
+  ConflictError,
+  ErrorCode,
+  NotFoundError,
+  ValidationError,
+} from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
@@ -11,6 +17,8 @@ import type { FlowActor } from './fulfilment.flow.js';
 import type { JsonInput, ShipmentRow, TaskRow } from './fulfilment.repository.js';
 import {
   type ChecklistItem,
+  boxRange,
+  hazConflict,
   invoiceLinesHash,
   invoiceLinesOf,
   istDay,
@@ -51,6 +59,7 @@ export class FulfilmentFloor {
       | 'fulfilmentRepository'
       | 'shipmentFlow'
       | 'stockService'
+      | 'assetsService'
       | 'fulfilmentSettings'
       | 'teamService'
       | 'runInTransaction'
@@ -408,6 +417,10 @@ export class FulfilmentFloor {
         packageType: 'BAG' | 'BOX' | 'PALLET' | 'DRUM' | 'CAN' | 'CASK' | 'TANK';
         weightKg?: number | null;
         count?: number;
+        shipperTag?: string;
+        loggerSerial?: string;
+        sealNo?: string;
+        coolantCount?: number;
       }[];
     },
   ) {
@@ -429,10 +442,57 @@ export class FulfilmentFloor {
       for (const a of picked) await this.repo.updateAllocation(tx, a.id, { status: 'PACKED' });
       for (const l of s.lines)
         await this.repo.updateLine(tx, s.id, l.lineNo, { packedQty: l.pickedQty });
+      // D-67: the box range is the intersection of the lines' temperature classes; HAZ never
+      // travels with cold-chain or feed lines; cold boxes may need a shipper + logger each.
+      const set = await this.deps.fulfilmentSettings.all(s.warehouseId);
+      const variants = await this.deps.stockService.variantRows(
+        s.lines.map((l) => l.variantId),
+        tx,
+      );
+      const range = boxRange(
+        variants.map((v) => v.temperatureClass),
+        set['fulfilment.temperatureRanges'],
+      );
+      if (range === null)
+        throw new AppError(
+          ErrorCode.VALIDATION_ERROR,
+          'These items cannot share a box (temperature ranges do not overlap); split the shipment',
+          422,
+          {
+            details: {
+              reason: 'INCOMPATIBLE_TEMPERATURE_CLASSES',
+              classes: [...new Set(variants.map((v) => v.temperatureClass))],
+            },
+          },
+        );
+      if (hazConflict(variants, set['fulfilment.feedRootCategoryIds']))
+        throw new AppError(
+          ErrorCode.VALIDATION_ERROR,
+          'Hazardous items cannot travel with cold-chain or feed items; split the shipment',
+          422,
+          { details: { reason: 'HAZ_SEGREGATION' } },
+        );
+      if (
+        s.coldRequired &&
+        set['fulfilment.requireColdAssets'] &&
+        input.packages.some((p) => p.shipperTag === undefined || p.loggerSerial === undefined)
+      )
+        throw new AppError(
+          ErrorCode.VALIDATION_ERROR,
+          'Every cold box needs a shipper and a temperature logger',
+          422,
+          { details: { reason: 'COLD_ASSETS_REQUIRED' } },
+        );
       const rows: {
         boxNo: number;
         packageType: (typeof input.packages)[number]['packageType'];
         weightKg: string | null;
+        shipperTag: string | null;
+        loggerSerial: string | null;
+        sealNo: string | null;
+        coolantCount: number;
+        tempMinC: string | null;
+        tempMaxC: string | null;
         createdBy: string;
       }[] = [];
       for (const p of input.packages)
@@ -442,8 +502,15 @@ export class FulfilmentFloor {
             packageType: p.packageType,
             weightKg:
               p.weightKg === undefined || p.weightKg === null ? null : p.weightKg.toFixed(3),
+            shipperTag: p.shipperTag ?? null,
+            loggerSerial: p.loggerSerial ?? null,
+            sealNo: p.sealNo ?? null,
+            coolantCount: p.coolantCount ?? 0,
+            tempMinC: range.minC === null ? null : range.minC.toFixed(1),
+            tempMaxC: range.maxC === null ? null : range.maxC.toFixed(1),
             createdBy: caller.userId,
           });
+      await this.deps.assetsService.packForShipment(tx, { userId: caller.userId }, s, rows);
       await this.repo.replacePackages(tx, s.id, rows);
       await this.deps.shipmentFlow.move(tx, s, 'QC', actor, 'PACKED', {
         data: { palletCount: rows.filter((r) => r.packageType === 'PALLET').length },
