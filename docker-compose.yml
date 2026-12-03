@@ -6,9 +6,8 @@
 # until you do. (infra/docker/compose.stack.yml is the LOCAL stack for `pnpm docker:up`.)
 
 # Monitoring (D-68): Prometheus, Loki, Grafana, ... Off unless COMPOSE_PROFILES=monitoring
-# (docs/monitoring.md).
-include:
-  - path: ./infra/docker/compose.monitoring.yml
+# (docs/monitoring.md). Inlined (not `include:`) so Dokploy sees `grafana` for domain routing;
+# keep in sync with infra/docker/compose.monitoring.yml (used by infra/docker/compose.stack.yml).
 
 # Log rotation for every container
 x-log: &log
@@ -17,6 +16,11 @@ x-log: &log
     options:
       max-size: '10m'
       max-file: '3'
+
+x-mon: &mon
+  <<: *log
+  profiles: [monitoring]
+  restart: unless-stopped
 
 # Shared by every app container: Docker hostnames override the localhost values in .env.
 # Uses DATABASE_URL from .env (e.g. Neon) when set; falls back to the in-stack postgres container.
@@ -313,8 +317,144 @@ services:
       - search-service
       - logistics-service
 
+  # ── Monitoring (profile: monitoring; D-68) ──
+  # Read-only Docker API for Alloy and cAdvisor (GET only, no exec / create / delete), so neither
+  # gets the raw socket (= root on the host).
+  docker-socket-proxy:
+    <<: *mon
+    image: tecnativa/docker-socket-proxy:v0.4.1
+    environment:
+      CONTAINERS: 1
+      EVENTS: 1
+      INFO: 1
+      VERSION: 1
+      POST: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    mem_limit: 64m
+
+  prometheus:
+    <<: *mon
+    image: prom/prometheus:v3.5.0
+    # Prometheus does not read env vars in its config: METRICS_TOKEN goes to a file that the
+    # `farmx-services` job sends as `Authorization: Bearer` (credentials_file).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'printf %s "$${METRICS_TOKEN:-unset}" > /tmp/metrics-token && exec /bin/prometheus "$$@"'
+      - prometheus
+    environment:
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=2GB
+    volumes:
+      - ./infra/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    mem_limit: 512m
+
+  loki:
+    <<: *mon
+    image: grafana/loki:3.5.0
+    command: ['-config.file=/etc/loki/loki.yml']
+    volumes:
+      - ./infra/monitoring/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+    mem_limit: 512m
+
+  # Tails every container's log through the socket proxy, parses Pino JSON, pushes to Loki.
+  alloy:
+    <<: *mon
+    image: grafana/alloy:v1.10.0
+    command: ['run', '--storage.path=/var/lib/alloy/data', '/etc/alloy/config.alloy']
+    volumes:
+      - ./infra/monitoring/config.alloy:/etc/alloy/config.alloy:ro
+      - alloy-data:/var/lib/alloy/data
+    depends_on: [loki, docker-socket-proxy]
+    mem_limit: 256m
+
+  # Per-container CPU, RAM, start time (restarts). Privileged: it reads cgroups and the host rootfs.
+  cadvisor:
+    <<: *mon
+    image: gcr.io/cadvisor/cadvisor:v0.52.1
+    privileged: true
+    devices: ['/dev/kmsg']
+    command:
+      - --docker=tcp://docker-socket-proxy:2375
+      - --docker_only=true
+      - --housekeeping_interval=15s
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.service,com.docker.compose.project
+      - --disable_metrics=advtcp,cpu_topology,cpuset,disk,diskIO,hugetlb,memory_numa,percpu,perf_event,process,referenced_memory,resctrl,sched,tcp,udp
+    volumes:
+      - /:/rootfs:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    depends_on: [docker-socket-proxy]
+    mem_limit: 256m
+
+  # redis-queue is its default target (with BullMQ key sizes); redis-cache via /scrape?target=.
+  redis-exporter:
+    <<: *mon
+    image: oliver006/redis_exporter:v1.67.0
+    environment:
+      REDIS_ADDR: redis://redis-queue:6379
+      REDIS_EXPORTER_CHECK_KEYS: 'bull:*:wait,bull:*:active,bull:*:delayed,bull:*:failed,bull:*:prioritized'
+    mem_limit: 64m
+
+  opensearch-exporter:
+    <<: *mon
+    image: quay.io/prometheuscommunity/elasticsearch-exporter:v1.9.0
+    command: ['--es.uri=http://opensearch:9200', '--es.timeout=5s']
+    mem_limit: 64m
+
+  # Only for a self-hosted Postgres (profile monitoring-postgres). Scraping Neon every 15 s keeps
+  # its compute awake (cost); the admin System Monitoring page shows the real DB from readiness.
+  postgres-exporter:
+    <<: *log
+    profiles: [monitoring-postgres]
+    restart: unless-stopped
+    image: prometheuscommunity/postgres-exporter:v0.17.1
+    environment:
+      DATA_SOURCE_NAME: ${MONITORING_POSTGRES_DSN:-postgresql://farmx:farmx@postgres:5432/farmx?sslmode=disable}
+    mem_limit: 64m
+
+  grafana:
+    <<: *mon
+    image: grafana/grafana:12.1.0
+    # GF_SECURITY_ADMIN_PASSWORD only applies on the FIRST boot (docs/monitoring.md: reset).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - '[ -n "$$GF_SECURITY_ADMIN_PASSWORD" ] || { echo "GRAFANA_ADMIN_PASSWORD is not set (docs/monitoring.md)" >&2; exit 1; }; exec /run.sh'
+    ports:
+      - '${GRAFANA_BIND:-127.0.0.1}:${GRAFANA_PORT:-3091}:3000'
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:3091}
+      GF_AUTH_ANONYMOUS_ENABLED: 'false'
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/1-system-overview.json
+    volumes:
+      - ./infra/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./infra/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./infra/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on: [prometheus, loki]
+    mem_limit: 384m
+
 volumes:
   postgres-data:
   redis-queue-data:
   rabbitmq-data:
   opensearch-data:
+  prometheus-data:
+  loki-data:
+  alloy-data:
+  grafana-data:
