@@ -25,7 +25,22 @@ admin panel ── GET /v1/admin/system/overview ──► gateway ──► /he
 - Logs: one JSON line per API call — `"msg":"request completed"` (or `"slow request"`, warn) with
   `service`, `route`, `method`, `statusCode`, `ms`, `requestId`. No URL, query, IP or body.
 
-### Admin page: Top APIs and Grafana links
+### Admin page: graphs, alert, Top APIs and Grafana links
+
+The page uses 3 gateway APIs (Super Admin GLOBAL): `overview` (live health), `top-apis` and
+`metrics` (graphs).
+
+- **Alert:** when a service is down, a red banner names it (blinking border + dot, `role="alert"`)
+  and its card blinks. The sidebar's **System Monitoring** item shows a blinking red dot on every
+  page (the same cached overview request, every 30 s, paused in a hidden tab). Degraded = amber
+  banner; all fine = green "All systems operational". With "reduce motion" on, they stay steady.
+- **Filters** (house filter panel): **Range** for the graphs (last 1 h / 6 h / 24 h / 7 d) and
+  **Show** (all services / only problems).
+- **Graphs:** `GET /v1/admin/system/metrics?range=1h|6h|24h|7d` — 7 fixed Prometheus queries
+  (steps 60 s / 5 min / 15 min / 2 h; cached 30 s per range): service status timeline (one block
+  per step, uptime %), services up, gateway traffic (success / 4xx / 5xx), p95 with the 200 ms
+  target, error %, BullMQ waiting / failed, containers restarted (3+ = crash loop), memory per
+  service.
 
 - `GET /v1/admin/system/top-apis` (gateway, Super Admin GLOBAL) reads Prometheus
   (`PROMETHEUS_URL`, set to `http://prometheus:9090` in both compose files): the 10 slowest

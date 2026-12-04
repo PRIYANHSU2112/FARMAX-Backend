@@ -956,7 +956,11 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
   (`VITE_GRAFANA_URL`); no embedding (no iframe, no framing headers). Top APIs: gateway
   `GET /v1/admin/system/top-apis` runs 4 fixed PromQL queries on `PROMETHEUS_URL` (slowest p95 /
   15 min, most 5xx / 1 h, per service; cached 15 s; `available: false` when Prometheus is off);
-  Logs / Graphs deep links per service card and per Top APIs row.
+  Logs / Graphs deep links per service card and per Top APIs row. Graphs: gateway
+  `GET /v1/admin/system/metrics?range=1h|6h|24h|7d` (Joi enum, 7 fixed PromQL queries, steps
+  60 s / 5 min / 15 min / 2 h, end on a step boundary, cached 30 s per range, null = no data).
+  Alert: blinking red banner + card ring on the page and a blinking dot on the sidebar item
+  (GLOBAL super_admin; shared overview query every 30 s). Range is a Filters-panel filter.
 - **Not done:** alert rules / notifications, Grafana embedding, Neon metrics.
 
 ### D-67 · logistics-service (:3018): driver app — Phases 1–9 (complete)

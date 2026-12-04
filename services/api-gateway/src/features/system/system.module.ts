@@ -1,9 +1,11 @@
 import { ForbiddenError, ServiceUnavailableError, UnauthorizedError } from '@farmx/common/errors';
+import { Joi } from '@farmx/common/config';
 import { ok } from '@farmx/common/response';
 import { type ServiceModule, defineModule } from '@farmx/common/server';
 import type { preHandlerAsyncHookHandler } from 'fastify';
 
 import type { ServiceUrls } from '../../config/services.js';
+import { METRIC_RANGES, type MetricRange, SystemMetrics } from './system.metrics.js';
 import { type HealthTarget, SystemOverview } from './system.service.js';
 import { TopApis } from './system.top-apis.js';
 
@@ -56,6 +58,7 @@ export const healthTargets = (config: ServiceUrls): HealthTarget[] =>
  * The admin System Monitoring page (Super Admin GLOBAL):
  *   GET /v1/admin/system/overview   health of every service and its dependencies
  *   GET /v1/admin/system/top-apis   slowest routes and routes with the most 5xx (Prometheus)
+ *   GET /v1/admin/system/metrics    history graphs for ?range=1h|6h|24h|7d (Prometheus)
  */
 export const createSystemModule = (
   config: ServiceUrls & { RABBITMQ_URL?: string | undefined; PROMETHEUS_URL?: string | undefined },
@@ -68,6 +71,7 @@ export const createSystemModule = (
     ...fetchOption,
   });
   const topApis = new TopApis({ prometheusUrl: config.PROMETHEUS_URL, ...fetchOption });
+  const metrics = new SystemMetrics({ prometheusUrl: config.PROMETHEUS_URL, ...fetchOption });
   const guard = requireSuperAdmin(config.AUTH_SERVICE_URL, deps.fetch);
   return defineModule({
     name: 'system',
@@ -77,6 +81,20 @@ export const createSystemModule = (
       );
       app.get('/v1/admin/system/top-apis', { preHandler: guard }, async () =>
         ok(await topApis.get()),
+      );
+      app.get<{ Querystring: { range: MetricRange } }>(
+        '/v1/admin/system/metrics',
+        {
+          preHandler: guard,
+          schema: {
+            querystring: Joi.object({
+              range: Joi.string()
+                .valid(...Object.keys(METRIC_RANGES))
+                .default('1h'),
+            }),
+          },
+        },
+        async (request) => ok(await metrics.get(request.query.range)),
       );
     },
   });

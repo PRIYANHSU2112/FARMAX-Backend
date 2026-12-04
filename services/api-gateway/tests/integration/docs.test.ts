@@ -53,6 +53,7 @@ describe('single Swagger at the gateway', () => {
     }>();
     // Plus the gateway's own route (System Monitoring), which is never fetched.
     expect(Object.keys(spec.paths)).toEqual([
+      '/v1/admin/system/metrics',
       '/v1/admin/system/overview',
       '/v1/admin/system/top-apis',
       '/v1/catalog/categories',

@@ -6,7 +6,12 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { ServiceUrls } from '../../src/config/services.js';
-import { SystemOverview, TopApis, createSystemModule } from '../../src/features/system/index.js';
+import {
+  SystemMetrics,
+  SystemOverview,
+  TopApis,
+  createSystemModule,
+} from '../../src/features/system/index.js';
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -235,5 +240,158 @@ describe('SystemOverview', () => {
     expect(probed).toEqual(['rabbitmq:5672']);
     expect(data.infra.rabbitmq).toBe('down');
     expect(JSON.stringify(data)).not.toContain('secret');
+  });
+});
+
+describe('SystemMetrics', () => {
+  // 1h range, 60 s step: end = 999999960 (rounded down), start = end - 3600, 61 points.
+  const NOW = 1_000_000_000_000;
+  const END = 999_999_960;
+  const START = END - 3_600;
+  const points = (value: (i: number) => string | undefined) =>
+    Array.from({ length: 61 }, (_, i) => [START + i * 60, value(i)] as const).filter(
+      (pair): pair is readonly [number, string] => pair[1] !== undefined,
+    );
+  const matrix = (rows: [Record<string, string>, (i: number) => string | undefined][]) =>
+    json(200, {
+      status: 'success',
+      data: {
+        resultType: 'matrix',
+        result: rows.map(([metric, value]) => ({ metric, values: points(value) })),
+      },
+    });
+  const vector = (rows: [Record<string, string>, string][]) =>
+    json(200, {
+      status: 'success',
+      data: {
+        resultType: 'vector',
+        result: rows.map(([metric, v]) => ({ metric, value: [END, v] })),
+      },
+    });
+
+  /** gateway always up; order down from point 30 (gap at 5); auth up with one NaN at 10. */
+  const calls: URL[] = [];
+  const prom = ((input: string | URL) => {
+    const url = new URL(input.toString());
+    calls.push(url);
+    const q = url.searchParams.get('query') ?? '';
+    if (q.includes('avg_over_time'))
+      return Promise.resolve(
+        matrix([
+          [{ service: 'order-service' }, (i) => (i === 5 ? undefined : i < 30 ? '1' : '0')],
+          [{ service: 'api-gateway' }, () => '1'],
+          [{ service: 'auth-service' }, (i) => (i === 10 ? 'NaN' : '1')],
+        ]),
+      );
+    if (q.includes('label_replace'))
+      return Promise.resolve(
+        matrix([
+          [{ class: '2xx' }, () => '2'],
+          [{ class: '3xx' }, () => '1'],
+          [{ class: '4xx' }, () => '0.5'],
+          [{ class: '5xx' }, () => '0.5'],
+        ]),
+      );
+    if (q.includes('histogram_quantile')) return Promise.resolve(matrix([[{}, () => '0.1234']]));
+    if (q.includes('wait|prioritized')) return Promise.resolve(matrix([[{}, () => '5']]));
+    if (q.includes(':failed')) return Promise.resolve(matrix([[{}, () => '2']]));
+    if (q.includes('process_resident'))
+      return Promise.resolve(
+        vector([
+          [{ service: 'api-gateway' }, '52428800'],
+          [{ service: 'order-service' }, '104857600'],
+        ]),
+      );
+    return Promise.resolve(
+      vector([[{ container_label_com_docker_compose_service: 'order-service' }, '3']]),
+    );
+  }) as typeof fetch;
+
+  it('aligns every series to one time axis and derives up count, uptime and error %', async () => {
+    calls.length = 0;
+    const data = await new SystemMetrics({
+      prometheusUrl: 'http://prom',
+      fetch: prom,
+      now: () => NOW,
+    }).get('1h');
+    expect(data.available).toBe(true);
+    expect(data.stepSeconds).toBe(60);
+    expect(data.timestamps).toHaveLength(61);
+    expect([data.timestamps[0], data.timestamps.at(-1)]).toEqual([START, END]);
+    expect(data.timeline.map((t) => t.service)).toEqual([
+      'api-gateway',
+      'auth-service',
+      'order-service',
+    ]);
+    const order = data.timeline[2]!;
+    expect(order.points[5]).toBeNull(); // gap stays a gap
+    expect(order.uptimePct).toBe(48.33); // 29 of 60 known points up
+    expect(data.timeline[1]!.points[10]).toBeNull(); // NaN dropped
+    expect(data.services).toMatchObject({ total: 3 });
+    expect([data.services.up[0], data.services.up[10], data.services.up[40]]).toEqual([3, 2, 2]);
+    expect(data.traffic.success[0]).toBe(3); // 2xx + 3xx
+    expect(data.errorRatePct[0]).toBe(12.5); // 0.5 of 4 req/s
+    expect(data.latencyP95Ms[0]).toBe(123);
+    expect([data.queues.waiting[0], data.queues.failed[0]]).toEqual([5, 2]);
+    expect(data.memory).toEqual([
+      { service: 'order-service', mb: 100 },
+      { service: 'api-gateway', mb: 50 },
+    ]);
+    expect(data.restarts).toEqual([{ container: 'order-service', restarts: 3 }]);
+    const range = calls.find((u) => u.pathname.endsWith('/query_range'))!;
+    expect(Object.fromEntries(range.searchParams)).toMatchObject({
+      start: String(START),
+      end: String(END),
+      step: '60',
+    });
+  });
+
+  it('sends 7 fixed queries once per range, cached per range', async () => {
+    calls.length = 0;
+    const metrics = new SystemMetrics({
+      prometheusUrl: 'http://prom',
+      fetch: prom,
+      now: () => NOW,
+    });
+    await Promise.all([metrics.get('1h'), metrics.get('1h')]);
+    expect(calls).toHaveLength(7);
+    await metrics.get('6h');
+    expect(calls).toHaveLength(14);
+    expect(
+      calls
+        .slice(7)
+        .find((u) => u.pathname.endsWith('/query_range'))
+        ?.searchParams.get('step'),
+    ).toBe('300');
+  });
+
+  it('is "not available" without Prometheus or when it fails', async () => {
+    expect(await new SystemMetrics({}).get('24h')).toMatchObject({
+      available: false,
+      timeline: [],
+    });
+    const down = new SystemMetrics({
+      prometheusUrl: 'http://prom',
+      fetch: () => Promise.resolve(json(503, {})),
+    });
+    expect(await down.get('7d')).toMatchObject({
+      available: false,
+      range: '7d',
+      stepSeconds: 7_200,
+    });
+  });
+});
+
+describe('GET /v1/admin/system/metrics', () => {
+  const metrics = (query: string, authorization = 'Bearer super') =>
+    app!.inject({ url: `/v1/admin/system/metrics${query}`, headers: { authorization } });
+
+  it('accepts only the 4 ranges, for a GLOBAL Super Admin', async () => {
+    await build();
+    expect((await metrics('?range=2d')).statusCode).toBe(422);
+    expect((await metrics('?range=1h', 'Bearer staff')).statusCode).toBe(403);
+    const res = await metrics('');
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ data: { available: false, range: '1h', stepSeconds: 60 } });
   });
 });
