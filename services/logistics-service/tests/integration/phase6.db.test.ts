@@ -27,6 +27,7 @@ describe.skipIf(DB_URL === undefined)('logistics-service Phase 6 against Postgre
     'logistics.statements_view',
     'logistics.statements_approve',
     'logistics.bank_change_approve',
+    'logistics.payout_release',
     'drivers.view',
   ];
   let finance: string;
@@ -161,14 +162,35 @@ describe.skipIf(DB_URL === undefined)('logistics-service Phase 6 against Postgre
     return db().lgxEarningStatement.findUniqueOrThrow({ where: { id: statementId } });
   };
 
-  const bank = (userId: string, accountName: string, accountNumber = '123456789012') =>
+  const bank = (
+    userId: string,
+    accountName: string,
+    accountNumber = '123456789012',
+    passbook = true,
+  ) =>
     call(app, 'PUT', '/driver-app/bank', userId, {
       accountType: 'BANK_ACCOUNT',
       accountName,
       ifsc: 'SBIN0001234',
       accountNumber,
       confirmAccountNumber: accountNumber,
+      ...(passbook ? { passbookReceipt: rcpt() } : {}),
     });
+  /** `earnings.payoutMode` (missing keys of a saved value fall back to the defaults). */
+  const payoutMode = (mode: 'MANUAL' | 'RAZORPAYX') =>
+    db().lgxSetting.upsert({
+      where: { key: 'earnings' },
+      create: { key: 'earnings', value: { payoutMode: mode } },
+      update: { value: { payoutMode: mode } },
+    });
+  const approvedDay = async () => {
+    const day = await workDay();
+    await settle(day.statementId);
+    await call(app, 'POST', '/admin/logistics/statements/approve', approver, {
+      statementIds: [day.statementId],
+    });
+    return day;
+  };
 
   it('rate cards; a day becomes a DRAFT at shift end, settles, is adjusted, and approved once by another person (x10)', async () => {
     expect((await card(W)).statusCode).toBe(201);
@@ -249,15 +271,157 @@ describe.skipIf(DB_URL === undefined)('logistics-service Phase 6 against Postgre
     ).toBe(403);
   });
 
-  it('payouts: held without a verified bank; name mismatch fails; paid once verified; queued / failed / retried by attempt', async () => {
-    const approved = async () => {
-      const day = await workDay();
-      await settle(day.statementId);
-      await call(app, 'POST', '/admin/logistics/statements/approve', approver, {
-        statementIds: [day.statementId],
-      });
-      return day;
+  it('manual payouts: finance checks the passbook; the home warehouse pays and records it; never the approver; once (x10)', async () => {
+    await payoutMode('MANUAL');
+    const releaser = staff([], {
+      [W]: ['logistics.payout_release', 'logistics.statements_view', 'drivers.view'],
+    });
+    const elsewhere = staff([], { [randomUUID()]: ['logistics.payout_release', 'drivers.view'] });
+    const row = (id: string) => db().lgxEarningStatement.findUniqueOrThrow({ where: { id } });
+    const a = await approvedDay();
+    await svc().payoutDue();
+    expect(await row(a.statementId)).toMatchObject({
+      status: 'APPROVED',
+      payoutHoldReason: 'BANK_NOT_VERIFIED',
+    });
+
+    // The driver adds the account with a passbook photo; the app never shows the full number.
+    expect(reasonOf(await bank(a.userId, 'Sanaka Ramesh', '123456789012', false))).toBe(
+      'PASSBOOK_REQUIRED',
+    );
+    const mine = data<{ change: { bankAccountId: string } }>(await bank(a.userId, 'Sanaka Ramesh'));
+    expect(mine).toMatchObject({
+      account: null,
+      change: { status: 'VALIDATING', last4: '9012', passbookOnFile: true },
+    });
+    expect(JSON.stringify(mine)).not.toContain('123456789012');
+    const pending = mine.change.bankAccountId;
+    const stored = await db().lgxBankAccount.findUniqueOrThrow({ where: { id: pending } });
+    expect(stored.fundAccountId).toBeNull();
+    expect(Buffer.from(stored.payeeCipher ?? new Uint8Array()).toString('utf8')).not.toContain(
+      '123456789012',
+    );
+
+    // Finance compares the passbook with the number (audited), then approves.
+    const list = await call(
+      app,
+      'GET',
+      '/admin/logistics/bank-accounts?status=VALIDATING',
+      finance,
+    );
+    expect(list.body).not.toContain('123456789012');
+    const checked = data<{ accountNumber: string | null; passbookUrl: string | null }>(
+      await call(app, 'GET', `/admin/logistics/bank-accounts/${pending}`, finance),
+    );
+    expect(checked.accountNumber).toBe('123456789012');
+    expect(checked.passbookUrl).toContain('https://signed.test/');
+    expect(
+      await db().lgxAuditLog.count({ where: { action: 'bank_account.viewed', targetId: pending } }),
+    ).toBe(1);
+    expect(
+      data(
+        await call(app, 'POST', `/admin/logistics/bank-accounts/${pending}/approve`, finance, {}),
+      ),
+    ).toMatchObject({ status: 'ACTIVE', accountNumber: null });
+
+    // The home warehouse sees where to pay (audited); another warehouse does not.
+    const payeeUrl = `/logistics/statements/${a.statementId}/payee`;
+    expect((await call(app, 'GET', payeeUrl, elsewhere)).statusCode).toBe(404);
+    expect(data(await call(app, 'GET', payeeUrl, releaser))).toMatchObject({
+      payablePaise: 91_860,
+      payee: { accountNumber: '123456789012', ifsc: 'SBIN0001234', accountName: 'Sanaka Ramesh' },
+    });
+    expect(
+      await db().lgxAuditLog.count({
+        where: { action: 'statement.payee_viewed', targetId: a.statementId },
+      }),
+    ).toBe(1);
+
+    // Four eyes: the approver may not record the payment; then it is recorded once.
+    const pay = {
+      reference: 'sbin326120312345',
+      method: 'BANK_TRANSFER',
+      paidOn: today(),
+      note: 'NEFT from the FarmX account',
     };
+    const markPaid = (who: string, prefix = '/logistics') =>
+      call(app, 'POST', `${prefix}/statements/${a.statementId}/mark-paid`, who, pay);
+    expect(reasonOf(await markPaid(approver, '/admin/logistics'))).toBe('SAME_PERSON');
+    const tomorrow = new Date(Date.now() + 5.5 * 3_600_000 + 86_400_000).toISOString().slice(0, 10);
+    expect(
+      (
+        await call(app, 'POST', `/logistics/statements/${a.statementId}/mark-paid`, releaser, {
+          ...pay,
+          paidOn: tomorrow,
+        })
+      ).statusCode,
+    ).toBe(422);
+    const res = await Promise.all(Array.from({ length: 10 }, () => markPaid(releaser)));
+    expect(res.filter((r) => r.statusCode === 200)).toHaveLength(1);
+    expect(res.filter((r) => reasonOf(r) === 'INVALID_STATE')).toHaveLength(9);
+    expect(await row(a.statementId)).toMatchObject({
+      status: 'PAID',
+      utr: 'SBIN326120312345',
+      releasedBy: releaser,
+      payoutMethod: 'BANK_TRANSFER',
+      payeeBankAccountId: pending,
+      payoutHoldReason: null,
+    });
+    const txs = data<{ statementId: string; utr: string | null; status: string }[]>(
+      await call(app, 'GET', '/driver-app/wallet/transactions', a.userId),
+    );
+    expect(txs.find((t) => t.statementId === a.statementId)).toMatchObject({
+      status: 'PAID',
+      utr: 'SBIN326120312345',
+    });
+    expect(payments.payouts.some((p) => p.sourceRef.includes(a.statementId))).toBe(false);
+
+    // A pending bank change holds the release until finance approves it after 48 h.
+    const b = await approvedDay();
+    const first = data<{ change: { bankAccountId: string } }>(
+      await bank(b.userId, 'Sanaka Ramesh'),
+    );
+    await call(
+      app,
+      'POST',
+      `/admin/logistics/bank-accounts/${first.change.bankAccountId}/approve`,
+      finance,
+      {},
+    );
+    const change = data<{
+      change: { bankAccountId: string; coolingUntil: string };
+      payoutsHeld: string;
+    }>(await bank(b.userId, 'Sanaka Ramesh', '999988887777'));
+    expect(change).toMatchObject({
+      change: { status: 'VALIDATING' },
+      payoutsHeld: 'BANK_CHANGE_PENDING',
+    });
+    expect(change.change.coolingUntil).not.toBeNull();
+    const payB = () =>
+      call(app, 'POST', `/logistics/statements/${b.statementId}/mark-paid`, releaser, pay);
+    expect(reasonOf(await payB())).toBe('BANK_CHANGE_PENDING');
+    const approveChange = `/admin/logistics/bank-accounts/${change.change.bankAccountId}/approve`;
+    expect(reasonOf(await call(app, 'POST', approveChange, finance, {}))).toBe('COOLING_PERIOD');
+    await db().lgxBankAccount.update({
+      where: { id: change.change.bankAccountId },
+      data: { coolingUntil: new Date(Date.now() - 1000) },
+    });
+    await call(app, 'POST', approveChange, finance, {});
+    expect((await payB()).statusCode).toBe(200);
+    expect((await row(b.statementId)).payeeBankAccountId).toBe(change.change.bankAccountId);
+  });
+
+  it('RazorpayX payouts (setting): held without a verified bank; name mismatch fails; paid once verified; queued / failed / retried by attempt', async () => {
+    await payoutMode('RAZORPAYX');
+    try {
+      await razorpayxFlow();
+    } finally {
+      await payoutMode('MANUAL');
+    }
+  });
+
+  const razorpayxFlow = async () => {
+    const approved = approvedDay;
     const row = (id: string) => db().lgxEarningStatement.findUniqueOrThrow({ where: { id } });
     const a = await approved();
     await svc().payoutDue();
@@ -359,7 +523,7 @@ describe.skipIf(DB_URL === undefined)('logistics-service Phase 6 against Postgre
     });
     expect(rows.map((r) => r.status)).toEqual(['FAILED', 'REPLACED', 'ACTIVE']);
     expect(JSON.stringify(rows)).not.toContain('999988887777');
-  });
+  };
 
   it('no rate card → system hold until one exists; lost shippers after settling → next statement; TDS CSV; chart', async () => {
     const W2 = randomUUID();

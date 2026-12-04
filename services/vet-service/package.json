@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run --passWithNoTests",
-    "transitions:sql": "node --import tsx scripts/transitions-sql.ts"
+    "transitions:sql": "node --import tsx scripts/transitions-sql.ts",
+    "seed:demo": "node --import tsx --env-file-if-exists=../../.env scripts/seed-demo.ts"
   },
   "dependencies": {
     "@farmx/common": "workspace:*",

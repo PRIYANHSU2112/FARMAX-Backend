@@ -61,6 +61,7 @@ interface Deps {
 }
 
 const VIEW_KEY = 'logistics.statements_view';
+const RELEASE_KEY = 'logistics.payout_release';
 const SYSTEM = (requestId: string) => ({ userId: null, type: 'SYSTEM' as const, requestId });
 /** Stops whose outcome is still being synced or reviewed (the statement waits). */
 const UNRESOLVED = new Set<string>([...PENDING_SYNC, 'AWAITING_OVERRIDE']);
@@ -571,6 +572,103 @@ export class StatementsService {
     return { driverId, tdsExempt: input.tdsExempt, panMasked: tax.panMasked };
   }
 
+  // ── manual payouts (D-67 amendment 2026-12-04): finance approves, the warehouse pays ──
+
+  /** The releaser's guard: the statement's home warehouse (pool drivers: GLOBAL only). */
+  private releasable(caller: Caller, st: StatementRow) {
+    requireAt(caller, RELEASE_KEY, st.warehouseId, 'Statement');
+    if (st.status !== 'APPROVED') throw invalid(st.status);
+  }
+
+  /** Where to send the money: the driver's ACTIVE account in clear. Every read is audited. */
+  async payee(caller: Caller, id: string) {
+    const d = this.deps;
+    const st = await d.statementsRepository.find(id);
+    if (st === null) throw new NotFoundError('Statement');
+    this.releasable(caller, st);
+    const p = await d.bankService.payee(st.driverId);
+    if ('held' in p) throw conflict(p.held, 'The driver has no verified bank account to pay into');
+    await d.runInTransaction((tx) =>
+      d.auditService.record(tx, actorOf(caller), {
+        action: 'statement.payee_viewed',
+        targetType: 'statement',
+        targetId: st.id,
+        warehouseId: st.warehouseId,
+        after: { bankAccountId: p.bankAccountId },
+      }),
+    );
+    return {
+      statementId: st.id,
+      statementNo: st.statementNo,
+      date: ymd(st.date),
+      payablePaise: st.payablePaise,
+      payee: p,
+    };
+  }
+
+  /**
+   * The warehouse paid by hand: APPROVED → PAID with the bank reference. Never by the approver or
+   * an adjuster (four eyes), only into the driver's ACTIVE account, once (row lock).
+   */
+  async markPaid(
+    caller: Caller,
+    id: string,
+    input: { reference: string; method: 'BANK_TRANSFER' | 'UPI'; paidOn: string; note?: string },
+  ) {
+    const d = this.deps;
+    if ((await d.settingsService.get('earnings')).payoutMode !== 'MANUAL')
+      throw conflict('PAYOUT_MODE_AUTOMATIC', 'Payouts are sent by RazorpayX in this setup');
+    if (input.paidOn > indiaToday())
+      throw new ValidationError([{ path: 'body.paidOn', message: 'cannot be in the future' }]);
+    await d.runInTransaction(async (tx) => {
+      const st = await d.statementsRepository.lock(tx, id);
+      if (st === null) throw new NotFoundError('Statement');
+      this.releasable(caller, st);
+      const adjusters = (await d.statementsRepository.adjustmentsOf([st.id], tx)).map(
+        (a) => a.createdBy,
+      );
+      if (st.approvedBy === caller.userId || adjusters.includes(caller.userId))
+        throw new ForbiddenError(
+          'You approved or adjusted this statement; another person must pay it',
+          {
+            details: { reason: 'SAME_PERSON' },
+          },
+        );
+      const account = await d.bankService.payoutAccount(st.driverId);
+      if ('held' in account)
+        throw conflict(account.held, 'The driver has no verified bank account to pay into');
+      const data = {
+        status: 'PAID',
+        utr: input.reference,
+        paidAt: toDate(input.paidOn),
+        releasedBy: caller.userId,
+        payoutMethod: input.method,
+        payoutNote: input.note ?? null,
+        payeeBankAccountId: account.bankAccountId,
+        payoutHoldReason: null,
+      };
+      await d.statementsRepository.update(tx, st.id, data);
+      await d.auditService.record(tx, actorOf(caller), {
+        action: 'statement.paid_manually',
+        targetType: 'statement',
+        targetId: st.id,
+        warehouseId: st.warehouseId,
+        reason: input.note ?? null,
+        before: { status: st.status },
+        after: {
+          status: 'PAID',
+          payablePaise: st.payablePaise,
+          reference: input.reference,
+          method: input.method,
+          paidOn: input.paidOn,
+          bankAccountId: account.bankAccountId,
+        },
+      });
+      await this.emit(tx, { ...st, status: 'PAID' }, caller.requestId);
+    });
+    return this.detail(id);
+  }
+
   private async kickPayouts(): Promise<void> {
     try {
       await this.deps.jobsRuntime.enqueue('statement-payouts');
@@ -581,9 +679,14 @@ export class StatementsService {
 
   // ── payouts ──
 
-  /** Job (every 15 min + after approvals): approved statements → RazorpayX through payment-service. */
+  /**
+   * Job (every 15 min + after approvals). A zero day is closed as PAID. MANUAL mode: the warehouse
+   * pays by hand (`markPaid`); the job only keeps "payout waits" (bank) up to date. RAZORPAYX mode:
+   * approved statements → RazorpayX through payment-service.
+   */
   async payoutDue(): Promise<{ sent: number; held: number; paidZero: number }> {
     const d = this.deps;
+    const manual = (await d.settingsService.get('earnings')).payoutMode === 'MANUAL';
     let sent = 0;
     let held = 0;
     let paidZero = 0;
@@ -600,13 +703,20 @@ export class StatementsService {
         }
         continue;
       }
-      const account = await d.bankService.payoutAccount(st.driverId);
-      if ('held' in account) {
-        held += 1;
-        if (st.payoutHoldReason !== account.held)
-          await d.statementsRepository.move(st.id, st.status, { payoutHoldReason: account.held });
+      const found = await d.bankService.payoutAccount(st.driverId);
+      const hold =
+        'held' in found
+          ? found.held
+          : !manual && found.fundAccountId === null
+            ? ('BANK_NOT_LINKED' as const)
+            : null;
+      if (hold !== null) held += 1;
+      if (manual || hold !== null) {
+        if (st.payoutHoldReason !== hold)
+          await d.statementsRepository.move(st.id, st.status, { payoutHoldReason: hold });
         continue;
       }
+      const fundAccountId = 'held' in found ? '' : (found.fundAccountId ?? '');
       let attempt = st.payoutAttempt;
       if (st.status === 'APPROVED') {
         attempt += 1;
@@ -626,7 +736,7 @@ export class StatementsService {
       try {
         const p = await d.paymentClient.createPayout({
           sourceRef,
-          fundAccountId: account.fundAccountId,
+          fundAccountId,
           amountPaise: st.payablePaise,
         });
         sent += 1;
@@ -904,7 +1014,10 @@ export class StatementsService {
       today: todays === null ? null : summaryView(todays),
       recent: rows.slice(0, 5).map(summaryView),
       bank: { account: bank.account, payoutsHeld: bank.payoutsHeld },
-      payoutNote: 'Approved earnings are paid to your bank, usually the next working day.',
+      payoutNote:
+        (await this.deps.settingsService.get('earnings')).payoutMode === 'MANUAL'
+          ? 'Approved earnings are paid to your bank by your warehouse, usually the next working day.'
+          : 'Approved earnings are paid to your bank, usually the next working day.',
     };
   }
 

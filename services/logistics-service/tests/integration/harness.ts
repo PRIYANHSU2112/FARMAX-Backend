@@ -168,6 +168,14 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
         return Promise.resolve();
       },
     } as never),
+    ifscClient: asValue({
+      lookup: (code: string) =>
+        Promise.resolve(
+          code === 'XXXX0000000'
+            ? null
+            : { bank: 'State Bank of India', branch: 'Tanuku', city: 'Tanuku' },
+        ),
+    } as never),
     paymentClient: asValue({
       createFundAccount: (
         _driverId: string,

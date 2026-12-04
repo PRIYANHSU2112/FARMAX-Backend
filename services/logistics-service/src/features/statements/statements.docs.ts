@@ -133,7 +133,64 @@ export const walletDocs: Record<'wallet' | 'chart' | 'transactions' | 'statement
   },
 };
 
-export const statementsDocs = (aud: Audience): Record<'list' | 'detail', RouteDocs> => ({
+const RELEASE_AUTH = (aud: Audience) =>
+  `${AUTH_STAFF(aud)} Permission \`logistics.payout_release\` at the driver's home warehouse${aud === 'admin' ? ' (GLOBAL)' : ' (pool drivers: GLOBAL only)'}.`;
+
+export const statementsDocs = (
+  aud: Audience,
+): Record<'list' | 'detail' | 'payee' | 'markPaid', RouteDocs> => ({
+  payee: {
+    tag: tagOf(aud, STATEMENTS_AREA),
+    summary: 'Pay to (driver account)',
+    description:
+      "Manual payouts: the driver's ACTIVE bank account or UPI id **in full** (decrypted) for the person paying an APPROVED statement. Every read is audited. 409 `BANK_NOT_VERIFIED` / `BANK_CHANGE_PENDING` while the driver has no account to pay into.",
+    auth: RELEASE_AUTH(aud),
+    rateLimit: 'none',
+    success: {
+      status: 200,
+      description: 'Payee',
+      example: {
+        success: true,
+        data: {
+          statementId: IDS.document,
+          statementNo: 'ES-261203-3C4D9C01',
+          date: '2026-12-03',
+          payablePaise: 148_210,
+          payee: {
+            bankAccountId: IDS.checklist,
+            accountType: 'BANK_ACCOUNT',
+            accountName: 'Sanaka Ramesh',
+            bankName: 'State Bank of India',
+            branch: 'Tanuku',
+            ifsc: 'SBIN0001234',
+            accountNumber: '123456789012',
+            vpa: null,
+          },
+        },
+      },
+    },
+    errors: [403, 404, 409],
+  },
+  markPaid: {
+    tag: tagOf(aud, STATEMENTS_AREA),
+    summary: 'Mark paid (manual payout)',
+    description:
+      'After paying the driver from FarmX\'s bank (transfer or UPI), record it: APPROVED → PAID with the bank reference (UTR), method and date; the driver gets the "paid" push and sees the reference in the wallet. Four eyes: never by the person who approved or adjusted it (403 `SAME_PERSON`). Only into the driver\'s ACTIVE account (409 `BANK_NOT_VERIFIED` / `BANK_CHANGE_PENDING`); once (409 `INVALID_STATE`). 409 `PAYOUT_MODE_AUTOMATIC` when payouts go through RazorpayX. Audited.',
+    auth: RELEASE_AUTH(aud),
+    rateLimit: '60 writes per user per minute',
+    requestExample: {
+      reference: 'SBIN326120312345',
+      method: 'BANK_TRANSFER',
+      paidOn: '2026-12-04',
+      note: 'NEFT from FarmX current account',
+    },
+    success: {
+      status: 200,
+      description: 'Paid',
+      example: { success: true, data: { ...detail, status: 'PAID', utr: 'SBIN326120312345' } },
+    },
+    errors: [403, 404, 409, 422],
+  },
   list: {
     tag: tagOf(aud, STATEMENTS_AREA),
     summary: 'Driver statements',

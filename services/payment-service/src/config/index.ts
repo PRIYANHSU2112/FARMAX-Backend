@@ -36,10 +36,11 @@ export interface PaymentConfig extends BaseConfig {
   MOCK_KEY_SECRET: string;
   MOCK_WEBHOOK_SECRET: string;
   /**
-   * D-67 driver payouts: `razorpayx` (real money; uses RAZORPAY_KEY_ID / SECRET) or `mock` (dev /
-   * test). Mock is REFUSED when APP_ENV=prod.
+   * D-67 driver payouts: `off` (default in prod: drivers are paid by hand, no RazorpayX account
+   * needed), `razorpayx` (real money; uses RAZORPAY_KEY_ID / SECRET) or `mock` (dev / test).
+   * Mock is REFUSED when APP_ENV=prod.
    */
-  PAYOUT_PROVIDER: 'razorpayx' | 'mock';
+  PAYOUT_PROVIDER: 'razorpayx' | 'mock' | 'off';
   /** RazorpayX business account the payouts are paid from. */
   RAZORPAYX_ACCOUNT_NUMBER?: string;
   RAZORPAYX_WEBHOOK_SECRET?: string;
@@ -108,15 +109,15 @@ const schema = Joi.object<PaymentConfig>({
   MOCK_KEY_SECRET: Joi.string().min(16).default('mock-key-secret-not-for-production'),
   MOCK_WEBHOOK_SECRET: Joi.string().min(16).default('mock-webhook-secret-not-for-production'),
   PAYOUT_PROVIDER: Joi.string()
-    .valid('razorpayx', 'mock')
-    .default((parent: { APP_ENV?: string }) => (parent.APP_ENV === 'prod' ? 'razorpayx' : 'mock'))
+    .valid('razorpayx', 'mock', 'off')
+    .default((parent: { APP_ENV?: string }) => (parent.APP_ENV === 'prod' ? 'off' : 'mock'))
     .when('APP_ENV', {
       is: 'prod',
-      then: Joi.valid(Joi.override, 'razorpayx').messages({
+      then: Joi.valid(Joi.override, 'razorpayx', 'off').messages({
         'any.only': 'PAYOUT_PROVIDER=mock is not allowed when APP_ENV=prod',
       }),
     }),
-  RAZORPAYX_ACCOUNT_NUMBER: razorpayxRequired(Joi.string().pattern(/^d{6,20}$/)),
+  RAZORPAYX_ACCOUNT_NUMBER: razorpayxRequired(Joi.string().pattern(/^\d{6,20}$/)),
   RAZORPAYX_WEBHOOK_SECRET: razorpayxRequired(Joi.string().min(8)),
   MOCK_PAYOUT_BALANCE_PAISE: Joi.number().integer().min(0).default(1_000_000_000),
   IFSC_API_URL: Joi.string()

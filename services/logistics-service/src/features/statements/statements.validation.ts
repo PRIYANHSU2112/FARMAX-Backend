@@ -42,6 +42,22 @@ export const tdsExemptBody = {
   params: Joi.object({ driverId: ID.required() }),
   body: Joi.object({ tdsExempt: Joi.boolean().required(), reason: REASON.required() }),
 };
+/** Manual payout recorded by the releaser (bank reference / UTR from the bank's confirmation). */
+export const markPaidBody = {
+  ...statementParams,
+  body: Joi.object({
+    reference: Joi.string()
+      .trim()
+      .uppercase()
+      .pattern(/^[A-Z0-9/-]{4,40}$/)
+      .required()
+      .messages({ 'string.pattern.base': 'letters, digits, / and - (4–40), e.g. the UTR' }),
+    method: Joi.string().valid('BANK_TRANSFER', 'UPI').required(),
+    paidOn: DATE.required(),
+    note: Joi.string().trim().max(300),
+  }),
+};
+
 export const tdsReportQuery = {
   querystring: Joi.object({
     month: Joi.string()

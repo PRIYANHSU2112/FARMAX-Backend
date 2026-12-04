@@ -74,7 +74,7 @@ export const bankDocs: Record<
     tag: DRIVER_TAG(BANK_AREA),
     summary: 'Add or change my bank account',
     description:
-      "Bank account (IFSC + number typed twice) or UPI id, in the account holder's name. The number goes once to RazorpayX through payment-service (penny drop + name match) and is never stored: only the last 4 digits. The first account becomes ACTIVE when verified; a change waits 48 h and needs finance approval (payouts are held meanwhile; SMS / push notices). Optional passbook photo (`bank_proof` upload): deleted once the account is decided, at most 7 days later. One change at a time (409 `BANK_CHANGE_IN_PROGRESS`); unknown IFSC → 422 `IFSC_NOT_FOUND`.",
+      "Bank account (IFSC + number typed twice) or UPI id, in the account holder's name. **Manual payouts (default):** a passbook / cheque photo is required (`bank_proof` upload; 422 `PASSBOOK_REQUIRED`); the number is stored encrypted for the warehouse that pays, the app only ever shows the last 4 digits; finance checks the photo and approves (status VALIDATING until then). **RazorpayX payouts:** the number goes once to RazorpayX (penny drop + name match) and only the last 4 digits are kept. Either way a change waits 48 h and needs finance approval (payouts are held meanwhile; push notice). The photo is deleted once the account is decided. One change at a time (409 `BANK_CHANGE_IN_PROGRESS`); unknown IFSC → 422 `IFSC_NOT_FOUND`.",
     auth: AUTH_DRIVER,
     rateLimit: '60 writes per user per minute',
     headers: IDEMPOTENCY_HEADER,
@@ -96,7 +96,7 @@ export const bankDocs: Record<
   list: {
     tag: tagOf('admin', BANK_AREA),
     summary: 'Driver bank accounts',
-    description: `Newest first; \`status=AWAITING_APPROVAL\` = the change queue. ${KEY}.`,
+    description: `Newest first; \`status=VALIDATING\` = waiting for the passbook check (manual payouts), \`AWAITING_APPROVAL\` = RazorpayX-checked changes. ${KEY}.`,
     auth: AUTH_GLOBAL,
     rateLimit: 'none',
     success: {
@@ -109,7 +109,7 @@ export const bankDocs: Record<
   detail: {
     tag: tagOf('admin', BANK_AREA),
     summary: 'Bank account detail',
-    description: KEY,
+    description: `While the account is undecided: \`passbookUrl\` (signed link to the photo) and the full \`accountNumber\` / \`vpa\` to compare with it; that read is audited. ${KEY}.`,
     auth: AUTH_GLOBAL,
     rateLimit: 'none',
     success: {
@@ -121,8 +121,8 @@ export const bankDocs: Record<
   },
   approve: {
     tag: tagOf('admin', BANK_AREA),
-    summary: 'Approve a bank account change',
-    description: `Only after the cooling period (409 \`COOLING_PERIOD\`): the new account becomes ACTIVE, the old one REPLACED; held payouts continue. Audited. ${KEY}.`,
+    summary: 'Approve a bank account',
+    description: `After checking the passbook (manual payouts, VALIDATING) or the RazorpayX check (AWAITING_APPROVAL). A change only after the 48 h cooling period (409 \`COOLING_PERIOD\`): the new account becomes ACTIVE, the old one REPLACED; held payouts continue. Audited. ${KEY}.`,
     auth: AUTH_GLOBAL,
     rateLimit: '60 writes per user per minute',
     success: {

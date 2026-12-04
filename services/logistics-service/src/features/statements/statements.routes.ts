@@ -5,6 +5,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import {
   type Audience,
   audRead,
+  audWrite,
   callerOf,
   driverOf,
   driverRead,
@@ -16,6 +17,7 @@ import {
   adjustBody,
   approveBody,
   chartQuery,
+  markPaidBody,
   reasonBody,
   statementParams,
   statementsQuery,
@@ -26,6 +28,7 @@ import {
 
 const VIEW = 'logistics.statements_view';
 const APPROVE = 'logistics.statements_approve';
+const RELEASE = 'logistics.payout_release';
 
 /** Driver app `/driver-app/wallet*`. */
 export const walletRoutes: FastifyPluginAsync = async (app) => {
@@ -75,6 +78,20 @@ export const statementsRoutes =
       '/statements/:id',
       { schema: { ...statementParams, ...routeDocs(D.detail) }, preHandler: audRead(aud, VIEW) },
       async (req) => ok(await service().panelDetail(callerOf(req), req.params.id)),
+    );
+    // Manual payouts: the driver's home warehouse pays (finance approved it before).
+    app.get<{ Params: { id: string } }>(
+      '/statements/:id/payee',
+      { schema: { ...statementParams, ...routeDocs(D.payee) }, preHandler: audRead(aud, RELEASE) },
+      async (req) => ok(await service().payee(callerOf(req), req.params.id)),
+    );
+    app.post<{
+      Params: { id: string };
+      Body: { reference: string; method: 'BANK_TRANSFER' | 'UPI'; paidOn: string; note?: string };
+    }>(
+      '/statements/:id/mark-paid',
+      { schema: { ...markPaidBody, ...routeDocs(D.markPaid) }, preHandler: audWrite(aud, RELEASE) },
+      async (req) => ok(await service().markPaid(callerOf(req), req.params.id, req.body)),
     );
   };
 

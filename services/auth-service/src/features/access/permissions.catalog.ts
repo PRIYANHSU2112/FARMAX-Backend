@@ -683,6 +683,13 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
         scopes: G,
       },
       {
+        key: 'logistics.payout_release',
+        description:
+          "Pay approved driver statements by hand and record the bank reference; sees the driver's account number (D-67; never the approver)",
+        sensitive: true,
+        scopes: GW,
+      },
+      {
         key: 'logistics.bank_change_approve',
         description:
           'Approve or reject a driver bank account change after the cooling period (D-67)',

@@ -30,7 +30,10 @@ export class SettingsService {
 
   async get<K extends SettingKey>(key: K, tx?: Tx): Promise<SettingValues[K]> {
     const row = await this.deps.settingsRepository.find(key, tx);
-    return (row?.value as SettingValues[K] | undefined) ?? SETTING_DEFAULTS[key];
+    // Keys added after a value was saved (e.g. earnings.payoutMode) fall back to their defaults.
+    return row === null
+      ? SETTING_DEFAULTS[key]
+      : { ...SETTING_DEFAULTS[key], ...(row.value as Partial<SettingValues[K]>) };
   }
 
   async list() {

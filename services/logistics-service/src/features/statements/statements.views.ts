@@ -20,6 +20,7 @@ export const summaryView = (s: StatementRow) => ({
   payoutHoldReason: s.payoutHoldReason,
   paidAt: s.paidAt?.toISOString() ?? null,
   utr: s.utr,
+  payoutMethod: s.payoutMethod,
 });
 
 const adjustmentView = (a: AdjustmentRow) => ({
@@ -70,5 +71,8 @@ export const detailView = (s: StatementRow, adjustments: readonly AdjustmentRow[
   payoutAttempt: s.payoutAttempt,
   payoutId: s.payoutId,
   payoutError: s.payoutError,
+  releasedBy: s.releasedBy,
+  payoutNote: s.payoutNote,
+  payeeBankAccountId: s.payeeBankAccountId,
   version: s.version,
 });

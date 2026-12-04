@@ -83,8 +83,15 @@ model LgxEarningStatement {
   /// BANK_NOT_VERIFIED · BANK_CHANGE_PENDING (payout waits)
   payoutHoldReason  String?   @db.VarChar(40)
   payoutError       String?   @db.VarChar(200)
+  /// Bank reference (UTR) of the payout; manual mode: entered by the releaser.
   utr               String?   @db.VarChar(40)
   paidAt            DateTime?
+  /// Manual payouts (D-67 amendment 2026-12-04): who released it, how, to which account.
+  releasedBy        String?   @db.Uuid
+  /// BANK_TRANSFER · UPI
+  payoutMethod      String?   @db.VarChar(16)
+  payoutNote        String?   @db.VarChar(300)
+  payeeBankAccountId String?  @db.Uuid
   version           Int       @default(0)
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
@@ -124,8 +131,12 @@ model LgxBankAccount {
   status           String    @db.VarChar(20)
   /// Replaces an ACTIVE account.
   isChange         Boolean   @default(false)
-  /// payment-service fund account (RazorpayX); the account number is never stored here.
-  fundAccountId    String    @unique @db.Uuid
+  /// payment-service fund account (RazorpayX mode only; null in manual mode).
+  fundAccountId    String?   @unique @db.Uuid
+  /// Manual payouts: full account number / UPI id, AES-256-GCM (LOGISTICS_PII_*), shown only to
+  /// finance (check) and releasers, every view audited (user decision 2026-12-04).
+  payeeCipher      Bytes?
+  payeeKeyId       Int?      @db.SmallInt
   /// BANK_ACCOUNT · VPA
   accountType      String    @db.VarChar(12)
   accountName      String    @db.VarChar(120)

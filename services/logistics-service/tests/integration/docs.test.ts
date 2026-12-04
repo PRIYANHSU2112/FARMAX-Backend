@@ -130,6 +130,8 @@ describe('OpenAPI spec (merged by the gateway)', () => {
         ['get', `${p}/visits/{id}`],
         ['post', `${p}/stops/{shipmentId}/override-deliver`],
         ['get', `${p}/live`],
+        ['get', `${p}/statements/{id}/payee`],
+        ['post', `${p}/statements/{id}/mark-paid`],
       ]),
       ['get', '/admin/logistics/settings'],
       ['patch', '/admin/logistics/settings/{key}'],

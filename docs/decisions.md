@@ -1109,6 +1109,21 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
   `TDS_DECLARATION` document type yet); weather is cache-aside (no scheduled job); fund accounts are
   not deactivated after account deletion (they stay usable for unpaid statements; deactivation is
   Future); SUSPEND_PENDING suspension is not built (suspend applies at once, Phase 1).
+- **Amendment 2026-12-04, manual payouts (user decision):** the driver only views earnings;
+  finance keeps approval; the driver's home warehouse pays by hand and records it.
+  - `earnings.payoutMode` MANUAL (default) | RAZORPAYX.
+  - The account number / UPI id is stored AES-256-GCM encrypted (`payeeCipher`, PII keys) — an
+    exception to "never store bank data". It is shown only to finance while checking the passbook
+    and to `logistics.payout_release` holders, every view audited.
+  - Finance approves VALIDATING accounts after the passbook check (a change only 48 h after the
+    request).
+  - `GET|POST …/statements/{id}/payee|mark-paid` (warehouse panel scoped + admin): releaser ≠
+    approver ≠ adjuster, ACTIVE account only, once.
+  - payment-service `PAYOUT_PROVIDER=off` (prod default) so it boots without RazorpayX.
+  - Settings values are merged with their defaults, so keys added later (`payoutMode`) never read
+    as undefined.
+  - Also fixed: the `RAZORPAYX_ACCOUNT_NUMBER` pattern had lost its `\d`.
+  - Migration `20261231180000_logistics_manual_payouts`.
 - **Migrations (16):**
   - Phase 1: `20261231100000_logistics_foundation`, `…100100_index_trips_one_active_driver`,
     `…100200_index_trips_one_active_vehicle`, `…100300_index_drivers_app_user`;

@@ -74,6 +74,7 @@ const payoutView = (p: PayoutRow) => ({
 });
 
 const providerError = (err: unknown): never => {
+  if (err instanceof AppError) throw err;
   if (err instanceof GatewayError && err.retryable)
     throw new ServiceUnavailableError('Payout provider is not reachable; try again shortly');
   throw new AppError(

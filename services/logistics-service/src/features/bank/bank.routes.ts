@@ -55,7 +55,7 @@ export const bankAdminRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { id: string } }>(
     '/bank-accounts/:id',
     { schema: { ...bankParams, ...routeDocs(D.detail) }, preHandler: globalRead(KEY) },
-    async (req) => ok(await service().detail(req.params.id)),
+    async (req) => ok(await service().detail(req.params.id, callerOf(req))),
   );
   app.post<{ Params: { id: string } }>(
     '/bank-accounts/:id/approve',

@@ -28,6 +28,7 @@ export const LOGISTICS_PERMISSIONS = new Set([
   'logistics.statements_view',
   'logistics.statements_approve',
   'logistics.bank_change_approve',
+  'logistics.payout_release',
 ]);
 
 /** Warehouse panel (`/logistics`, scoped) or admin panel (`/admin/logistics`, GLOBAL keys only). */

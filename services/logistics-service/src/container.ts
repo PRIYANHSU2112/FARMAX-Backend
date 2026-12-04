@@ -12,6 +12,7 @@ import { JobsRuntime } from './adapters/jobs.js';
 import { MediaClient } from './adapters/media-client.js';
 import { PiiCrypto } from './adapters/pii-crypto.js';
 import { PaymentClient } from './adapters/payment-client.js';
+import { IfscClient } from './adapters/ifsc-client.js';
 import { WeatherClient } from './adapters/weather-client.js';
 import { WarehouseClient } from './adapters/warehouse-client.js';
 import type { LogisticsConfig } from './config/index.js';
@@ -32,6 +33,8 @@ declare module '@fastify/awilix' {
     paymentClient: PaymentClient;
     /** Home weather card (Open-Meteo, cached per grid cell). */
     weatherClient: WeatherClient;
+    /** Bank + branch names of an IFSC (driver bank form). */
+    ifscClient: IfscClient;
     /** PAN / document numbers: AES-256-GCM + keyed HMAC (D-24). */
     piiCrypto: PiiCrypto;
     tokenVerifier: TokenVerifier;
@@ -81,6 +84,10 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     ).singleton(),
     paymentClient: asFunction(
       (cradle: Cradle) => new PaymentClient({ config: cradle.config }),
+    ).singleton(),
+    ifscClient: asFunction(
+      (cradle: Cradle) =>
+        new IfscClient({ config: cradle.config, logger: cradle.logger, redis: () => cradle.redis }),
     ).singleton(),
     weatherClient: asFunction(
       (cradle: Cradle) =>

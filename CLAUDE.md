@@ -110,7 +110,9 @@ infra/docker        compose.yml (+ compose.prod.yml)     docs/ · implementation
   Authorization is enforced in the backend, never only in the UI.
 - Sensitive actions need a reason, an audit row (`auditService.record`) and segregation of duties
   (approver ≠ requester). Audit tables are append-only (DB triggers).
-- Never store card, bank or full Aadhaar data: gateway tokens and masked references only. Never
+- Never store card, bank or full Aadhaar data: gateway tokens and masked references only. One
+  exception (D-67, user decision 2026-12-04): driver payout accounts are stored encrypted
+  (logistics `payeeCipher`) for manual payouts, shown only to finance / releasers and audited. Never
   log secrets, OTPs, tokens or passwords; Pino redacts them.
 - Vendor data isolation is absolute, including through exports, search and error messages.
   External personas read **own records only**.

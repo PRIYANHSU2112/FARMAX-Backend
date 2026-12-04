@@ -452,6 +452,8 @@ export const logisticsKeys = {
   manifest: (tripId: string) => logisticsKeyspace.key('manifest', tripId),
   /** Home weather card per ~11 km cell ('16.8,81.7'). Fresh 30 min, kept 60 min. */
   weather: (cell: string) => logisticsKeyspace.key('weather', cell),
+  /** Bank + branch of an IFSC (public lookup). TTL 30 days. */
+  ifsc: (code: string) => logisticsKeyspace.key('ifsc', code),
 };
 
 const searchKeyspace = createKeyspace({ service: 'search', version: CACHE_VERSIONS.search });

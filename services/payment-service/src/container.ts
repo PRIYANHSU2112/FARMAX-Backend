@@ -11,7 +11,12 @@ import { EventsRuntime } from './adapters/events.js';
 import type { PaymentGateway } from './adapters/gateway.js';
 import { JobsRuntime } from './adapters/jobs.js';
 import { MockGateway } from './adapters/mock-gateway.js';
-import { MockPayouts, type PayoutProvider, RazorpayXPayouts } from './adapters/payouts.js';
+import {
+  MockPayouts,
+  OffPayouts,
+  type PayoutProvider,
+  RazorpayXPayouts,
+} from './adapters/payouts.js';
 import { RazorpayGateway } from './adapters/razorpay.js';
 import { WalletClient } from './adapters/wallet-client.js';
 import type { PaymentConfig } from './config/index.js';
@@ -81,7 +86,9 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     payoutProvider: asFunction((cradle: Cradle) =>
       cradle.config.PAYOUT_PROVIDER === 'razorpayx'
         ? new RazorpayXPayouts(cradle.config, cradle.logger)
-        : new MockPayouts(cradle.config),
+        : cradle.config.PAYOUT_PROVIDER === 'off'
+          ? new OffPayouts()
+          : new MockPayouts(cradle.config),
     ).singleton(),
     gateway: asFunction((cradle: Cradle) =>
       cradle.config.PAYMENT_PROVIDER === 'razorpay'

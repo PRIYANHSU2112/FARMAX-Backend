@@ -43,6 +43,12 @@ export interface SettingValues {
    * kmLowPct…kmHighPct of the planned route or a GPS gap over maxGapMin; bank changes cool down.
    */
   earnings: {
+    /**
+     * MANUAL (default, user decision 2026-12-04): finance approves, the driver's warehouse pays by
+     * hand and records it ("Mark paid"); finance checks the passbook. RAZORPAYX: automatic payouts
+     * and penny-drop checks through payment-service.
+     */
+    payoutMode: 'MANUAL' | 'RAZORPAYX';
     settleHours: number;
     assetWaitHours: number;
     kmLowPct: number;
@@ -175,6 +181,7 @@ export const SETTING_DEFAULTS: SettingValues = {
   },
   contacts: { support: null, emergency: null, dispatchers: {} },
   earnings: {
+    payoutMode: 'MANUAL',
     settleHours: 6,
     assetWaitHours: 24,
     kmLowPct: 70,
@@ -274,6 +281,7 @@ export const SETTING_SCHEMAS: Record<SettingKey, Joi.ObjectSchema> = {
     dispatchers: Joi.object().pattern(Joi.string().guid(), contact).max(500).required(),
   }),
   earnings: Joi.object({
+    payoutMode: Joi.string().valid('MANUAL', 'RAZORPAYX').required(),
     settleHours: Joi.number().integer().min(1).max(72).required(),
     assetWaitHours: Joi.number().integer().min(1).max(168).required(),
     kmLowPct: Joi.number().integer().min(10).max(100).required(),

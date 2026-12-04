@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
+import { ServiceUnavailableError } from '@farmx/common/errors';
 import type { Logger } from '@farmx/common/logger';
 
 import type { PaymentConfig } from '../config/index.js';
@@ -49,7 +50,7 @@ export interface IfscInfo {
 }
 
 export interface PayoutProvider {
-  readonly name: 'RAZORPAYX' | 'MOCK';
+  readonly name: 'RAZORPAYX' | 'MOCK' | 'OFF';
   createFundAccount(
     referenceId: string,
     account: PayoutAccount,
@@ -337,5 +338,33 @@ export class MockPayouts implements PayoutProvider {
     return Promise.resolve(
       code === 'XXXX0000000' ? null : { bank: 'Mock Bank', branch: 'Mock Branch', city: 'Eluru' },
     );
+  }
+}
+
+/** PAYOUT_PROVIDER=off: drivers are paid by hand (logistics manual payouts); every call → 503. */
+export class OffPayouts implements PayoutProvider {
+  readonly name = 'OFF' as const;
+  private off<T>(): Promise<T> {
+    return Promise.reject(
+      new ServiceUnavailableError('Driver payouts through RazorpayX are off (PAYOUT_PROVIDER=off)'),
+    );
+  }
+  createFundAccount() {
+    return this.off<{ contactId: string; fundAccountId: string }>();
+  }
+  validateFundAccount() {
+    return this.off<ProviderValidation>();
+  }
+  createPayout() {
+    return this.off<ProviderPayout>();
+  }
+  fetchPayout() {
+    return this.off<ProviderPayout>();
+  }
+  verifyWebhookSignature(): boolean {
+    return false;
+  }
+  ifsc() {
+    return this.off<IfscInfo | null>();
   }
 }
