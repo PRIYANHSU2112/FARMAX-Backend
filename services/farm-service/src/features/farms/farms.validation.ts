@@ -86,6 +86,8 @@ export const quickSignupSchema = {
     addressLine: Joi.string().trim().min(3).max(200).required(),
     village: NAME.max(80).required(),
     pinCode: PIN.required(),
+    /** Used only for a pin outside the delivery directory (its district is unknown there). */
+    district: NAME.max(80),
     latitude: LAT,
     longitude: LNG,
     accuracyM: Joi.number().integer().min(0).max(100),
@@ -122,6 +124,8 @@ export const locationSchema = {
     capturedAt: Joi.date().iso().max('now').required(),
     village: NAME.max(80).required(),
     pinCode: PIN.required(),
+    /** Used only for a pin outside the delivery directory (its district is unknown there). */
+    district: NAME.max(80),
     addressLine: Joi.string().trim().max(200),
   }),
 };

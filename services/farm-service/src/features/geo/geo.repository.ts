@@ -106,6 +106,14 @@ export class GeoRepository {
     return row === null ? null : toTerritoryView(row);
   }
 
+  /** Idempotent: the territory with this code, created on first use (never overwritten). */
+  async ensureTerritory(input: TerritoryInput): Promise<TerritoryView> {
+    const row = await withPrismaErrors(() =>
+      this.db.territory.upsert({ where: { code: input.code }, create: input, update: {} }),
+    );
+    return toTerritoryView(row);
+  }
+
   async createTerritory(tx: Tx, input: TerritoryInput): Promise<TerritoryView> {
     return toTerritoryView(await tx.territory.create({ data: input }));
   }

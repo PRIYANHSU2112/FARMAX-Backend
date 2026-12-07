@@ -929,6 +929,14 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
 - **Deviations from the plan (phases 4–8):** cycle orders are created at Pay, not 3 days ahead by a job; one pack size per Rx line; a post-confirm return is seen only as `order.cancelled` (there is no return event yet); PDFs are rendered on request from immutable snapshots instead of stored; OTP-style masked call and video stay as planned (VOICE mock in dev, off in prod; VIDEO Future). Future / null until a source exists: vet reply time, consignment number, product images in the order context, shed history, follow-up reminders, cycle delivery notes, WhatsApp.
 - **Deviations from the plan text:** no VET role is seeded (auth seeds only `super_admin`; roles are made in the admin panel, and doctors get `vet.consult` there); permissions, settings, the realtime outbox and the doc-number counters arrive with the phases that first use them (no placeholder code). Migration `20261226100000_vet_service_flocks` is applied to the local DB (5433) only, not Neon.
 
+### D-69 · Farms register from any Indian pin code (outside the delivery directory = not serviceable)
+
+- Farm location (`PUT /farms/:id/location`) and backyard quick sign-up accept **any valid Indian pin**. A pin in `pin_codes` keeps its territory, district and nodes as before.
+- A pin outside the directory: state from the first 3 digits (`geo/pin-states.ts`), territory = the state code (`MP`, `DL` …, created on first use, `districtName` = state name), no nodes, `serviceable: false`, district = the optional `district` field the app sends (else the state name). Farm IDs read `FX-MP-…`.
+- `GET /farms/geo/pincodes/:pin` returns such pins with `serviceable: false` instead of 404; 404 only for a range India Post does not use. The app shows a notice, not an error.
+- Deliveries still need a directory row: adding the pin later (`PUT /admin/farms/geo/pincodes/:pin`) under another territory (e.g. an AP pin under `WG`) makes an ACTIVE farm in the state territory hit `TERRITORY_LOCKED` on its next location change — support moves it.
+- Requested by the app team 2026-12-07 (farmers outside the Godavari/Krishna launch belt could not register).
+
 ### D-68 · Monitoring: shared `/metrics`, Grafana stack, Super Admin System Monitoring
 
 - **Metrics:** one `metricsPlugin` in `@farmx/common`, registered by `buildService()` for every

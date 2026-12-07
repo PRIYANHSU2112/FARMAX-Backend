@@ -12,6 +12,7 @@ import type {
   TerritoryInput,
   TerritoryView,
 } from './geo.types.js';
+import { stateForPin } from './pin-states.js';
 
 const PIN_TTL_SECONDS = 86_400;
 
@@ -23,24 +24,67 @@ type Deps = Pick<Cradle, 'geoRepository' | 'cache' | 'runInTransaction' | 'audit
  */
 export class GeoService {
   private readonly local = new LocalCache<PinView | null>(5_000, 5 * 60_000);
+  /** State territories for pins outside the directory (state code → id/code). */
+  private readonly territories = new Map<string, { id: string; code: string }>();
 
   constructor(private readonly deps: Deps) {}
 
+  /**
+   * Any real Indian pin. A pin outside the delivery directory comes back `serviceable: false`
+   * in its state's territory (404 only for a range India Post does not use).
+   */
   async lookupPin(pinCode: string): Promise<PinView> {
     const pin = await this.findPin(pinCode);
-    if (pin === null) throw new NotFoundError('Pin code');
-    return pin;
+    if (pin !== null) return pin;
+    const outside = await this.outsideNetwork(pinCode, null);
+    if (outside === null) throw new NotFoundError('Pin code');
+    return outside;
   }
 
-  /** For farm locations: the pin must exist and be serviceable (422 otherwise). */
-  async resolveServiceablePin(pinCode: string): Promise<PinView> {
+  /**
+   * For farm locations (D-26 amendment): every valid Indian pin registers. Directory pins keep
+   * their territory and nodes; any other pin gets its state territory (FX-MP-…), no nodes and
+   * `serviceable: false` — the farm exists, deliveries start once the pin is added to the
+   * directory. 422 only for a pin code no Indian state uses.
+   */
+  async resolveRegistrationPin(pinCode: string, districtName?: string | null): Promise<PinView> {
     const pin = await this.findPin(pinCode);
-    if (pin?.serviceable !== true) {
-      throw new ValidationError([
-        { path: 'pinCode', message: 'FarmX does not deliver to this pin code yet' },
-      ]);
+    if (pin !== null) return pin;
+    const outside = await this.outsideNetwork(pinCode, districtName ?? null);
+    if (outside === null) {
+      throw new ValidationError([{ path: 'pinCode', message: 'Enter a valid Indian pin code' }]);
     }
-    return pin;
+    return outside;
+  }
+
+  private async outsideNetwork(
+    pinCode: string,
+    districtName: string | null,
+  ): Promise<PinView | null> {
+    const state = stateForPin(pinCode);
+    if (state === null) return null;
+    let territory = this.territories.get(state.code);
+    if (territory === undefined) {
+      const saved = await this.deps.geoRepository.ensureTerritory({
+        code: state.code,
+        name: state.name,
+        districtName: state.name,
+        stateCode: state.code,
+      });
+      territory = { id: saved.id, code: saved.code };
+      this.territories.set(state.code, territory);
+    }
+    return {
+      pinCode,
+      serviceable: false,
+      territory,
+      districtName: districtName !== null && districtName.trim() !== '' ? districtName.trim() : state.name,
+      mandalName: null,
+      villages: [],
+      primaryNode: null,
+      backupNode: null,
+      deliveryPromise: null,
+    };
   }
 
   private async findPin(pinCode: string): Promise<PinView | null> {

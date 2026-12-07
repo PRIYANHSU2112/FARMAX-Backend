@@ -217,7 +217,7 @@ export class FarmsService {
     input: QuickSignupInput,
     phone: string | null,
   ): Promise<FarmView> {
-    const pin = await this.deps.geoService.resolveServiceablePin(input.pinCode);
+    const pin = await this.deps.geoService.resolveRegistrationPin(input.pinCode, input.district);
     const { farmsRepository } = this.deps;
     const view = await this.deps.runInTransaction(async (tx) => {
       const { id: ownerId } = await farmsRepository.upsertOwner(tx, actor.userId, {
@@ -302,7 +302,7 @@ export class FarmsService {
     ifMatch: number | undefined,
     input: LocationInput,
   ): Promise<FarmView> {
-    const pin = await this.deps.geoService.resolveServiceablePin(input.pinCode);
+    const pin = await this.deps.geoService.resolveRegistrationPin(input.pinCode, input.district);
     return this.mutateOwned(actor, id, ifMatch, async (tx, farm) => {
       if (farm.status === 'ACTIVE') {
         // The Farm ID carries the territory (FX-WG-…): an active farm may move only inside it.
@@ -921,7 +921,7 @@ export class FarmsService {
 
   private locationPatch(
     loc: { latitude?: number; longitude?: number; accuracyM?: number } | null,
-    pin: Awaited<ReturnType<Deps['geoService']['resolveServiceablePin']>>,
+    pin: Awaited<ReturnType<Deps['geoService']['resolveRegistrationPin']>>,
   ): FarmPatch {
     return {
       ...(loc?.latitude === undefined || loc.longitude === undefined
