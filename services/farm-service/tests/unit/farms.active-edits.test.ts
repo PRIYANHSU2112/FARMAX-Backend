@@ -113,7 +113,7 @@ function setup(farm: FarmView = activeFarm(), pinRow: PinView = pin()) {
     farmIdsOfUser: vi.fn(() => Promise.resolve([FARM])),
   };
   const geoService = {
-    resolveServiceablePin: vi.fn(() => Promise.resolve(pinRow)),
+    resolveRegistrationPin: vi.fn(() => Promise.resolve(pinRow)),
     lookupPin: vi.fn(() => Promise.resolve(pin())),
     listTerritories: vi.fn(() => Promise.resolve([{ code: 'WG', stateCode: '37' }])),
   };

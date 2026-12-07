@@ -15,7 +15,7 @@ const node = Joi.object({
 
 const pinSchema = Joi.object({
   pinCode: Joi.string().example('534432'),
-  serviceable: Joi.boolean().description('false → farm location and quick sign-up reject this pin'),
+  serviceable: Joi.boolean().description('false → FarmX does not deliver here yet (farms still register)'),
   territory: Joi.object({ id: Joi.string().guid(), code: Joi.string().example('WG') }),
   districtName: Joi.string().example('Eluru'),
   mandalName: Joi.string().allow(null).example('Denduluru'),
@@ -61,7 +61,7 @@ export const GEO_DOCS = {
     operationId: 'lookupPinCode',
     summary: 'Resolve a pin code (Farm Location step)',
     description:
-      'District, mandal, villages, territory, serving nodes and delivery promise. Known but non-serviceable pins are returned with `serviceable: false`; unknown pins → 404. In-process LRU + Redis (24 h), p95 < 50 ms.',
+      'District, mandal, villages, territory, serving nodes and delivery promise. Known but non-serviceable pins are returned with `serviceable: false`; pins outside the directory → `serviceable: false` in their state territory; a range India Post does not use → 404. In-process LRU + Redis (24 h), p95 < 50 ms.',
     auth: AUTH_CUSTOMER,
     rateLimit: '60 per user per minute',
     success: {

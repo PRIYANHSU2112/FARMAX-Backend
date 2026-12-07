@@ -501,7 +501,7 @@ export const FARMS_DOCS = {
     operationId: 'quickSignupBackyard',
     summary: 'Backyard quick sign-up',
     description:
-      'Mobile + address only: creates a BACKYARD farm and activates it immediately with a Farm ID (no KYC, no duplicate review). `latitude` and `longitude` go together. The pin code must be serviceable.',
+      'Mobile + address only: creates a BACKYARD farm and activates it immediately with a Farm ID (no KYC, no duplicate review). `latitude` and `longitude` go together. Any valid Indian pin code: one outside the delivery directory registers in its state territory (FX-MP-…) with `serviceable: false`; send `district` for it.',
     auth: AUTH_CUSTOMER,
     rateLimit: '5 per user per 24 h',
     headers: IDEMPOTENCY_KEY,
@@ -574,7 +574,7 @@ export const FARMS_DOCS = {
     operationId: 'saveFarmLocation',
     summary: 'Farm location (step 3)',
     description:
-      'GPS fix (inside India, accuracy ≤ 100 m, `capturedAt` not in the future) + village + serviceable pin code. Territory, district, mandal and serving nodes are resolved server-side from the pin. Allowed in DRAFT or NEEDS_ATTENTION, and on ACTIVE farms (Farm Location screen) only inside the same territory: a pin in another territory → 409 `TERRITORY_LOCKED` (the Farm ID carries the territory code).',
+      'GPS fix (inside India, accuracy ≤ 100 m, `capturedAt` not in the future) + village + any valid Indian pin code. Territory, district, mandal and serving nodes are resolved server-side from the pin; a pin outside the delivery directory gets its state territory (FX-MP-…), no nodes, and the optional `district` as its district. Allowed in DRAFT or NEEDS_ATTENTION, and on ACTIVE farms (Farm Location screen) only inside the same territory: a pin in another territory → 409 `TERRITORY_LOCKED` (the Farm ID carries the territory code).',
     auth: AUTH_CUSTOMER,
     headers: IF_MATCH,
     requestExample: {

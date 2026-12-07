@@ -181,6 +181,8 @@ export interface LocationInput {
   capturedAt: string;
   village: string;
   pinCode: string;
+  /** District typed by the user; used only for a pin outside the delivery directory. */
+  district?: string;
   addressLine?: string;
 }
 
@@ -189,6 +191,8 @@ export interface QuickSignupInput {
   addressLine: string;
   village: string;
   pinCode: string;
+  /** District typed by the user; used only for a pin outside the delivery directory. */
+  district?: string;
   latitude?: number;
   longitude?: number;
   accuracyM?: number;
