@@ -184,6 +184,40 @@ export class CartRepository {
   }
 
   /** D-63: mark a customer's cart line as dispensing a prescription line. */
+  /** D-76 #64: one row per user, variant and IST day (a repeat add the same day changes nothing). */
+  async logRxBlock(userId: string, variantId: string): Promise<void> {
+    await withPrismaErrors(
+      () => this.db.$executeRaw`
+        INSERT INTO "cart_rx_blocks" ("id", "userId", "variantId", "day", "blockedAt")
+        VALUES (${uuidv7()}::uuid, ${userId}::uuid, ${variantId}::uuid, (now() AT TIME ZONE 'Asia/Kolkata')::date, ${new Date()})
+        ON CONFLICT ("userId", "variantId", "day") DO NOTHING`,
+    );
+  }
+
+  /** A consult about the item booked within 7 days of a block marks it routed (first consult wins). */
+  async markRxRouted(
+    tx: Tx,
+    userId: string,
+    variantId: string,
+    consultationId: string,
+    at: Date,
+  ): Promise<number> {
+    return tx.$executeRaw`
+      UPDATE "cart_rx_blocks" SET "routedAt" = ${at}, "consultationId" = ${consultationId}::uuid
+      WHERE "userId" = ${userId}::uuid AND "variantId" = ${variantId}::uuid AND "routedAt" IS NULL
+        AND "blockedAt" <= ${at} AND "blockedAt" > ${at}::timestamp - interval '7 days'`;
+  }
+
+  /** Blocks logged in [gte, lt) and how many were routed to a consult. */
+  async rxBlockStats(gte: Date, lt: Date): Promise<{ blocked: number; routed: number }> {
+    const [r] = await withPrismaErrors(
+      () => this.db.$queryRaw<{ blocked: number; routed: number }[]>`
+        SELECT COUNT(*)::int AS "blocked", COUNT("routedAt")::int AS "routed"
+        FROM "cart_rx_blocks" WHERE "blockedAt" >= ${gte} AND "blockedAt" < ${lt}`,
+    );
+    return r ?? { blocked: 0, routed: 0 };
+  }
+
   async linkRx(userId: string, variantId: string, rxId: string, rxItemId: string): Promise<number> {
     return withPrismaErrors(
       () => this.db.$executeRaw`

@@ -870,6 +870,14 @@ export class PrescriptionsService {
   }
 
   /** Reports: issued Rx per vet. */
+  issuedIds(from: Date, to: Date): Promise<string[]> {
+    return this.repo.issuedIds(from, to);
+  }
+
+  consultsWithRx(consultIds: readonly string[]): Promise<number> {
+    return this.repo.consultsWithRx(consultIds);
+  }
+
   async issuedByVet(from: Date, to: Date): Promise<Map<string, number>> {
     return new Map((await this.repo.issuedByVet(from, to)).map((r) => [r.vetId, r._count._all]));
   }

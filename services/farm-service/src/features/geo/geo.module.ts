@@ -2,7 +2,7 @@ import { defineModule } from '@farmx/common/server';
 import { asClass } from 'awilix';
 
 import { GeoRepository } from './geo.repository.js';
-import { geoAdminRoutes, geoRoutes } from './geo.routes.js';
+import { geoAdminRoutes, geoInternalRoutes, geoRoutes } from './geo.routes.js';
 import { GeoService } from './geo.service.js';
 
 declare module '@fastify/awilix' {
@@ -28,4 +28,10 @@ export const geoAdminModule = defineModule({
   name: 'geo-admin',
   prefix: '/admin/farms/geo',
   routes: geoAdminRoutes,
+});
+
+export const geoInternalModule = defineModule({
+  name: 'geo-internal',
+  prefix: '/internal/farms/geo',
+  routes: geoInternalRoutes,
 });

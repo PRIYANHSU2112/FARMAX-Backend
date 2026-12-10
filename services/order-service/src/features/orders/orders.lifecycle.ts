@@ -18,6 +18,7 @@ import type { Cradle } from '@fastify/awilix';
 import { emitOrderEvent } from '../../adapters/events.js';
 import { fromPaise, toPaise } from '../pricing/index.js';
 import type { CancelItem } from './orders.cancellation.js';
+import { primaryNode } from './orders.metrics.js';
 import {
   type Actor,
   type FailureCode,
@@ -374,7 +375,7 @@ export class OrderLifecycle {
       { stockStatus: 'COMMITTED' },
       SERVICE,
       { code: d.recovered ? 'RECOVERED_AFTER_EXPIRY' : null },
-      { reservationId: d.reservationId },
+      { reservationId: d.reservationId, nodeId: primaryNode(d.lines ?? []) },
     );
   }
 
@@ -535,6 +536,9 @@ export class OrderLifecycle {
           0,
           toPaise(order.paidAmount.toFixed(2)) - toPaise(order.refundedAmount.toFixed(2)),
         ),
+        // D-71 membership: refunds already inside netPaidPaise + placement time (referral rule).
+        refundedPaise: toPaise(order.refundedAmount.toFixed(2)),
+        placedAt: order.placedAt.toISOString(),
       },
       ctx.correlationId,
       ctx.causationId,

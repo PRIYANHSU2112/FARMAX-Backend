@@ -256,6 +256,28 @@ export class PrescriptionsRepository {
   }
 
   /** Reports: issued Rx per vet in [from, to). */
+  /** D-76 #62: prescriptions issued in [from, to). */
+  async issuedIds(from: Date, to: Date): Promise<string[]> {
+    const rows = await this.deps.db.prescription.findMany({
+      where: { status: { not: 'DRAFT' }, issuedAt: { gte: from, lt: to } },
+      select: { id: true },
+    });
+    return rows.map((r) => r.id);
+  }
+
+  /** D-76 #62: how many of these consultations ended in a prescription (not draft, not cancelled). */
+  async consultsWithRx(consultIds: readonly string[]): Promise<number> {
+    if (consultIds.length === 0) return 0;
+    const rows = await this.deps.db.prescription.groupBy({
+      by: ['consultationId'],
+      where: {
+        consultationId: { in: [...consultIds] },
+        status: { notIn: ['DRAFT', 'CANCELLED'] },
+      },
+    });
+    return rows.length;
+  }
+
   issuedByVet(from: Date, to: Date) {
     return this.deps.db.prescription.groupBy({
       by: ['vetId'],

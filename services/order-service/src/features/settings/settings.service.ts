@@ -22,6 +22,8 @@ export interface OrderSettings {
   cancellationFeePercent: number;
   /** Max orders in one bulk confirm. */
   maxBulkConfirm: number;
+  /** D-76 K4: catalog categories (and all below them) that count as pharma, besides Rx-only items. */
+  pharmaCategoryIds: string[];
 }
 
 export type SettingsPatch = Partial<OrderSettings> & { reason: string };
@@ -35,6 +37,7 @@ export const SETTING_RULES: Record<keyof OrderSettings, Joi.Schema> = {
   freeCancelMinutes: Joi.number().integer().min(0).max(1_440),
   cancellationFeePercent: Joi.number().min(0).max(25).precision(2),
   maxBulkConfirm: Joi.number().integer().min(1).max(200),
+  pharmaCategoryIds: Joi.array().items(Joi.string().uuid()).max(50).unique(),
 };
 export const SETTING_KEYS = Object.keys(SETTING_RULES) as (keyof OrderSettings)[];
 
@@ -69,7 +72,7 @@ export class SettingsService {
     this.cached = undefined;
     const before = await this.current();
     const changed = SETTING_KEYS.filter(
-      (k) => changes[k] !== undefined && changes[k] !== before[k],
+      (k) => changes[k] !== undefined && JSON.stringify(changes[k]) !== JSON.stringify(before[k]),
     );
     if (changed.length > 0)
       await this.deps.runInTransaction(async (tx) => {

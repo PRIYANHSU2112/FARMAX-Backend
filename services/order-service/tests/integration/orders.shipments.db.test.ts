@@ -7,6 +7,7 @@ import {
   app,
   call,
   captured,
+  data,
   deliver,
   orderRow,
   outbox,
@@ -239,5 +240,76 @@ describe.skipIf(DB_URL === undefined)('F1 shipment status consumer', () => {
     await shipped(ghost, now(), [ship(), 'DELIVERED', 6, 2]);
     for (const id of [pending.order.id, rejected.order.id, ghost.order.id])
       expect(await outbox('order.delivered.v1', id)).toHaveLength(0);
+  });
+  it('D-71 hidden reads: loyalty-facts pages delivered orders (with refunds); order-history', async () => {
+    const o = await confirmed();
+    const a = ship();
+    await shipped(o, now(), [a, 'ALLOCATED', 2]);
+    const at = now();
+    await shipped(o, at, [a, 'DELIVERED', 6, 2]);
+    const row = await orderRow(o.order.id);
+    expect(row.status).toBe('DELIVERED');
+    const refundId = randomUUID();
+    await app.diContainer.resolve('db').orderTransaction.create({
+      data: {
+        orderId: o.order.id,
+        kind: 'REFUND',
+        amountPaise: 5_000n,
+        paymentId: o.payment.paymentId,
+        refundId,
+        idempotencyKey: `it-loyalty:${refundId}`,
+        occurredAt: new Date(at),
+      },
+    });
+    const unpaid = await placed(); // not delivered: never a fact
+
+    interface Fact {
+      orderId: string;
+      refunds: { refundId: string; amountPaise: number; at: string }[];
+    }
+    const from = encodeURIComponent(new Date(row.placedAt.getTime() - 1).toISOString());
+    const facts: Fact[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 20; page += 1) {
+      const res = await call(
+        'GET',
+        `/internal/orders/loyalty-facts?placedFrom=${from}&limit=1${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`,
+        { internal: true },
+      );
+      expect(res.statusCode, res.body).toBe(200);
+      const body = data<{ facts: Fact[]; nextCursor: string | null }>(res);
+      facts.push(...body.facts);
+      cursor = body.nextCursor;
+      if (cursor === null) break;
+    }
+    expect(facts.find((f) => f.orderId === o.order.id)).toEqual({
+      orderId: o.order.id,
+      orderNo: o.order.orderNo,
+      userId: o.user,
+      placedAt: row.placedAt.toISOString(),
+      deliveredAt: at,
+      paidPaise: 20_000,
+      refundedPaise: 0,
+      refunds: [{ refundId, amountPaise: 5_000, at }],
+    });
+    expect(facts.some((f) => f.orderId === unpaid.order.id)).toBe(false);
+    expect(
+      (
+        await call('GET', `/internal/orders/loyalty-facts?placedFrom=${from}&cursor=bad`, {
+          internal: true,
+        })
+      ).statusCode,
+    ).toBe(422);
+    expect(
+      (await call('GET', `/internal/orders/loyalty-facts?placedFrom=${from}`)).statusCode,
+    ).toBe(401);
+
+    const history = (userId: string) =>
+      call('GET', `/internal/orders/users/${userId}/order-history`, { internal: true });
+    expect(data(await history(o.user))).toEqual({
+      openOrPastOrders: 1,
+      firstPlacedAt: row.placedAt.toISOString(),
+    });
+    expect(data(await history(randomUUID()))).toEqual({ openOrPastOrders: 0, firstPlacedAt: null });
   });
 });

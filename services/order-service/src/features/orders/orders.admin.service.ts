@@ -1,5 +1,5 @@
 import { type SalesReport, toSalesReport } from './orders.report.js';
-import { type StatsRange, istRange } from '@farmx/common/stats';
+import { type StatsRange, istDayStart, istRange } from '@farmx/common/stats';
 import {
   ConflictError,
   ForbiddenError,
@@ -116,7 +116,14 @@ export class OrdersAdminService {
   // ── Reads ──
 
   async list(query: AdminOrderQuery): Promise<Paginated<AdminOrderSummary>> {
-    const page = await this.deps.ordersRepository.adminList(query);
+    const page = await this.deps.ordersRepository.adminList(
+      query.pharma === true
+        ? {
+            ...query,
+            pharmaCategoryIds: (await this.deps.settingsService.current()).pharmaCategoryIds,
+          }
+        : query,
+    );
     const farms = await this.deps.projectionsRepository.farmNames(page.items.map((o) => o.farmId));
     return {
       ...page,
@@ -173,10 +180,8 @@ export class OrdersAdminService {
       this.deps.logger.warn({ err }, 'stats cache unavailable');
     }
     const { adminReviewSlaHours } = await this.deps.settingsService.current();
-    const dayStart = new Date();
-    dayStart.setHours(0, 0, 0, 0);
     const value = await this.deps.ordersRepository.stats(
-      dayStart,
+      istDayStart(),
       new Date(Date.now() - adminReviewSlaHours * 3_600_000),
     );
     await this.deps.redis.set(key, JSON.stringify(value), 'EX', STATS_TTL_S).catch(() => undefined);

@@ -259,6 +259,7 @@ export class TicketsService {
             team: decision.team,
             channel,
             resolveDueAt: ticket.resolveDueAt.toISOString(),
+            orderId: ticket.orderId,
           },
           r.requestId ?? id,
         );

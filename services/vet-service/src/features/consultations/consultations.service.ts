@@ -1071,6 +1071,10 @@ export class ConsultationsService {
   }
 
   /** Reports: consult counts + fees per vet and status (created in the period). */
+  completedIds(from: Date, to: Date): Promise<string[]> {
+    return this.repo.completedIds(from, to);
+  }
+
   async statsByVet(from: Date, to: Date) {
     return (await this.repo.statsByVet(from, to)).map((r) => ({
       vetId: r.vetId ?? '',

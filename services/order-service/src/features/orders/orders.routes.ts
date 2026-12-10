@@ -2,6 +2,7 @@ import { ConflictError, UnauthorizedError } from '@farmx/common/errors';
 import { internalAuth } from '@farmx/common/middleware';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
+import type { StatsRange } from '@farmx/common/stats';
 import type { AuthUser } from '@farmx/common/types';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
@@ -35,8 +36,11 @@ import {
   rxLineCancelSchema,
   searchDocsSchema,
   statusesSchema,
+  loyaltyFactsSchema,
+  orderHistorySchema,
+  salesReportSchema,
 } from './orders.validation.js';
-import type { OrderSearchDocsQuery } from './orders.search.repository.js';
+import type { LoyaltyFactsQuery, OrderSearchDocsQuery } from './orders.search.repository.js';
 
 interface IdParams {
   id: string;
@@ -152,6 +156,25 @@ export const ordersInternalRoutes: FastifyPluginAsync = async (app) => {
     '/search-docs',
     { schema: { hide: true, ...searchDocsSchema }, onRequest: [guard] },
     async (req) => ok(await req.diScope.resolve('ordersSearchRepository').page(req.query)),
+  );
+  // D-71 wallet-service membership backfill + referral eligibility (ids and amounts only).
+  app.get<{ Querystring: LoyaltyFactsQuery }>(
+    '/loyalty-facts',
+    { schema: { hide: true, ...loyaltyFactsSchema }, onRequest: [guard] },
+    async (req) => ok(await req.diScope.resolve('ordersSearchRepository').loyaltyFacts(req.query)),
+  );
+  // D-76 support-service load (tickets per 100 orders): GMV orders placed between two India days.
+  app.get<{ Querystring: StatsRange }>(
+    '/metrics/order-count',
+    { schema: { hide: true, ...salesReportSchema }, onRequest: [guard] },
+    async (req) =>
+      ok({ orders: await req.diScope.resolve('ordersMetricsService').orderCount(req.query) }),
+  );
+  app.get<{ Params: { userId: string } }>(
+    '/users/:userId/order-history',
+    { schema: { hide: true, ...orderHistorySchema }, onRequest: [guard] },
+    async (req) =>
+      ok(await req.diScope.resolve('ordersSearchRepository').orderHistory(req.params.userId)),
   );
   app.get<{ Params: IdParams }>(
     '/:id',

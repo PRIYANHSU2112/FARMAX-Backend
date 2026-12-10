@@ -517,6 +517,15 @@ export class ConsultationsRepository {
   }
 
   /** Reports: consults per vet and status that ended / were created in [from, to). */
+  /** D-76 #62: COMPLETED consultations created in [from, to). */
+  async completedIds(from: Date, to: Date): Promise<string[]> {
+    const rows = await this.deps.db.consultation.findMany({
+      where: { status: 'COMPLETED', createdAt: { gte: from, lt: to } },
+      select: { id: true },
+    });
+    return rows.map((r) => r.id);
+  }
+
   statsByVet(from: Date, to: Date) {
     return this.deps.db.consultation.groupBy({
       by: ['vetId', 'status'],

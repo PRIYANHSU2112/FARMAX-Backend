@@ -34,6 +34,9 @@ export const ORDER_BINDINGS = [
   'inventory.reservation_released.v1',
   // F1 (D-57b): order status follows its shipments.
   'shipment.status_changed.v1',
+  // D-76 metrics: K9 ticket links, #64 blocked-Rx routing.
+  'support.ticket_created.v1',
+  'vet.consultation_status_changed.v1',
 ];
 
 export type EventHandlerMap = Partial<

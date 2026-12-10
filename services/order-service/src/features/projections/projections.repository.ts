@@ -153,6 +153,29 @@ export class ProjectionsRepository {
     }));
   }
 
+  /** D-76 #9: active variants per root category, and how many of them are in `sold`. */
+  async liquidity(
+    sold: readonly string[],
+  ): Promise<{ categoryId: string | null; active: number; sold: number }[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<{ categoryId: string | null; active: number; sold: number }[]>`
+        SELECT COALESCE("categoryPath"[1], "categoryId")::text AS "categoryId", COUNT(*)::int AS "active",
+          (COUNT(*) FILTER (WHERE "variantId" = ANY(${sold as string[]}::uuid[])))::int AS "sold"
+        FROM "order_variant_projections" WHERE "isActive"
+        GROUP BY 1 ORDER BY 2 DESC, 1`,
+    );
+  }
+
+  /** D-76 drill rows: name, Farm ID, persona and territory by farm id (unknown ids left out). */
+  async farmLabels(farmIds: readonly string[]) {
+    return withPrismaErrors(() =>
+      this.db.orderFarmProjection.findMany({
+        where: { farmId: { in: [...new Set(farmIds)] } },
+        select: { farmId: true, name: true, farmCode: true, category: true, territoryCode: true },
+      }),
+    );
+  }
+
   /** Farm names by id (unknown ids are left out). */
   async farmNames(farmIds: readonly string[]): Promise<Map<string, string>> {
     const rows = await withPrismaErrors(() =>

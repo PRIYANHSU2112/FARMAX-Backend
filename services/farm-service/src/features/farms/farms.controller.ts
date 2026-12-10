@@ -163,6 +163,10 @@ export class FarmsController {
     return ok(await this.farmsService.stats());
   }
 
+  async adminMetrics(month?: string) {
+    return ok(await this.farmsService.metrics(month));
+  }
+
   async adminInvoiceName(
     decision: 'approve' | 'reject',
     request: Req<{ Params: IdParams; Body: { reason: string } }>,

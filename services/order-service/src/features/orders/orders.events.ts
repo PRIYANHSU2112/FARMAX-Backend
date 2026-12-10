@@ -10,6 +10,8 @@ import type {
   ReservationRejectedV1,
   ReservationReleasedV1,
   ShipmentStatusChangedV1,
+  SupportTicketCreatedV1,
+  VetConsultationStatusChangedV1,
 } from '@farmx/infra/events';
 import type { Cradle } from '@fastify/awilix';
 
@@ -20,7 +22,16 @@ export const createOrderEventHandlers = ({
   orderLifecycle: life,
   transactionsService: ledger,
   invoicesService: invoices,
-}: Pick<Cradle, 'orderLifecycle' | 'transactionsService' | 'invoicesService'>): EventHandlerMap => {
+  ordersMetricsRepository: metrics,
+  cartService: cart,
+}: Pick<
+  Cradle,
+  | 'orderLifecycle'
+  | 'transactionsService'
+  | 'invoicesService'
+  | 'ordersMetricsRepository'
+  | 'cartService'
+>): EventHandlerMap => {
   const ctx = (e: EventEnvelope) => ({ correlationId: e.correlationId, causationId: e.id });
   return {
     // Money events: the ledger row is written first (idempotent by key, same transaction), so it
@@ -54,6 +65,24 @@ export const createOrderEventHandlers = ({
         .filter((s) => s.status === 'CANCELLED')
         .map((s) => s.shipmentId);
       if (cancelled.length > 0) await invoices.voidCancelledShipments(tx, d.orderId, cancelled);
+    },
+    // D-76 K9: an order that needed a support ticket is not self-service.
+    'support.ticket_created.v1': async (e, tx) => {
+      const d = e.data as SupportTicketCreatedV1;
+      if (d.orderId != null)
+        await metrics.linkTicket(tx, d.orderId, d.ticketId, new Date(e.occurredAt));
+    },
+    // D-76 #64: a consult booked about a blocked prescription-only item routes that block.
+    'vet.consultation_status_changed.v1': async (e, tx) => {
+      const d = e.data as VetConsultationStatusChangedV1;
+      if (d.variantId != null && (d.to === 'BOOKED' || d.to === 'WAITING'))
+        await cart.markRxRouted(
+          tx,
+          d.farmerUserId,
+          d.variantId,
+          d.consultationId,
+          new Date(e.occurredAt),
+        );
     },
   };
 };

@@ -143,7 +143,22 @@ export class CartService {
         return r;
       },
       v.variantId,
-    );
+    ).then(async (view) => {
+      // D-76 #64: a prescription-only item added without its Rx ("Add all to cart" links one).
+      if (v.isPrescriptionRequired && owner.userId !== undefined)
+        await this.deps.cartRepository.logRxBlock(owner.userId, v.variantId);
+      return view;
+    });
+  }
+
+  /** D-76 vet.consultation_status_changed.v1 consumer (inbox transaction). */
+  markRxRouted(tx: Tx, userId: string, variantId: string, consultationId: string, at: Date) {
+    return this.deps.cartRepository.markRxRouted(tx, userId, variantId, consultationId, at);
+  }
+
+  /** D-76 #64 metric parts. */
+  rxBlockStats(gte: Date, lt: Date) {
+    return this.deps.cartRepository.rxBlockStats(gte, lt);
   }
 
   /**

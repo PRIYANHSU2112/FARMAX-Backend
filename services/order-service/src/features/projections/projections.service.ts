@@ -17,4 +17,12 @@ export class ProjectionsService {
   farm(farmId: string): Promise<FarmFacts | null> {
     return this.repo.farm(farmId);
   }
+
+  liquidity(sold: readonly string[]) {
+    return this.repo.liquidity(sold);
+  }
+
+  farmLabels(farmIds: readonly string[]) {
+    return farmIds.length === 0 ? Promise.resolve([]) : this.repo.farmLabels(farmIds);
+  }
 }

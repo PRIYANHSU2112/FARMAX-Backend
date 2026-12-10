@@ -1,5 +1,8 @@
 import type { RouteDocs } from '@farmx/common/server';
+import { metricValueSchema } from '@farmx/common/metrics';
 import Joi from 'joi';
+
+import { PERSONAS } from './farms.metrics.js';
 
 import {
   AUTH_ADMIN,
@@ -868,6 +871,33 @@ export const FARMS_DOCS = {
         generatedAt: NOW,
       }),
     },
+  },
+  adminMetrics: {
+    tag: ADMIN_FARMS_TAG,
+    operationId: 'adminFarmMetrics',
+    summary: 'Farm metrics (#23 registered / verified, #24 growth by persona)',
+    description:
+      'D-76. `registered` = Farm IDs submitted for review (not DRAFT, not MERGED), `verified` = ACTIVE, `newFarms` = farms first submitted in `month` (India month, default this one) against the month before. `byMonth`: the 13 months ending with `month`, per persona (POULTRY_FARM = farmer, HATCHERY, FEED_MILL, BACKYARD = retail): farms submitted (registered) and activated (verified) that month. Active farms (an order in 30 days) come from order-service. Cached 1 h.',
+    auth: AUTH_ADMIN,
+    permission: 'customers.view',
+    success: {
+      status: 200,
+      description: 'Farm metrics',
+      data: Joi.object({
+        month: Joi.string().example('2026-12'),
+        metrics: Joi.array().items(metricValueSchema),
+        byMonth: Joi.array().items(
+          Joi.object({
+            month: Joi.string(),
+            persona: Joi.string().valid(...PERSONAS),
+            registered: Joi.number().integer(),
+            verified: Joi.number().integer(),
+          }),
+        ),
+        asOf: Joi.string().isoDate(),
+      }).meta({ className: 'AdminFarmMetrics' }),
+    },
+    errors: [422],
   },
   adminGet: {
     tag: ADMIN_FARMS_TAG,

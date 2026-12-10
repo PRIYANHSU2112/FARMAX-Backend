@@ -16,7 +16,13 @@ import {
   contentInternalModule,
   contentModule,
 } from '../features/content/index.js';
-import { ADMIN_GEO_TAG, GEO_TAG, geoAdminModule, geoModule } from '../features/geo/index.js';
+import {
+  ADMIN_GEO_TAG,
+  GEO_TAG,
+  geoAdminModule,
+  geoInternalModule,
+  geoModule,
+} from '../features/geo/index.js';
 import { ADMIN_KYC_TAG, KYC_TAG, kycAdminModule, kycModule } from '../features/kyc/index.js';
 import {
   ADMIN_REVIEW_TAG,
@@ -34,7 +40,7 @@ import {
  *   /admin/farms/*                        farms-admin, kyc-admin, review-admin, geo-admin
  *   /farms/content/*                      content (news feed, alerts, knowledge library)
  *   /admin/farms/content/*                content-admin
- *   /internal/farms/*                     farms-internal, content-internal (internal token, hidden)
+ *   /internal/farms/*                     farms-internal, content-internal, geo-internal (internal token, hidden)
  */
 export const features: readonly ServiceModule[] = [
   auditModule,
@@ -50,6 +56,7 @@ export const features: readonly ServiceModule[] = [
   contentAdminModule,
   farmsInternalModule,
   contentInternalModule,
+  geoInternalModule,
 ];
 
 export const createDocsOptions = (config: FarmConfig): DocsOptions => ({

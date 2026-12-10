@@ -68,3 +68,14 @@ export const updateTerritorySchema = {
     reason: REASON,
   }).min(2),
 };
+
+/** D-73 internal: depots serving the mandals of an ad booking. */
+export const mandalNodesSchema = {
+  body: Joi.object({
+    mandalKeys: Joi.array()
+      .items(Joi.string().pattern(/^[A-Z]{3}:.{1,80}$/))
+      .max(500)
+      .unique()
+      .required(),
+  }),
+};

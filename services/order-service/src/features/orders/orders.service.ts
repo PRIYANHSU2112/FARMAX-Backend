@@ -153,8 +153,19 @@ export class OrdersService {
       }),
       this.address(user.id, input.addressId),
     ]);
-    const { result, farm, variants } = priced;
+    const { result, farm, variants, member } = priced;
     this.checkSellable(cart.lines, variants, input.billToGst, farm.gstin);
+    // D-72: never charge a total the buyer did not see (tier change, promotion end, membership
+    // unavailable → list price). The app shows the new bill and asks again.
+    if (
+      input.expectedTotal !== undefined &&
+      toPaise(input.expectedTotal) !== result.invoice.finalPayable
+    )
+      throw refusal('The total changed. Review the new bill and try again.', 'TOTAL_CHANGED', {
+        expectedTotal: fromPaise(toPaise(input.expectedTotal)),
+        total: fromPaise(result.invoice.finalPayable),
+        membership: member.status,
+      });
     if (result.couponStatus !== null && !result.couponStatus.applied)
       throw new ValidationError(
         [{ path: 'cart.couponCode', message: result.couponStatus.message ?? 'not applicable' }],
@@ -212,7 +223,10 @@ export class OrdersService {
             freight: fromPaise(inv.freight),
             freightDiscount: fromPaise(inv.freightDiscount),
             grandTotal: fromPaise(inv.finalPayable),
-            priceTrace: JSON.parse(JSON.stringify(result)) as object,
+            // The full waterfall incl. invoice.membership (tier, savings) + priority (D-72).
+            priceTrace: JSON.parse(
+              JSON.stringify({ ...result, memberPriority: member.priority }),
+            ) as object,
             billing: {
               farmId: farm.farmId,
               farmCode: farm.farmCode,
@@ -263,6 +277,8 @@ export class OrdersService {
             })),
             rxId: rxOf.get(l.variantId)?.rxId ?? null,
             rxItemId: rxOf.get(l.variantId)?.rxItemId ?? null,
+            categoryPath: factsById.get(l.variantId)?.categoryPath ?? [],
+            rxRequired: factsById.get(l.variantId)?.isPrescriptionRequired ?? false,
           })),
         );
         await this.deps.promotionsService.redeemInTx(tx, {
@@ -306,6 +322,8 @@ export class OrdersService {
               district: address.district,
               pinCode: address.pinCode,
             },
+            // D-72: membership priority fulfilment → warehouse PRIORITY shipment.
+            ...(member.priority ? { priority: 'PRIORITY' as const } : {}),
           },
           ctx.correlationId,
         );

@@ -11,7 +11,7 @@ export class SettingsRepository {
     );
   }
 
-  async set(tx: Tx, key: string, value: number, userId: string): Promise<void> {
+  async set(tx: Tx, key: string, value: number | string[], userId: string): Promise<void> {
     await tx.orderSetting.upsert({
       where: { key },
       create: { key, value, updatedByUserId: userId },

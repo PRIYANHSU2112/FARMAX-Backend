@@ -215,6 +215,19 @@ suite('vet-service phase 8: reviews + reports (Postgres)', () => {
       reviews: 1,
       prescriptions: 1,
     });
+    // D-76 #62: aggregates need prescriptions.view held globally.
+    const clinical = staff(['prescriptions.view']);
+    const m = data<{ metrics: { key: string; value: number | null }[] }>(
+      await call(app, 'GET', `/admin/vet/metrics?from=${from}&to=${to}`, clinical),
+    ).metrics;
+    const at = (k: string) => m.find((x) => x.key === k)?.value ?? 0;
+    expect(at('consults')).toBeGreaterThanOrEqual(1);
+    expect(at('prescriptions')).toBeGreaterThanOrEqual(1);
+    expect(at('consultToRx')).toBeGreaterThan(0);
+    const scoped = staff([], { [kit.node]: ['prescriptions.view'] });
+    expect(
+      (await call(app, 'GET', `/admin/vet/metrics?from=${from}&to=${to}`, scoped)).statusCode,
+    ).toBe(403);
     const mine = data<{
       completed: number;
       reviews: number;

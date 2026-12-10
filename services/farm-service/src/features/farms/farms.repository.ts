@@ -10,6 +10,8 @@ import type {
   AdminFarmListItem,
   AdminFarmListQuery,
   AgeBand,
+  AudienceQuery,
+  FarmTargeting,
   CapacityInput,
   DuplicateCandidate,
   FarmCategory,
@@ -257,6 +259,91 @@ export class FarmsRepository {
 
   // ── Owners ──
 
+  /** D-71 referral fraud check: the owner's PAN hash + the GSTINs of their live farms. */
+  async ownerIdentity(userId: string): Promise<{ gstins: string[]; panHashes: string[] }> {
+    const owner = await this.findOwnerByUserId(userId);
+    if (owner?.deletedAt !== null) return { gstins: [], panHashes: [] };
+    const farms = await this.db.farm.findMany({
+      where: { ownerId: owner.id, deletedAt: null, gstin: { not: null } },
+      select: { gstin: true },
+      take: 50,
+    });
+    return {
+      gstins: [...new Set(farms.flatMap((f) => (f.gstin === null ? [] : [f.gstin])))],
+      panHashes: owner.panHash === null ? [] : [owner.panHash],
+    };
+  }
+
+  /** ads-service (D-73): live farms of an audience per mandal and offers consent (one GROUP BY). */
+  audienceCount(
+    q: AudienceQuery,
+  ): Promise<{ mandalKey: string; optedIn: boolean; farms: number }[]> {
+    const mandalKey = Prisma.sql`(f."territoryCode" || ':' || f."mandalName")`;
+    const places = [
+      q.territoryCodes.length > 0
+        ? Prisma.sql`f."territoryCode" = ANY(${q.territoryCodes}::text[])`
+        : null,
+      q.mandalKeys.length > 0 ? Prisma.sql`${mandalKey} = ANY(${q.mandalKeys}::text[])` : null,
+      q.pinCodes.length > 0 ? Prisma.sql`f."pinCode" = ANY(${q.pinCodes}::text[])` : null,
+    ].filter((p) => p !== null);
+    const ages =
+      q.ageBands.length > 0
+        ? Prisma.sql`AND o."ageBand"::text = ANY(${q.ageBands}::text[])`
+        : Prisma.empty;
+    const types =
+      q.productionTypes.length > 0
+        ? Prisma.sql`AND f."productionTypes"::text[] && ${q.productionTypes}::text[]`
+        : Prisma.empty;
+    const b2c = q.includeB2c ? Prisma.empty : Prisma.sql`AND f."category" <> 'BACKYARD'`;
+    return withPrismaErrors(
+      () =>
+        this.db.$queryRaw<{ mandalKey: string; optedIn: boolean; farms: number }[]>`
+        SELECT ${mandalKey} AS "mandalKey", o."personalizedOffers" AS "optedIn", count(*)::int AS "farms"
+        FROM "farms" f JOIN "farm_owners" o ON o."id" = f."ownerId"
+        WHERE f."status" = 'ACTIVE' AND f."deletedAt" IS NULL AND o."deletedAt" IS NULL
+          AND f."territoryCode" IS NOT NULL AND f."mandalName" IS NOT NULL
+          AND (${Prisma.join(places, ' OR ')}) ${ages} ${types} ${b2c}
+        GROUP BY 1, 2 ORDER BY 1`,
+    );
+  }
+
+  /** Live farms of a customer with their pin's depots (oldest first), for ad serving. */
+  async targeting(userId: string): Promise<FarmTargeting> {
+    const rows = await withPrismaErrors(
+      () =>
+        this.db.$queryRaw<
+          (FarmTargeting['farms'][number] & {
+            ageBand: AgeBand | null;
+            personalizedOffers: boolean;
+          })[]
+        >`
+        SELECT o."ageBand", o."personalizedOffers", f."id" AS "farmId",
+          CASE WHEN f."territoryCode" IS NULL OR f."mandalName" IS NULL THEN NULL
+               ELSE f."territoryCode" || ':' || f."mandalName" END AS "mandalKey",
+          f."pinCode", f."productionTypes"::text[] AS "productionTypes",
+          f."category" = 'BACKYARD' AS "b2c", p."primaryNodeId", p."backupNodeId"
+        FROM "farm_owners" o
+        JOIN "farms" f ON f."ownerId" = o."id" AND f."status" = 'ACTIVE' AND f."deletedAt" IS NULL
+        LEFT JOIN "pin_codes" p ON p."pinCode" = f."pinCode"
+        WHERE o."userId" = ${userId}::uuid AND o."deletedAt" IS NULL
+        ORDER BY f."createdAt", f."id" LIMIT 20`,
+    );
+    const first = rows[0];
+    return {
+      ageBand: first?.ageBand ?? null,
+      personalizedOffers: first?.personalizedOffers ?? false,
+      farms: rows.map((r) => ({
+        farmId: r.farmId,
+        mandalKey: r.mandalKey,
+        pinCode: r.pinCode,
+        productionTypes: r.productionTypes,
+        b2c: r.b2c,
+        primaryNodeId: r.primaryNodeId,
+        backupNodeId: r.backupNodeId,
+      })),
+    };
+  }
+
   findOwnerByUserId(userId: string) {
     return withPrismaErrors(() =>
       this.db.farmOwner.findUnique({
@@ -466,6 +553,42 @@ export class FarmsRepository {
       }),
     );
     return rows.map((r) => ({ status: r.status, category: r.category, count: r._count._all }));
+  }
+
+  /** D-76 #23: registered (submitted, not merged) and verified (ACTIVE) Farm IDs now. */
+  async totals(): Promise<{ registered: number; verified: number }> {
+    const [r] = await withPrismaErrors(
+      () => this.db.$queryRaw<{ registered: number; verified: number }[]>`
+        SELECT (COUNT(*) FILTER (WHERE "status" NOT IN ('DRAFT', 'MERGED')))::int AS "registered",
+          (COUNT(*) FILTER (WHERE "status" = 'ACTIVE'))::int AS "verified"
+        FROM "farms" WHERE "deletedAt" IS NULL`,
+    );
+    return r ?? { registered: 0, verified: 0 };
+  }
+
+  /**
+   * D-76 #24: per India month (from `gte`) and persona, farms first submitted (registered) and
+   * activated (verified) that month. Merged duplicates are left out.
+   */
+  async newByMonth(
+    gte: Date,
+  ): Promise<{ month: string; persona: string; registered: number; verified: number }[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<
+        { month: string; persona: string; registered: number; verified: number }[]
+      >`
+        SELECT "month", "persona", SUM("r")::int AS "registered", SUM("v")::int AS "verified"
+        FROM (
+          SELECT to_char("submittedAt" + interval '5 hours 30 minutes', 'YYYY-MM') AS "month",
+            "category"::text AS "persona", 1 AS "r", 0 AS "v"
+          FROM "farms"
+          WHERE "deletedAt" IS NULL AND "status" NOT IN ('DRAFT', 'MERGED') AND "submittedAt" >= ${gte}
+          UNION ALL
+          SELECT to_char("activatedAt" + interval '5 hours 30 minutes', 'YYYY-MM'), "category"::text, 0, 1
+          FROM "farms"
+          WHERE "deletedAt" IS NULL AND "status" <> 'MERGED' AND "activatedAt" >= ${gte}) x
+        GROUP BY 1, 2 ORDER BY 1, 2`,
+    );
   }
 
   listStatusEvents(farmId: string, limit = 20) {

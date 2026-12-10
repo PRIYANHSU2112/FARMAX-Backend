@@ -8,6 +8,7 @@ export {
   type BusinessCalendar,
   type SlaPolicySnapshot,
   type SlaState,
+  businessMinutesBetween,
   pauseClock,
   recomputeForPolicy,
   restartResolveClock,

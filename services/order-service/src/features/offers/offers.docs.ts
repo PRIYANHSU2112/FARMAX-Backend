@@ -131,6 +131,14 @@ const gstGroup = Joi.object({
 });
 
 export const previewSchema = Joi.object({
+  membership: Joi.object({
+    status: Joi.string()
+      .valid('ACTIVE', 'NONE', 'UNAVAILABLE')
+      .description('UNAVAILABLE = membership could not be checked; the bill uses list prices'),
+    tierCode: Joi.string().allow(null).example('GOLD'),
+    priceDiscount: MONEY.example('629.92').description('Member price saving (inside totalSavings)'),
+    freightDiscount: MONEY.example('0.00').description('Member free-freight waiver'),
+  }).description('D-72 membership benefits on this bill'),
   billing: Joi.object({
     farmId: Joi.string().guid(),
     farmCode: Joi.string().allow(null).example('FX-WG-L-00418'),
@@ -152,7 +160,9 @@ export const previewSchema = Joi.object({
       unitPrice: MONEY,
       priceSource: Joi.string()
         .valid('LIST', 'TIER', 'MEMBER')
-        .description('LIST until tiers / membership exist'),
+        .description('MEMBER = membership price applied (D-72)'),
+      listUnitPrice: MONEY.description('Unit price before the member price'),
+      memberDiscount: MONEY.description('Member price saving on this line (all units)'),
       lineGross: MONEY,
       lineOfferDiscount: MONEY,
       lineOfferPromotionIds: Joi.array().items(Joi.string().guid()),

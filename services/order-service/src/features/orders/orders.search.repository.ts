@@ -2,6 +2,16 @@ import { readSnapshot } from '@farmx/database';
 import type { OrderSearchDocV1, SearchDocsPage } from '@farmx/infra/search';
 import type { Cradle } from '@fastify/awilix';
 
+/** D-71 loyalty backfill page: `cursor` = "<placedAt ISO>|<id>" of the last row. */
+export interface LoyaltyFactsQuery {
+  placedFrom: string;
+  cursor?: string;
+  limit: number;
+}
+
+const toPaise = (d: { toFixed(n: number): string }): number =>
+  Math.round(Number(d.toFixed(2)) * 100);
+
 /** `?ids=` (≤ 100) or `?after=&limit=` (reindex paging). */
 export interface OrderSearchDocsQuery {
   kind: 'order';
@@ -71,5 +81,94 @@ export class OrdersSearchRepository {
       nextAfter:
         query.ids === undefined && result.length > query.limit ? (rows.at(-1)?.id ?? null) : null,
     };
+  }
+
+  /**
+   * D-71 `GET /internal/orders/loyalty-facts` (wallet-service membership backfill): delivered /
+   * completed orders placed from `placedFrom`, keyset on (placedAt, id), one REPEATABLE READ
+   * snapshot, with every refund id so the wallet's refund table stays order-independent. Ids and
+   * amounts only.
+   */
+  async loyaltyFacts(q: LoyaltyFactsQuery) {
+    const [at, id] = q.cursor === undefined ? [] : q.cursor.split('|');
+    const after =
+      at === undefined || id === undefined
+        ? {}
+        : {
+            OR: [{ placedAt: { gt: new Date(at) } }, { placedAt: new Date(at), id: { gt: id } }],
+          };
+    const { result } = await readSnapshot(this.db, async (tx) => {
+      const orders = await tx.order.findMany({
+        where: {
+          placedAt: { gte: new Date(q.placedFrom) },
+          status: { in: ['DELIVERED', 'COMPLETED'] },
+          deliveredAt: { not: null },
+          ...after,
+        },
+        orderBy: [{ placedAt: 'asc' }, { id: 'asc' }],
+        take: q.limit + 1,
+        select: {
+          id: true,
+          orderNo: true,
+          userId: true,
+          placedAt: true,
+          deliveredAt: true,
+          paidAmount: true,
+          refundedAmount: true,
+        },
+      });
+      const refunds = await tx.orderTransaction.findMany({
+        where: { orderId: { in: orders.slice(0, q.limit).map((o) => o.id) }, kind: 'REFUND' },
+        select: { id: true, orderId: true, refundId: true, amountPaise: true, occurredAt: true },
+      });
+      return { orders, refunds };
+    });
+    const rows = result.orders.slice(0, q.limit);
+    const byOrder = new Map<string, typeof result.refunds>();
+    for (const t of result.refunds) byOrder.set(t.orderId, [...(byOrder.get(t.orderId) ?? []), t]);
+    const last = rows.at(-1);
+    return {
+      // deliveredAt is never null here (filtered in the query); the guard only narrows the type.
+      facts: rows.flatMap(({ deliveredAt, ...o }) =>
+        deliveredAt === null
+          ? []
+          : [
+              {
+                orderId: o.id,
+                orderNo: o.orderNo,
+                userId: o.userId,
+                placedAt: o.placedAt.toISOString(),
+                deliveredAt: deliveredAt.toISOString(),
+                paidPaise: toPaise(o.paidAmount),
+                refundedPaise: toPaise(o.refundedAmount),
+                // Legacy rows without a refund id are keyed by the ledger row (they never re-arrive).
+                refunds: (byOrder.get(o.id) ?? []).map((t) => ({
+                  refundId: t.refundId ?? t.id,
+                  amountPaise: Number(t.amountPaise),
+                  at: t.occurredAt.toISOString(),
+                })),
+              },
+            ],
+      ),
+      nextCursor:
+        result.orders.length > q.limit && last !== undefined
+          ? `${last.placedAt.toISOString()}|${last.id}`
+          : null,
+    };
+  }
+
+  /** D-71 referral eligibility: live or past orders (anything but FAILED / REJECTED / CANCELLED). */
+  async orderHistory(
+    userId: string,
+  ): Promise<{ openOrPastOrders: number; firstPlacedAt: string | null }> {
+    const where = {
+      userId,
+      status: { notIn: ['FAILED' as const, 'REJECTED' as const, 'CANCELLED' as const] },
+    };
+    const [count, first] = await Promise.all([
+      this.db.order.count({ where }),
+      this.db.order.findFirst({ where, orderBy: { placedAt: 'asc' }, select: { placedAt: true } }),
+    ]);
+    return { openOrPastOrders: count, firstPlacedAt: first?.placedAt.toISOString() ?? null };
   }
 }

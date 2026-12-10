@@ -6,7 +6,7 @@ import type { EventEnvelope } from '@farmx/infra/events';
 import { asValue } from 'awilix';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 
-import { UpstreamRefusal } from '../../src/adapters/internal-clients.js';
+import { type MemberBenefits, UpstreamRefusal } from '../../src/adapters/internal-clients.js';
 import { buildApp } from '../../src/app.js';
 import type { OrderRow } from '../../src/features/orders/orders.types.js';
 
@@ -92,6 +92,21 @@ export const wallet = {
       userId,
       ...(this.balances.get(userId) ?? { balancePaise: 0, status: 'ACTIVE' as const }),
     });
+  },
+  /** D-72: membership per user (default: not launched); `down` = wallet-service unreachable. */
+  members: new Map<string, MemberBenefits>(),
+  down: false,
+  membership(userId: string): Promise<MemberBenefits> {
+    if (this.down) return Promise.reject(new Error('wallet-service down'));
+    return Promise.resolve(
+      this.members.get(userId) ?? {
+        launched: false,
+        tierCode: null,
+        rank: 0,
+        programVersion: null,
+        benefits: [],
+      },
+    );
   },
 };
 export const address = {

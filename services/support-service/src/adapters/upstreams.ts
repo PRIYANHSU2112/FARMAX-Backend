@@ -132,6 +132,14 @@ export class OrderClient {
     this.http = new InternalHttp(deps.config.ORDER_SERVICE_URL, 'order-service', deps);
   }
 
+  /** D-76 support load: GMV orders placed between two India days (inclusive). */
+  async orderCount(range: { from: string; to: string }): Promise<number> {
+    const r = await this.http.get<{ orders: number }>(
+      `/internal/orders/metrics/order-count?from=${range.from}&to=${range.to}`,
+    );
+    return r?.orders ?? 0;
+  }
+
   /** The order when it belongs to `userId` (anyone else's order answers null, like a 404). */
   async snapshotFor(orderId: string, userId: string): Promise<OrderSnapshot | null> {
     const order = await this.http.get<InternalOrder>(

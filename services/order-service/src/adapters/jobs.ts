@@ -1,3 +1,4 @@
+import { istToday } from '@farmx/common/stats';
 import type { Cradle } from '@fastify/awilix';
 import { type ConnectionOptions, Queue, Worker } from 'bullmq';
 
@@ -28,6 +29,7 @@ export const queueConnection = (url: string): ConnectionOptions => {
  *   ledger-reconcile  every 15 min order ledger vs payment-service totals (settled rows) → mismatches
  *   invoice-reconcile every 15 min invoices of CANCELLED shipments missed by the event → void (D-61)
  *   invoice-pdf       every 10 s   (own queue) render PENDING / due FAILED / stale invoice PDFs
+ *   metrics-rollup    01:30 IST    D-76 farm-month / first-order rollups (full rebuild; + once on boot)
  */
 export class JobsRuntime {
   private queue: Queue | undefined;
@@ -52,6 +54,13 @@ export class JobsRuntime {
     await every('recovery-watch', 5 * 60_000);
     await every('ledger-reconcile', 15 * 60_000);
     await every('invoice-reconcile', 15 * 60_000);
+    await this.queue.upsertJobScheduler(
+      'metrics-rollup',
+      { pattern: '30 1 * * *', tz: 'Asia/Kolkata' },
+      { name: 'metrics-rollup' },
+    );
+    // A fresh deploy has its rollups the same day (one boot run per IST day across replicas).
+    await this.queue.add('metrics-rollup', {}, { jobId: `metrics-rollup-boot-${istToday()}` });
 
     this.worker = new Worker(
       JOBS_QUEUE,
@@ -69,6 +78,8 @@ export class JobsRuntime {
             return this.cradle.ordersService.reconcileShipmentInvoices();
           case 'recovery-watch':
             return this.cradle.ordersAdminService.recoveryWatch();
+          case 'metrics-rollup':
+            return this.cradle.ordersMetricsService.rollup();
           default:
             logger.warn({ job: job.name }, 'unknown order job');
             return undefined;

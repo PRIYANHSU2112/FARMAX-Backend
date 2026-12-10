@@ -343,6 +343,26 @@ describe.skipIf(DB_URL === undefined)('D-61 invoices: dispatch saga, credit note
     expect(noToken.statusCode).toBe(401);
   });
 
+  it('D-74 internal lookup: exact invoice number → order; unknown 404; token required', async () => {
+    const order = await confirmedOrder([{ variantId: taxed, qty: 1 }]);
+    const s = randomUUID();
+    const inv = data<{ docNo: string }>(await gateOut(order.id, s, [{ lineNo: 1, qty: 1 }]));
+    const url = `/internal/invoices/lookup?no=${encodeURIComponent(inv.docNo.toLowerCase())}`;
+    const hit = await call('GET', url, { internal: true });
+    expect(hit.statusCode).toBe(200);
+    expect(data(hit)).toMatchObject({
+      orderId: order.id,
+      orderNo: order.orderNo,
+      invoiceNo: inv.docNo,
+      shipmentId: s,
+    });
+    expect(
+      (await call('GET', '/internal/invoices/lookup?no=FX%2F0000%2F0', { internal: true }))
+        .statusCode,
+    ).toBe(404);
+    expect((await call('GET', url)).statusCode).toBe(401);
+  });
+
   // ── Admin register ──
 
   it('admin: search filters, detail with linked notes, audited download, retry rules, CSV export, permissions', async () => {

@@ -1,4 +1,5 @@
 import { lookupQuery, splitIds, type LookupQuery } from '@farmx/common/lookup';
+import { monthQuery } from '@farmx/common/metrics';
 import { internalAuth } from '@farmx/common/middleware';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -10,6 +11,7 @@ import type {
   AdminAction,
   AdminFarmListQuery,
   AdminUpdateInput,
+  AudienceQuery,
   DetailsInput,
   FarmCategory,
   FarmListQuery,
@@ -23,9 +25,11 @@ import {
   adminHistorySchema,
   adminListSchema,
   adminUpdateSchema,
+  audienceCountSchema,
   createDraftSchema,
   detailsSchema,
   idParams,
+  ownerIdentitySchema,
   internalBatchSchema,
   internalByCodeSchema,
   invoiceNameDecisionSchema,
@@ -152,6 +156,14 @@ export const farmsAdminRoutes: FastifyPluginAsync = async (app) => {
     { schema: routeDocs(FARMS_DOCS.adminStats), preHandler: admin('customers.view') },
     (req) => req.diScope.resolve('farmsController').adminStats(),
   );
+  app.get<{ Querystring: { month?: string } }>(
+    '/metrics',
+    {
+      schema: { querystring: monthQuery(), ...routeDocs(FARMS_DOCS.adminMetrics) },
+      preHandler: admin('customers.view'),
+    },
+    (req) => req.diScope.resolve('farmsController').adminMetrics(req.query.month),
+  );
   app.get<{ Querystring: LookupQuery }>(
     '/lookup',
     {
@@ -229,6 +241,32 @@ export const farmsInternalRoutes: FastifyPluginAsync = async (app) => {
     '/batch',
     { schema: { ...internalBatchSchema, hide: true }, preHandler: guard },
     (req) => req.diScope.resolve('farmsController').internalBatch(req),
+  );
+  // D-71 wallet-service referral claim: SAME_GSTIN / SAME_PAN flags (hashes compared there).
+  app.get<{ Params: { userId: string } }>(
+    '/owners/:userId/identity',
+    { schema: { ...ownerIdentitySchema, hide: true }, preHandler: guard },
+    async (req) => ({
+      success: true,
+      data: await req.diScope.resolve('farmsService').ownerIdentity(req.params.userId),
+    }),
+  );
+  // D-73 ads-service serving: the customer's live farms, mandal, types and depots.
+  app.get<{ Params: { userId: string } }>(
+    '/targeting/:userId',
+    { schema: { ...ownerIdentitySchema, hide: true }, preHandler: guard },
+    async (req) => ({
+      success: true,
+      data: await req.diScope.resolve('farmsService').targeting(req.params.userId),
+    }),
+  );
+  app.post<{ Body: AudienceQuery }>(
+    '/audience/count',
+    { schema: { ...audienceCountSchema, hide: true }, preHandler: guard },
+    async (req) => ({
+      success: true,
+      data: await req.diScope.resolve('farmsService').audienceCount(req.body),
+    }),
   );
   app.get<{ Params: { farmCode: string } }>(
     '/by-code/:farmCode',

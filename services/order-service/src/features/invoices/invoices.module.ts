@@ -2,7 +2,7 @@ import { defineModule } from '@farmx/common/server';
 import { asClass } from 'awilix';
 
 import { InvoicesRepository } from './invoices.repository.js';
-import { invoicesAdminRoutes, invoicesRoutes } from './invoices.routes.js';
+import { invoicesAdminRoutes, invoicesInternalRoutes, invoicesRoutes } from './invoices.routes.js';
 import { InvoicesService } from './invoices.service.js';
 
 declare module '@fastify/awilix' {
@@ -33,4 +33,11 @@ export const invoicesAdminModule = defineModule({
   name: 'invoices-admin',
   prefix: '/admin/invoices',
   routes: invoicesAdminRoutes,
+});
+
+/** Service-to-service invoice lookup (`/internal/invoices`, D-74 warehouse search). */
+export const invoicesInternalModule = defineModule({
+  name: 'invoices-internal',
+  prefix: '/internal/invoices',
+  routes: invoicesInternalRoutes,
 });

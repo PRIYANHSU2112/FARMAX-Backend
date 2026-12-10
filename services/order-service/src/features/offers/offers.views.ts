@@ -65,10 +65,18 @@ export function previewView(
   farm: FarmFacts,
   billToGst: boolean,
   sellerStateCode: string,
+  member?: { status: 'ACTIVE' | 'NONE' | 'UNAVAILABLE'; tierCode: string | null },
 ) {
   const inv = r.invoice;
   const gstBilled = billToGst && farm.gstin !== null;
   return {
+    /** D-72: UNAVAILABLE = membership could not be checked; prices are list prices. */
+    membership: {
+      status: member?.status ?? 'NONE',
+      tierCode: member?.tierCode ?? null,
+      priceDiscount: fromPaise(inv.membership?.priceDiscount ?? 0),
+      freightDiscount: fromPaise(inv.membership?.freightDiscount ?? 0),
+    },
     billing: {
       farmId: farm.farmId,
       farmCode: farm.farmCode,
@@ -85,6 +93,8 @@ export function previewView(
       qty: l.qty,
       unitPrice: fromPaise(l.unitPrice),
       priceSource: l.priceSource,
+      listUnitPrice: fromPaise(l.listUnitPrice),
+      memberDiscount: fromPaise(l.memberDiscount),
       lineGross: fromPaise(l.lineGross),
       lineOfferDiscount: fromPaise(l.lineOfferDiscount),
       lineOfferPromotionIds: l.lineOfferPromotionIds,

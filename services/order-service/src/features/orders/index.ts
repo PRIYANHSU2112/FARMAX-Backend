@@ -16,6 +16,8 @@ import { OrdersAdminService } from './orders.admin.service.js';
 import { OrderCancelService } from './orders.cancel.service.js';
 import { createOrderEventHandlers } from './orders.events.js';
 import { OrderLifecycle } from './orders.lifecycle.js';
+import { OrdersMetricsRepository } from './orders.metrics.repository.js';
+import { OrdersMetricsService } from './orders.metrics.js';
 import { OrdersRepository } from './orders.repository.js';
 import { ordersInternalRoutes, ordersRoutes } from './orders.routes.js';
 import { OrdersSearchRepository } from './orders.search.repository.js';
@@ -28,6 +30,9 @@ declare module '@fastify/awilix' {
     ordersSearchRepository: OrdersSearchRepository;
     ordersService: OrdersService;
     ordersAdminService: OrdersAdminService;
+    /** D-76 marketplace metrics (GMV, growth, K1, farms, cohorts, liquidity, K4, K9). */
+    ordersMetricsService: OrdersMetricsService;
+    ordersMetricsRepository: OrdersMetricsRepository;
     orderCancelService: OrderCancelService;
     orderLifecycle: OrderLifecycle;
     orderEventHandlers: EventHandlerMap;
@@ -51,6 +56,8 @@ export const ordersModule = defineModule({
       ordersSearchRepository: asClass(OrdersSearchRepository).singleton(),
       ordersService: asClass(OrdersService).singleton(),
       ordersAdminService: asClass(OrdersAdminService).singleton(),
+      ordersMetricsService: asClass(OrdersMetricsService).singleton(),
+      ordersMetricsRepository: asClass(OrdersMetricsRepository).singleton(),
       orderCancelService: asClass(OrderCancelService).singleton(),
       orderLifecycle: asClass(OrderLifecycle).singleton(),
       orderEventHandlers: asFunction(createOrderEventHandlers).singleton(),

@@ -260,6 +260,21 @@ export class InvoicesRepository {
   }
 
   /** Id of the active invoice of a shipment (warehouse print), outside any transaction. */
+  /** D-74 warehouse search: exact document number (unique index). */
+  lookupByNo(docNo: string) {
+    return this.db.taxDocument.findUnique({
+      where: { docNo },
+      select: {
+        orderId: true,
+        orderNo: true,
+        docNo: true,
+        docType: true,
+        status: true,
+        shipmentId: true,
+      },
+    });
+  }
+
   async activeInvoiceId(orderId: string, shipmentId: string): Promise<string | null> {
     const [row] = await withPrismaErrors(
       () => this.db.$queryRaw<{ id: string }[]>`

@@ -1,5 +1,6 @@
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
 import { admin, adminWrite } from '../../middleware/guards.js';
@@ -49,6 +50,14 @@ export const ticketsAdminRoutes: FastifyPluginAsync = async (app) => {
       preHandler: admin('support.view'),
     },
     async (req) => paginated(await svc(req).queue(req.query, req.user?.id ?? '')),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/metrics',
+    {
+      schema: { querystring: statsQuery(), ...routeDocs(TICKET_DOCS.metrics) },
+      preHandler: admin('support.view'),
+    },
+    async (req) => ok(await svc(req).metrics(req.query)),
   );
   app.get(
     '/stats',

@@ -10,6 +10,7 @@ import type {
   PinListQuery,
   PinView,
   TerritoryInput,
+  TerritoryMandals,
   TerritoryView,
 } from './geo.types.js';
 import { stateForPin } from './pin-states.js';
@@ -95,6 +96,15 @@ export class GeoService {
     );
     this.local.set(pinCode, pin);
     return pin;
+  }
+
+  /** ads-service (D-73): audience picker tree. */
+  mandalTree(): Promise<TerritoryMandals[]> {
+    return this.deps.geoRepository.mandalTree();
+  }
+
+  mandalNodes(mandalKeys: string[]): Promise<{ mandalKey: string; nodeIds: string[] }[]> {
+    return this.deps.geoRepository.mandalNodes(mandalKeys);
   }
 
   // ── Admin ──

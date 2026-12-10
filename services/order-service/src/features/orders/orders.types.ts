@@ -175,6 +175,15 @@ export interface AdminOrderQuery {
   userId?: string;
   placedFrom?: Date;
   placedTo?: Date;
+  /** K1 drill (D-76): false = a line was not charged its published price. */
+  priceVerified?: boolean;
+  /** D-76 K9 drill: APP · WEB · ASSISTED. */
+  channel?: string;
+  /** D-76 K4 drill: orders with a pharma line (set by the service with the pharma categories). */
+  pharma?: true;
+  pharmaCategoryIds?: string[];
+  /** GMV drill (D-76): only orders counted in GMV (paid, not closed without a sale). */
+  inGmv?: true;
 }
 
 /** Orders of a range by India day, status and payment method (sales report). */
@@ -183,8 +192,25 @@ export interface SalesGroup {
   date: string;
   status: OrderStatus;
   method: string;
+  /** Paid (paidAt set): only paid orders count in GMV. */
+  paid: boolean;
   orders: number;
   gmv: string;
+}
+
+/** GMV orders of one India day and channel, with the K1 counts (D-76 metrics). */
+export interface GmvDay {
+  /** `YYYY-MM-DD` (IST). */
+  date: string;
+  /** APP · WEB · ASSISTED */
+  channel: string;
+  orders: number;
+  /** Rupees with paise. */
+  gmv: string;
+  /** Orders whose prices were checked (priceVerified set). */
+  priceChecked: number;
+  /** Orders with every line at its published price. */
+  priceOk: number;
 }
 
 export interface TopCustomerRow {
@@ -242,6 +268,8 @@ export interface CheckoutInput {
   paymentMethod: PaymentMethod;
   /** Buyer's purchase-order reference (B2B, optional). */
   customerPoRef?: string | null;
+  /** D-72: the bill total the buyer saw ("1420.00"); a different total → 409 TOTAL_CHANGED. */
+  expectedTotal?: string;
 }
 
 /** One line placed by a checkout (from the cart, or explicit for a D-63 direct order). */

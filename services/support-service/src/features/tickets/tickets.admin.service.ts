@@ -4,13 +4,20 @@ import {
   NotFoundError,
   ValidationError,
 } from '@farmx/common/errors';
+import { type StatsRange, istRange, istToday } from '@farmx/common/stats';
 import { SUPPORT_EVENTS } from '@farmx/infra/events';
+import { supportKeys } from '@farmx/infra/redis';
 import type { Cradle } from '@fastify/awilix';
 
 import { emitSupportEvent } from '../../adapters/events.js';
 import type { App } from '../../middleware/http.js';
 import { omit } from '../../middleware/http.js';
-import { type Priority, type Team, recomputeForPolicy } from '../topics/index.js';
+import {
+  type Priority,
+  type Team,
+  businessMinutesBetween,
+  recomputeForPolicy,
+} from '../topics/index.js';
 import { loadDelta, transitionPatch } from './tickets.lifecycle.js';
 import {
   type ChangePlan,
@@ -28,11 +35,19 @@ import {
   type TicketStatus,
   policyOf,
 } from './tickets.types.js';
+import { type SupportMetrics, toSupportMetrics } from './tickets.metrics.js';
 import { agentView } from './tickets.views.js';
 
 type Deps = Pick<
   Cradle,
-  'ticketsService' | 'ticketsRepository' | 'agentsService' | 'topicsService' | 'authDirectory'
+  | 'ticketsService'
+  | 'ticketsRepository'
+  | 'agentsService'
+  | 'topicsService'
+  | 'authDirectory'
+  | 'orderClient'
+  | 'cache'
+  | 'logger'
 >;
 
 const APP_OF_TYPE: Record<string, App> = {
@@ -61,6 +76,47 @@ export class TicketsAdminService {
       nextCursor: rows.length > query.limit ? (page.at(-1)?.id ?? null) : null,
       limit: query.limit,
     };
+  }
+
+  /** D-76 #73 support load (GET /admin/tickets/metrics). */
+  metrics(range: StatsRange): Promise<SupportMetrics> {
+    const ttl = range.to >= istToday() ? 60 : 3_600;
+    return this.deps.cache.getOrSet(supportKeys.metrics(range.from, range.to), ttl, async () => {
+      const { gte, lt } = istRange(range);
+      const [rows, orders] = await Promise.all([
+        this.deps.ticketsRepository.slaFacts(gte, lt),
+        this.deps.orderClient.orderCount(range).catch((err: unknown) => {
+          this.deps.logger.warn(
+            { err },
+            'order count unavailable; tickets per 100 orders left blank',
+          );
+          return null;
+        }),
+      ]);
+      const first: number[] = [];
+      const resolved: number[] = [];
+      for (const t of rows) {
+        const cal = await this.deps.topicsService.calendarOf(policyOf(t));
+        if (t.firstRespondedAt !== null)
+          first.push(businessMinutesBetween(t.slaStartedAt, t.firstRespondedAt, cal));
+        if (t.resolvedAt !== null)
+          resolved.push(
+            Math.max(
+              0,
+              businessMinutesBetween(t.slaStartedAt, t.resolvedAt, cal) - t.pausedBizMins,
+            ),
+          );
+      }
+      return toSupportMetrics(
+        range,
+        rows.length,
+        rows.filter((t) => t.app === 'CUSTOMER').length,
+        orders,
+        first,
+        resolved,
+        new Date().toISOString(),
+      );
+    });
   }
 
   stats(me: string) {

@@ -250,6 +250,26 @@ export class WalletClient {
   balance(userId: string): Promise<WalletBalance> {
     return this.http.call('GET', `/internal/wallet/balance/${userId}`, { timeoutMs: 3_000 });
   }
+
+  /** D-72: the buyer's LIVE membership benefits (checkout pricing + priority). */
+  membership(userId: string): Promise<MemberBenefits> {
+    return this.http.call('GET', `/internal/membership/benefits/${userId}`, { timeoutMs: 3_000 });
+  }
+}
+
+/** wallet-service `GET /internal/membership/benefits/:userId` (D-72). */
+export interface MemberBenefits {
+  launched: boolean;
+  tierCode: string | null;
+  /** 0 = base tier (not a paying-tier member). */
+  rank: number;
+  programVersion: number | null;
+  benefits: {
+    type: string;
+    label: string;
+    percentBp: number | null;
+    minOrderPaise: number | null;
+  }[];
 }
 
 // ── user-service ──

@@ -46,3 +46,12 @@ export interface PinInput {
 export interface PinListQuery extends CursorQuery {
   territoryCode?: string;
 }
+
+/** ads-service (D-73) audience picker: active territories and the mandals of their pin codes. */
+export interface TerritoryMandals {
+  code: string;
+  name: string;
+  districtName: string;
+  /** `mandalKey` = `<territoryCode>:<mandalName>` (no mandal table; the pin codes carry the name). */
+  mandals: { mandalKey: string; name: string }[];
+}

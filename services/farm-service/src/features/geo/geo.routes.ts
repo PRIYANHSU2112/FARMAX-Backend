@@ -1,3 +1,4 @@
+import { internalAuth } from '@farmx/common/middleware';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync } from 'fastify';
@@ -10,6 +11,7 @@ import {
   createTerritorySchema,
   listPinsSchema,
   lookupPinSchema,
+  mandalNodesSchema,
   updateTerritorySchema,
   upsertPinSchema,
 } from './geo.validation.js';
@@ -87,5 +89,26 @@ export const geoAdminRoutes: FastifyPluginAsync = async (app) => {
           .resolve('geoService')
           .updateTerritory(request.params.id, request.body, actorOf(request)),
       ),
+  );
+};
+
+/** Mounted at `/internal/farms/geo`: service-to-service only (ads-service audience picker, D-73). */
+export const geoInternalRoutes: FastifyPluginAsync = async (app) => {
+  const token = app.diContainer.resolve('config').INTERNAL_SERVICE_TOKEN;
+  if (token === undefined) return;
+  app.get(
+    '/territories',
+    { schema: { hide: true }, preHandler: [internalAuth(token)] },
+    async (request) => ok(await request.diScope.resolve('geoService').mandalTree()),
+  );
+  // Depots serving a booking's mandals: the ad pauses only when none of them has stock.
+  app.post<{ Body: { mandalKeys: string[] } }>(
+    '/mandal-nodes',
+    {
+      schema: { ...mandalNodesSchema, hide: true },
+      preHandler: [internalAuth(token)],
+    },
+    async (request) =>
+      ok(await request.diScope.resolve('geoService').mandalNodes(request.body.mandalKeys)),
   );
 };

@@ -1,5 +1,5 @@
 // Public API of the invoices feature.
-export { invoicesAdminModule, invoicesModule } from './invoices.module.js';
+export { invoicesAdminModule, invoicesInternalModule, invoicesModule } from './invoices.module.js';
 export { ADMIN_INVOICES_TAG, INVOICES_TAG } from './invoices.docs.js';
 export { linesHash } from './invoices.gst.js';
 export type { CreditResult, InvoicesService } from './invoices.service.js';

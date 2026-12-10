@@ -671,3 +671,86 @@ describe('eligibility', () => {
     expect(r.invoice.couponDiscount).toBe(0);
   });
 });
+
+describe('D-72 membership pricing', () => {
+  const gold = (over: Partial<{ discountBp: number; freeFreight: { minOrder: number } | null }> = {}) => ({
+    tierCode: 'GOLD',
+    programVersion: 1,
+    discountBp: 200,
+    freeFreight: null,
+    ...over,
+  });
+  const run = (
+    lines: ReturnType<typeof line>[],
+    membership: ReturnType<typeof gold> | null,
+    promotions: ReturnType<typeof promo>[] = [],
+    couponCode: string | null = null,
+    isMember = membership !== null,
+  ) =>
+    priceCart({
+      lines,
+      promotions,
+      buyer: buyer({ isMember }),
+      config,
+      couponCode,
+      applyBundleIds: [],
+      membership,
+    });
+
+  it('member unit price rounds half up per unit, then × qty', () => {
+    const r = run([line({ unitPrice: 33_333, qty: 3 }), line({ unitPrice: 2_525, qty: 1 })], gold());
+    expect(r.lines[0]).toMatchObject({
+      unitPrice: 32_666,
+      listUnitPrice: 33_333,
+      priceSource: 'MEMBER',
+      memberDiscount: 2_001,
+    });
+    expect(r.lines[1]).toMatchObject({ unitPrice: 2_474, memberDiscount: 51 });
+    expect(r.invoice.membership).toMatchObject({ tierCode: 'GOLD', priceDiscount: 2_052, freightDiscount: 0 });
+    expect(r.invoice.totalSavings).toBe(2_052);
+  });
+
+  it('no membership → list price and no membership block', () => {
+    const r = run([line({ unitPrice: 100_000, qty: 1 })], null);
+    expect(r.lines[0]).toMatchObject({ unitPrice: 100_000, priceSource: 'LIST', memberDiscount: 0 });
+    expect(r.invoice.membership).toBeNull();
+  });
+
+  it('line offers stack on the member price (list → member → offer)', () => {
+    const l = line({ unitPrice: 100_000, qty: 1 });
+    const off = promo({ kind: 'LINE_OFFER', benefitType: 'PERCENTAGE', percentage: 1_000, isAutoApply: true });
+    const r = run([l], gold(), [off]);
+    expect(r.lines[0]?.memberDiscount).toBe(2_000);
+    expect(r.invoice.lineOfferDiscount).toBe(9_800);
+    expect(r.invoice.totalSavings).toBe(11_800);
+  });
+
+  it('coupon minimum sees the member price', () => {
+    const c = promo({ kind: 'ORDER_COUPON', benefitType: 'FLAT', code: 'MIN1K', flatAmount: 5_000, minOrderAmount: 100_000 });
+    const listBuyer = run([line({ unitPrice: 100_000, qty: 1 })], null, [c], 'MIN1K');
+    const member = run([line({ unitPrice: 100_000, qty: 1 })], gold(), [c], 'MIN1K');
+    expect(listBuyer.invoice.couponDiscount).toBe(5_000);
+    expect(member.invoice.couponDiscount).toBe(0);
+  });
+
+  it('members-only coupon applies when isMember', () => {
+    const c = promo({ kind: 'ORDER_COUPON', benefitType: 'FLAT', code: 'X', flatAmount: 100, isMemberOnly: true });
+    const r = run([line({ unitPrice: 100_000, qty: 1 })], gold({ discountBp: 0 }), [c], 'X');
+    expect(r.invoice.couponDiscount).toBe(100);
+    expect(r.invoice.membership).toBeNull();
+  });
+
+  it('free freight only once items after discounts reach the minimum; never double with a promo', () => {
+    const cc = (unitPrice: number) => [line({ unitPrice, qty: 1, temperatureClass: 'CC_REF' })];
+    const plat = gold({ freeFreight: { minOrder: 100_000 } });
+    const below = run(cc(100_000), plat);
+    expect(below.invoice.freightDiscount).toBe(0);
+    expect(below.invoice.freightGst).toBe(8_910);
+
+    const ship = promo({ kind: 'SHIPPING', benefitType: 'FREE_SHIPPING', title: 'Free freight' });
+    const above = run(cc(110_000), plat, [ship]);
+    expect(above.invoice).toMatchObject({ freight: 49_500, freightDiscount: 49_500, freightGst: 0 });
+    expect(above.invoice.membership?.freightDiscount).toBe(49_500);
+    expect(above.invoice.totalSavings).toBe(2_200 + 49_500);
+  });
+});

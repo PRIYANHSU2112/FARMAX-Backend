@@ -1,3 +1,4 @@
+import { metricValueSchema } from '@farmx/common/metrics';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -114,15 +115,12 @@ const messageSchema = Joi.object({
   visibility: Joi.string().valid('PUBLIC', 'INTERNAL').description('Agents only'),
   body: Joi.string().example("Please don't use them. The van logger shows 11.2 °C for 47 minutes."),
   attachments: Joi.array().items(attachmentSchema),
-  card: Joi.object()
-    .unknown(true)
-    .allow(null)
-    .example({
-      title: 'Return RT-26-00418 approved',
-      subtitle: 'Refund ₹8,960 · pickup Sat 9–11 am',
-      refType: 'RETURN',
-      status: 'APPROVED',
-    }),
+  card: Joi.object().unknown(true).allow(null).example({
+    title: 'Return RT-26-00418 approved',
+    subtitle: 'Refund ₹8,960 · pickup Sat 9–11 am',
+    refType: 'RETURN',
+    status: 'APPROVED',
+  }),
   clientMessageId: Joi.string().allow(null),
   createdAt: Joi.date().iso(),
 }).meta({ className: 'SupportMessage' });
@@ -259,6 +257,24 @@ export const TICKET_DOCS = {
       description: 'Tickets',
       data: Joi.array().items(agentTicketSchema),
       paginated: true,
+    },
+    errors: [422],
+  },
+  metrics: {
+    ...adm,
+    permission: 'support.view',
+    summary: 'Support load (#73)',
+    description:
+      "D-76. Tickets raised between two India days (both inclusive, at most 92 apart). `tickets` = all apps; `perHundredOrders` = customer-app tickets ÷ GMV orders placed in the range × 100 (order-service; null when it does not answer); `firstResponseHours` / `resolutionHours` = medians in business hours of each ticket's SLA calendar (resolution leaves out time waiting on the requester). Cached 60 s, or 1 h for a past range.",
+    success: {
+      status: 200,
+      description: 'Metrics',
+      data: Joi.object({
+        from: Joi.string().example('2026-11-11'),
+        to: Joi.string().example('2026-12-10'),
+        metrics: Joi.array().items(metricValueSchema),
+        asOf: Joi.string().isoDate(),
+      }).meta({ className: 'SupportLoadMetrics' }),
     },
     errors: [422],
   },

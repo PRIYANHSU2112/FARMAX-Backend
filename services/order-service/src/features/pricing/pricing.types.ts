@@ -25,9 +25,11 @@ export interface PricingLine {
   categoryPath: readonly string[];
   brandId: string | null;
   qty: number;
-  /** Phase 0 base price (sellingPrice; tiers / membership come later). */
+  /** Base price (sellingPrice); the engine lowers it to the member price (D-72) before offers. */
   unitPrice: Paise;
   priceSource: PriceSource;
+  /** Set by the engine when a member price replaced `unitPrice` (the list price before it). */
+  listUnitPrice?: Paise;
   hsnCode: string;
   gstRate: BasisPoints;
   temperatureClass: string;
@@ -103,6 +105,19 @@ export interface BuyerContext {
   now: Date;
 }
 
+/**
+ * D-72: the buyer's membership benefits that change the price (from wallet-service). BL-02 order:
+ * list → membership → offers. null = not a member, programme off, or wallet-service unreachable.
+ */
+export interface MembershipPricing {
+  tierCode: string;
+  programVersion: number;
+  /** PRICE_DISCOUNT_PCT on every line's list price (0 = none). */
+  discountBp: BasisPoints;
+  /** FREE_FREIGHT: freight waived when the items after discounts reach `minOrder` (0 = always). */
+  freeFreight: { minOrder: Paise } | null;
+}
+
 export interface PricingConfig {
   sellerStateCode: string;
   /** Freight charged when any line needs the cold chain (CC_REF / CC_FRZ). */
@@ -140,6 +155,10 @@ export interface PricedLine {
   qty: number;
   unitPrice: Paise;
   priceSource: PriceSource;
+  /** List unit price before the member price (= unitPrice when none applied). */
+  listUnitPrice: Paise;
+  /** (list − member) × qty: the membership saving on this line. */
+  memberDiscount: Paise;
   lineGross: Paise;
   lineOfferDiscount: Paise;
   lineOfferPromotionIds: string[];
@@ -193,4 +212,14 @@ export interface Invoice {
   interState: boolean;
   totalSavings: Paise;
   finalPayable: Paise;
+  /**
+   * D-72: what membership saved; null = none. priceDiscount is already in the lower unit prices
+   * (itemSubtotal is at member prices); freightDiscount is part of `freightDiscount`.
+   */
+  membership: {
+    tierCode: string;
+    programVersion: number;
+    priceDiscount: Paise;
+    freightDiscount: Paise;
+  } | null;
 }

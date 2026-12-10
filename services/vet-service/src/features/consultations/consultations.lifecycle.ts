@@ -149,6 +149,7 @@ export class ConsultationsLifecycle {
           to,
           slotStart: row.slotStart?.toISOString() ?? null,
           reason: opts.reason?.slice(0, 300) ?? null,
+          variantId: (row.context as { variantId?: string } | null)?.variantId ?? null,
         },
         `consult:${row.id}`,
       );

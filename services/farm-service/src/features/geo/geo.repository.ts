@@ -8,6 +8,7 @@ import type {
   PinListQuery,
   PinView,
   TerritoryInput,
+  TerritoryMandals,
   TerritoryView,
 } from './geo.types.js';
 
@@ -99,6 +100,45 @@ export class GeoRepository {
       this.db.territory.findMany({ orderBy: { code: 'asc' } }),
     );
     return rows.map(toTerritoryView);
+  }
+
+  /** Active territories with the mandals of their serviceable pin codes (one DISTINCT scan). */
+  async mandalTree(): Promise<TerritoryMandals[]> {
+    const [territories, mandals] = await withPrismaErrors(() =>
+      Promise.all([
+        this.db.territory.findMany({
+          where: { isActive: true },
+          select: { code: true, name: true, districtName: true },
+          orderBy: { code: 'asc' },
+        }),
+        this.db.$queryRaw<{ territoryCode: string; mandalName: string }[]>`
+          SELECT DISTINCT "territoryCode", "mandalName" FROM "pin_codes"
+          WHERE "mandalName" IS NOT NULL AND "serviceable"
+          ORDER BY 1, 2`,
+      ]),
+    );
+    return territories.map((t) => ({
+      ...t,
+      mandals: mandals
+        .filter((m) => m.territoryCode === t.code)
+        .map((m) => ({ mandalKey: `${t.code}:${m.mandalName}`, name: m.mandalName })),
+    }));
+  }
+
+  /** Depots (primary + backup) serving each mandal's serviceable pin codes. */
+  async mandalNodes(mandalKeys: string[]): Promise<{ mandalKey: string; nodeIds: string[] }[]> {
+    if (mandalKeys.length === 0) return [];
+    return withPrismaErrors(
+      () =>
+        this.db.$queryRaw<{ mandalKey: string; nodeIds: string[] }[]>`
+        SELECT k AS "mandalKey",
+          COALESCE(array_agg(DISTINCT n) FILTER (WHERE n IS NOT NULL), '{}')::text[] AS "nodeIds"
+        FROM unnest(${mandalKeys}::text[]) k
+        LEFT JOIN "pin_codes" p ON p."serviceable" AND p."mandalName" IS NOT NULL
+          AND p."territoryCode" || ':' || p."mandalName" = k
+        LEFT JOIN LATERAL unnest(ARRAY[p."primaryNodeId", p."backupNodeId"]::text[]) n ON true
+        GROUP BY k ORDER BY k`,
+    );
   }
 
   async findTerritoryByCode(code: string): Promise<TerritoryView | null> {

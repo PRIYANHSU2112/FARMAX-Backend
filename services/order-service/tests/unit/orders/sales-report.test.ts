@@ -9,7 +9,8 @@ const group = (
   method: string,
   orders: number,
   gmv: string,
-): SalesGroup => ({ date, status, method, orders, gmv });
+  paid = true,
+): SalesGroup => ({ date, status, method, paid, orders, gmv });
 
 describe('sales report', () => {
   const top = [{ userId: 'u', farmId: 'f', orders: 2, gmv: '300.30' }];
@@ -18,6 +19,8 @@ describe('sales report', () => {
     [
       group('2026-11-29', 'DELIVERED', 'ONLINE', 2, '300.30'),
       group('2026-11-29', 'CONFIRMED', 'WALLET', 1, '0.10'),
+      // Awaiting payment: not GMV yet (D-76), but still an order per status.
+      group('2026-11-29', 'PENDING_ADMIN_CONFIRMATION', 'ONLINE', 4, '800.00', false),
       group('2026-11-29', 'CANCELLED', 'ONLINE', 1, '999.00'),
       group('2026-12-01', 'REJECTED', 'ONLINE', 1, '50.00'),
       group('2026-12-01', 'FAILED', 'ONLINE', 3, '70.00'),
@@ -25,7 +28,7 @@ describe('sales report', () => {
     top,
   );
 
-  it('leaves orders closed without a sale out of orders and gmv', () => {
+  it('counts only paid orders not closed without a sale in orders and gmv', () => {
     expect(report.totals).toEqual({ orders: 3, gmv: '300.40', cancelled: 2, failed: 3 });
     expect(report.byPaymentMethod).toEqual([
       { method: 'ONLINE', orders: 2, gmv: '300.30' },
@@ -43,6 +46,7 @@ describe('sales report', () => {
 
   it('counts every order per status', () => {
     expect(report.byStatus).toEqual({
+      PENDING_ADMIN_CONFIRMATION: 4,
       DELIVERED: 2,
       CONFIRMED: 1,
       CANCELLED: 1,

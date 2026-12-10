@@ -124,6 +124,7 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
       },
     } as never),
     orderClient: asValue({
+      orderCount: () => Promise.resolve(200),
       snapshotFor: (orderId: string, userId: string) => {
         const o = orders.get(orderId);
         return Promise.resolve(o?.userId === userId ? o : null);

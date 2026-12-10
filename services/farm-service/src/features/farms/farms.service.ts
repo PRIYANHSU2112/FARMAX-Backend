@@ -7,6 +7,7 @@ import {
   ValidationError,
 } from '@farmx/common/errors';
 import { toGstStateCode } from '@farmx/common/gst';
+import { istMonth, istMonthRange, shiftMonth } from '@farmx/common/metrics';
 import type { Paginated } from '@farmx/common/types';
 import type { Tx } from '@farmx/database';
 import { FARM_EVENTS, type FarmFactsV1 } from '@farmx/infra/events';
@@ -15,6 +16,7 @@ import type { Cradle } from '@fastify/awilix';
 
 import type { Actor } from '../audit/index.js';
 import { scoreCandidates } from './farm.dedupe.js';
+import { toFarmMetrics } from './farms.metrics.js';
 import {
   CATEGORY_RULES,
   TYPE_CODES,
@@ -31,6 +33,9 @@ import type {
   AdminFarmListItem,
   AdminFarmListQuery,
   AdminUpdateInput,
+  AudienceCount,
+  AudienceQuery,
+  FarmTargeting,
   DetailsInput,
   FarmCategory,
   FarmContext,
@@ -51,6 +56,7 @@ import type {
 const FARM_TTL = 300;
 const LIST_TTL = 300;
 const STATS_TTL = 60;
+const METRICS_TTL = 3_600;
 const CODE_TTL = 7 * 86_400;
 
 /** Statuses where the owner can still use KYC / billing endpoints. */
@@ -855,6 +861,17 @@ export class FarmsService {
     });
   }
 
+  /** D-76 #23 registered / verified, #24 new Farm IDs by persona (13 months ending with `month`). */
+  metrics(month = istMonth()) {
+    return this.deps.cache.getOrSet(farmKeys.metrics(month), METRICS_TTL, async () => {
+      const [totals, rows] = await Promise.all([
+        this.deps.farmsRepository.totals(),
+        this.deps.farmsRepository.newByMonth(istMonthRange(shiftMonth(month, -12)).gte),
+      ]);
+      return toFarmMetrics(month, totals, rows, new Date().toISOString());
+    });
+  }
+
   // ── Internal (service-to-service) ──
 
   async internalGet(id: string): Promise<FarmView> {
@@ -865,6 +882,28 @@ export class FarmsService {
 
   internalBatch(ids: readonly string[]): Promise<FarmView[]> {
     return this.deps.farmsRepository.findViews(ids);
+  }
+
+  /** D-71 wallet-service referral claim (internal): GSTINs + PAN hash of an owner, no PII. */
+  targeting(userId: string): Promise<FarmTargeting> {
+    return this.deps.farmsRepository.targeting(userId);
+  }
+
+  ownerIdentity(userId: string): Promise<{ gstins: string[]; panHashes: string[] }> {
+    return this.deps.farmsRepository.ownerIdentity(userId);
+  }
+
+  /** ads-service (D-73) audience estimate: reachable (offers consent) per mandal + opted-out. */
+  async audienceCount(query: AudienceQuery): Promise<AudienceCount> {
+    const rows = await this.deps.farmsRepository.audienceCount(query);
+    const byMandal = rows
+      .filter((r) => r.optedIn)
+      .map((r) => ({ mandalKey: r.mandalKey, farms: r.farms }));
+    return {
+      reachable: byMandal.reduce((n, m) => n + m.farms, 0),
+      optedOut: rows.reduce((n, r) => n + (r.optedIn ? 0 : r.farms), 0),
+      byMandal,
+    };
   }
 
   /** Farm ID → farm (the mapping is immutable, so it is cached for a week). */

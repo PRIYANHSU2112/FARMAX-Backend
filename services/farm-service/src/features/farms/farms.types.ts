@@ -271,3 +271,41 @@ export interface FarmNameView {
   ownerId: string;
   ownerName: string;
 }
+
+/** ads-service (D-73) audience: places are a union (territory, mandal or pin); the rest narrow it. */
+export interface AudienceQuery {
+  territoryCodes: string[];
+  /** `<territoryCode>:<mandalName>` */
+  mandalKeys: string[];
+  pinCodes: string[];
+  ageBands: AgeBand[];
+  productionTypes: ProductionType[];
+  /** BACKYARD farms (B2C buyers) too. */
+  includeB2c: boolean;
+}
+
+/** ads-service serving (D-73): what an ad may target for one customer, per live farm. */
+export interface FarmTargeting {
+  ageBand: AgeBand | null;
+  /** Owner consent to personalised offers: false = no ads are served. */
+  personalizedOffers: boolean;
+  farms: {
+    farmId: string;
+    /** `<territoryCode>:<mandalName>`, null when the farm has no mandal yet. */
+    mandalKey: string | null;
+    pinCode: string | null;
+    productionTypes: ProductionType[];
+    /** BACKYARD farm (B2C buyer). */
+    b2c: boolean;
+    primaryNodeId: string | null;
+    backupNodeId: string | null;
+  }[];
+}
+
+export interface AudienceCount {
+  /** Live farms whose owner allows personalised offers. */
+  reachable: number;
+  /** Live farms that match but whose owner said no to personalised offers. */
+  optedOut: number;
+  byMandal: { mandalKey: string; farms: number }[];
+}

@@ -6,6 +6,7 @@ import {
   ADMIN_INVOICES_TAG,
   INVOICES_TAG,
   invoicesAdminModule,
+  invoicesInternalModule,
   invoicesModule,
 } from '../features/invoices/index.js';
 import { CART_TAG, cartInternalModule, cartModule } from '../features/cart/index.js';
@@ -30,7 +31,7 @@ import { transactionsModule } from '../features/transactions/index.js';
  *   /v1/admin/orders/*      → /admin/orders/*      manager console, ledger + reconciliation (staff)
  *   /v1/admin/promotions/*  → /admin/promotions/*  promotions admin (staff)
  *   /v1/admin/invoices/*    → /admin/invoices/*    invoice register, downloads, GST export (staff, D-61)
- * `/internal/orders/*` is service-to-service only.
+ * `/internal/orders/*` and `/internal/invoices/*` are service-to-service only.
  */
 export const features: readonly ServiceModule[] = [
   auditModule,
@@ -43,6 +44,7 @@ export const features: readonly ServiceModule[] = [
   transactionsModule,
   invoicesModule,
   invoicesAdminModule,
+  invoicesInternalModule,
   ordersModule,
   ordersAdminModule,
   ordersInternalModule,

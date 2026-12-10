@@ -35,7 +35,14 @@ async function build(options: { allowed?: boolean; cached?: string; redisDown?: 
   const repo = {
     salesGroups: vi.fn(() =>
       Promise.resolve([
-        { date: '2026-11-30', status: 'DELIVERED', method: 'ONLINE', orders: 1, gmv: '10.00' },
+        {
+          date: '2026-11-30',
+          status: 'DELIVERED',
+          method: 'ONLINE',
+          paid: true,
+          orders: 1,
+          gmv: '10.00',
+        },
       ]),
     ),
     topCustomers: vi.fn(() => Promise.resolve([])),

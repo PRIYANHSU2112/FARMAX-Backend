@@ -2,7 +2,9 @@ import { ok } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
-import { doctorRead, staffOf, staffRead } from '../../middleware/guards.js';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
+
+import { doctorRead, globalRead, staffOf, staffRead } from '../../middleware/guards.js';
 
 import { reportsDocs as D } from './reports.docs.js';
 import * as V from './reports.validation.js';
@@ -20,6 +22,14 @@ export const reportsDoctorRoutes: FastifyPluginAsync = async (app) => {
 
 /** Admin `/admin/vet/reports`. */
 export const reportsAdminRoutes: FastifyPluginAsync = async (app) => {
+  app.get<{ Querystring: StatsRange }>(
+    '/metrics',
+    {
+      schema: { querystring: statsQuery(), ...routeDocs(D.metrics) },
+      preHandler: globalRead('prescriptions.view'),
+    },
+    async (req) => ok(await svc(req).metrics(req.query)),
+  );
   app.get<{ Querystring: { from: string; to: string } }>(
     '/reports/vet-performance',
     {

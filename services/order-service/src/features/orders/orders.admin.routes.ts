@@ -1,3 +1,4 @@
+import { istMonth } from '@farmx/common/metrics';
 import { type StatsRange, countsSchema } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { type RouteDocs, routeDocs } from '@farmx/common/server';
@@ -7,6 +8,7 @@ import Joi from 'joi';
 import { AUTH_ADMIN, IDS } from '../../docs/shared.js';
 import { PAGE } from '../../middleware/http.js';
 import { ledgerDocs, mismatchDocs } from './orders.ledger.docs.js';
+import { METRICS_DOCS } from './orders.metrics.docs.js';
 import { admin, rateLimit } from '../../middleware/guards.js';
 import { actorOf } from '../audit/index.js';
 import { SETTING_RULES, type SettingsPatch } from '../settings/index.js';
@@ -20,6 +22,9 @@ import {
   bulkConfirmSchema,
   confirmSchema,
   exceptionsSchema,
+  farmRowsSchema,
+  growthSchema,
+  noQuerySchema,
   noteSchema,
   orderIdSchema,
   quoteSchema,
@@ -57,7 +62,7 @@ const DOCS = {
   list: doc({
     summary: 'Search orders',
     description:
-      'Newest first, with the buyer (`userId`) and the farm (`farmId`, `farmName`). Filters: `status`, `paymentStatus`, `stockStatus`, `refundStatus`, `orderNo` (prefix), `farmId`, `userId`, `placedFrom` / `placedTo`.',
+      'Newest first, with the buyer (`userId`) and the farm (`farmId`, `farmName`). Filters: `status`, `paymentStatus`, `stockStatus`, `refundStatus`, `orderNo` (prefix), `farmId`, `userId`, `placedFrom` / `placedTo`, `priceVerified` (K1 drill), `inGmv=true` (orders counted in GMV), `channel` (K9 drill), `pharma=true` (K4 drill: a prescription-only or pharma-category line).',
     permission: 'orders.view',
     success: { status: 200, description: 'A page of orders', paginated: true },
     errors: [422],
@@ -72,14 +77,14 @@ const DOCS = {
   stats: doc({
     summary: 'Order dashboard counters',
     description:
-      'Awaiting payment / review, overdue reviews, today’s placed / confirmed / rejected / cancelled / failed, net GMV, refunds needing action. Cached 30 s.',
+      'Awaiting payment / review, overdue reviews, today’s placed / confirmed / rejected / cancelled / failed, refunds needing action. `ordersToday` / `gmvToday` = the D-76 GMV of orders placed today (India day): paid, not closed without a sale, at published price ex-GST minus cancelled lines. Cached 30 s.',
     permission: 'orders.view',
     success: { status: 200, description: 'Counters' },
   }),
   sales: doc({
     summary: 'Sales report',
     description:
-      'Orders placed between two India days (both inclusive, at most 92 days apart): totals, per day (days without orders included), per payment method, and the 10 farms that bought the most. `orders` and `gmv` leave out orders closed without a sale (REJECTED, CANCELLED, FAILED); `byStatus` counts every order. Cached 60 s.',
+      'Orders placed between two India days (both inclusive, at most 92 days apart): totals, per day (days without orders included), per payment method, and the 10 farms with the most GMV. `orders` and `gmv` = D-76 GMV: paid orders not closed without a sale (REJECTED, CANCELLED, FAILED), at published price ex-GST minus cancelled lines; `cancelled`, `failed` and `byStatus` count every order placed. Cached 60 s.',
     permission: 'orders.view',
     success: {
       status: 200,
@@ -240,6 +245,7 @@ interface RefundParams {
 }
 
 const svc = (req: FastifyRequest) => req.diScope.resolve('ordersAdminService');
+const metrics = (req: FastifyRequest) => req.diScope.resolve('ordersMetricsService');
 const ctx = (req: FastifyRequest) => ({ correlationId: req.id });
 const write = (permission: string) => [...admin(permission), rateLimit('admin-orders', 60, 60)];
 
@@ -267,6 +273,73 @@ export const ordersAdminRoutes: FastifyPluginAsync = async (app) => {
       preHandler: admin('orders.view'),
     },
     async (req) => ok(await svc(req).salesReport(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/metrics/marketplace',
+    {
+      schema: { ...salesReportSchema, ...routeDocs(METRICS_DOCS.marketplace) },
+      preHandler: admin('reports.view'),
+    },
+    async (req) => ok(await metrics(req).marketplace(req.query)),
+  );
+  app.get<{ Querystring: { month?: string } }>(
+    '/metrics/growth',
+    {
+      schema: { ...growthSchema, ...routeDocs(METRICS_DOCS.growth) },
+      preHandler: admin('reports.view'),
+    },
+    async (req) => ok(await metrics(req).growth(req.query.month)),
+  );
+  app.get<{ Querystring: { month?: string } }>(
+    '/metrics/farms',
+    {
+      schema: { ...growthSchema, ...routeDocs(METRICS_DOCS.farms) },
+      preHandler: admin('customers.view'),
+    },
+    async (req) => ok(await metrics(req).farms(req.query.month)),
+  );
+  app.get<{ Querystring: { month?: string; cohort?: string; cursor?: string; limit: number } }>(
+    '/metrics/farms/rows',
+    {
+      schema: { ...farmRowsSchema, ...routeDocs(METRICS_DOCS.farmRows) },
+      preHandler: admin('customers.view'),
+    },
+    async (req) =>
+      paginated(
+        await metrics(req).farmRows({ ...req.query, month: req.query.month ?? istMonth() }),
+      ),
+  );
+  app.get<{ Querystring: { month?: string } }>(
+    '/metrics/cohorts',
+    {
+      schema: { ...growthSchema, ...routeDocs(METRICS_DOCS.cohorts) },
+      preHandler: admin('customers.view'),
+    },
+    async (req) => ok(await metrics(req).cohorts(req.query.month)),
+  );
+  app.get(
+    '/metrics/liquidity',
+    {
+      schema: { ...noQuerySchema, ...routeDocs(METRICS_DOCS.liquidity) },
+      preHandler: admin('catalogue.view'),
+    },
+    async (req) => ok(await metrics(req).liquidity()),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/metrics/rx',
+    {
+      schema: { ...salesReportSchema, ...routeDocs(METRICS_DOCS.rx) },
+      preHandler: admin('prescriptions.view'),
+    },
+    async (req) => ok(await metrics(req).rx(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/metrics/self-service',
+    {
+      schema: { ...salesReportSchema, ...routeDocs(METRICS_DOCS.selfService) },
+      preHandler: admin('support.view'),
+    },
+    async (req) => ok(await metrics(req).selfService(req.query)),
   );
   app.get<{ Querystring: { type: ExceptionType } }>(
     '/exceptions',

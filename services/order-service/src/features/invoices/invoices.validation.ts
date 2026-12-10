@@ -41,3 +41,15 @@ export const exportSchema = {
 };
 
 export const statsSchema = { querystring: statsQuery() };
+
+/** D-74 internal lookup (exact number, e.g. FX/2627/0000123). */
+export const lookupSchema = {
+  querystring: Joi.object({
+    no: Joi.string()
+      .trim()
+      .uppercase()
+      .max(16)
+      .pattern(/^[A-Z0-9/-]+$/)
+      .required(),
+  }),
+};

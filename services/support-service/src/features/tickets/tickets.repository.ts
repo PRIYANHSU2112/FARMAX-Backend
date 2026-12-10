@@ -205,6 +205,21 @@ export class TicketsRepository {
     );
   }
 
+  /** D-76 #73: SLA facts of the tickets raised in [gte, lt). */
+  slaFacts(gte: Date, lt: Date) {
+    return this.deps.db.supportTicket.findMany({
+      where: { createdAt: { gte, lt } },
+      select: {
+        app: true,
+        slaPolicy: true,
+        slaStartedAt: true,
+        firstRespondedAt: true,
+        resolvedAt: true,
+        pausedBizMins: true,
+      },
+    });
+  }
+
   async stats(me: string) {
     const active = { status: { in: ACTIVE } };
     const [byStatus, byPriority, unassigned, mine, breached] = await Promise.all([

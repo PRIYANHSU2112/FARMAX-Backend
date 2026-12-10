@@ -21,6 +21,12 @@ export const ORDER_PERMISSIONS = new Set([
   'refunds.approve',
   'invoices.view',
   'invoices.export',
+  'reports.view',
+  // D-76 metrics read by the persona that owns each section.
+  'customers.view',
+  'catalogue.view',
+  'prescriptions.view',
+  'support.view',
 ]);
 
 /** preHandler: valid, non-revoked access token with FULL scope; optionally a persona. */

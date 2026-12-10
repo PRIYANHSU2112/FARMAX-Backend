@@ -1,6 +1,6 @@
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, toPage, withPrismaErrors } from '@farmx/database';
-import type { Prisma } from '@farmx/database/client';
+import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
 import type {
@@ -17,9 +17,13 @@ import type {
   ShipmentStates,
   StatusEventRow,
   StatusField,
+  GmvDay,
   SalesGroup,
   TopCustomerRow,
 } from './orders.types.js';
+
+/** Closed without a sale: never in GMV. */
+const CLOSED_NO_SALE: OrderStatus[] = ['REJECTED', 'CANCELLED', 'FAILED'];
 
 const TABS: Record<OrderListQuery['tab'], OrderStatus[]> = {
   active: ['PENDING_ADMIN_CONFIRMATION', 'CONFIRMED', 'IN_FULFILMENT', 'PARTIALLY_DELIVERED'],
@@ -28,6 +32,14 @@ const TABS: Record<OrderListQuery['tab'], OrderStatus[]> = {
 };
 
 const WITH_LINES = { lines: { orderBy: { lineNo: 'asc' } } } as const;
+
+/**
+ * GMV, the one definition (D-76): published unit price × (qty − cancelledQty), ex-GST, before offers
+ * and coupons, of orders that are paid and not closed without a sale.
+ */
+const GMV = Prisma.sql`("itemSubtotal" - "cancelledGross")`;
+const IN_GMV = Prisma.sql`"paidAt" IS NOT NULL AND "status" NOT IN ('REJECTED', 'CANCELLED', 'FAILED')`;
+const IST_DAY = Prisma.sql`("placedAt" + interval '5 hours 30 minutes')::date`;
 
 /**
  * Only place that touches `orders`, `order_lines`, `order_status_events`,
@@ -59,6 +71,19 @@ export class OrdersRepository {
     lines: Omit<Prisma.OrderLineUncheckedCreateInput, 'orderId'>[],
   ): Promise<void> {
     await tx.order.create({ data: { ...order, lines: { createMany: { data: lines } } } });
+    // K1 (D-76): the stored lines against the stored trace. Same check as migration 20261231350000.
+    await tx.$executeRaw`
+      UPDATE "orders" o SET "priceVerified" = NOT EXISTS (
+        SELECT 1 FROM "order_lines" l
+        WHERE l."orderId" = o."id"
+          AND NOT EXISTS (
+            SELECT 1 FROM jsonb_array_elements(
+              CASE WHEN jsonb_typeof(o."priceTrace"->'lines') = 'array' THEN o."priceTrace"->'lines' ELSE '[]'::jsonb END
+            ) t
+            WHERE t->>'variantId' = l."variantId"::text
+              AND t->>'priceSource' IN ('LIST', 'TIER', 'MEMBER')
+              AND (t->>'unitPrice')::numeric = l."unitPrice" * 100))
+      WHERE o."id" = ${order.id}::uuid`;
   }
 
   async findByKey(key: string): Promise<OrderWithLines | null> {
@@ -245,6 +270,23 @@ export class OrdersRepository {
             : { orderNo: { startsWith: query.orderNo.toUpperCase() } }),
           ...(query.farmId === undefined ? {} : { farmId: query.farmId }),
           ...(query.userId === undefined ? {} : { userId: query.userId }),
+          ...(query.priceVerified === undefined ? {} : { priceVerified: query.priceVerified }),
+          ...(query.channel === undefined ? {} : { channel: query.channel }),
+          ...(query.pharma === true
+            ? {
+                lines: {
+                  some: {
+                    OR: [
+                      { rxRequired: true },
+                      { categoryPath: { hasSome: query.pharmaCategoryIds ?? [] } },
+                    ],
+                  },
+                },
+              }
+            : {}),
+          ...(query.inGmv === true
+            ? { paidAt: { not: null }, NOT: { status: { in: CLOSED_NO_SALE } } }
+            : {}),
           ...(query.placedFrom === undefined && query.placedTo === undefined
             ? {}
             : {
@@ -278,37 +320,51 @@ export class OrdersRepository {
     );
   }
 
-  /** Orders placed in a range per India day × status × payment method (index-only scan). */
+  /** Orders placed in a range per India day × status × payment method × paid (index-only scan). */
   async salesGroups({ gte, lt }: { gte: Date; lt: Date }): Promise<SalesGroup[]> {
     return await withPrismaErrors(
       () => this.db.$queryRaw<SalesGroup[]>`
         SELECT to_char(g."day", 'YYYY-MM-DD') AS "date", g."status"::text AS "status",
-          g."method"::text AS "method", g."orders", g."gmv"::text AS "gmv"
+          g."method"::text AS "method", g."paid", g."orders", g."gmv"::text AS "gmv"
         FROM (
-          SELECT ("placedAt" + interval '5 hours 30 minutes')::date AS "day", "status",
-            "paymentMethod" AS "method", COUNT(*)::int AS "orders", SUM("grandTotal") AS "gmv"
+          SELECT ${IST_DAY} AS "day", "status", "paymentMethod" AS "method",
+            "paidAt" IS NOT NULL AS "paid", COUNT(*)::int AS "orders", SUM(${GMV}) AS "gmv"
           FROM "orders"
           WHERE "placedAt" >= ${gte} AND "placedAt" < ${lt}
-          GROUP BY 1, 2, 3
+          GROUP BY 1, 2, 3, 4
         ) g
-        ORDER BY 1, 2, 3`,
+        ORDER BY 1, 2, 3, 4`,
     );
   }
 
-  /** Farms that bought the most in a range (closed orders do not count). */
+  /** Farms with the most GMV in a range. */
   async topCustomers(
     { gte, lt }: { gte: Date; lt: Date },
     limit: number,
   ): Promise<TopCustomerRow[]> {
     return await withPrismaErrors(
       () => this.db.$queryRaw<TopCustomerRow[]>`
-        SELECT "userId", "farmId", COUNT(*)::int AS "orders", SUM("grandTotal")::text AS "gmv"
+        SELECT "userId", "farmId", COUNT(*)::int AS "orders", SUM(${GMV})::text AS "gmv"
         FROM "orders"
-        WHERE "placedAt" >= ${gte} AND "placedAt" < ${lt}
-          AND "status" NOT IN ('REJECTED', 'CANCELLED', 'FAILED')
+        WHERE "placedAt" >= ${gte} AND "placedAt" < ${lt} AND ${IN_GMV}
         GROUP BY 1, 2
-        ORDER BY SUM("grandTotal") DESC, 1, 2
+        ORDER BY SUM(${GMV}) DESC, 1, 2
         LIMIT ${limit}`,
+    );
+  }
+
+  /** D-76 metrics: GMV orders per India day × channel, with the K1 check counts (index-only). */
+  async gmvDays({ gte, lt }: { gte: Date; lt: Date }): Promise<GmvDay[]> {
+    return await withPrismaErrors(
+      () => this.db.$queryRaw<GmvDay[]>`
+        SELECT to_char(${IST_DAY}, 'YYYY-MM-DD') AS "date", "channel",
+          COUNT(*)::int AS "orders", SUM(${GMV})::text AS "gmv",
+          COUNT("priceVerified")::int AS "priceChecked",
+          (COUNT(*) FILTER (WHERE "priceVerified"))::int AS "priceOk"
+        FROM "orders"
+        WHERE "placedAt" >= ${gte} AND "placedAt" < ${lt} AND ${IN_GMV}
+        GROUP BY 1, 2
+        ORDER BY 1, 2`,
     );
   }
 
@@ -324,6 +380,7 @@ export class OrdersRepository {
           rejectedToday: number;
           cancelledToday: number;
           failedToday: number;
+          ordersToday: number;
           gmvToday: string;
           refundActionRequired: number;
         }[]
@@ -337,7 +394,8 @@ export class OrdersRepository {
           COUNT(*) FILTER (WHERE "rejectedAt" >= ${dayStart})::int AS "rejectedToday",
           COUNT(*) FILTER (WHERE "cancelledAt" >= ${dayStart})::int AS "cancelledToday",
           COUNT(*) FILTER (WHERE "failedAt" >= ${dayStart})::int AS "failedToday",
-          COALESCE(SUM("paidAmount" - "refundedAmount") FILTER (WHERE "paidAt" >= ${dayStart}), 0)::text AS "gmvToday",
+          COUNT(*) FILTER (WHERE "placedAt" >= ${dayStart} AND ${IN_GMV})::int AS "ordersToday",
+          COALESCE(SUM(${GMV}) FILTER (WHERE "placedAt" >= ${dayStart} AND ${IN_GMV}), 0)::text AS "gmvToday",
           COUNT(*) FILTER (WHERE "refundStatus" = 'ACTION_REQUIRED')::int AS "refundActionRequired"
         FROM "orders"
         WHERE "placedAt" >= ${dayStart} OR "status" = 'PENDING_ADMIN_CONFIRMATION' OR "refundStatus" = 'ACTION_REQUIRED'
@@ -429,6 +487,12 @@ export class OrdersRepository {
         where: { orderId_lineNo: { orderId, lineNo: it.lineNo } },
         data: { cancelledQty: { increment: it.qty } },
       });
+    // GMV (D-76): recomputed from the lines, so it never drifts. The caller holds the order lock.
+    await tx.$executeRaw`
+      UPDATE "orders" SET "cancelledGross" = COALESCE((
+        SELECT SUM("cancelledQty" * "unitPrice") FROM "order_lines" WHERE "orderId" = ${orderId}::uuid
+      ), 0)
+      WHERE "id" = ${orderId}::uuid`;
   }
 
   // ── Jobs ──

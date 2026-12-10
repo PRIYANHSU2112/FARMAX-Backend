@@ -2,11 +2,12 @@ import { baseWeights, priceOrderPromo } from './coupon.js';
 import { checkMinOrder, checkStatic, formatRupees } from './eligibility.js';
 import { gstFor, groupByHsn } from './gst.js';
 import { type BundleInfo, applyLineOffers } from './line-offers.js';
-import { type Paise, sum } from './money.js';
+import { type Paise, percentOf, sum } from './money.js';
 import type {
   AppliedPromotion,
   BuyerContext,
   Invoice,
+  MembershipPricing,
   PricedLine,
   PricingConfig,
   PricingLine,
@@ -17,12 +18,15 @@ import { bestFreightBenefit, freightFor } from './shipping.js';
 import { type Priced, bestBonus, resolveStack } from './stacking.js';
 
 /**
- * The price waterfall, strict order:
- *   0 base price → A line offers → B one manual coupon → B2 one auto bonus → C freight → D GST.
+ * The price waterfall, strict order (BL-02):
+ *   0 base price → 0b member price → A line offers → B one manual coupon → B2 one auto bonus →
+ *   C freight (member waiver first) → D GST.
  * Pure: same input, same output; every amount is integer paise.
  */
 export interface WaterfallInput {
   lines: readonly PricingLine[];
+  /** D-72: null = no membership pricing (not a member, programme off, wallet-service down). */
+  membership?: MembershipPricing | null;
   /** Live promotions (any kind); eligibility is checked here. */
   promotions: readonly PromoDef[];
   buyer: BuyerContext;
@@ -48,13 +52,26 @@ export interface WaterfallResult {
   couponStatus: CouponStatus | null;
 }
 
+/** Member unit price: list − round-half-up(list × bp / 10 000), per unit (lineGross = unit × qty). */
+export const memberUnitPrice = (list: Paise, bp: number): Paise => list - percentOf(list, bp);
+
 export function priceCart(input: WaterfallInput): WaterfallResult {
   const { buyer, config } = input;
+  const membership = input.membership ?? null;
   const live = input.promotions.filter((p) => checkStatic(p, buyer).ok);
   const ofKind = (kind: PromoDef['kind']) => live.filter((p) => p.kind === kind);
 
+  // ── 0b: member price (before every offer, so offers and minimums see it) ──
+  const bp = membership?.discountBp ?? 0;
+  const baseLines: PricingLine[] = input.lines.map((l) => {
+    const unit = bp > 0 ? memberUnitPrice(l.unitPrice, bp) : l.unitPrice;
+    return unit < l.unitPrice
+      ? { ...l, unitPrice: unit, priceSource: 'MEMBER', listUnitPrice: l.unitPrice }
+      : l;
+  });
+
   // ── A ──
-  const phaseA = applyLineOffers(input.lines, ofKind('LINE_OFFER'), input.applyBundleIds);
+  const phaseA = applyLineOffers(baseLines, ofKind('LINE_OFFER'), input.applyBundleIds);
   const linesA = phaseA.lines;
   const freight = freightFor(linesA, config);
 
@@ -89,7 +106,7 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
   const carriers = [stack.coupon?.promo, stack.bonus?.promo].filter(
     (p): p is PromoDef => p !== undefined,
   );
-  const freightBenefit = bestFreightBenefit(freight, linesA, ofKind('SHIPPING'), carriers);
+  let freightBenefit = bestFreightBenefit(freight, linesA, ofKind('SHIPPING'), carriers);
 
   // ── D: GST ──
   const interState = buyer.stateCode !== null && buyer.stateCode !== config.sellerStateCode;
@@ -118,6 +135,8 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
       qty: l.line.qty,
       unitPrice: l.line.unitPrice,
       priceSource: l.line.priceSource,
+      listUnitPrice: l.line.listUnitPrice ?? l.line.unitPrice,
+      memberDiscount: ((l.line.listUnitPrice ?? l.line.unitPrice) - l.line.unitPrice) * l.line.qty,
       lineGross: l.lineGross,
       lineOfferDiscount,
       lineOfferPromotionIds: l.promotionIds,
@@ -132,7 +151,17 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
       allocations,
     };
   });
-  const freightTaxable = freight - freightBenefit.discount;
+  // C (member): FREE_FREIGHT waives the whole freight once the items after discounts reach the
+  // tier's minimum; promo freight benefits then have nothing left to give.
+  const memberFreight =
+    membership?.freeFreight != null &&
+    freight > 0 &&
+    sum(lines.map((l) => l.taxableValue)) >= membership.freeFreight.minOrder
+      ? freight
+      : 0;
+  if (memberFreight > 0) freightBenefit = { discount: 0, promotionId: null };
+  const freightDiscount = freightBenefit.discount + memberFreight;
+  const freightTaxable = freight - freightDiscount;
   const freightTax = gstFor(freightTaxable, config.freightGstRate, interState);
   const gstRows = [
     ...lines.map((l) => ({
@@ -163,6 +192,7 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
   const couponDiscount = sum(lines.map((l) => l.couponDiscount));
   const autoBonusDiscount = sum(lines.map((l) => l.autoBonusDiscount));
   const taxableAmount = sum(lines.map((l) => l.taxableValue));
+  const memberPrice = sum(lines.map((l) => l.memberDiscount));
   const invoice: Invoice = {
     itemSubtotal: sum(lines.map((l) => l.lineGross)),
     lineOfferDiscount,
@@ -170,7 +200,7 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
     autoBonusDiscount,
     taxableAmount,
     freight,
-    freightDiscount: freightBenefit.discount,
+    freightDiscount,
     freightTaxable,
     freightGst,
     gstByHsn,
@@ -179,8 +209,18 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
     igst,
     gstTotal: cgst + sgst + igst,
     interState,
-    totalSavings: lineOfferDiscount + couponDiscount + autoBonusDiscount + freightBenefit.discount,
+    totalSavings:
+      memberPrice + lineOfferDiscount + couponDiscount + autoBonusDiscount + freightDiscount,
     finalPayable: taxableAmount + freightTaxable + cgst + sgst + igst,
+    membership:
+      membership === null || memberPrice + memberFreight === 0
+        ? null
+        : {
+            tierCode: membership.tierCode,
+            programVersion: membership.programVersion,
+            priceDiscount: memberPrice,
+            freightDiscount: memberFreight,
+          },
   };
 
   const applied: AppliedPromotion[] = [

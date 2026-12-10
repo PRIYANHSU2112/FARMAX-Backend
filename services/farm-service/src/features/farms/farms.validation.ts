@@ -67,6 +67,8 @@ const capacities = Joi.array()
   );
 
 export const idParams = { params: Joi.object({ id: ID.required() }) };
+/** D-71 internal: `/internal/farms/owners/:userId/identity`. */
+export const ownerIdentitySchema = { params: Joi.object({ userId: ID.required() }) };
 
 export const listFarmsSchema = {
   querystring: Joi.object({ status: Joi.string().valid(...STATUSES), cursor: ID, limit: LIMIT }),
@@ -246,6 +248,42 @@ export const adminActionSchema = {
 
 export const internalBatchSchema = {
   body: Joi.object({ ids: Joi.array().items(ID).min(1).max(100).unique().required() }),
+};
+
+const AUDIENCE_PLACES = ['territoryCodes', 'mandalKeys', 'pinCodes'] as const;
+
+/** ads-service (D-73): at least one place; places are a union, the other filters narrow it. */
+export const audienceCountSchema = {
+  body: Joi.object({
+    territoryCodes: Joi.array()
+      .items(Joi.string().pattern(/^[A-Z]{3}$/))
+      .max(50)
+      .unique()
+      .default([]),
+    mandalKeys: Joi.array()
+      .items(Joi.string().pattern(/^[A-Z]{3}:.{1,80}$/))
+      .max(500)
+      .unique()
+      .default([]),
+    pinCodes: Joi.array()
+      .items(Joi.string().pattern(/^\d{6}$/))
+      .max(500)
+      .unique()
+      .default([]),
+    ageBands: Joi.array()
+      .items(Joi.string().valid('AGE_18_30', 'AGE_31_45', 'AGE_46_60', 'AGE_60_PLUS'))
+      .unique()
+      .default([]),
+    productionTypes: Joi.array()
+      .items(Joi.string().valid(...PRODUCTION_TYPES))
+      .unique()
+      .default([]),
+    includeB2c: Joi.boolean().default(false),
+  }).custom((value: Record<(typeof AUDIENCE_PLACES)[number], string[]>, helpers) =>
+    AUDIENCE_PLACES.some((k) => value[k].length > 0)
+      ? value
+      : helpers.message({ custom: 'Choose at least one territory, mandal or pin code' }),
+  ),
 };
 
 export const internalByCodeSchema = { params: verifyPassSchema.params };

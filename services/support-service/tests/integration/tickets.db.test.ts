@@ -386,6 +386,47 @@ describe.skipIf(DB_URL === undefined)('support tickets (Postgres + Redis)', () =
     });
   });
 
+  describe('D-76 metrics', () => {
+    it('support load: tickets, per 100 orders, first response in business hours; ticket_created carries orderId', async () => {
+      const today = new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
+      const weekAgo = new Date(Date.now() + 19_800_000 - 6 * 86_400_000).toISOString().slice(0, 10);
+      const viewer = staff('support.view');
+      const read = async (from: string) => {
+        const res = await call(
+          app,
+          'GET',
+          `/support/admin/tickets/metrics?from=${from}&to=${today}`,
+          {
+            user: viewer,
+          },
+        );
+        expect(res.statusCode, res.body).toBe(200);
+        const m = data<{ metrics: { key: string; value: number | null }[] }>(res).metrics;
+        return (k: string) => m.find((x) => x.key === k)?.value ?? null;
+      };
+      const before = await read(today);
+      const { ticket, orderId } = await raiseTicket(app);
+      await raiseTicket(app);
+      await agentSend(agentA, ticket.id, { body: 'Checking with the depot now.' });
+      const after = await read(weekAgo);
+      expect(after('tickets')! - before('tickets')!).toBeGreaterThanOrEqual(2);
+      expect(after('perHundredOrders')).not.toBeNull();
+      expect(after('firstResponseHours')).not.toBeNull();
+      const created = await app.diContainer.resolve('db').outboxEvent.findMany({
+        where: { type: 'support.ticket_created.v1' },
+        select: { payload: true },
+      });
+      expect(JSON.stringify(created)).toContain(orderId);
+      expect(
+        (
+          await call(app, 'GET', `/support/admin/tickets/metrics?from=${today}&to=${today}`, {
+            user: staff('orders.view'),
+          })
+        ).statusCode,
+      ).toBe(403);
+    });
+  });
+
   describe('public help content', () => {
     it('config, FAQ search, suggestions and legal pages work without a token', async () => {
       const cfg = await call(app, 'GET', '/support/config?app=CUSTOMER');

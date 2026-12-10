@@ -1,6 +1,10 @@
+import { metric, pct } from '@farmx/common/metrics';
+import { type StatsRange, istRange } from '@farmx/common/stats';
+
 import type { Staff } from '../../middleware/guards.js';
 import { addDays, invalid, todayIst } from '../../middleware/http.js';
 import type { ConsultationsService } from '../consultations/index.js';
+import type { DispensingService } from '../dispensing/index.js';
 import type { PrescriptionsService } from '../prescriptions/index.js';
 import type { ReviewsService } from '../reviews/index.js';
 import { ratingOf } from '../vets/index.js';
@@ -27,11 +31,39 @@ export class ReportsService {
   constructor(
     private readonly deps: {
       consultationsService: ConsultationsService;
+      dispensingService: DispensingService;
       prescriptionsService: PrescriptionsService;
       reviewsService: ReviewsService;
       vetsService: VetsService;
     },
   ) {}
+
+  /**
+   * D-76 #62 (GET /admin/vet/metrics): consultations COMPLETED in the range (by booking time) that
+   * ended in a prescription; prescriptions issued in the range with anything bought or in checkout.
+   */
+  async metrics(range: StatsRange) {
+    const { gte, lt } = istRange(range);
+    const [consults, issued] = await Promise.all([
+      this.deps.consultationsService.completedIds(gte, lt),
+      this.deps.prescriptionsService.issuedIds(gte, lt),
+    ]);
+    const [withRx, bought] = await Promise.all([
+      this.deps.prescriptionsService.consultsWithRx(consults),
+      this.deps.dispensingService.anyDispensed(issued),
+    ]);
+    return {
+      from: range.from,
+      to: range.to,
+      metrics: [
+        metric('consultToRx', 'PCT', pct(withRx, consults.length)),
+        metric('rxToCart', 'PCT', pct(bought.size, issued.length)),
+        metric('consults', 'COUNT', consults.length),
+        metric('prescriptions', 'COUNT', issued.length),
+      ],
+      asOf: new Date().toISOString(),
+    };
+  }
 
   /** GET /reports/vet-performance?from&to: the vets the staff may see (warehouse admins: their own). */
   async vetPerformance(staff: Staff, q: { from: string; to: string }) {

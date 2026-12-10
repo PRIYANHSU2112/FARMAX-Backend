@@ -105,9 +105,9 @@ export class InvoicesService {
 
   /**
    * Tax invoice (or bill of supply) for one shipment, keyed by the shipment AND a hash of its
-   * dispatched lines:
+   * lines (D-75: planned lines at warehouse confirmation, packed lines at gate-out):
    *  - same lines as the active invoice → that invoice (replay, idempotent);
-   *  - different lines (an amendment changed a packed shipment before gate-out) → the active
+   *  - different lines (an amendment or short pack changed the shipment before dispatch) → the active
    *    invoice is VOIDED by a full credit note, then the replacement is issued, in this tx;
    *  - the shipment already left (`dispatched`) → 409 ALREADY_DISPATCHED (never re-invoiced).
    * Invalid data → 409 INVOICE_INVALID with every issue (dispatch is blocked).
@@ -134,7 +134,7 @@ export class InvoicesService {
       await this.voidInTx(
         tx,
         active,
-        'Replaced: dispatched quantities changed before gate-out',
+        'Replaced: shipment quantities changed before dispatch',
         issuedBy,
       );
       voidedDocNo = active.docNo;

@@ -10,8 +10,9 @@ interface Sales {
 }
 
 /**
- * GET /admin/orders/reports/sales. `orders` and `gmv` count every order that is not closed without
- * a sale (REJECTED, CANCELLED, FAILED); `byStatus` counts all orders.
+ * GET /admin/orders/reports/sales. `orders` and `gmv` follow D-76: paid orders not closed without a
+ * sale (REJECTED, CANCELLED, FAILED), GMV at published price ex-GST minus cancelled lines.
+ * `cancelled`, `failed` and `byStatus` count every order placed.
  */
 export interface SalesReport extends StatsRange {
   totals: Sales & { cancelled: number; failed: number };
@@ -60,7 +61,7 @@ export const toSalesReport = (
   for (const g of groups) {
     if (g.status === 'FAILED') failed += g.orders;
     else if (CANCELLED.includes(g.status)) cancelled += g.orders;
-    else {
+    else if (g.paid) {
       total.add(g);
       into(days, g.date, g);
       into(methods, g.method, g);

@@ -1,3 +1,4 @@
+import { monthQuery } from '@farmx/common/metrics';
 import { statsQuery } from '@farmx/common/stats';
 import Joi from 'joi';
 
@@ -18,6 +19,10 @@ export const checkoutSchema = {
       .max(40)
       .pattern(/^[A-Za-z0-9][A-Za-z0-9/_. -]*$/)
       .allow(null, ''),
+    /** D-72: `finalPayable` of the bill the buyer reviewed; send it always (stale → 409 TOTAL_CHANGED). */
+    expectedTotal: Joi.string()
+      .pattern(/^\d{1,12}(\.\d{1,2})?$/)
+      .description('D-72: the bill total the buyer saw; a different total → 409 TOTAL_CHANGED'),
   }),
 };
 
@@ -134,10 +139,32 @@ export const adminListSchema = {
     userId: ID,
     placedFrom: Joi.date().iso(),
     placedTo: Joi.date().iso(),
+    priceVerified: Joi.boolean().description(
+      'K1 drill: false = a line was not charged its published price',
+    ),
+    inGmv: Joi.boolean()
+      .valid(true)
+      .description('true = only orders counted in GMV (paid, not rejected / cancelled / failed)'),
+    channel: Joi.string().valid('APP', 'WEB', 'ASSISTED').description('K9 drill: ASSISTED = placed by staff'),
+    pharma: Joi.boolean()
+      .valid(true)
+      .description('K4 drill: orders with a prescription-only line or a line in the pharma categories'),
   }),
 };
 
 export const salesReportSchema = { querystring: statsQuery() };
+export const growthSchema = { querystring: monthQuery() };
+const MONTH = Joi.string().pattern(/^\d{4}-(0[1-9]|1[0-2])$/);
+export const farmRowsSchema = {
+  querystring: monthQuery({
+    cohort: MONTH.description('Only farms whose first order was in this month'),
+    cursor: Joi.string()
+      .pattern(/^\d{1,12}(\.\d{1,2})?_[0-9a-f-]{36}$/)
+      .description('nextCursor of the previous page'),
+    limit: Joi.number().integer().min(1).max(100).default(50),
+  }),
+};
+export const noQuerySchema = { querystring: Joi.object({}) };
 
 export const exceptionsSchema = {
   querystring: Joi.object({
@@ -352,6 +379,20 @@ export const rxLineCancelSchema = {
     reasonCode: serviceReason,
   }),
 };
+
+/** D-71 internal: wallet-service membership backfill page. */
+export const loyaltyFactsSchema = {
+  querystring: Joi.object({
+    placedFrom: Joi.date().iso().required(),
+    cursor: Joi.string()
+      .max(80)
+      .pattern(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z\|[0-9a-f-]{36}$/),
+    limit: Joi.number().integer().min(1).max(200).default(200),
+  }),
+};
+
+/** D-71 internal: referral eligibility of one user. */
+export const orderHistorySchema = { params: Joi.object({ userId: ID.required() }) };
 
 /** D-66 internal: search-service hydration (`ids` ≤ 100, or reindex paging with `after`). */
 export const searchDocsSchema = {

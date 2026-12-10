@@ -1,7 +1,8 @@
 import type { StatsRange } from '@farmx/common/stats';
 import { Readable } from 'node:stream';
 
-import { AppError, UnauthorizedError } from '@farmx/common/errors';
+import { AppError, NotFoundError, UnauthorizedError } from '@farmx/common/errors';
+import { internalAuth } from '@farmx/common/middleware';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
@@ -15,6 +16,7 @@ import type { InvoiceSearch } from './invoices.types.js';
 import {
   docParams,
   exportSchema,
+  lookupSchema,
   orderDocParams,
   orderParams,
   retrySchema,
@@ -217,5 +219,30 @@ export const invoicesAdminRoutes: FastifyPluginAsync = async (app) => {
       preHandler: write('invoices.view'),
     },
     async (req) => ok(await svc(req).retryPdf(actorOf(req), req.params.id, req.body.reason)),
+  );
+};
+
+/**
+ * Mounted at `/internal/invoices` (service token, never routed by the gateway). D-74: warehouse
+ * header search resolves an invoice number to its order.
+ */
+export const invoicesInternalRoutes: FastifyPluginAsync = async (app) => {
+  const token = app.diContainer.resolve('config').INTERNAL_SERVICE_TOKEN;
+  if (token === undefined) return;
+  app.get<{ Querystring: { no: string } }>(
+    '/lookup',
+    { schema: { hide: true, ...lookupSchema }, onRequest: [internalAuth(token)] },
+    async (req) => {
+      const d = await req.diScope.resolve('invoicesRepository').lookupByNo(req.query.no);
+      if (d === null) throw new NotFoundError('Invoice not found');
+      return ok({
+        orderId: d.orderId,
+        orderNo: d.orderNo,
+        invoiceNo: d.docNo,
+        docType: d.docType,
+        status: d.status,
+        shipmentId: d.shipmentId,
+      });
+    },
   );
 };

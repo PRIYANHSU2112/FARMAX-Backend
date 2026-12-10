@@ -19,6 +19,8 @@ export const VET_PERMISSIONS = new Set([
   'vets.consult',
   'vets.configure',
   'vets.labs',
+  // D-76 Rx metrics (consult → prescription, prescription → cart).
+  'prescriptions.view',
 ]);
 
 declare module 'fastify' {
