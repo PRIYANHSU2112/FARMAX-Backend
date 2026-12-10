@@ -36,13 +36,26 @@ model WmsStockByCategory {
 
 /// One row per warehouse and local day; the last refresh of the day wins ("vs last 7 days").
 model WmsDailyStats {
-  warehouseId String   @db.Uuid
-  day         DateTime @db.Date
-  onHand      Int      @default(0)
-  available   Int      @default(0)
-  reserved    Int      @default(0)
-  openOrders  Int      @default(0)
-  updatedAt   DateTime @updatedAt
+  warehouseId       String   @db.Uuid
+  day               DateTime @db.Date
+  onHand            Int      @default(0)
+  available         Int      @default(0)
+  reserved          Int      @default(0)
+  openOrders        Int      @default(0)
+  /// D-74 (stats refresh, from the WMS summary): custody columns, physical vs accounting, value.
+  qcHold            Int      @default(0)
+  quarantined       Int      @default(0)
+  damaged           Int      @default(0)
+  physical          Int      @default(0)
+  accounting        Int      @default(0)
+  /// Units in / out that IST day (receipts, transfers in, returns / issues, transfers out, write-offs).
+  inbound           Int      @default(0)
+  outbound          Int      @default(0)
+  /// qty × selling price, else MRP (decision 2); basis SELLING / MRP / MIXED.
+  stockValue        Decimal  @default(0) @db.Decimal(16, 2)
+  stockValueBasis   String?  @db.VarChar(8)
+  nearExpiryBatches Int      @default(0)
+  updatedAt         DateTime @updatedAt
 
   @@id([warehouseId, day])
   @@map("warehouse_daily_stats")

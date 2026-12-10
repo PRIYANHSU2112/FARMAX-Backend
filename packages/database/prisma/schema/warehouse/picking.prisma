@@ -1,0 +1,155 @@
+// warehouse-service feature: fulfilment, D-75 P2 picking (Figma 06): scan log, short picks, wave
+// zones, picking carts / put-walls and their slots. Other features' ids are plain uuid columns.
+
+enum WmsScanStage {
+  PICK
+  PACK
+  LOAD
+}
+
+enum WmsShortPickStatus {
+  OPEN
+  REALLOCATED
+  ESCALATED
+  CANCELLED
+}
+
+enum WmsPickContainerType {
+  CART
+  PUT_WALL
+}
+
+enum WmsContainerSlotStatus {
+  OPEN
+  BLOCKED
+  CONSOLIDATED
+  RELEASED
+}
+
+enum WmsSlotBlockReason {
+  /// The order is on hold: consolidation skips it; hold release reopens the slot.
+  HOLD
+  /// The order left the wave with goods in the slot: a supervisor confirms it was emptied.
+  UNLOAD
+}
+
+/// Every pick / pack / load scan, accepted or refused (monthly range partitions on "at", kept
+/// 6 months by the ping-retention job). A refused scan is written outside the refused transaction.
+model WmsScanLog {
+  id           String       @default(uuid(7)) @db.Uuid
+  at           DateTime     @default(now())
+  warehouseId  String       @db.Uuid
+  stage        WmsScanStage
+  /// OK or the refusal: WRONG_BIN · WRONG_BATCH · WRONG_SKU · EXCESS · UNKNOWN_CODE · UNIT_TAKEN …
+  result       String       @db.VarChar(20)
+  code         String       @db.VarChar(120)
+  binCode      String?      @db.VarChar(60)
+  qty          Int          @default(0)
+  shipmentId   String?      @db.Uuid
+  allocationId String?      @db.Uuid
+  pickBatchId  String?      @db.Uuid
+  packageId    String?      @db.Uuid
+  tripId       String?      @db.Uuid
+  userId       String?      @db.Uuid
+  /// {expected, scanned} of a refusal.
+  detail       Json?
+
+  @@id([id, at])
+  @@index([warehouseId, at(sort: Desc)])
+  @@index([shipmentId, at])
+  @@map("warehouse_scan_logs")
+}
+
+/// 06.16 / 06.51–06.54: the picker could not find the allocated quantity. A supervisor (not the
+/// reporter) reallocates to the next FEFO lot or escalates to a SHORTAGE exception. Partial unique
+/// (SQL only): one OPEN short pick per allocation.
+model WmsShortPick {
+  id             String             @id @default(uuid(7)) @db.Uuid
+  /// SP-YYMM-####
+  spNo           String             @unique @db.VarChar(20)
+  warehouseId    String             @db.Uuid
+  shipmentId     String             @db.Uuid
+  orderId        String             @db.Uuid
+  allocationId   String             @db.Uuid
+  lineNo         Int
+  variantId      String             @db.Uuid
+  batchId        String             @db.Uuid
+  binId          String?            @db.Uuid
+  /// Units of the allocation still to pick when reported, and how many are missing.
+  expectedQty    Int
+  shortQty       Int
+  /// NOT_IN_BIN · DAMAGED · EXPIRED · WRONG_BATCH · OTHER
+  reasonCode     String             @db.VarChar(20)
+  note           String?            @db.VarChar(500)
+  evidenceKeys   String[]           @default([])
+  status         WmsShortPickStatus @default(OPEN)
+  reportedBy     String?            @db.Uuid
+  resolvedBy     String?            @db.Uuid
+  resolvedAt     DateTime?
+  /// {action, newAllocations[], shortLeft, note}
+  resolution     Json?
+  /// BIN_LOCATION exception of the short bin and its BIN count; SHORTAGE exception when escalated.
+  binExceptionId String?            @db.Uuid
+  countId        String?            @db.Uuid
+  exceptionId    String?            @db.Uuid
+  version        Int                @default(0)
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+
+  @@index([warehouseId, status, createdAt(sort: Desc)])
+  @@index([shipmentId])
+  @@map("warehouse_short_picks")
+}
+
+/// 06.45 zone picking: the operator picking one zone of a wave.
+model WmsWaveZone {
+  pickBatchId    String   @db.Uuid
+  zoneId         String   @db.Uuid
+  operatorUserId String?  @db.Uuid
+  updatedAt      DateTime @updatedAt
+
+  @@id([pickBatchId, zoneId])
+  @@index([operatorUserId])
+  @@map("warehouse_wave_zones")
+}
+
+/// 06.46–06.48: a picking cart or put-wall with numbered slots (one order per slot).
+model WmsPickContainer {
+  id          String               @id @default(uuid(7)) @db.Uuid
+  warehouseId String               @db.Uuid
+  code        String               @db.VarChar(30)
+  type        WmsPickContainerType
+  slotCount   Int
+  active      Boolean              @default(true)
+  note        String?              @db.VarChar(200)
+  version     Int                  @default(0)
+  createdBy   String?              @db.Uuid
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+
+  @@unique([warehouseId, code])
+  @@map("warehouse_pick_containers")
+}
+
+/// One order in one container slot during a wave. Partial unique (SQL only): one OPEN or BLOCKED
+/// row per (containerId, slotNo), so a slot never holds two orders.
+model WmsPickContainerSlot {
+  id             String                 @id @default(uuid(7)) @db.Uuid
+  containerId    String                 @db.Uuid
+  slotNo         Int
+  pickBatchId    String                 @db.Uuid
+  shipmentId     String                 @db.Uuid
+  warehouseId    String                 @db.Uuid
+  status         WmsContainerSlotStatus @default(OPEN)
+  blockReason    WmsSlotBlockReason?
+  assignedBy     String?                @db.Uuid
+  assignedAt     DateTime               @default(now())
+  consolidatedAt DateTime?
+  releasedAt     DateTime?
+  releasedBy     String?                @db.Uuid
+
+  @@unique([pickBatchId, shipmentId])
+  @@index([containerId, status])
+  @@index([shipmentId])
+  @@map("warehouse_pick_container_slots")
+}

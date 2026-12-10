@@ -68,6 +68,7 @@ export const CACHE_VERSIONS = {
   vet: 'v2',
   search: 'v1',
   logistics: 'v1',
+  ads: 'v1',
 } as const;
 
 const authKeyspace = createKeyspace({ service: 'auth', version: CACHE_VERSIONS.auth });
@@ -135,6 +136,8 @@ export const farmKeys = {
   aadhaarTxn: (ownerId: string) => farmKeyspace.key('aadhaar-txn', ownerId),
   /** Admin dashboard counters. TTL 60 s. */
   stats: () => farmKeyspace.key('stats'),
+  /** D-76 admin farm metrics of one month. TTL 1 h. */
+  metrics: (month: string) => farmKeyspace.key('metrics', month),
   rateLimit: (action: string, dimension: 'user' | 'ip' | 'owner', value: string) =>
     farmKeyspace.key('rl', action, dimension, value),
   /** Stored response of an idempotent POST, per user + Idempotency-Key. TTL 24 h. */
@@ -263,6 +266,8 @@ export const orderKeys = {
   adminStats: () => orderKeyspace.key('admin-stats'),
   /** Sales report of two India days. TTL 60 s. */
   adminSales: (from: string, to: string) => orderKeyspace.key('admin-sales', from, to),
+  /** D-76 metrics answer, e.g. ('marketplace', from, to) or ('growth', month). */
+  adminMetrics: (...parts: string[]) => orderKeyspace.key('admin-metrics', ...parts),
 };
 
 const inventoryKeyspace = createKeyspace({
@@ -381,6 +386,8 @@ export const supportKeys = {
   configGen: () => supportKeyspace.key('config-gen'),
   /** Config snapshot (settings, topics, rules, SLA, calendars) of one generation. TTL 10 min. */
   config: (gen: string) => supportKeyspace.key('config', gen),
+  /** D-76 admin service metrics of one India-day range. TTL 60 s (range ending today) or 1 h. */
+  metrics: (from: string, to: string) => supportKeyspace.key('metrics', from, to),
   /** Generation of published help content (FAQ, legal). INCR on every content write. */
   contentGen: () => supportKeyspace.key('content-gen'),
   /** One cached help-content page of a generation. TTL 10 min. */
@@ -409,6 +416,8 @@ export const warehouseKeys = {
     warehouseKeyspace.key('rl', action, dimension, value),
   /** Staff contact (name, email, phone) from auth-service. TTL 5 min. */
   contact: (userId: string) => warehouseKeyspace.key('contact', userId),
+  /** D-76 admin metrics answer, e.g. ('fulfilment', from, to). TTL 60 s (today) / 1 h. */
+  metrics: (...parts: string[]) => warehouseKeyspace.key('metrics', ...parts),
   /** Visible catalog categories (id → name). TTL 10 min. */
   categories: () => warehouseKeyspace.key('categories'),
   /**
@@ -443,6 +452,8 @@ export const logisticsKeys = {
   keyspace: logisticsKeyspace,
   rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
     logisticsKeyspace.key('rl', action, dimension, value),
+  /** D-76 admin metrics answer, e.g. ('cold-chain', from, to). TTL 60 s (today) / 1 h. */
+  metrics: (...parts: string[]) => logisticsKeyspace.key('metrics', ...parts),
   /** Stored response of an idempotent write, per user + route + Idempotency-Key. TTL 72 h (offline queue). */
   idempotency: (userId: string, routeId: string, key: string) =>
     logisticsKeyspace.key('idem', userId, routeId, key),
@@ -505,4 +516,38 @@ export const vetKeys = {
   wsConnections: (userId: string) => vetKeyspace.key('ws-conns', userId),
   /** Inbound chat frames per user (fixed window). */
   wsRate: (userId: string) => vetKeyspace.key('ws-rl', userId),
+};
+
+const adsKeyspace = createKeyspace({ service: 'ads', version: CACHE_VERSIONS.ads });
+
+/**
+ * ads-service (D-73). Seats, money and bookings live in Postgres; Redis only holds limits, the
+ * idempotency store and short read caches. On a Redis error the service reads Postgres.
+ */
+export const adsKeys = {
+  keyspace: adsKeyspace,
+  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+    adsKeyspace.key('rl', action, dimension, value),
+  /** Stored response of an idempotent write, per user + route + Idempotency-Key. TTL 24 h. */
+  idempotency: (userId: string, routeId: string, key: string) =>
+    adsKeyspace.key('idem', userId, routeId, key),
+  /** Rate card in force (JSON). TTL 60 s; every rate-card decision deletes it. */
+  rateCard: () => adsKeyspace.key('rate-card'),
+  /** Audience count of one filter set (hash of the sorted filters). TTL 60 s. */
+  audience: (hash: string) => adsKeyspace.key('aud', hash),
+  /** Geo tree (district → mandal) from farm-service. TTL 10 min. */
+  geoTree: () => adsKeyspace.key('geo'),
+  /** LIVE bookings of one placement today (serving index JSON). TTL 60 s; transitions delete it. */
+  serveIndex: (placement: string) => adsKeyspace.key('serve', placement),
+  /** A customer's farms, mandal, depots and offers consent (farm-service). TTL 15 min. */
+  targeting: (userId: string) => adsKeyspace.key('tgt', userId),
+  /** Product name, packs and prices for the live chip (product-service). TTL 5 min. */
+  chips: (productId: string) => adsKeyspace.key('chip', productId),
+  /** Impressions of one ad for one farm on one IST day (frequency cap). TTL 2 days. */
+  frequency: (day: string, bookingId: string, farmId: string) =>
+    adsKeyspace.key('freq', day, bookingId, farmId),
+  /** An app event id already ingested (dedupe before the DB). TTL 8 days. */
+  event: (eventId: string) => adsKeyspace.key('evt', eventId),
+  /** One admin insights answer (revenue / health) for one query. TTL 60 s. */
+  insights: (page: string, hash: string) => adsKeyspace.key('ins', page, hash),
 };

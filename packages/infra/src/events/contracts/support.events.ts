@@ -31,6 +31,8 @@ export interface SupportTicketCreatedV1 extends TicketRef {
   team: string;
   channel: string;
   resolveDueAt: string;
+  /** D-76 (additive): the order the ticket is about; null / absent = none (older producers). */
+  orderId?: string | null;
 }
 
 /** An agent posted a PUBLIC reply (internal notes never emit). */

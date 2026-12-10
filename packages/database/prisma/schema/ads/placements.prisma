@@ -1,0 +1,81 @@
+// ads-service (D-73) feature: placements. The seven ad placements (fixed codes, seeded by the
+// migration) and the versioned rate card that prices them. Capacity and base fares live in the
+// rate card (FR-ADS-17: effective-dated, approved by Super Admin, never touches existing bookings).
+
+enum AdPlacementCode {
+  P1_HOME_HERO
+  P2_CATEGORY_BANNER
+  P3_SPONSORED_PRODUCT
+  P4_FEED_CARD
+  P5_INTERSTITIAL
+  P6_CLEARANCE
+  P7_MESSAGING
+}
+
+enum AdPlacementStatus {
+  ACTIVE
+  /// Not bookable; running bookings pause with cause PLACEMENT (platform side).
+  PAUSED
+  /// A later release (P7 WhatsApp / push, R1.1).
+  LATER
+}
+
+/// How seats are counted: per mandal, or per mandal AND category (P2, P3).
+enum AdPlacementScope {
+  MANDAL
+  CATEGORY
+}
+
+model AdPlacement {
+  code         AdPlacementCode   @id
+  name         String            @db.VarChar(60)
+  description  String            @db.VarChar(300)
+  scope        AdPlacementScope
+  /// APP, WEB, MESSAGING
+  surfaces     String[]
+  /// STATIC, MOTION, PRODUCT_CARD, TEXT
+  formats      String[]
+  status       AdPlacementStatus
+  statusReason String?           @db.VarChar(300)
+  sortOrder    Int
+  updatedBy    String?           @db.Uuid
+  version      Int               @default(0)
+  updatedAt    DateTime          @default(now()) @updatedAt
+
+  @@map("ad_placements")
+}
+
+enum AdRateCardStatus {
+  /// Proposed by Ad Ops; prices nothing until a Super Admin (not the proposer) approves it.
+  PENDING_APPROVAL
+  /// Approved: in force from effectiveFrom until a later approved card takes over.
+  APPROVED
+  REJECTED
+  /// The proposer took it back before a decision.
+  WITHDRAWN
+}
+
+model AdRateCard {
+  id             String           @id @default(uuid(7)) @db.Uuid
+  /// 1, 2, 3 … in proposal order ("Rate card 3").
+  revision       Int              @unique
+  status         AdRateCardStatus @default(PENDING_APPROVAL)
+  /// First day (IST) whose quotes it prices once approved.
+  effectiveFrom  DateTime         @db.Date
+  /// Fares, capacity, buckets, seasons, blackouts, limits, working hours (validated by the API).
+  config         Json
+  note           String           @db.VarChar(500)
+  proposedBy     String           @db.Uuid
+  /// Last person who changed it while pending (may not approve it either).
+  updatedBy      String           @db.Uuid
+  decidedBy      String?          @db.Uuid
+  decidedAt      DateTime?
+  decisionReason String?          @db.VarChar(500)
+  version        Int              @default(0)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @default(now()) @updatedAt
+
+  /// The card in force = latest APPROVED effectiveFrom ≤ today.
+  @@index([status, effectiveFrom])
+  @@map("ad_rate_cards")
+}

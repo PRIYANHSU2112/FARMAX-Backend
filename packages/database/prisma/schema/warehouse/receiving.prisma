@@ -1,0 +1,275 @@
+// D-74 W6 receiving: gate handover → challan → count (standard / blind) → CN per PO (custody,
+// QC_HOLD / QUARANTINED, not posted) → inspection (QC-) → variances (VAR-) → GRN per CN (posted).
+// Debit notes (DN-) and rejected-stock disposals (DSP-) hang off a receiving.
+
+enum WmsReceivingStatus {
+  QUEUED
+  CHALLAN
+  COUNTING
+  REVIEW
+  RECEIVED
+  INSPECTED
+  GRN_POSTED
+  CANCELLED
+  VOID
+}
+
+enum WmsReceivingMode {
+  STANDARD
+  BLIND
+}
+
+enum WmsVarianceType {
+  SHORT
+  EXCESS
+  DAMAGED
+  UNPLANNED
+  QUALITY
+}
+
+enum WmsVarianceStatus {
+  OPEN
+  PENDING_APPROVAL
+  APPROVED
+  RESOLVED
+  CANCELLED
+}
+
+enum WmsDebitNoteStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  CANCELLED
+}
+
+enum WmsDisposalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model WmsReceiving {
+  id                String             @id @default(uuid(7)) @db.Uuid
+  /// RCV-YYMM-#### (reused from the gate handover when there is one).
+  rcvNo             String             @unique @db.VarChar(20)
+  warehouseId       String             @db.Uuid
+  /// One receiving per gate entry (partial unique where not null, in the migration).
+  gateEntryId       String?            @db.Uuid
+  shipmentId        String?            @db.Uuid
+  asnId             String?            @db.Uuid
+  restockRequestId  String?            @db.Uuid
+  vendorId          String?            @db.Uuid
+  /// Display copies taken at creation (list rows + search without cross-feature joins).
+  vendorName        String?            @db.VarChar(120)
+  gateEntryNo       String?            @db.VarChar(20)
+  vehicleRegNo      String?            @db.VarChar(16)
+  poNo              String?            @db.VarChar(20)
+  asnRef            String?            @db.VarChar(40)
+  /// Promised date (PO required-by / ASN ETA) for the vendor scorecard OTIF.
+  dueAt             DateTime?
+  /// Lower-cased RCV / CN / GRN / PO / ASN / vehicle numbers (trigram search).
+  searchText        String             @default("") @db.VarChar(400)
+  mode              WmsReceivingMode   @default(STANDARD)
+  status            WmsReceivingStatus @default(QUEUED)
+  challanNo         String?            @db.VarChar(40)
+  challanDate       DateTime?          @db.Date
+  challanMediaId    String?            @db.Uuid
+  dockCode          String?            @db.VarChar(20)
+  stagingAreaId     String?            @db.Uuid
+  blindSubmittedAt  DateTime?
+  confirmedAt       DateTime?
+  confirmedBy       String?            @db.Uuid
+  confirmKey        String?            @unique @db.VarChar(64)
+  inspectionNo      String?            @db.VarChar(20)
+  /// ACCEPT / PARTIAL / REJECT (derived from the per-line decision).
+  inspectionResult  String?            @db.VarChar(10)
+  /// [{code, passed, note}]
+  inspectionChecks  Json?
+  inspectionRemarks String?            @db.VarChar(500)
+  inspectedAt       DateTime?
+  inspectedBy       String?            @db.Uuid
+  grnPostedAt       DateTime?
+  grnPostedBy       String?            @db.Uuid
+  grnKey            String?            @unique @db.VarChar(64)
+  cancelledAt       DateTime?
+  cancelledBy       String?            @db.Uuid
+  cancelReason      String?            @db.VarChar(500)
+  version           Int                @default(0)
+  createdBy         String             @db.Uuid
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  lines WmsReceivingLine[]
+
+  @@index([warehouseId, status, createdAt(sort: Desc)])
+  @@index([warehouseId, createdAt(sort: Desc)])
+  @@index([vendorId, createdAt(sort: Desc)])
+  @@map("warehouse_receivings")
+}
+
+model WmsReceivingLine {
+  receivingId      String        @db.Uuid
+  lineNo           Int
+  /// The PO line = (restockRequestId, variantId); null = unplanned.
+  restockRequestId String?       @db.Uuid
+  variantId        String        @db.Uuid
+  batchNo          String?       @db.VarChar(40)
+  mfgDate          DateTime?     @db.Date
+  expiryDate       DateTime?     @db.Date
+  expectedQty      Int           @default(0)
+  countedQty       Int           @default(0)
+  damagedQty       Int           @default(0)
+  ownerType        WmsOwnerType?
+  vendorId         String?       @db.Uuid
+  mediaIds         String[]      @default([]) @db.Uuid
+  remarks          String?       @db.VarChar(500)
+  /// The CN line this became at confirm.
+  receiptId        String?       @db.Uuid
+  receiptLineNo    Int?
+
+  receiving WmsReceiving @relation(fields: [receivingId], references: [id], onDelete: Cascade)
+
+  @@id([receivingId, lineNo])
+  @@map("warehouse_receiving_lines")
+}
+
+/// Blind-count scans (append-only; a void marks the row, never deletes it). `id` = client scanId.
+model WmsReceivingScan {
+  id          String    @id @db.Uuid
+  receivingId String    @db.Uuid
+  code        String    @db.VarChar(80)
+  variantId   String?   @db.Uuid
+  batchNo     String?   @db.VarChar(40)
+  qty         Int
+  stagingCode String?   @db.VarChar(20)
+  voidedAt    DateTime?
+  voidedBy    String?   @db.Uuid
+  createdBy   String    @db.Uuid
+  createdAt   DateTime  @default(now())
+
+  @@index([receivingId, createdAt])
+  @@map("warehouse_receiving_scans")
+}
+
+model WmsReceivingVariance {
+  id                 String            @id @default(uuid(7)) @db.Uuid
+  varNo              String            @unique @db.VarChar(20)
+  receivingId        String            @db.Uuid
+  warehouseId        String            @db.Uuid
+  vendorId           String?           @db.Uuid
+  lineNo             Int
+  variantId          String            @db.Uuid
+  type               WmsVarianceType
+  qty                Int
+  /// qty × selling price else MRP (D-74 decision 2).
+  value              Decimal           @default(0) @db.Decimal(14, 2)
+  status             WmsVarianceStatus @default(OPEN)
+  reasonCode         String?           @db.VarChar(30)
+  note               String?           @db.VarChar(500)
+  mediaIds           String[]          @default([]) @db.Uuid
+  approvalTier       Int?              @db.SmallInt
+  requiredPermission String?           @db.VarChar(60)
+  submittedAt        DateTime?
+  submittedBy        String?           @db.Uuid
+  decidedAt          DateTime?
+  decidedBy          String?           @db.Uuid
+  rejectionNote      String?           @db.VarChar(500)
+  vendorResponse     String?           @db.VarChar(500)
+  vendorRespondedAt  DateTime?
+  /// ACCEPT_LOSS / DEBIT_NOTE / RETURN_TO_VENDOR
+  resolution         String?           @db.VarChar(20)
+  debitNoteId        String?           @db.Uuid
+  resolvedAt         DateTime?
+  resolvedBy         String?           @db.Uuid
+  version            Int               @default(0)
+  createdBy          String            @db.Uuid
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  @@unique([receivingId, lineNo, type])
+  @@index([warehouseId, status, createdAt(sort: Desc)])
+  @@index([vendorId, createdAt(sort: Desc)])
+  @@index([debitNoteId])
+  @@map("warehouse_receiving_variances")
+}
+
+model WmsDebitNote {
+  id                 String             @id @default(uuid(7)) @db.Uuid
+  dnNo               String             @unique @db.VarChar(20)
+  warehouseId        String             @db.Uuid
+  vendorId           String             @db.Uuid
+  receivingId        String?            @db.Uuid
+  gateEntryId        String?            @db.Uuid
+  restockRequestId   String?            @db.Uuid
+  status             WmsDebitNoteStatus @default(DRAFT)
+  reason             String?            @db.VarChar(500)
+  subtotal           Decimal            @default(0) @db.Decimal(14, 2)
+  taxTotal           Decimal            @default(0) @db.Decimal(14, 2)
+  total              Decimal            @default(0) @db.Decimal(14, 2)
+  approvalTier       Int?               @db.SmallInt
+  requiredPermission String?            @db.VarChar(60)
+  submittedAt        DateTime?
+  submittedBy        String?            @db.Uuid
+  decidedAt          DateTime?
+  decidedBy          String?            @db.Uuid
+  rejectionNote      String?            @db.VarChar(500)
+  cancelledAt        DateTime?
+  cancelledBy        String?            @db.Uuid
+  version            Int                @default(0)
+  createdBy          String             @db.Uuid
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  lines WmsDebitNoteLine[]
+
+  @@index([warehouseId, status, createdAt(sort: Desc)])
+  @@index([vendorId, createdAt(sort: Desc)])
+  @@index([receivingId])
+  @@map("warehouse_debit_notes")
+}
+
+model WmsDebitNoteLine {
+  debitNoteId String  @db.Uuid
+  lineNo      Int
+  /// ITEM / HANDLING
+  kind        String  @db.VarChar(10)
+  variantId   String? @db.Uuid
+  description String  @db.VarChar(200)
+  qty         Int
+  rate        Decimal @db.Decimal(14, 2)
+  gstRate     Decimal @default(0) @db.Decimal(5, 2)
+  amount      Decimal @db.Decimal(14, 2)
+  tax         Decimal @db.Decimal(14, 2)
+
+  debitNote WmsDebitNote @relation(fields: [debitNoteId], references: [id], onDelete: Cascade)
+
+  @@id([debitNoteId, lineNo])
+  @@map("warehouse_debit_note_lines")
+}
+
+/// Rejected stock leaving custody (WRITE_OFF; RTV is Future). Approval through the WRITE_OFF matrix.
+model WmsReceivingDisposal {
+  id                 String            @id @default(uuid(7)) @db.Uuid
+  dspNo              String            @unique @db.VarChar(20)
+  receivingId        String            @db.Uuid
+  warehouseId        String            @db.Uuid
+  status             WmsDisposalStatus @default(PENDING)
+  action             String            @default("WRITE_OFF") @db.VarChar(12)
+  reasonCode         String            @db.VarChar(30)
+  note               String?           @db.VarChar(500)
+  mediaIds           String[]          @default([]) @db.Uuid
+  /// [{receiptId, lineNo, qty}]
+  lines              Json
+  totalQty           Int
+  approvalTier       Int?              @db.SmallInt
+  requiredPermission String?           @db.VarChar(60)
+  createdBy          String            @db.Uuid
+  createdAt          DateTime          @default(now())
+  decidedAt          DateTime?
+  decidedBy          String?           @db.Uuid
+  decisionNote       String?           @db.VarChar(500)
+
+  @@index([warehouseId, status, createdAt(sort: Desc)])
+  @@index([receivingId])
+  @@map("warehouse_receiving_disposals")
+}

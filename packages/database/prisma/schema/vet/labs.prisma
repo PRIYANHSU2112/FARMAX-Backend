@@ -121,29 +121,29 @@ model LabPickupSlot {
 }
 
 model LabBooking {
-  id                String           @id @default(uuid(7)) @db.Uuid
+  id                String               @id @default(uuid(7)) @db.Uuid
   /// LT-yy-NNNN (per-year counter).
-  bookingNo         String           @unique @db.VarChar(16)
-  farmId            String           @db.Uuid
-  farmerUserId      String           @db.Uuid
-  shedId            String           @db.Uuid
-  flockId           String           @db.Uuid
-  shedName          String           @db.VarChar(60)
-  birdType          String           @db.VarChar(20)
-  labId             String           @db.Uuid
-  labName           String           @db.VarChar(120)
-  pickupSlotId      String           @db.Uuid
+  bookingNo         String               @unique @db.VarChar(16)
+  farmId            String               @db.Uuid
+  farmerUserId      String               @db.Uuid
+  shedId            String               @db.Uuid
+  flockId           String               @db.Uuid
+  shedName          String               @db.VarChar(60)
+  birdType          String               @db.VarChar(20)
+  labId             String               @db.Uuid
+  labName           String               @db.VarChar(120)
+  pickupSlotId      String               @db.Uuid
   requestedBy       LabRequestedBy
-  requestedByUserId String           @db.Uuid
-  vetId             String?          @db.Uuid
-  consultationId    String?          @db.Uuid
-  note              String?          @db.VarChar(500)
-  amount            Decimal          @db.Decimal(14, 2)
+  requestedByUserId String               @db.Uuid
+  vetId             String?              @db.Uuid
+  consultationId    String?              @db.Uuid
+  note              String?              @db.VarChar(500)
+  amount            Decimal              @db.Decimal(14, 2)
   status            LabBookingStatus
   prevStatus        LabBookingStatus?
-  statusReason      String?          @db.VarChar(300)
-  accessionNo       String?          @db.VarChar(40)
-  paymentId         String?          @db.Uuid
+  statusReason      String?              @db.VarChar(300)
+  accessionNo       String?              @db.VarChar(40)
+  paymentId         String?              @db.Uuid
   paymentExpiresAt  DateTime?
   consentExpiresAt  DateTime?
   /// Set once when the pickup capacity is given back (never twice, #32).
@@ -157,10 +157,10 @@ model LabBooking {
   resultReadyAt     DateTime?
   resultViewedAt    DateTime?
   refundStatus      ConsultRefundStatus?
-  refundAmount      Decimal?         @db.Decimal(14, 2)
-  version           Int              @default(0)
-  createdAt         DateTime         @default(now())
-  updatedAt         DateTime         @default(now()) @updatedAt
+  refundAmount      Decimal?             @db.Decimal(14, 2)
+  version           Int                  @default(0)
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @default(now()) @updatedAt
 
   @@index([farmId, createdAt])
   @@index([status, paymentExpiresAt])

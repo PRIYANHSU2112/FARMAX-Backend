@@ -1,0 +1,64 @@
+// ads-service (D-73) feature: adjustments. Every manual money move is a request approved by a
+// second person (Finance or Super Admin, never the requester): a credit to the wallet or the
+// original source, make-good days instead of a credit, or a wallet refund paid by bank transfer
+// (marked paid with the UTR). System requests (under-delivery) need the same approval.
+
+enum AdAdjustmentKind {
+  CREDIT
+  MAKE_GOOD
+  WALLET_REFUND
+}
+
+enum AdAdjustmentStatus {
+  PENDING_APPROVAL
+  /// Done (CREDIT, MAKE_GOOD); WALLET_REFUND: cash debited, bank transfer still to be made.
+  APPROVED
+  /// WALLET_REFUND only: transferred (UTR recorded).
+  PAID
+  REJECTED
+  CANCELLED
+}
+
+/// Where a CREDIT goes.
+enum AdCreditTarget {
+  WALLET
+  SOURCE
+}
+
+model AdAdjustment {
+  id           String             @id @default(uuid(7)) @db.Uuid
+  /// ADJ-26-0041: year of the request + a database sequence.
+  adjustmentNo String             @unique @db.VarChar(16)
+  advertiserId String             @db.Uuid
+  kind         AdAdjustmentKind
+  /// CREDIT and MAKE_GOOD: the booking it makes up for.
+  bookingId    String?            @db.Uuid
+  /// CREDIT and WALLET_REFUND.
+  amountPaise  BigInt             @default(0)
+  target       AdCreditTarget?
+  /// MAKE_GOOD: free days chosen (seats are taken at approval).
+  days         DateTime[]         @db.Date
+  reason       String             @db.VarChar(500)
+  /// UNDER_DELIVERY when the system raised it; null = staff.
+  source       String?            @db.VarChar(40)
+  status       AdAdjustmentStatus @default(PENDING_APPROVAL)
+  /// null = raised by the system.
+  requestedBy  String?            @db.Uuid
+  decidedBy    String?            @db.Uuid
+  decidedAt    DateTime?
+  decisionNote String?            @db.VarChar(500)
+  /// WALLET_REFUND: bank transfer reference.
+  utr          String?            @db.VarChar(40)
+  paidBy       String?            @db.Uuid
+  paidAt       DateTime?
+  cancelledBy  String?            @db.Uuid
+  cancelledAt  DateTime?
+  version      Int                @default(0)
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @default(now()) @updatedAt
+
+  @@index([status, createdAt])
+  @@index([advertiserId, status])
+  @@index([bookingId])
+  @@map("ad_adjustments")
+}

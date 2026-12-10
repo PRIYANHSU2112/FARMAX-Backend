@@ -1,6 +1,34 @@
 import { describe, expect, it } from 'vitest';
 
-import { istRange, statsQuery, sumCounts, toCounts } from '../index.js';
+import {
+  istDayStart,
+  istRange,
+  istToday,
+  previousRange,
+  statsQuery,
+  sumCounts,
+  toCounts,
+} from '../index.js';
+
+describe('IST days', () => {
+  it('uses the India day, not the server day', () => {
+    // 20:00 UTC on 1 Dec is 01:30 on 2 Dec in India.
+    const late = Date.parse('2026-12-01T20:00:00Z');
+    expect(istToday(late)).toBe('2026-12-02');
+    expect(istDayStart(late).toISOString()).toBe('2026-12-01T18:30:00.000Z');
+  });
+
+  it('gives the same-length range before', () => {
+    expect(previousRange({ from: '2026-11-01', to: '2026-11-30' })).toEqual({
+      from: '2026-10-02',
+      to: '2026-10-31',
+    });
+    expect(previousRange({ from: '2026-12-10', to: '2026-12-10' })).toEqual({
+      from: '2026-12-09',
+      to: '2026-12-09',
+    });
+  });
+});
 
 const check = (value: object) => statsQuery().validate(value).error?.message;
 

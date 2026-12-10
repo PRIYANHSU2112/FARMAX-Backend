@@ -1,0 +1,22 @@
+// ads-service (D-73) feature: seats. One row per (placement, category, mandal, day) once somebody
+// holds it: the capacity of the rate card in force, seats held (15-minute holds) and sold. A
+// missing row = the card's capacity with nothing taken. Holds take every seat of a booking in one
+// conditional update on sorted keys, all or nothing: no seat is sold twice (FR-ADS-04).
+
+model AdSeat {
+  placementCode AdPlacementCode
+  /// P2 / P3: the category id (seats per category); '' for the other placements.
+  scopeKey      String          @db.VarChar(36)
+  /// `<territory code>:<mandal name>` from farm-service geo, e.g. "WG:Tanuku".
+  mandalKey     String          @db.VarChar(90)
+  day           DateTime        @db.Date
+  capacity      Int             @db.SmallInt
+  held          Int             @default(0) @db.SmallInt
+  sold          Int             @default(0) @db.SmallInt
+  updatedAt     DateTime        @default(now()) @updatedAt
+
+  @@id([placementCode, scopeKey, mandalKey, day])
+  /// Fill rate per placement and week (admin Ad Revenue).
+  @@index([day])
+  @@map("ad_seats")
+}

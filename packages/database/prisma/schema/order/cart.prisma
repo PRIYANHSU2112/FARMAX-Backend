@@ -49,3 +49,19 @@ model CartItem {
   @@id([cartId, variantId])
   @@map("cart_items")
 }
+
+/// D-76 #64: a signed-in buyer added a prescription-only item without a prescription (one row per
+/// user, variant and IST day). routedAt = a vet consult about that item was booked within 7 days.
+model CartRxBlock {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  userId         String    @db.Uuid
+  variantId      String    @db.Uuid
+  day            DateTime  @db.Date
+  blockedAt      DateTime  @default(now())
+  routedAt       DateTime?
+  consultationId String?   @db.Uuid
+
+  @@unique([userId, variantId, day])
+  @@index([blockedAt])
+  @@map("cart_rx_blocks")
+}

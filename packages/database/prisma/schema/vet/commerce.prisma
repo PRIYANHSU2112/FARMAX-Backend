@@ -41,25 +41,25 @@ enum RepeatCycleStatus {
 
 /// One Rx line reserved / bought by one checkout (checkoutRef = the order id). Conditional updates only.
 model RxDispense {
-  id            String         @id @default(uuid(7)) @db.Uuid
-  checkoutRef   String         @db.Uuid
-  rxId          String         @db.Uuid
-  rxItemId      String         @db.Uuid
+  id            String          @id @default(uuid(7)) @db.Uuid
+  checkoutRef   String          @db.Uuid
+  rxId          String          @db.Uuid
+  rxItemId      String          @db.Uuid
   /// Repeat cycle orders: the per-cycle cap (#4).
   cycleNo       Int?
-  variantId     String         @db.Uuid
+  variantId     String          @db.Uuid
   packs         Int
-  packSize      Decimal        @db.Decimal(12, 3)
-  qty           Decimal        @db.Decimal(14, 3)
-  reversedQty   Decimal        @default(0) @db.Decimal(14, 3)
+  packSize      Decimal         @db.Decimal(12, 3)
+  qty           Decimal         @db.Decimal(14, 3)
+  reversedQty   Decimal         @default(0) @db.Decimal(14, 3)
   /// prescribedQty + one smallest pack, as checked at reservation (audit).
-  capAtCheckout Decimal        @db.Decimal(14, 3)
+  capAtCheckout Decimal         @db.Decimal(14, 3)
   expiresAt     DateTime
-  status        DispenseStatus @default(RESERVED)
+  status        DispenseStatus  @default(RESERVED)
   prevStatus    DispenseStatus?
-  statusReason  String?        @db.VarChar(120)
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @default(now()) @updatedAt
+  statusReason  String?         @db.VarChar(120)
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @default(now()) @updatedAt
 
   @@unique([checkoutRef, rxItemId])
   @@index([rxItemId, status])
@@ -82,23 +82,23 @@ model RxDispenseReversal {
 
 /// Admin queue: late commits over the cap, commits on a cancelled / superseded / expired Rx, over-reversals.
 model RxDispenseException {
-  id          String                @id @default(uuid(7)) @db.Uuid
-  type        DispenseExceptionType
-  rxId        String                @db.Uuid
-  rxItemId    String?               @db.Uuid
-  dispenseId  String?               @db.Uuid
-  checkoutRef String?               @db.Uuid
-  qty         Decimal?              @db.Decimal(14, 3)
-  note        String                @db.VarChar(500)
-  resolvedAt  DateTime?
-  resolvedBy  String?               @db.Uuid
-  resolution  String?               @db.VarChar(500)
+  id             String                @id @default(uuid(7)) @db.Uuid
+  type           DispenseExceptionType
+  rxId           String                @db.Uuid
+  rxItemId       String?               @db.Uuid
+  dispenseId     String?               @db.Uuid
+  checkoutRef    String?               @db.Uuid
+  qty            Decimal?              @db.Decimal(14, 3)
+  note           String                @db.VarChar(500)
+  resolvedAt     DateTime?
+  resolvedBy     String?               @db.Uuid
+  resolution     String?               @db.VarChar(500)
   /// OVER_CAP_LATE_COMMIT / RX_TERMINAL: the order line is refunded automatically (MANUAL = needs a person).
   refundStatus   RxLineRefundStatus?
-  refundAttempts Int                 @default(0)
+  refundAttempts Int                   @default(0)
   refundNextAt   DateTime?
-  refundError    String?             @db.VarChar(300)
-  createdAt   DateTime              @default(now())
+  refundError    String?               @db.VarChar(300)
+  createdAt      DateTime              @default(now())
 
   @@index([resolvedAt, createdAt])
   @@index([refundStatus, refundNextAt])

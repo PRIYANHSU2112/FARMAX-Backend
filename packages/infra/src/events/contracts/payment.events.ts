@@ -1,7 +1,7 @@
 /**
  * Event contracts PUBLISHED by payment-service (D-37, D-45; docs/oms/06-events.md).
  * Consumers: order-service (paymentStatus, refund lifecycle), wallet-service (top-ups), vet-service
- * (vet fees, D-63), notifications (future).
+ * (vet fees, D-63), ads-service (ad bookings and ad-wallet top-ups, D-73), notifications (future).
  * Money is integer PAISE. Only masked instrument data; never card / bank details or secrets.
  */
 import type { EventEnvelope } from '../envelope.js';
@@ -21,6 +21,9 @@ export const PAYMENT_EVENTS = {
   vetServiceCaptured: 'payment.vet_service_captured.v1',
   vetServiceFailed: 'payment.vet_service_failed.v1',
   vetServiceRefunded: 'payment.vet_service_refunded.v1',
+  adsCaptured: 'payment.ads_captured.v1',
+  adsFailed: 'payment.ads_failed.v1',
+  adsRefunded: 'payment.ads_refunded.v1',
   payoutStatusChanged: 'payout.status_changed.v1',
   fundAccountStatusChanged: 'payout.fund_account_status_changed.v1',
 } as const;
@@ -175,6 +178,20 @@ export interface PaymentVetServiceRefundedV1 {
   reason: string | null;
 }
 
+// ── ads-service (purpose ADS, D-73). Consumer: ads-service. Same shapes as the vet events. ──
+
+/** What an ADS payment pays for: the ads-service ad_payments row of a booking or a top-up. */
+export type AdsPaymentReferenceType = 'AD_BOOKING' | 'AD_TOPUP';
+
+type WithAdsReference<T> = Omit<T, 'referenceType'> & { referenceType: AdsPaymentReferenceType };
+
+/** Captured (once per payment, even after the checkout window: ads-service decides). */
+export type PaymentAdsCapturedV1 = WithAdsReference<PaymentVetServiceCapturedV1>;
+/** An attempt failed (final = false) or the payment expired / was never paid (final = true). */
+export type PaymentAdsFailedV1 = WithAdsReference<PaymentVetServiceFailedV1>;
+/** Outcome of an ads.refund_requested.v1 (PROCESSED, or FAILED for good). */
+export type PaymentAdsRefundedV1 = WithAdsReference<PaymentVetServiceRefundedV1>;
+
 /** D-67: a payout moved (ranked: QUEUED < PROCESSING < PROCESSED / FAILED < REVERSED). */
 export interface PayoutStatusChangedV1 {
   payoutId: string;
@@ -215,6 +232,9 @@ export interface PaymentEventMap {
   'payment.vet_service_captured.v1': PaymentVetServiceCapturedV1;
   'payment.vet_service_failed.v1': PaymentVetServiceFailedV1;
   'payment.vet_service_refunded.v1': PaymentVetServiceRefundedV1;
+  'payment.ads_captured.v1': PaymentAdsCapturedV1;
+  'payment.ads_failed.v1': PaymentAdsFailedV1;
+  'payment.ads_refunded.v1': PaymentAdsRefundedV1;
 }
 
 export type PaymentEvent<T extends PaymentEventType = PaymentEventType> = EventEnvelope<

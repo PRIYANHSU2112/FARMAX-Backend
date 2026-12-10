@@ -33,68 +33,68 @@ model LgxRateCard {
 }
 
 model LgxEarningStatement {
-  id                String    @id @default(uuid(7)) @db.Uuid
-  statementNo       String    @unique @db.VarChar(24)
-  driverId          String    @db.Uuid
-  warehouseId       String?   @db.Uuid
-  driverType        String    @db.VarChar(10)
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  statementNo        String    @unique @db.VarChar(24)
+  driverId           String    @db.Uuid
+  warehouseId        String?   @db.Uuid
+  driverType         String    @db.VarChar(10)
   /// Shift start date (Asia/Kolkata).
-  date              DateTime  @db.Date
+  date               DateTime  @db.Date
   /// DRAFT · AWAITING_APPROVAL · ON_HOLD · APPROVED · PAYOUT_PROCESSING · PAID · PAYOUT_FAILED · REJECTED
-  status            String    @db.VarChar(20)
-  shiftIds          String[]  @db.Uuid
-  tripIds           String[]  @db.Uuid
-  stops             Int       @default(0)
-  failedStops       Int       @default(0)
-  drops             Int       @default(0)
-  gpsKm             Decimal   @default(0) @db.Decimal(8, 1)
-  plannedKm         Decimal   @default(0) @db.Decimal(8, 1)
-  odometerKm        Int?
-  paidKm            Decimal   @default(0) @db.Decimal(8, 1)
-  kmReview          Boolean   @default(false)
-  kmReviewReasons   String[]  @default([])
+  status             String    @db.VarChar(20)
+  shiftIds           String[]  @db.Uuid
+  tripIds            String[]  @db.Uuid
+  stops              Int       @default(0)
+  failedStops        Int       @default(0)
+  drops              Int       @default(0)
+  gpsKm              Decimal   @default(0) @db.Decimal(8, 1)
+  plannedKm          Decimal   @default(0) @db.Decimal(8, 1)
+  odometerKm         Int?
+  paidKm             Decimal   @default(0) @db.Decimal(8, 1)
+  kmReview           Boolean   @default(false)
+  kmReviewReasons    String[]  @default([])
   /// [{ type, label, tripId?, qty?, ratePaise?, amountPaise }]
-  lines             Json      @default("[]")
-  grossPaise        Int       @default(0)
+  lines              Json      @default("[]")
+  grossPaise         Int       @default(0)
   /// Asset-loss lines (negative).
-  deductionsPaise   Int       @default(0)
-  adjustmentsPaise  Int       @default(0)
-  carryInPaise      Int       @default(0)
-  tdsBasePaise      Int       @default(0)
-  tdsPaise          Int       @default(0)
-  tdsRule           Json?
-  payablePaise      Int       @default(0)
+  deductionsPaise    Int       @default(0)
+  adjustmentsPaise   Int       @default(0)
+  carryInPaise       Int       @default(0)
+  tdsBasePaise       Int       @default(0)
+  tdsPaise           Int       @default(0)
+  tdsRule            Json?
+  payablePaise       Int       @default(0)
   /// Negative balance carried to the next statement.
-  carryForwardPaise Int       @default(0)
-  settleAfter       DateTime?
-  settledAt         DateTime?
-  rebuildCount      Int       @default(0)
-  assetsUnconfirmed Boolean   @default(false)
-  holdReason        String?   @db.VarChar(300)
-  heldBy            String?   @db.Uuid
-  heldAt            DateTime?
-  approvedBy        String?   @db.Uuid
-  approvedAt        DateTime?
-  rejectedBy        String?   @db.Uuid
-  rejectedAt        DateTime?
-  rejectReason      String?   @db.VarChar(300)
-  payoutAttempt     Int       @default(0)
-  payoutId          String?   @db.Uuid
+  carryForwardPaise  Int       @default(0)
+  settleAfter        DateTime?
+  settledAt          DateTime?
+  rebuildCount       Int       @default(0)
+  assetsUnconfirmed  Boolean   @default(false)
+  holdReason         String?   @db.VarChar(300)
+  heldBy             String?   @db.Uuid
+  heldAt             DateTime?
+  approvedBy         String?   @db.Uuid
+  approvedAt         DateTime?
+  rejectedBy         String?   @db.Uuid
+  rejectedAt         DateTime?
+  rejectReason       String?   @db.VarChar(300)
+  payoutAttempt      Int       @default(0)
+  payoutId           String?   @db.Uuid
   /// BANK_NOT_VERIFIED · BANK_CHANGE_PENDING (payout waits)
-  payoutHoldReason  String?   @db.VarChar(40)
-  payoutError       String?   @db.VarChar(200)
+  payoutHoldReason   String?   @db.VarChar(40)
+  payoutError        String?   @db.VarChar(200)
   /// Bank reference (UTR) of the payout; manual mode: entered by the releaser.
-  utr               String?   @db.VarChar(40)
-  paidAt            DateTime?
+  utr                String?   @db.VarChar(40)
+  paidAt             DateTime?
   /// Manual payouts (D-67 amendment 2026-12-04): who released it, how, to which account.
-  releasedBy        String?   @db.Uuid
+  releasedBy         String?   @db.Uuid
   /// BANK_TRANSFER · UPI
-  payoutMethod      String?   @db.VarChar(16)
-  payoutNote        String?   @db.VarChar(300)
-  payeeBankAccountId String?  @db.Uuid
-  version           Int       @default(0)
-  createdAt         DateTime  @default(now())
-  updatedAt         DateTime  @updatedAt
+  payoutMethod       String?   @db.VarChar(16)
+  payoutNote         String?   @db.VarChar(300)
+  payeeBankAccountId String?   @db.Uuid
+  version            Int       @default(0)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
 
   @@unique([driverId, date])
   @@index([status, date])

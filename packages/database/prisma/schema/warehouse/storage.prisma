@@ -22,6 +22,8 @@ model WmsZone {
   isFoodGrade        Boolean           @default(false)
   /// catalog-service category ids stored here ("product type").
   productCategoryIds String[]          @db.Uuid
+  /// D-74: STORAGE · QUARANTINE (receipt rejects land in a QUARANTINE zone's bin).
+  purpose            String            @default("STORAGE") @db.VarChar(12)
   status             WmsResourceStatus @default(ACTIVE)
   sortOrder          Int               @default(0)
   version            Int               @default(0)
@@ -71,8 +73,19 @@ model WmsBin {
   maxWeightKg     Decimal           @db.Decimal(10, 2)
   volumeM3        Decimal           @db.Decimal(10, 3)
   /// Filled by put-away (W8); 0 until then.
-  usedWeightKg    Decimal           @default(0) @db.Decimal(10, 2)
-  usedVolumeM3    Decimal           @default(0) @db.Decimal(10, 3)
+  /// D-74: unit limit (null = no unit limit; kg / m³ still apply).
+  maxUnits        Int?
+  /// STORAGE · PICK_FACE · STAGING · QUARANTINE
+  binType         String            @default("STORAGE") @db.VarChar(12)
+  /// FIXED_BIN strategy: the one SKU this bin holds.
+  fixedVariantId  String?           @db.Uuid
+  /// PICK_FACE min-max (replenishment trigger).
+  minQty          Int?
+  maxQty          Int?
+  /// Shelf level and position in the rack (storage grid).
+  level           Int?              @db.SmallInt
+  position        Int?              @db.SmallInt
+  version         Int               @default(0)
   status          WmsResourceStatus @default(ACTIVE)
   createdByUserId String?           @db.Uuid
   createdAt       DateTime          @default(now())

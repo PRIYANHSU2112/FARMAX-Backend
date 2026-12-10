@@ -26,12 +26,18 @@ enum PaymentPurpose {
   WALLET_TOPUP
   /// vet-service fee (D-63); outcomes are published as payment.vet_service_*.v1.
   VET_SERVICE
+  /// ads-service booking or ad-wallet top-up (D-73); outcomes are published as payment.ads_*.v1.
+  ADS
 }
 
-/// VET_SERVICE only: what referenceId points at (vet-service routes the outcome on it).
+/// VET_SERVICE / ADS: what referenceId points at (the owning service routes the outcome on it).
 enum PaymentReferenceType {
   CONSULTATION
   LAB_BOOKING
+  /// ads-service ad_payments id of a booking payment (D-73).
+  AD_BOOKING
+  /// ads-service ad_payments id of an ad-wallet top-up (D-73).
+  AD_TOPUP
 }
 
 enum PaymentProvider {
@@ -42,44 +48,44 @@ enum PaymentProvider {
 }
 
 model Payment {
-  id                String          @id @default(uuid(7)) @db.Uuid
+  id                String                @id @default(uuid(7)) @db.Uuid
   /// TXN-yymmdd-xxxxxx (display / support reference).
-  paymentNo         String          @unique @db.VarChar(24)
-  purpose           PaymentPurpose  @default(ORDER)
-  orderId           String?         @db.Uuid
-  orderNo           String?         @db.VarChar(24)
+  paymentNo         String                @unique @db.VarChar(24)
+  purpose           PaymentPurpose        @default(ORDER)
+  orderId           String?               @db.Uuid
+  orderNo           String?               @db.VarChar(24)
   /// WALLET_TOPUP: the wallet-service top-up id (one payment per top-up). VET_SERVICE: the
   /// consultation / lab booking id.
-  referenceId       String?         @unique @db.Uuid
+  referenceId       String?               @unique @db.Uuid
   referenceType     PaymentReferenceType?
-  userId            String          @db.Uuid
+  userId            String                @db.Uuid
   amountPaise       BigInt
-  currency          String          @default("INR") @db.Char(3)
-  capturedPaise     BigInt          @default(0)
-  refundedPaise     BigInt          @default(0)
-  status            PaymentStatus   @default(CREATED)
+  currency          String                @default("INR") @db.Char(3)
+  capturedPaise     BigInt                @default(0)
+  refundedPaise     BigInt                @default(0)
+  status            PaymentStatus         @default(CREATED)
   provider          PaymentProvider
-  providerOrderId   String?         @unique @db.VarChar(64)
-  providerPaymentId String?         @unique @db.VarChar(64)
-  method            String?         @db.VarChar(20)
+  providerOrderId   String?               @unique @db.VarChar(64)
+  providerPaymentId String?               @unique @db.VarChar(64)
+  method            String?               @db.VarChar(20)
   /// Masked only, e.g. "ve***@okhdfc".
-  vpaMasked         String?         @db.VarChar(80)
-  cardLast4         String?         @db.Char(4)
-  cardNetwork       String?         @db.VarChar(20)
-  bank              String?         @db.VarChar(20)
-  wallet            String?         @db.VarChar(20)
+  vpaMasked         String?               @db.VarChar(80)
+  cardLast4         String?               @db.Char(4)
+  cardNetwork       String?               @db.VarChar(20)
+  bank              String?               @db.VarChar(20)
+  wallet            String?               @db.VarChar(20)
   expiresAt         DateTime
   capturedAt        DateTime?
-  failureCode       String?         @db.VarChar(60)
-  failureReason     String?         @db.VarChar(300)
+  failureCode       String?               @db.VarChar(60)
+  failureReason     String?               @db.VarChar(300)
   cancelledAt       DateTime?
   expiredAt         DateTime?
-  attemptCount      Int             @default(0)
+  attemptCount      Int                   @default(0)
   /// Captured amount ≠ order amount (order-service blocks confirm, R8).
-  amountMismatch    Boolean         @default(false)
-  version           Int             @default(0)
-  createdAt         DateTime        @default(now())
-  updatedAt         DateTime        @default(now()) @updatedAt
+  amountMismatch    Boolean               @default(false)
+  version           Int                   @default(0)
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @default(now()) @updatedAt
 
   attempts PaymentAttempt[]
 

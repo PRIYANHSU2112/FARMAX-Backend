@@ -1,0 +1,64 @@
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// D-74 W1 alerts (dashboard feature). The movement read model WmsMovementDaily lives in stock.prisma.
+//   WmsAlert          one row per raised alert; the sweep job raises / auto-resolves them. One live
+//                     (OPEN / ACKNOWLEDGED) alert per dedupeKey: partial unique index (raw SQL).
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+enum WmsAlertType {
+  LOW_STOCK
+  OUT_OF_STOCK
+  EXPIRY
+  DELAYED
+  EXCEPTION
+  GATE_BLOCKED
+  BIN
+  COUNT_DUE
+  QUALITY
+  /// D-75: invoice at confirmation could not be issued (shipment invoiceError).
+  INVOICE
+  /// D-75 06.32: a packing material is at or below its minimum (or below zero) at a warehouse.
+  PACK_MATERIAL
+  REDELIVERY
+  /// D-75 W18.11: a vehicle service is due within 3 days (HIGH once overdue).
+  MAINTENANCE_DUE
+}
+
+enum WmsAlertSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum WmsAlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+model WmsAlert {
+  id             String           @id @default(uuid(7)) @db.Uuid
+  warehouseId    String           @db.Uuid
+  type           WmsAlertType
+  severity       WmsAlertSeverity
+  /// Stable key of the condition (e.g. LOW_STOCK:<variantId>); one live alert per key.
+  dedupeKey      String           @db.VarChar(160)
+  subjectKind    String           @db.VarChar(30)
+  subjectId      String?          @db.Uuid
+  subjectLabel   String           @db.VarChar(200)
+  detail         String           @db.VarChar(500)
+  actionLabel    String?          @db.VarChar(60)
+  actionKind     String?          @db.VarChar(40)
+  actionRefId    String?          @db.Uuid
+  status         WmsAlertStatus   @default(OPEN)
+  raisedAt       DateTime         @default(now())
+  acknowledgedAt DateTime?
+  acknowledgedBy String?          @db.Uuid
+  resolvedAt     DateTime?
+  /// AUTO (condition cleared) or the user who resolved it.
+  resolvedBy     String?          @db.VarChar(40)
+
+  @@index([warehouseId, status, raisedAt(sort: Desc), id(sort: Desc)])
+  @@index([raisedAt, warehouseId])
+  @@map("warehouse_alerts")
+}

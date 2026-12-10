@@ -67,6 +67,10 @@ model WmsPod {
   tempStatus         String?         @db.VarChar(16)
   arrivalTempC       Decimal?        @db.Decimal(5, 1)
   handoverPoint      String?         @db.VarChar(120)
+  /// D-75 W11.09: seals checked at the farm, seal numbers, packages received.
+  sealsIntact        Boolean?
+  sealNos            String[]        @default([])
+  receivedPackages   Int?
 
   @@index([deliveredAt])
   @@map("warehouse_pods")

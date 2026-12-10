@@ -55,6 +55,8 @@ enum HomeFeedKey {
   VET_AVAILABILITY
   FLOCK_CONTEXT
   REQUIREMENT_DUE
+  /// ads-service P1 home hero ads for the caller's farm (D-73).
+  SPONSORED_HERO
 }
 
 enum HomeItemRefType {

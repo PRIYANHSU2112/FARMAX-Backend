@@ -1,0 +1,48 @@
+// Ads reporting (D-73): scheduled vendor reports and platform day counters.
+
+enum AdReportCadence {
+  WEEKLY
+  MONTHLY
+}
+
+enum AdReportFormat {
+  XLSX
+  PDF
+}
+
+/// A vendor's scheduled performance report: the file is built when the link is opened (no
+/// vendor data in mail attachments); due runs send ads.report_ready.v1.
+model AdReportSchedule {
+  id           String          @id @default(uuid(7)) @db.Uuid
+  advertiserId String          @db.Uuid
+  /// The vendor user who set it up and receives it.
+  userId       String          @db.Uuid
+  cadence      AdReportCadence
+  format       AdReportFormat
+  /// { campaignId?, territoryCode? }
+  filters      Json            @default("{}")
+  nextRunAt    DateTime
+  lastRunAt    DateTime?
+  active       Boolean         @default(true)
+  createdAt    DateTime        @default(now())
+
+  @@index([advertiserId, createdAt, id])
+  // Partial (raw SQL): due sweep `(nextRunAt) WHERE active`.
+  @@map("ad_report_schedules")
+}
+
+/// Platform numbers per IST day that no ads table holds: marketplace GMV (take rate), ad support
+/// tickets (tickets per 100 bookings), audience steps (blocked rate) and the opt-out share.
+model AdDailyCounter {
+  day             DateTime @id @db.Date
+  gmvPaise        BigInt   @default(0)
+  adTickets       Int      @default(0)
+  audienceChecks  Int      @default(0)
+  audienceBlocked Int      @default(0)
+  /// Active farms and those without offers consent (day-open recount).
+  farms           Int?
+  optedOutFarms   Int?
+  updatedAt       DateTime @default(now()) @updatedAt
+
+  @@map("ad_daily_counters")
+}

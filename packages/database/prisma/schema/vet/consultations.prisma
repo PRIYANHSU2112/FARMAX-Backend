@@ -76,17 +76,17 @@ model VetDocCounter {
 }
 
 model Consultation {
-  id                String              @id @default(uuid(7)) @db.Uuid
+  id                String               @id @default(uuid(7)) @db.Uuid
   /// VC-yy-NNNN (per-year counter).
-  consultNo         String              @unique @db.VarChar(16)
-  farmerUserId      String              @db.Uuid
-  farmId            String              @db.Uuid
-  shedId            String?             @db.Uuid
-  flockId           String?             @db.Uuid
+  consultNo         String               @unique @db.VarChar(16)
+  farmerUserId      String               @db.Uuid
+  farmId            String               @db.Uuid
+  shedId            String?              @db.Uuid
+  flockId           String?              @db.Uuid
   /// Frozen at booking: {shedName, birdType, currentCount, ageDays}.
   flockSnapshot     Json?
   /// null while an instant request waits for a vet ("Any vet" holds always pick one).
-  vetId             String?             @db.Uuid
+  vetId             String?              @db.Uuid
   bookingType       BookingType
   mode              ConsultMode
   slotStart         DateTime?
@@ -97,11 +97,16 @@ model Consultation {
   prevSlotStart     DateTime?
   status            ConsultationStatus
   prevStatus        ConsultationStatus?
-  statusReason      String?             @db.VarChar(300)
-  fee               Decimal             @db.Decimal(14, 2)
+  statusReason      String?              @db.VarChar(300)
+  fee               Decimal              @db.Decimal(14, 2)
+  /// D-72: a membership free tele-consult (set BEFORE the wallet use, so a failure is always released).
+  /// `fee` stays the vet's fee (vet statements); the farmer pays nothing.
+  memberBenefit     Boolean              @default(false)
+  /// When the free consult was given back to the farmer's allowance (cancelled / expired …).
+  benefitReleasedAt DateTime?
   /// The fee quote the farmer saw (vet.version at hold time); confirm must send it back.
   feeQuoteVersion   Int
-  paymentId         String?             @unique @db.Uuid
+  paymentId         String?              @unique @db.Uuid
   holdExpiresAt     DateTime?
   paymentExpiresAt  DateTime?
   /// Set in the same UPDATE that moves to PAYMENT_FAILED (late-capture rebook check, #53).
@@ -109,25 +114,25 @@ model Consultation {
   /// Instant only: the first WAITING time; never changed by re-queues (#56).
   firstQueuedAt     DateTime?
   assignedAt        DateTime?
-  assignAttempts    Int                 @default(0)
+  assignAttempts    Int                  @default(0)
   startedAt         DateTime?
   endedAt           DateTime?
-  autoEnded         Boolean             @default(false)
+  autoEnded         Boolean              @default(false)
   /// Last vet action in the session (start, call connected, chat message — Phase 4).
   lastVetActivityAt DateTime?
   /// {orderId?, consignmentNo?, variantId?, batchNo?, rxId?, repeatPlanId?} — every id checked
   /// against the guarded farm at write time.
   context           Json?
   /// Instant question / "Help the vet prepare" observation.
-  observation       String?             @db.VarChar(2000)
-  whatsappReminder  Boolean             @default(false)
+  observation       String?              @db.VarChar(2000)
+  whatsappReminder  Boolean              @default(false)
   reminderSentAt    DateTime?
   refundStatus      ConsultRefundStatus?
-  refundAmount      Decimal?            @db.Decimal(14, 2)
-  cancelledBy       String?             @db.Uuid
-  version           Int                 @default(0)
-  createdAt         DateTime            @default(now())
-  updatedAt         DateTime            @default(now()) @updatedAt
+  refundAmount      Decimal?             @db.Decimal(14, 2)
+  cancelledBy       String?              @db.Uuid
+  version           Int                  @default(0)
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @default(now()) @updatedAt
 
   @@index([farmerUserId, createdAt])
   @@index([farmId, createdAt])

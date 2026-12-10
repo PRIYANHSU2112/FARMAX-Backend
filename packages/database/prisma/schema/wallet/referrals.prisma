@@ -1,0 +1,77 @@
+// wallet-service feature: referrals (D-71, Refer & Earn). One code per owner; a referee is attached
+// once, ever. The reward is a REFERRAL points lot (PENDING until the qualifying order settles).
+
+enum ReferralCodeStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum ReferralStatus {
+  ATTACHED
+  ON_HOLD
+  REWARDED
+  REVERSED
+  EXPIRED
+  REJECTED
+  CANCELLED
+}
+
+enum ReferralFlag {
+  SAME_DEVICE
+  SAME_GSTIN
+  SAME_PAN
+  MONTHLY_CAP
+}
+
+model ReferralCode {
+  id             String             @id @default(uuid(7)) @db.Uuid
+  userId         String             @unique @db.Uuid
+  /// FARMX-LAKSHMI-418 (immutable, never reissued; not the Farm ID).
+  code           String             @unique @db.VarChar(24)
+  status         ReferralCodeStatus @default(ACTIVE)
+  disabledReason String?            @db.VarChar(300)
+  disabledBy     String?            @db.Uuid
+  disabledAt     DateTime?
+  createdAt      DateTime           @default(now())
+
+  @@map("referral_codes")
+}
+
+model Referral {
+  id                String         @id @default(uuid(7)) @db.Uuid
+  referrerUserId    String         @db.Uuid
+  refereeUserId     String         @unique @db.Uuid
+  /// HMAC-SHA256 (hex) of the referee's E.164 phone; blocks re-signup with a freed phone.
+  refereePhoneHash  String         @db.Char(64)
+  phoneHashKid      Int            @db.SmallInt
+  codeId            String         @db.Uuid
+  status            ReferralStatus @default(ATTACHED)
+  flags             ReferralFlag[]
+  /// "L*** P***" — never the raw name.
+  refereeMasked     String         @db.VarChar(60)
+  claimKey          String         @db.VarChar(80)
+  claimHash         String         @db.Char(64)
+  claimedAt         DateTime
+  qualifyBy         DateTime
+  qualifyingOrderId String?        @db.Uuid
+  rewardPoints      BigInt?
+  rewardValuePaise  BigInt?
+  rewardedAt        DateTime?
+  /// = the qualifying order's settlesAt: the points become spendable then; clawback only before.
+  matureAt          DateTime?
+  decidedBy         String?        @db.Uuid
+  decisionReason    String?        @db.VarChar(300)
+  decidedAt         DateTime?
+  closedAt          DateTime?
+  version           Int            @default(0)
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @default(now()) @updatedAt
+
+  @@index([referrerUserId, status, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([refereePhoneHash])
+  @@index([status, qualifyBy])
+  @@index([status, createdAt(sort: Desc), id(sort: Desc)])
+  // Admin list / stats by claim time alone (D-72 P4).
+  @@index([createdAt(sort: Desc), id(sort: Desc)])
+  @@map("referrals")
+}

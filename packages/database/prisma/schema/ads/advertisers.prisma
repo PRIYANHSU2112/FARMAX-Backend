@@ -1,0 +1,49 @@
+// ads-service (D-73) feature: advertisers. The advertiser profile of a vendor that books ads.
+// Its id IS the auth VENDOR scope id: a vendor user acts for the advertisers whose id their
+// VENDOR-scoped roles name (auth `vendors` grants). No vendor master exists (user choice).
+
+enum AdAdvertiserStatus {
+  ACTIVE
+  /// No new bookings; running bookings keep serving until an admin pauses them.
+  SUSPENDED
+  /// Terminal: no open booking, no open money request, cash = 0, bonus forfeited.
+  CLOSED
+}
+
+model AdAdvertiser {
+  id                 String             @id @default(uuid(7)) @db.Uuid
+  /// Trade name on bookings ("Godavari Biologicals").
+  name               String             @db.VarChar(120)
+  /// Legal name printed on tax invoices.
+  legalName          String             @db.VarChar(160)
+  /// 15-character GSTIN; null = unregistered buyer.
+  gstin              String?            @db.Char(15)
+  /// 2-digit GST state code of the billing address ("37" = Andhra Pradesh): 37 → CGST + SGST.
+  stateCode          String             @db.Char(2)
+  /// { line1, line2?, city, district?, pinCode, state }
+  billingAddress     Json
+  /// [{ type, number, expiresOn }]
+  licences           Json               @default("[]")
+  /// Earliest licence expiry (serving condition "licences valid"); null = no licence on file.
+  licenceValidUntil  DateTime?          @db.Date
+  kycVerifiedAt      DateTime?
+  kycVerifiedBy      String?            @db.Uuid
+  /// Catalogue brands it may promote: eligible products = PUBLISHED products of these brands.
+  brandIds           String[]           @db.Uuid
+  /// Launch-partner discount on bookings paid up to this day (IST).
+  launchPartnerUntil DateTime?          @db.Date
+  /// Studio brand kit { logoUrl, colors[], fonts[] }.
+  brandKit           Json?
+  status             AdAdvertiserStatus @default(ACTIVE)
+  statusReason       String?            @db.VarChar(500)
+  closedAt           DateTime?
+  createdBy          String             @db.Uuid
+  version            Int                @default(0)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @default(now()) @updatedAt
+
+  @@index([status, id])
+  /// Licence expiry notices (90 / 60 / 30 days) scan by date.
+  @@index([licenceValidUntil])
+  @@map("ad_advertisers")
+}

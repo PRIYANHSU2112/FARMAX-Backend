@@ -60,6 +60,14 @@ export interface VariantFactsV1 {
   isAntimicrobial?: boolean;
   isVetConsultRequired?: boolean;
   hazardClass?: string | null;
+  /**
+   * D-74: Legal Metrology MRP (decimal string, e.g. "1250.00") and pack dimensions in mm for the
+   * warehouse projection (stock value fallback, bin volume). Absent on older events.
+   */
+  mrp?: string | null;
+  lengthMm?: number | null;
+  widthMm?: number | null;
+  heightMm?: number | null;
   /** Purchase limits per order line (cart / checkout). `maxOrderQty` null = no limit. */
   minOrderQty: number;
   maxOrderQty: number | null;

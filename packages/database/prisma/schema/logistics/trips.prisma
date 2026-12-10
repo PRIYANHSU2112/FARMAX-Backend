@@ -3,36 +3,36 @@
 // highest `sourceVersion` wins, so duplicate or late events are harmless.
 
 model LgxTripView {
-  tripId            String    @id @db.Uuid
-  tripNo            String    @db.VarChar(20)
-  warehouseId       String    @db.Uuid
+  tripId                String    @id @db.Uuid
+  tripNo                String    @db.VarChar(20)
+  warehouseId           String    @db.Uuid
   /// STANDARD · BULK
-  type              String    @db.VarChar(12)
+  type                  String    @db.VarChar(12)
   /// PLANNED · LOADING · DEPARTED · COMPLETED · CANCELLED
-  status            String    @db.VarChar(12)
-  driverId          String?   @db.Uuid
-  vehicleId         String?   @db.Uuid
+  status                String    @db.VarChar(12)
+  driverId              String?   @db.Uuid
+  vehicleId             String?   @db.Uuid
   /// Goes up only when the driver or vehicle changes (custody events carry it).
-  assignmentVersion Int       @default(0)
-  shipmentIds       String[]  @db.Uuid
-  plannedDepartAt   DateTime?
-  departedAt        DateTime?
-  completedAt       DateTime?
-  sourceVersion     Int       @default(-1)
+  assignmentVersion     Int       @default(0)
+  shipmentIds           String[]  @db.Uuid
+  plannedDepartAt       DateTime?
+  departedAt            DateTime?
+  completedAt           DateTime?
+  sourceVersion         Int       @default(-1)
   /// The driver's answer for the CURRENT assignment (cleared when assignmentVersion changes).
   /// ACCEPTED · DECLINED
-  driverResponse    String?   @db.VarChar(10)
-  driverResponseAt  DateTime?
-  declineReason     String?   @db.VarChar(300)
+  driverResponse        String?   @db.VarChar(10)
+  driverResponseAt      DateTime?
+  declineReason         String?   @db.VarChar(300)
   /// Pickup custody of the current assignment (DRAFT · SUBMITTED · ACCEPTED · null), set by custody.
-  custodyStatus     String?   @db.VarChar(10)
+  custodyStatus         String?   @db.VarChar(10)
   /// End of shift asked warehouse to complete the trip while stops were still syncing (retried by the
   /// delivery-sync job until warehouse completes it).
   completionRequestedAt DateTime?
   /// D-67 Phase 6: warehouse confirmed the trip's asset returns (`dispatch.trip_assets_reconciled.v1`).
-  assetsReconciledAt DateTime?
-  lostAssets         Int       @default(0)
-  updatedAt         DateTime  @updatedAt
+  assetsReconciledAt    DateTime?
+  lostAssets            Int       @default(0)
+  updatedAt             DateTime  @updatedAt
 
   @@index([driverId, status])
   @@index([warehouseId, status])

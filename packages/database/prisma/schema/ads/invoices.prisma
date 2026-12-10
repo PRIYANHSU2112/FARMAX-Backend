@@ -1,0 +1,58 @@
+// ads-service (D-73) feature: invoices. The GST tax invoice of a booking (issued the moment the
+// payment captures) and the credit notes that lower it (cancel, reject, release, credits). Gapless
+// numbers per financial year (ADV/2026-27/000123, credit notes ADC/…). Immutable once issued
+// except `creditedPaise` (DB trigger), which a CHECK keeps ≤ the total. SAC 998365.
+
+enum AdInvoiceKind {
+  INVOICE
+  CREDIT_NOTE
+}
+
+model AdInvoice {
+  id              String        @id @default(uuid(7)) @db.Uuid
+  number          String        @unique @db.VarChar(24)
+  kind            AdInvoiceKind
+  /// Financial year "2026-27".
+  fy              String        @db.VarChar(7)
+  advertiserId    String        @db.Uuid
+  bookingId       String        @db.Uuid
+  /// CREDIT_NOTE: the invoice it lowers.
+  invoiceId       String?       @db.Uuid
+  issuedAt        DateTime      @default(now())
+  /// { legalName, gstin, stateCode, address }
+  buyer           Json
+  /// GST state code of the place of supply (the buyer's state).
+  placeOfSupply   String        @db.Char(2)
+  sellerStateCode String        @db.Char(2)
+  sac             String        @default("998365") @db.VarChar(8)
+  /// [{ label, quantity, amountPaise }]
+  lines           Json
+  subtotalPaise   BigInt
+  discountPaise   BigInt
+  taxablePaise    BigInt
+  cgstPaise       BigInt
+  sgstPaise       BigInt
+  igstPaise       BigInt
+  totalPaise      BigInt
+  /// INVOICE: total of its credit notes.
+  creditedPaise   BigInt        @default(0)
+  /// CREDIT_NOTE: why (CANCELLED, REJECTED, RELEASED, CREDIT …).
+  reason          String?       @db.VarChar(40)
+  /// null = the system.
+  createdBy       String?       @db.Uuid
+
+  @@index([issuedAt, kind])
+  @@index([bookingId])
+  @@index([advertiserId, issuedAt])
+  @@map("ad_invoices")
+}
+
+/// Next number per series (ADV, ADC) and financial year; locked FOR UPDATE: gapless.
+model AdInvoiceSequence {
+  series String @db.VarChar(8)
+  fy     String @db.VarChar(7)
+  next   Int    @default(1)
+
+  @@id([series, fy])
+  @@map("ad_invoice_sequences")
+}

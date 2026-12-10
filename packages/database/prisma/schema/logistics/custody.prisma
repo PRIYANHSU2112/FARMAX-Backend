@@ -52,12 +52,12 @@ model LgxCustody {
 }
 
 model LgxCustodyScan {
-  custodyId String   @db.Uuid
+  custodyId  String   @db.Uuid
   /// warehouse `WmsPackage.id`.
-  packageId String   @db.Uuid
-  shipmentId String  @db.Uuid
-  code      String   @db.VarChar(60)
-  scannedAt DateTime @default(now())
+  packageId  String   @db.Uuid
+  shipmentId String   @db.Uuid
+  code       String   @db.VarChar(60)
+  scannedAt  DateTime @default(now())
 
   @@id([custodyId, packageId])
   @@map("logistics_custody_scans")

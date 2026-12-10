@@ -1,4 +1,4 @@
-// warehouse-service feature: stock (D-57a). Batch-level physical stock owned by the WMS:
+// warehouse-service feature: stock (D-57a; D-74 bin freezes: the engine refuses moves in or out of a frozen bin, 423 BIN_FROZEN, except the count's own adjustment). Batch-level physical stock owned by the WMS:
 // batches, positions (warehouse × batch × bin × owner, one quantity column per status), the
 // append-only movement ledger, unit QR (serialized batches only), receipts (CN), adjustments,
 // the status lifecycle, thresholds, vendors and restock / transfers. inventory-service keeps the
@@ -54,6 +54,8 @@ enum WmsMovementType {
   RELABEL
   ROLLBACK_REPLAY
   STATUS_CHANGE
+  /// D-74: a vendor CN voided before anything moved (stock leaves the warehouse again).
+  RECEIPT_VOID
 }
 
 enum WmsCertificateStatus {
@@ -97,6 +99,8 @@ enum WmsRestockStatus {
   IN_TRANSIT
   PARTIALLY_RECEIVED
   RECEIVED
+  /// D-74: PO short-closed (gate stops matching it).
+  CLOSED
 }
 
 enum WmsTransferStatus {
@@ -130,6 +134,19 @@ model WmsVariantProjection {
   drugSchedule           String?  @db.VarChar(4)
   isAntimicrobial        Boolean  @default(false)
   hazardClass            String?  @db.VarChar(40)
+  /// D-74: GS1 / vendor barcode, GST facts, maker, MRP and pack dimensions (event-fed).
+  barcode                String?  @db.VarChar(64)
+  hsnCode                String?  @db.VarChar(10)
+  gstRate                Decimal? @db.Decimal(5, 2)
+  manufacturerName       String?  @db.VarChar(200)
+  /// Legal Metrology MRP (stock value fallback while no selling price exists).
+  mrp                    Decimal? @db.Decimal(14, 2)
+  lengthMm               Int?
+  widthMm                Int?
+  heightMm               Int?
+  /// D-74: base selling price from `pricing.price_changed.v1` (null until pricing-service ships).
+  sellingPrice           Decimal? @db.Decimal(14, 2)
+  priceSequence          BigInt   @default(-1)
   isActive               Boolean  @default(true)
   version                BigInt   @default(-1)
   /// Lower-cased sku + name + variant + brand (trigram search).
@@ -139,6 +156,7 @@ model WmsVariantProjection {
   @@index([rootCategoryId])
   @@index([brandId])
   @@index([sku])
+  @@index([barcode])
   @@map("warehouse_variant_projection")
 }
 
@@ -185,27 +203,32 @@ model WmsVendorVariant {
 
 /// A manufacturer batch of one SKU (global: the same batch can sit in several warehouses).
 model WmsBatch {
-  id                String               @id @default(uuid(7)) @db.Uuid
-  variantId         String               @db.Uuid
-  batchNo           String               @db.VarChar(40)
-  mfgDate           DateTime?            @db.Date
+  id                  String               @id @default(uuid(7)) @db.Uuid
+  variantId           String               @db.Uuid
+  batchNo             String               @db.VarChar(40)
+  mfgDate             DateTime?            @db.Date
   /// null = unknown (opening balances): FEFO sorts it last, never "recommended".
-  expiryDate        DateTime?            @db.Date
-  vendorId          String?              @db.Uuid
-  coaRef            String?              @db.VarChar(60)
-  coaMediaKey       String?              @db.VarChar(300)
-  certificateStatus WmsCertificateStatus @default(NONE)
-  qualityNote       String?              @db.VarChar(500)
-  isOpening         Boolean              @default(false)
+  expiryDate          DateTime?            @db.Date
+  vendorId            String?              @db.Uuid
+  coaRef              String?              @db.VarChar(60)
+  coaMediaKey         String?              @db.VarChar(300)
+  certificateStatus   WmsCertificateStatus @default(NONE)
+  qualityNote         String?              @db.VarChar(500)
+  isOpening           Boolean              @default(false)
   /// Unit QR rows exist for this batch.
-  serialized        Boolean              @default(false)
+  serialized          Boolean              @default(false)
   /// D-60 read copy from quality-service: quarantined / recalled batch → later receipts land in
   /// QUARANTINED and FEFO never allocates it.
-  qualityBlocked    Boolean              @default(false)
+  qualityBlocked      Boolean              @default(false)
   /// Highest quality decision version seen (older decisions' tasks become SUPERSEDED).
-  qualityVersion    Int                  @default(0)
-  createdAt         DateTime             @default(now())
-  updatedAt         DateTime             @updatedAt
+  qualityVersion      Int                  @default(0)
+  /// D-74: quality-service batch state (PENDING · RELEASED · QUARANTINED · RECALLED; null = no
+  /// event yet) from `quality.batch_state_changed.v1`, highest `qualityStateVersion` wins. GRN
+  /// auto-release and the handheld release key need RELEASED (or a VALID certificate).
+  qualityState        String?              @db.VarChar(12)
+  qualityStateVersion Int                  @default(0)
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
 
   @@unique([variantId, batchNo])
   @@index([expiryDate])
@@ -251,23 +274,34 @@ model WmsStockPosition {
 
 /// Totals per warehouse × SKU, kept in the same transaction as the positions.
 model WmsStockSummary {
-  warehouseId    String    @db.Uuid
-  variantId      String    @db.Uuid
-  qcHold         Int       @default(0)
-  available      Int       @default(0)
-  reserved       Int       @default(0)
-  picked         Int       @default(0)
-  packed         Int       @default(0)
-  quarantined    Int       @default(0)
-  damaged        Int       @default(0)
-  expired        Int       @default(0)
-  returned       Int       @default(0)
+  warehouseId         String    @db.Uuid
+  variantId           String    @db.Uuid
+  qcHold              Int       @default(0)
+  available           Int       @default(0)
+  reserved            Int       @default(0)
+  picked              Int       @default(0)
+  packed              Int       @default(0)
+  quarantined         Int       @default(0)
+  damaged             Int       @default(0)
+  expired             Int       @default(0)
+  returned            Int       @default(0)
   /// Available units expiring within the near-expiry window (expiry job).
-  nearExpiry     Int       @default(0)
+  nearExpiry          Int       @default(0)
   /// Units with no expiry date (opening balances).
-  expiryUnknown  Int       @default(0)
-  lastMovementAt DateTime?
-  updatedAt      DateTime  @updatedAt
+  expiryUnknown       Int       @default(0)
+  /// D-74 accounting stock: CN quantity accepted but without a GRN (QC_HOLD) …
+  pendingGrnQty       Int       @default(0)
+  /// … and quantity rejected at receipt still in custody (QUARANTINED) until a disposal / RTV.
+  rejectedUnpostedQty Int       @default(0)
+  /// D-74 velocity (nightly job): last issue, units issued in windows, FAST/MODERATE/SLOW/DEAD, ABC.
+  lastIssuedAt        DateTime?
+  issued7d            Int       @default(0)
+  issuedPrev7d        Int       @default(0)
+  issued30d           Int       @default(0)
+  velocityClass       String?   @db.VarChar(10)
+  abcClass            String?   @db.VarChar(1)
+  lastMovementAt      DateTime?
+  updatedAt           DateTime  @updatedAt
 
   @@id([warehouseId, variantId])
   @@index([warehouseId, available])
@@ -304,26 +338,40 @@ model WmsStockMovement {
   @@index([refType, refId])
   @@index([type, createdAt])
   @@index([createdAt(sort: Desc), id(sort: Desc)])
+  /// D-74 bin history and the refNo filter (equality-first exceptions, like batchId).
+  @@index([binId, createdAt(sort: Desc)])
+  @@index([refNo])
   @@map("warehouse_stock_movements")
 }
 
 /// One unit of a serialized batch (unit QR). Unit counts by status = the position columns.
 model WmsStockUnit {
-  qrCode      String         @id @db.VarChar(64)
-  batchId     String         @db.Uuid
-  variantId   String         @db.Uuid
-  warehouseId String?        @db.Uuid
-  binId       String?        @db.Uuid
-  status      WmsStockStatus
-  seq         Int
-  ownerType   WmsOwnerType
-  shipmentId  String?        @db.Uuid
-  generatedAt DateTime       @default(now())
-  lastEventAt DateTime       @default(now())
+  qrCode        String         @id @db.VarChar(64)
+  batchId       String         @db.Uuid
+  variantId     String         @db.Uuid
+  warehouseId   String?        @db.Uuid
+  binId         String?        @db.Uuid
+  status        WmsStockStatus
+  seq           Int
+  ownerType     WmsOwnerType
+  shipmentId    String?        @db.Uuid
+  generatedAt   DateTime       @default(now())
+  lastEventAt   DateTime       @default(now())
+  /// D-74 W7: parent label (CASE / CARTON / PALLET) and the label job that made this unit's label.
+  parentCode    String?        @db.VarChar(64)
+  labelJobId    String?        @db.Uuid
+  /// NOT_PRINTED · PRINTED (null = legacy unit, not gated by label completion).
+  printStatus   String?        @db.VarChar(12)
+  printCount    Int            @default(0)
+  /// NOT_SCANNED · VERIFIED · INVALID
+  scanStatus    String?        @db.VarChar(12)
+  lastScannedAt DateTime?
 
   @@unique([batchId, seq])
   @@index([batchId, warehouseId, status, seq])
   @@index([shipmentId])
+  @@index([parentCode])
+  @@index([labelJobId, qrCode])
   @@map("warehouse_stock_units")
 }
 
@@ -340,6 +388,16 @@ model WmsReceipt {
   idempotencyKey   String           @unique @db.VarChar(64)
   receivedAt       DateTime         @default(now())
   receivedBy       String?          @db.Uuid
+  /// D-74 W6: the receiving this CN came from (vendor inbound).
+  receivingId      String?          @db.Uuid
+  /// D-74: GRN-YYMM-#### (accounting post of this CN); null = custody only.
+  grnNo            String?          @unique @db.VarChar(20)
+  grnPostedAt      DateTime?
+  grnPostedBy      String?          @db.Uuid
+  /// D-74: CN voided before anything moved (RECEIPT_VOID movements); the row stays for history.
+  voidedAt         DateTime?
+  voidedBy         String?          @db.Uuid
+  voidReason       String?          @db.VarChar(500)
 
   lines WmsReceiptLine[]
 
@@ -348,15 +406,21 @@ model WmsReceipt {
 }
 
 model WmsReceiptLine {
-  receiptId     String         @db.Uuid
-  lineNo        Int
-  variantId     String         @db.Uuid
-  batchId       String         @db.Uuid
-  binId         String?        @db.Uuid
-  qty           Int
-  ownerType     WmsOwnerType
-  vendorId      String?        @db.Uuid
-  initialStatus WmsStockStatus
+  receiptId           String         @db.Uuid
+  lineNo              Int
+  variantId           String         @db.Uuid
+  batchId             String         @db.Uuid
+  binId               String?        @db.Uuid
+  qty                 Int
+  ownerType           WmsOwnerType
+  vendorId            String?        @db.Uuid
+  initialStatus       WmsStockStatus
+  /// D-74: accepted at CN, waiting for the GRN (QC_HOLD; release is refused while > 0).
+  pendingGrnQty       Int            @default(0)
+  /// D-74: rejected at receipt, still in custody (QUARANTINED) until a disposal write-off / RTV.
+  rejectedUnpostedQty Int            @default(0)
+  /// D-74: quantity posted by the GRN (accepted at inspection).
+  grnAcceptedQty      Int?
 
   receipt WmsReceipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
 
@@ -367,22 +431,28 @@ model WmsReceiptLine {
 
 /// Quantity adjustment (count correction). Above the threshold it waits for a second person.
 model WmsStockAdjustment {
-  id             String            @id @default(uuid(7)) @db.Uuid
-  adjNo          String            @unique @db.VarChar(20)
-  warehouseId    String            @db.Uuid
+  id                 String            @id @default(uuid(7)) @db.Uuid
+  adjNo              String            @unique @db.VarChar(20)
+  warehouseId        String            @db.Uuid
   /// [{ positionId, delta }]
-  lines          Json
-  totalUnits     Int
-  reasonCode     String            @db.VarChar(40)
-  note           String?           @db.VarChar(500)
-  status         WmsApprovalStatus
-  idempotencyKey String            @unique @db.VarChar(64)
-  requestedBy    String            @db.Uuid
-  decidedBy      String?           @db.Uuid
-  decidedAt      DateTime?
-  decisionNote   String?           @db.VarChar(500)
-  version        Int               @default(0)
-  createdAt      DateTime          @default(now())
+  lines              Json
+  totalUnits         Int
+  reasonCode         String            @db.VarChar(40)
+  note               String?           @db.VarChar(500)
+  status             WmsApprovalStatus
+  idempotencyKey     String            @unique @db.VarChar(64)
+  requestedBy        String            @db.Uuid
+  decidedBy          String?           @db.Uuid
+  decidedAt          DateTime?
+  decisionNote       String?           @db.VarChar(500)
+  version            Int               @default(0)
+  createdAt          DateTime          @default(now())
+  /// D-74 W13: the cycle count and its lines this adjustment settles.
+  cycleCountId       String?           @db.Uuid
+  countLineIds       String[]          @default([]) @db.Uuid
+  /// D-74 approval matrix: tier and the GLOBAL permission the approver needs.
+  approvalTier       Int?              @db.SmallInt
+  requiredPermission String?           @db.VarChar(60)
 
   @@index([warehouseId, status, createdAt(sort: Desc)])
   @@map("warehouse_stock_adjustments")
@@ -530,6 +600,15 @@ model WmsRestockRequest {
   decidedAt         DateTime?
   decidedBy         String?          @db.Uuid
   decisionNote      String?          @db.VarChar(500)
+  /// D-74 decision 3: an approved PROCUREMENT request IS the PO (PO-YYMM-####, unique when set).
+  poNo              String?          @db.VarChar(20)
+  poIssuedAt        DateTime?
+  subtotal          Decimal?         @db.Decimal(14, 2)
+  taxTotal          Decimal?         @db.Decimal(14, 2)
+  total             Decimal?         @db.Decimal(14, 2)
+  closedAt          DateTime?
+  closedBy          String?          @db.Uuid
+  closeReason       String?          @db.VarChar(500)
   version           Int              @default(0)
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
@@ -542,14 +621,21 @@ model WmsRestockRequest {
 }
 
 model WmsRestockLine {
-  requestId          String @db.Uuid
-  variantId          String @db.Uuid
-  availableAtRequest Int    @default(0)
-  suggestedQty       Int    @default(0)
+  requestId          String   @db.Uuid
+  variantId          String   @db.Uuid
+  availableAtRequest Int      @default(0)
+  suggestedQty       Int      @default(0)
   requestedQty       Int
   approvedQty        Int?
-  dispatchedQty      Int    @default(0)
-  receivedQty        Int    @default(0)
+  dispatchedQty      Int      @default(0)
+  receivedQty        Int      @default(0)
+  /// D-74 PO prices (PROCUREMENT): rate excl. GST; GST / HSN copied from the projection at approve.
+  unitPrice          Decimal? @db.Decimal(14, 2)
+  gstRate            Decimal? @db.Decimal(5, 2)
+  hsnCode            String?  @db.VarChar(10)
+  lineTotal          Decimal? @db.Decimal(14, 2)
+  /// D-74: accepted by GRN (receivedQty stays the physical CN quantity).
+  acceptedQty        Int      @default(0)
 
   request WmsRestockRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
 
@@ -624,4 +710,39 @@ model WmsTransferLine {
 
   @@id([transferId, lineNo])
   @@map("warehouse_transfer_lines")
+}
+
+/// One freeze of one bin. Open while releasedAt is null (partial unique: one open freeze per bin).
+model WmsBinFreeze {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  warehouseId   String    @db.Uuid
+  binId         String    @db.Uuid
+  /// The cycle count that froze the bin.
+  countTaskId   String    @db.Uuid
+  frozenBy      String    @db.Uuid
+  frozenAt      DateTime  @default(now())
+  releasedAt    DateTime?
+  releasedBy    String?   @db.Uuid
+  /// SUBMIT_NO_VARIANCE · APPROVED · CANCELLED · MANUAL
+  releaseReason String?   @db.VarChar(24)
+
+  @@index([countTaskId])
+  @@index([warehouseId, releasedAt])
+  @@map("warehouse_bin_freezes")
+}
+
+/// D-74 W1 read model: inbound / outbound units per warehouse × IST day × root category, recomputed in
+/// full for today + yesterday by the debounced `movement-daily` job (SET, never increments).
+model WmsMovementDaily {
+  warehouseId    String   @db.Uuid
+  day            DateTime @db.Date
+  /// Root catalog category; the nil uuid = not classified yet.
+  rootCategoryId String   @db.Uuid
+  inbound        Int      @default(0)
+  outbound       Int      @default(0)
+  updatedAt      DateTime @updatedAt
+
+  @@id([warehouseId, day, rootCategoryId])
+  @@index([day])
+  @@map("warehouse_movement_daily")
 }

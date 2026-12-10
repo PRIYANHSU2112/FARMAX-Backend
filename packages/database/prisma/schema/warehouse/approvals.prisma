@@ -1,0 +1,25 @@
+// warehouse-service feature: approvals (D-74). Admin-only approval matrix: subject × tier (by units,
+// % and value) → the GLOBAL permission the approver needs. Code defaults apply to a subject until
+// an admin saves its tiers; the highest matching tier wins (checked at submit and at approve).
+
+model WmsApprovalRule {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  /// STOCK_ADJUSTMENT · RECEIVING_VARIANCE · DEBIT_NOTE · RESTOCK · WRITE_OFF
+  subject         String   @db.VarChar(30)
+  tier            Int      @db.SmallInt
+  /// A tier matches when ANY set threshold is reached (tier 1 has none = always).
+  minUnits        Int?
+  minPct          Decimal? @db.Decimal(6, 2)
+  minValue        Decimal? @db.Decimal(14, 2)
+  /// GLOBAL admin permission key the approver needs.
+  permission      String   @db.VarChar(60)
+  /// Approver label shown on screens ("Super Admin").
+  label           String   @db.VarChar(80)
+  /// The subject's tiers are replaced together; version = the subject's save counter.
+  version         Int      @default(0)
+  updatedByUserId String?  @db.Uuid
+  updatedAt       DateTime @updatedAt
+
+  @@unique([subject, tier])
+  @@map("warehouse_approval_rules")
+}

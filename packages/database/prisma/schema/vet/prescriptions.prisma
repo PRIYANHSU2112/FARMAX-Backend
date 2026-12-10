@@ -228,24 +228,24 @@ model RxTemplateItem {
 /// A prescription from outside FarmX, uploaded by the farmer; a vet countersigns (→ a normal Rx)
 /// or rejects. Reviewer ≠ uploader.
 model OutsidePrescription {
-  id            String          @id @default(uuid(7)) @db.Uuid
-  farmId        String          @db.Uuid
-  farmerUserId  String          @db.Uuid
-  flockId       String?         @db.Uuid
-  note          String?         @db.VarChar(1000)
+  id            String           @id @default(uuid(7)) @db.Uuid
+  farmId        String           @db.Uuid
+  farmerUserId  String           @db.Uuid
+  flockId       String?          @db.Uuid
+  note          String?          @db.VarChar(1000)
   /// [{key, kind, mime, size, fileName}] (media purpose vet_clinical).
   files         Json
-  status        OutsideRxStatus @default(UPLOADED)
+  status        OutsideRxStatus  @default(UPLOADED)
   prevStatus    OutsideRxStatus?
-  reviewerVetId String?         @db.Uuid
-  assignedBy    String?         @db.Uuid
-  reviewedBy    String?         @db.Uuid
+  reviewerVetId String?          @db.Uuid
+  assignedBy    String?          @db.Uuid
+  reviewedBy    String?          @db.Uuid
   reviewedAt    DateTime?
-  rejectReason  String?         @db.VarChar(300)
-  rxId          String?         @db.Uuid
-  version       Int             @default(0)
-  createdAt     DateTime        @default(now())
-  updatedAt     DateTime        @default(now()) @updatedAt
+  rejectReason  String?          @db.VarChar(300)
+  rxId          String?          @db.Uuid
+  version       Int              @default(0)
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @default(now()) @updatedAt
 
   @@index([farmId, createdAt])
   @@index([status, createdAt])

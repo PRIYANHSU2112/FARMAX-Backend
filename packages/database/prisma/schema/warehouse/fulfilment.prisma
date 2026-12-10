@@ -54,6 +54,9 @@ enum WmsTaskStatus {
 enum WmsPickBatchStatus {
   OPEN
   CLOSED
+  /// D-75 waves: OPEN → RELEASED → CLOSED; OPEN → CANCELLED.
+  RELEASED
+  CANCELLED
 }
 
 enum WmsPackageType {
@@ -77,6 +80,8 @@ enum WmsHoldReason {
   COMPLIANCE
   QUALITY
   OPERATIONS
+  /// D-76 #45: weather (rain, flood, cyclone) stops a node delivering.
+  WEATHER
   OTHER
 }
 
@@ -90,6 +95,10 @@ enum WmsExceptionType {
   STOCK_DRIFT
   ALLOCATION_MISMATCH
   ISSUE_MISMATCH
+  /// D-74 W8 bin exceptions (block the bin for allocation while open).
+  BIN_CAPACITY
+  BIN_TEMPERATURE
+  BIN_LOCATION
 }
 
 enum WmsExceptionCause {
@@ -101,6 +110,8 @@ enum WmsExceptionCause {
   ZERO_STOCK_AT_NODE
   CUSTOMER_CANCEL
   DRIFT
+  /// D-75 06.16: the picker scanned another batch than the allocated one.
+  WRONG_BATCH
   OTHER
 }
 
@@ -175,6 +186,8 @@ model WmsFulfilmentOrder {
   promisedBy        DateTime?
   complianceStatus  WmsComplianceStatus @default(NOT_REQUIRED)
   holdActive        Boolean             @default(false)
+  /// D-72: PRIORITY when the buyer's membership tier has priority fulfilment (order.placed.v1).
+  priority          WmsShipmentPriority @default(STANDARD)
   /// Allocated by the checkout rules without a manual reallocation (routed %).
   autoAllocated     Boolean             @default(true)
   routingRuleId     String?             @db.Uuid
@@ -213,55 +226,75 @@ model WmsFulfilmentOrderLine {
 
 /// F1 shipment: one per order × warehouse. Hold is a flag, not a state.
 model WmsShipment {
-  id               String              @id @default(uuid(7)) @db.Uuid
+  id                   String              @id @default(uuid(7)) @db.Uuid
   /// SHP-YYMM-#### (BLK-… for bulk).
-  shipmentNo       String              @unique @db.VarChar(20)
-  orderId          String              @db.Uuid
-  warehouseId      String              @db.Uuid
-  status           WmsShipmentStatus   @default(PENDING_RELEASE)
-  priority         WmsShipmentPriority @default(STANDARD)
-  deliveryType     WmsDeliveryType     @default(STANDARD)
-  isBulk           Boolean             @default(false)
-  holdActive       Boolean             @default(false)
-  atRisk           Boolean             @default(false)
-  coldRequired     Boolean             @default(false)
-  slaDueAt         DateTime?
-  releasedAt       DateTime?
-  allocatedAt      DateTime?
-  assignedAt       DateTime?
-  pickStartedAt    DateTime?
-  pickedAt         DateTime?
-  packedAt         DateTime?
-  qcPassedAt       DateTime?
-  stagedAt         DateTime?
-  dispatchedAt     DateTime?
-  outForDeliveryAt DateTime?
-  deliveredAt      DateTime?
-  fulfilledAt      DateTime?
-  cancelledAt      DateTime?
-  stagingAreaId    String?             @db.Uuid
+  shipmentNo           String              @unique @db.VarChar(20)
+  orderId              String              @db.Uuid
+  warehouseId          String              @db.Uuid
+  status               WmsShipmentStatus   @default(PENDING_RELEASE)
+  priority             WmsShipmentPriority @default(STANDARD)
+  deliveryType         WmsDeliveryType     @default(STANDARD)
+  isBulk               Boolean             @default(false)
+  holdActive           Boolean             @default(false)
+  atRisk               Boolean             @default(false)
+  coldRequired         Boolean             @default(false)
+  slaDueAt             DateTime?
+  releasedAt           DateTime?
+  allocatedAt          DateTime?
+  assignedAt           DateTime?
+  pickStartedAt        DateTime?
+  pickedAt             DateTime?
+  packedAt             DateTime?
+  qcPassedAt           DateTime?
+  stagedAt             DateTime?
+  dispatchedAt         DateTime?
+  outForDeliveryAt     DateTime?
+  deliveredAt          DateTime?
+  fulfilledAt          DateTime?
+  cancelledAt          DateTime?
+  stagingAreaId        String?             @db.Uuid
   /// One per gate-out; shipment.dispatched.v1 is keyed on it (inventory issues once).
-  dispatchId       String?             @unique @db.Uuid
-  palletCount      Int                 @default(0)
-  routeId          String?             @db.Uuid
-  dockBookingId    String?             @db.Uuid
-  lineCount        Int                 @default(0)
-  unitCount        Int                 @default(0)
-  weightKg         Decimal             @default(0) @db.Decimal(12, 3)
-  value            Decimal             @default(0) @db.Decimal(14, 2)
+  dispatchId           String?             @unique @db.Uuid
+  palletCount          Int                 @default(0)
+  routeId              String?             @db.Uuid
+  dockBookingId        String?             @db.Uuid
+  lineCount            Int                 @default(0)
+  unitCount            Int                 @default(0)
+  weightKg             Decimal             @default(0) @db.Decimal(12, 3)
+  value                Decimal             @default(0) @db.Decimal(14, 2)
   /// W3.10 prepaid reconciliation: SETTLED · PENDING (reason below), set when FULFILLED.
-  settlementStatus String?             @db.VarChar(12)
+  settlementStatus     String?             @db.VarChar(12)
   /// DISCREPANCY · POD_MISSING · OTP_LOCK · REFUND_IN_PROGRESS
-  settlementReason String?             @db.VarChar(24)
-  settledAt        DateTime?
-  settledBy        String?             @db.Uuid
-  deliveryAttempts Int                 @default(0)
-  failedReason     String?             @db.VarChar(300)
+  settlementReason     String?             @db.VarChar(24)
+  settledAt            DateTime?
+  settledBy            String?             @db.Uuid
+  deliveryAttempts     Int                 @default(0)
+  failedReason         String?             @db.VarChar(300)
   /// First QC passed without a FAIL before it.
-  qcFirstPass      Boolean?
-  version          Int                 @default(0)
-  createdAt        DateTime            @default(now())
-  updatedAt        DateTime            @updatedAt
+  qcFirstPass          Boolean?
+  /// D-75 05.07 "Confirm & assign": the warehouse accepted the auto plan and assigned the picker.
+  warehouseConfirmedAt DateTime?
+  warehouseConfirmedBy String?             @db.Uuid
+  /// D-75 invoice at confirmation: cache of the shipment's active invoice (order-service owns it).
+  invoiceDocNo         String?             @db.VarChar(30)
+  /// Hash of the lines the cached invoice bills (invoiceLinesHash).
+  invoiceHash          String?             @db.VarChar(64)
+  invoiceIssuedAt      DateTime?
+  /// The invoice the cached one replaced (voided by a full credit note).
+  invoiceReplacedDocNo String?             @db.VarChar(30)
+  /// Set in the same tx as any change to the planned lines; the invoice-order job clears it.
+  /// Partial index (SQL only): ("invoiceDirtyAt") WHERE "invoiceDirtyAt" IS NOT NULL (sweep + alerts).
+  invoiceDirtyAt       DateTime?
+  invoiceError         String?             @db.VarChar(300)
+  invoiceErrorAt       DateTime?
+  /// D-75 06.07: packing station of the new pack flow (WmsPackStation, plain uuid).
+  packStationId        String?             @db.Uuid
+  /// D-75 W11.10 REATTEMPT on a later day: the agreed slot (cleared when that leg fails again).
+  rescheduledFor       DateTime?
+  rescheduledUntil     DateTime?
+  version              Int                 @default(0)
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
 
   lines WmsShipmentLine[]
 
@@ -273,6 +306,8 @@ model WmsShipment {
   @@index([warehouseId, fulfilledAt(sort: Desc)])
   @@index([status, slaDueAt])
   @@index([warehouseId, createdAt(sort: Desc)])
+  /// D-76: completed-order facts read deliveries by day across nodes.
+  @@index([deliveredAt])
   @@map("warehouse_shipments")
 }
 
@@ -312,6 +347,8 @@ model WmsLotAllocation {
   binId          String?                @db.Uuid
   qty            Int
   pickedQty      Int                    @default(0)
+  /// D-75 06.34: picked units confirmed by a pack scan (never above pickedQty).
+  packScannedQty Int                    @default(0)
   status         WmsLotAllocationStatus @default(ALLOCATED)
   isFefo         Boolean                @default(true)
   overrideReason String?                @db.VarChar(300)
@@ -344,18 +381,37 @@ model WmsShipmentEvent {
 
   @@index([shipmentId, at])
   @@index([orderId, at])
+  /// D-75 W11.01 dispatch activity feed.
+  @@index([at(sort: Desc)])
   @@map("warehouse_shipment_events")
 }
 
 model WmsPickBatch {
-  id          String             @id @default(uuid(7)) @db.Uuid
+  id             String             @id @default(uuid(7)) @db.Uuid
   /// B-#### per warehouse sequence.
-  batchNo     String             @unique @db.VarChar(20)
-  warehouseId String             @db.Uuid
-  status      WmsPickBatchStatus @default(OPEN)
-  createdBy   String?            @db.Uuid
-  createdAt   DateTime           @default(now())
-  closedAt    DateTime?
+  batchNo        String             @unique @db.VarChar(20)
+  warehouseId    String             @db.Uuid
+  status         WmsPickBatchStatus @default(OPEN)
+  createdBy      String?            @db.Uuid
+  createdAt      DateTime           @default(now())
+  closedAt       DateTime?
+  /// D-75 waves (06.42–06.48; WV-YYMMDD-NN). Older B-#### batches leave these null.
+  name           String?            @db.VarChar(80)
+  /// DISCRETE · ZONE · CLUSTER · CART · PUT_WALL
+  method         String?            @db.VarChar(12)
+  /// ROUTE · ZONE · CUTOFF · PRIORITY · MANUAL (how the orders were chosen)
+  groupBy        String?            @db.VarChar(12)
+  zoneId         String?            @db.Uuid
+  routeId        String?            @db.Uuid
+  cutoffAt       DateTime?
+  /// Wave picker (cluster / cart / discrete); zone waves use WmsWaveZone operators.
+  assigneeUserId String?            @db.Uuid
+  releasedAt     DateTime?
+  releasedBy     String?            @db.Uuid
+  /// AUTO (every order past picking) or the supervisor's reason (close / cancel).
+  closedReason   String?            @db.VarChar(300)
+  closedBy       String?            @db.Uuid
+  version        Int                @default(0)
 
   @@index([warehouseId, status])
   @@map("warehouse_pick_batches")
@@ -388,24 +444,47 @@ model WmsTask {
 }
 
 model WmsPackage {
-  id          String         @id @default(uuid(7)) @db.Uuid
-  shipmentId  String         @db.Uuid
-  boxNo       Int
-  packageType WmsPackageType @default(BOX)
-  weightKg    Decimal?       @db.Decimal(10, 3)
-  sealed      Boolean        @default(true)
+  id           String           @id @default(uuid(7)) @db.Uuid
+  shipmentId   String           @db.Uuid
+  boxNo        Int
+  packageType  WmsPackageType   @default(BOX)
+  /// Gross weight (kg); D-75 verification records it.
+  weightKg     Decimal?         @db.Decimal(10, 3)
+  sealed       Boolean          @default(true)
+  /// D-75 06.07–06.37 pack flow: material (WmsPackMaterial), outer size, net weight, station,
+  /// verification (checks [{key, passed}], photos) and when its materials were consumed.
+  materialId   String?          @db.Uuid
+  lengthCm     Decimal?         @db.Decimal(7, 1)
+  widthCm      Decimal?         @db.Decimal(7, 1)
+  heightCm     Decimal?         @db.Decimal(7, 1)
+  netKg        Decimal?         @db.Decimal(10, 3)
+  status       WmsPackageStatus @default(OPEN)
+  stationId    String?          @db.Uuid
+  checks       Json?
+  photoKeys    String[]         @default([])
+  note         String?          @db.VarChar(300)
+  verifiedBy   String?          @db.Uuid
+  verifiedAt   DateTime?
+  issueNote    String?          @db.VarChar(300)
+  consumedAt   DateTime?
+  version      Int              @default(0)
+  /// D-75 W11.06 scan-out: the trip it was loaded on (reset when a re-delivery leg is added).
+  loadedTripId String?          @db.Uuid
+  loadedAt     DateTime?
+  loadedBy     String?          @db.Uuid
   /// D-67 cold chain: shipper / logger assigned at packing (asset tags: unique, never change).
-  shipperTag     String?  @db.VarChar(40)
-  loggerSerial   String?  @db.VarChar(40)
-  sealNo         String?  @db.VarChar(40)
-  coolantCount   Int      @default(0)
+  shipperTag   String?          @db.VarChar(40)
+  loggerSerial String?          @db.VarChar(40)
+  sealNo       String?          @db.VarChar(40)
+  coolantCount Int              @default(0)
   /// Allowed range of the box (intersection of its lines' temperature classes; null = none).
-  tempMinC       Decimal? @db.Decimal(5, 1)
-  tempMaxC       Decimal? @db.Decimal(5, 1)
-  createdBy   String?        @db.Uuid
-  createdAt   DateTime       @default(now())
+  tempMinC     Decimal?         @db.Decimal(5, 1)
+  tempMaxC     Decimal?         @db.Decimal(5, 1)
+  createdBy    String?          @db.Uuid
+  createdAt    DateTime         @default(now())
 
   @@unique([shipmentId, boxNo])
+  @@index([loadedTripId])
   @@map("warehouse_packages")
 }
 
@@ -464,7 +543,12 @@ model WmsException {
   impactedQty      Int                @default(0)
   impactedKg       Decimal            @default(0) @db.Decimal(12, 3)
   reportedLocation String?            @db.VarChar(60)
+  /// D-74: bin exceptions (BIN_*) — the bin is blocked for allocation while one is open.
+  binId            String?            @db.Uuid
   expectedRef      String?            @db.VarChar(60)
+  /// D-75 06.16: what was scanned instead of `expectedRef`, and evidence photos (media keys).
+  scannedRef       String?            @db.VarChar(60)
+  evidenceKeys     String[]           @default([])
   title            String             @db.VarChar(200)
   diagnostic       Json               @default("{}")
   proposal         Json               @default("{}")
@@ -483,6 +567,10 @@ model WmsException {
   @@index([warehouseId, status, type, slaDueAt])
   @@index([orderId])
   @@index([status, createdAt])
+  /// D-74 "open exception on this bin?" (equality-first exception).
+  @@index([binId, status])
+  /// D-75 exceptions of one shipment (filters, "open SHORTAGE?" before pick complete).
+  @@index([shipmentId])
   @@map("warehouse_exceptions")
 }
 
@@ -509,28 +597,66 @@ model WmsReallocation {
 
 /// Daily counters per warehouse (IST day), bumped on each transition; yesterday rebuilt nightly.
 model WmsFulfilmentDaily {
-  warehouseId      String   @db.Uuid
-  day              DateTime @db.Date
-  received         Int      @default(0)
-  released         Int      @default(0)
-  dispatched       Int      @default(0)
-  onTimeDispatch   Int      @default(0)
-  delivered        Int      @default(0)
-  onTimeDelivery   Int      @default(0)
-  fulfilled        Int      @default(0)
-  cancelled        Int      @default(0)
-  cycleMinSum      BigInt   @default(0)
-  pickToPackMinSum BigInt   @default(0)
-  pickToPackCount  Int      @default(0)
-  qcFirst          Int      @default(0)
-  qcTotal          Int      @default(0)
-  exceptionsOpened Int      @default(0)
-  valueFulfilled   Decimal  @default(0) @db.Decimal(16, 2)
-  updatedAt        DateTime @updatedAt
+  warehouseId       String   @db.Uuid
+  day               DateTime @db.Date
+  received          Int      @default(0)
+  released          Int      @default(0)
+  dispatched        Int      @default(0)
+  onTimeDispatch    Int      @default(0)
+  delivered         Int      @default(0)
+  onTimeDelivery    Int      @default(0)
+  fulfilled         Int      @default(0)
+  cancelled         Int      @default(0)
+  cycleMinSum       BigInt   @default(0)
+  pickToPackMinSum  BigInt   @default(0)
+  pickToPackCount   Int      @default(0)
+  qcFirst           Int      @default(0)
+  qcTotal           Int      @default(0)
+  exceptionsOpened  Int      @default(0)
+  valueFulfilled    Decimal  @default(0) @db.Decimal(16, 2)
+  /// D-74 SLA: delivered on time with every line in full; dock-to-stock = gate-in → put-away done.
+  onTimeInFull      Int      @default(0)
+  dockToStockMinSum BigInt   @default(0)
+  dockToStockCount  Int      @default(0)
+  /// D-75 05.01: shipments allocated by auto FEFO (SYSTEM, RELEASED → ALLOCATED).
+  autoAllocated     Int      @default(0)
+  /// D-75 P2/P3 06.01 / 06.30: units picked / packed, accepted and refused scans.
+  itemsPicked       Int      @default(0)
+  itemsPacked       Int      @default(0)
+  scansOk           Int      @default(0)
+  scansBad          Int      @default(0)
+  updatedAt         DateTime @updatedAt
 
   @@id([warehouseId, day])
   @@index([day])
   @@map("warehouse_fulfilment_daily")
+}
+
+/// D-76 (farmX-matrix #36–#41): one row per complete order (no open shipment, no OPEN backorder) on
+/// the IST day of its last delivery, grouped from its shipment rows. Rebuilt nightly for the last 35
+/// days (daily-rollup job, advisory lock); today is read live with the same query.
+model WmsOrderDaily {
+  orderId        String   @id @db.Uuid
+  day            DateTime @db.Date
+  /// Primary node: the warehouse that shipped most of its lines (then units, then lower id).
+  nodeId         String   @db.Uuid
+  shipments      Int
+  /// Last delivery ≤ the original promisedBy (a rescheduled slot never moves it); null = no promise.
+  onTime         Boolean?
+  /// Every order line delivered: Σ delivered ≥ ordered − cancelled, per variant.
+  inFull         Boolean
+  /// Filled at first allocation: no backorder, reallocation, short pick or shortage exception.
+  firstFill      Boolean
+  /// A damage exception (cause DAMAGED or type QUALITY) on the order.
+  damaged        Boolean
+  /// Every delivered shipment has a POD, and an active e-way bill when above the threshold.
+  docsComplete   Boolean
+  /// paidAt → dispatch (scan-out) of the last shipment, minutes.
+  cycleMin       Int?
+  failedAttempts Int      @default(0)
+
+  @@index([day, nodeId])
+  @@map("warehouse_order_daily")
 }
 
 /// Minimum remaining shelf life at dispatch (most specific match wins), W3.05 / W3.15.

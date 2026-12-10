@@ -49,6 +49,11 @@ export interface OrderPlacedV1 {
    * and PIN. Absent on events published before it.
    */
   shipTo?: { name: string; district: string | null; pinCode: string };
+  /**
+   * D-72: PRIORITY when the buyer's membership tier has priority fulfilment (warehouse ships it
+   * as a PRIORITY shipment). Absent = STANDARD (also on events published before it).
+   */
+  priority?: 'PRIORITY';
 }
 
 /** Payment captured for an open order → inventory commits the reservation (no expiry). */
@@ -125,6 +130,12 @@ export interface OrderDeliveredV1 {
    * Reward points are earned on it (wallet-service, D-54). Producer: F1 shipments.
    */
   netPaidPaise: number;
+  /**
+   * D-71: refunds (integer paise) already inside netPaidPaise, and when the order was placed.
+   * Absent on events published before D-71.
+   */
+  refundedPaise?: number;
+  placedAt?: string;
 }
 
 export interface OrderEventMap {

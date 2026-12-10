@@ -8,6 +8,8 @@ enum WmsGatePurpose {
   STOCK_TRANSFER
   CUSTOMER_RETURN
   OTHER
+  /// D-75 W11.12 outbound truck of a dispatch trip (pass + exit only after departure).
+  DISPATCH_TRIP
 }
 
 enum WmsGateVehicleType {
@@ -132,6 +134,8 @@ enum WmsGateDocType {
   INSURANCE
   DRIVER_LICENCE
   OTHER
+  BATCH_COA
+  LR_RECEIPT
 }
 
 enum WmsGateDocStatus {
@@ -295,6 +299,9 @@ model WmsGateEntry {
   driverName              String                  @db.VarChar(120)
   driverMobile            String                  @db.VarChar(16)
   driverLicenceNo         String?                 @db.VarChar(30)
+  /// D-74 W5.05: licence validity + manual reefer reading (validated against the bay class).
+  driverLicenceValidUntil DateTime?               @db.Date
+  reeferTempC             Decimal?                @db.Decimal(5, 1)
   driverVerified          Boolean                 @default(false)
   plateMatched            Boolean
   plateNote               String?                 @db.VarChar(300)
@@ -439,6 +446,8 @@ model WmsWeighment {
 model WmsGateDocument {
   id             String           @id @default(uuid(7)) @db.Uuid
   shipmentId     String           @db.Uuid
+  /// D-74: uploaded on the ASN (shipmentId = the ASN id until convert re-points it).
+  asnId          String?          @db.Uuid
   warehouseId    String           @db.Uuid
   gateEntryId    String?          @db.Uuid
   docType        WmsGateDocType
@@ -462,6 +471,7 @@ model WmsGateDocument {
   updatedAt      DateTime         @updatedAt
 
   @@index([shipmentId, docType])
+  @@index([asnId])
   @@index([docType, uploadedAt])
   @@map("warehouse_gate_documents")
 }
@@ -511,27 +521,35 @@ model WmsGateEvent {
 
 /// Vendor advance shipping notice (W5.12). One ASN may become several shipments (one per truck).
 model WmsAsn {
-  id               String       @id @default(uuid(7)) @db.Uuid
-  vendorAsnRef     String       @db.VarChar(40)
-  warehouseId      String       @db.Uuid
-  vendorId         String       @db.Uuid
-  vendorName       String?      @db.VarChar(120)
-  restockRequestId String?      @db.Uuid
-  restockRequestNo String?      @db.VarChar(20)
-  vehicleRegNo     String?      @db.VarChar(16)
-  etaAt            DateTime
-  expectedUnits    Int          @default(0)
-  declaredNetKg    Decimal?     @db.Decimal(12, 2)
-  dockBookingId    String?      @db.Uuid
-  status           WmsAsnStatus @default(RECEIVED)
+  id                String       @id @default(uuid(7)) @db.Uuid
+  vendorAsnRef      String       @db.VarChar(40)
+  warehouseId       String       @db.Uuid
+  vendorId          String       @db.Uuid
+  vendorName        String?      @db.VarChar(120)
+  restockRequestId  String?      @db.Uuid
+  restockRequestNo  String?      @db.VarChar(20)
+  vehicleRegNo      String?      @db.VarChar(16)
+  etaAt             DateTime
+  expectedUnits     Int          @default(0)
+  declaredNetKg     Decimal?     @db.Decimal(12, 2)
+  dockBookingId     String?      @db.Uuid
+  /// D-74 W5.02 transport header.
+  transportType     String?      @db.VarChar(20)
+  carrierName       String?      @db.VarChar(120)
+  is3pl             Boolean      @default(false)
+  driverName        String?      @db.VarChar(120)
+  driverMobile      String?      @db.VarChar(16)
+  sourceLocation    String?      @db.VarChar(160)
+  awaitingDocuments Boolean      @default(false)
+  status            WmsAsnStatus @default(RECEIVED)
   /// [{code, message, variantId?}]
-  matchIssues      Json         @default("[]")
-  source           WmsAsnSource @default(STAFF)
-  notes            String?      @db.VarChar(500)
-  createdBy        String?      @db.Uuid
-  version          Int          @default(0)
-  createdAt        DateTime     @default(now())
-  updatedAt        DateTime     @updatedAt
+  matchIssues       Json         @default("[]")
+  source            WmsAsnSource @default(STAFF)
+  notes             String?      @db.VarChar(500)
+  createdBy         String?      @db.Uuid
+  version           Int          @default(0)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
 
   lines WmsAsnLine[]
 
@@ -543,15 +561,18 @@ model WmsAsn {
 }
 
 model WmsAsnLine {
-  asnId         String   @db.Uuid
+  asnId         String        @db.Uuid
   lineNo        Int
-  variantId     String   @db.Uuid
-  sku           String?  @db.VarChar(60)
-  name          String?  @db.VarChar(200)
-  packLabel     String?  @db.VarChar(60)
+  variantId     String        @db.Uuid
+  sku           String?       @db.VarChar(60)
+  name          String?       @db.VarChar(200)
+  packLabel     String?       @db.VarChar(60)
   qty           Int
-  declaredNetKg Decimal? @db.Decimal(12, 2)
-  convertedQty  Int      @default(0)
+  declaredNetKg Decimal?      @db.Decimal(12, 2)
+  convertedQty  Int           @default(0)
+  uom           String?       @db.VarChar(20)
+  ownerType     WmsOwnerType?
+  description   String?       @db.VarChar(300)
 
   asn WmsAsn @relation(fields: [asnId], references: [id], onDelete: Cascade)
 

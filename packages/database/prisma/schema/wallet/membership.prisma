@@ -1,0 +1,256 @@
+// wallet-service feature: membership (D-71). Owner-level tiers (BL-01) on rolling 12-month
+// delivered spend. Program versions are published once and then immutable (trigger); the spend
+// facts are insert-once rows; tier history is append-only. Money is integer paise.
+
+enum MembershipProgramStatus {
+  DRAFT
+  PUBLISHED
+  DISCARDED
+}
+
+enum MembershipBenefitType {
+  PRICE_DISCOUNT_PCT
+  FREE_FREIGHT
+  FREE_TELE_CONSULT
+  LAB_CREDIT
+  CLEARANCE_EARLY_ACCESS
+  PRIORITY_FULFILMENT
+  /// D-72: text-only benefit an admin adds freely ("Dedicated account manager"); no numbers, always LIVE.
+  CUSTOM
+}
+
+enum MembershipBenefitPeriod {
+  NONE
+  QUARTER
+  TIER_YEAR
+}
+
+enum MembershipStatus {
+  ACTIVE
+  /// The deadline passed below the threshold: benefits continue until graceUntil.
+  GRACE
+  CLOSED
+}
+
+enum MembershipChangeKind {
+  JOINED
+  UPGRADED
+  RENEWED
+  GRACE_STARTED
+  DOWNGRADED
+  CLOSED
+}
+
+enum MembershipFactSource {
+  EVENT
+  BACKFILL
+}
+
+model MembershipProgramVersion {
+  id              String                  @id @default(uuid(7)) @db.Uuid
+  versionNo       Int                     @unique
+  status          MembershipProgramStatus @default(DRAFT)
+  /// Required to publish (≥ now). The active version = latest PUBLISHED with effectiveFrom ≤ now.
+  effectiveFrom   DateTime?
+  validityMonths  Int                     @default(12) @db.SmallInt
+  /// Published grace period on downgrade (FR-LOY-01); ≥ pointsHoldDays at publish.
+  graceDays       Int                     @db.SmallInt
+  lapseNoticeDays Int                     @default(7) @db.SmallInt
+  note            String?                 @db.VarChar(300)
+  createdBy       String                  @db.Uuid
+  updatedBy       String                  @db.Uuid
+  publishedBy     String?                 @db.Uuid
+  publishedAt     DateTime?
+  version         Int                     @default(0)
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @default(now()) @updatedAt
+
+  tiers MembershipTier[]
+
+  @@index([status, effectiveFrom(sort: Desc)])
+  @@map("membership_program_versions")
+}
+
+model MembershipTier {
+  id             String @id @default(uuid(7)) @db.Uuid
+  versionId      String @db.Uuid
+  /// UPPERCASE, stable across versions: MEMBER, GOLD, PLATINUM.
+  code           String @db.VarChar(20)
+  name           String @db.VarChar(40)
+  /// 0 = base tier (threshold 0, no validity).
+  rank           Int    @db.SmallInt
+  thresholdPaise BigInt
+
+  version  MembershipProgramVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  benefits MembershipBenefit[]
+
+  @@unique([versionId, code])
+  @@unique([versionId, rank])
+  @@map("membership_tiers")
+}
+
+model MembershipBenefit {
+  id            String                  @id @default(uuid(7)) @db.Uuid
+  tierId        String                  @db.Uuid
+  type          MembershipBenefitType
+  /// "2% extra rebate on tier prices"
+  label         String                  @db.VarChar(80)
+  /// Lapse modal wording: "2% extra discount on batch wholesale pricing"
+  lapseLabel    String?                 @db.VarChar(120)
+  /// PRICE_DISCOUNT_PCT: 200 = 2 %.
+  percentBp     Int?
+  /// LAB_CREDIT per period.
+  amountPaise   BigInt?
+  /// FREE_TELE_CONSULT per period.
+  quantity      Int?
+  period        MembershipBenefitPeriod @default(NONE)
+  /// FREE_FREIGHT: orders at or above this (null = every order).
+  minOrderPaise BigInt?
+  /// CLEARANCE_EARLY_ACCESS.
+  hoursEarly    Int?
+  sortOrder     Int                     @db.SmallInt
+
+  tier MembershipTier @relation(fields: [tierId], references: [id], onDelete: Restrict)
+
+  // D-72 partial unique (SQL): one benefit per (tierId, type) WHERE type <> 'CUSTOM'; CUSTOM may repeat.
+  @@map("membership_benefits")
+}
+
+/// One per owner. The tier held, its deadline and reminder state; spend is always derived.
+model MembershipAccount {
+  id             String           @id @default(uuid(7)) @db.Uuid
+  userId         String           @unique @db.Uuid
+  tierCode       String           @db.VarChar(20)
+  status         MembershipStatus @default(ACTIVE)
+  tierSince      DateTime
+  /// End of day IST; null only for the base tier.
+  validUntil     DateTime?
+  graceUntil     DateTime?
+  /// Deadline the 7-day lapse notice was sent for (once per deadline).
+  lapseNoticeFor DateTime?
+  /// "Remind me in 3 days": the deadline it belongs to, when, and when it went out.
+  remindFor      DateTime?
+  remindAt       DateTime?
+  remindSentAt   DateTime?
+  version        Int              @default(0)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @default(now()) @updatedAt
+
+  @@index([status, validUntil])
+  @@index([status, graceUntil])
+  @@index([tierCode, status])
+  // Admin list newest first, filtered by tier or by status (D-72 P4).
+  @@index([tierCode, id(sort: Desc)])
+  @@index([status, id(sort: Desc)])
+  @@map("membership_accounts")
+}
+
+/// Append-only tier history. Key `${userId}:v${version}` (unique per transition) · `join:${userId}`.
+model MembershipTierChange {
+  id                String               @id @default(uuid(7)) @db.Uuid
+  userId            String               @db.Uuid
+  kind              MembershipChangeKind
+  fromCode          String?              @db.VarChar(20)
+  toCode            String               @db.VarChar(20)
+  rollingSpendPaise BigInt
+  programVersionId  String               @db.Uuid
+  validUntil        DateTime?
+  /// Backfill or before launch: no notification.
+  silent            Boolean              @default(false)
+  idempotencyKey    String               @unique @db.VarChar(80)
+  actorId           String?              @db.Uuid
+  createdAt         DateTime             @default(now())
+
+  @@index([userId, createdAt(sort: Desc), id(sort: Desc)])
+  @@map("membership_tier_changes")
+}
+
+/// One per delivered order (insert-once: order.delivered.v1 or the launch backfill).
+model MembershipOrderFact {
+  orderId                 String               @id @db.Uuid
+  userId                  String               @db.Uuid
+  orderNo                 String               @db.VarChar(30)
+  placedAt                DateTime
+  deliveredAt             DateTime
+  netPaidPaise            BigInt
+  /// Refunds already inside netPaidPaise (counted = net − max(0, Σrefunds − this)).
+  refundedAtDeliveryPaise BigInt
+  /// deliveredAt + pointsHoldDays: counts toward tiers from then on.
+  settlesAt               DateTime
+  source                  MembershipFactSource
+  /// Job marker (membership-evaluate): null = not evaluated since it settled.
+  evaluatedAt             DateTime?
+  createdAt               DateTime             @default(now())
+
+  @@index([userId, deliveredAt])
+  @@map("membership_order_facts")
+}
+
+/// Every order refund (insert-once per refund id), before or after delivery.
+model MembershipOrderRefund {
+  refundId    String   @id @db.Uuid
+  orderId     String   @db.Uuid
+  amountPaise BigInt
+  processedAt DateTime
+  createdAt   DateTime @default(now())
+
+  @@index([orderId])
+  @@map("membership_order_refunds")
+}
+
+enum MembershipBenefitUseStatus {
+  ACTIVE
+  /// Given back (consult cancelled / expired); the same refId becomes ACTIVE again if quota allows.
+  RELEASED
+}
+
+/// D-72: one use of a quantity benefit (FREE_TELE_CONSULT), counted per period under a per-user lock.
+model MembershipBenefitUse {
+  id         String                     @id @default(uuid(7)) @db.Uuid
+  userId     String                     @db.Uuid
+  type       MembershipBenefitType
+  /// The owner service's record (vet consultation id).
+  refId      String                     @db.VarChar(80)
+  /// QUARTER "2027-Q1" · TIER_YEAR "ty:2027-12-31" (the validUntil day) · NONE "all".
+  periodKey  String                     @db.VarChar(20)
+  status     MembershipBenefitUseStatus @default(ACTIVE)
+  createdAt  DateTime                   @default(now())
+  updatedAt  DateTime                   @default(now()) @updatedAt
+  releasedAt DateTime?
+
+  @@unique([type, refId])
+  @@index([userId, type, periodKey, status])
+  @@map("membership_benefit_uses")
+}
+
+enum MembershipRunKind {
+  /// One-off launch backfill from order-service (D8).
+  BACKFILL
+  /// Re-evaluate every owner with spend after a new program version became active.
+  VERSION_SWITCH
+}
+
+enum MembershipRunStatus {
+  RUNNING
+  DONE
+  FAILED
+}
+
+/// Resumable batch runs (cursor survives restarts). One BACKFILL ever; one VERSION_SWITCH per version.
+model MembershipRun {
+  id         String              @id @default(uuid(7)) @db.Uuid
+  kind       MembershipRunKind
+  status     MembershipRunStatus @default(RUNNING)
+  /// VERSION_SWITCH: the version that became active ('-' for BACKFILL; never null in the unique key).
+  scope      String              @db.VarChar(40)
+  cursor     String?             @db.VarChar(200)
+  processed  Int                 @default(0)
+  startedBy  String?             @db.Uuid
+  error      String?             @db.VarChar(500)
+  startedAt  DateTime            @default(now())
+  finishedAt DateTime?
+  updatedAt  DateTime            @default(now()) @updatedAt
+
+  @@unique([kind, scope])
+  @@map("membership_runs")
+}

@@ -1,0 +1,136 @@
+// warehouse-service feature: fulfilment, D-75 P3 packing (Figma 06.06–06.40): package status,
+// pack stations, packing materials (boxes, pallets, shippers, wrap, seals …) with per-warehouse
+// stock, an append-only movement ledger and restock requests. Other features' ids are plain uuids.
+
+enum WmsPackageStatus {
+  /// Saved by the packer, not yet verified (PUT packages replaces only these).
+  OPEN
+  VERIFIED
+  /// Verified with a failed check (issueNote); verify again after the fix.
+  ISSUE
+}
+
+enum WmsPackMaterialKind {
+  /// Becomes a package (carton, pallet, bag, cold shipper): has a packageType and a size.
+  CONTAINER
+  /// Used per package through a container's kit (wrap, tape, seal label, coolant pack …).
+  CONSUMABLE
+}
+
+enum WmsPackMaterialMoveType {
+  RECEIVE
+  CONSUME
+}
+
+enum WmsPackMaterialRequestStatus {
+  OPEN
+  APPROVED
+  REJECTED
+  RECEIVED
+  CANCELLED
+}
+
+/// 06.07 packing station (bench) of a warehouse.
+model WmsPackStation {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  warehouseId String   @db.Uuid
+  code        String   @db.VarChar(20)
+  name        String   @db.VarChar(80)
+  coldCapable Boolean  @default(false)
+  active      Boolean  @default(true)
+  note        String?  @db.VarChar(300)
+  version     Int      @default(0)
+  createdBy   String?  @db.Uuid
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([warehouseId, code])
+  @@map("warehouse_pack_stations")
+}
+
+/// 06.31 packing material master (all warehouses). A CONTAINER's kit lists the consumables one
+/// package of it uses: [{materialId, qty}].
+model WmsPackMaterial {
+  id          String              @id @default(uuid(7)) @db.Uuid
+  code        String              @unique @db.VarChar(30)
+  name        String              @db.VarChar(120)
+  kind        WmsPackMaterialKind
+  packageType WmsPackageType?
+  /// Outer size (cm), rated load and own weight (kg) of a container.
+  lengthCm    Decimal?            @db.Decimal(7, 1)
+  widthCm     Decimal?            @db.Decimal(7, 1)
+  heightCm    Decimal?            @db.Decimal(7, 1)
+  maxKg       Decimal?            @db.Decimal(10, 3)
+  tareKg      Decimal?            @db.Decimal(10, 3)
+  coldCapable Boolean             @default(false)
+  kit         Json                @default("[]")
+  uom         String              @default("EA") @db.VarChar(10)
+  /// Handling note shown with the recommendation.
+  note        String?             @db.VarChar(300)
+  active      Boolean             @default(true)
+  version     Int                 @default(0)
+  createdBy   String?             @db.Uuid
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  @@map("warehouse_pack_materials")
+}
+
+/// 06.32 stock of one material at one warehouse. onHand = sum of its moves (may go below zero:
+/// packing never waits for consumables; the alert asks for a restock).
+model WmsPackMaterialStock {
+  materialId  String   @db.Uuid
+  warehouseId String   @db.Uuid
+  onHand      Int      @default(0)
+  minStock    Int      @default(0)
+  reorderQty  Int      @default(0)
+  updatedAt   DateTime @updatedAt
+
+  @@id([materialId, warehouseId])
+  @@index([warehouseId])
+  @@map("warehouse_pack_material_stock")
+}
+
+/// Append-only ledger (DB trigger): +RECEIVE, −CONSUME; balance = onHand after the move.
+model WmsPackMaterialMove {
+  id          String                  @id @default(uuid(7)) @db.Uuid
+  warehouseId String                  @db.Uuid
+  materialId  String                  @db.Uuid
+  type        WmsPackMaterialMoveType
+  qty         Int
+  balance     Int
+  shipmentId  String?                 @db.Uuid
+  packageId   String?                 @db.Uuid
+  requestId   String?                 @db.Uuid
+  userId      String?                 @db.Uuid
+  createdAt   DateTime                @default(now())
+
+  @@index([warehouseId, materialId, createdAt(sort: Desc)])
+  @@map("warehouse_pack_material_moves")
+}
+
+/// 06.33 restock request RQ-YYMM-####: OPEN → APPROVED → RECEIVED, or REJECTED / CANCELLED. The
+/// approver is never the requester. Partial unique (SQL only): one OPEN / APPROVED request per
+/// material × warehouse.
+model WmsPackMaterialRequest {
+  id           String                       @id @default(uuid(7)) @db.Uuid
+  requestNo    String                       @unique @db.VarChar(20)
+  warehouseId  String                       @db.Uuid
+  materialId   String                       @db.Uuid
+  qty          Int
+  receivedQty  Int?
+  status       WmsPackMaterialRequestStatus @default(OPEN)
+  note         String?                      @db.VarChar(300)
+  requestedBy  String                       @db.Uuid
+  decidedBy    String?                      @db.Uuid
+  decidedAt    DateTime?
+  decisionNote String?                      @db.VarChar(300)
+  receivedBy   String?                      @db.Uuid
+  receivedAt   DateTime?
+  version      Int                          @default(0)
+  createdAt    DateTime                     @default(now())
+  updatedAt    DateTime                     @updatedAt
+
+  @@index([warehouseId, status, createdAt(sort: Desc)])
+  @@map("warehouse_pack_material_requests")
+}

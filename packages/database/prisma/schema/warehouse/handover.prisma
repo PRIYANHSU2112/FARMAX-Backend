@@ -1,0 +1,81 @@
+// warehouse-service feature: fulfilment, D-75 P4 handover (W11). Shipment documents entered by
+// hand (e-way bill with its validity, LR copy), delivery attempts with the REATTEMPT / RETURN
+// decision, and the customer tracking link. Partial unique keys live in the migration SQL.
+
+enum WmsShipmentDocType {
+  EWAY_BILL
+  LR_COPY
+}
+
+enum WmsShipmentDocStatus {
+  ACTIVE
+  CANCELLED
+}
+
+/// Partial unique (SQL only): ("shipmentId", "docType") WHERE "status" = 'ACTIVE'.
+model WmsShipmentDocument {
+  id           String               @id @default(uuid(7)) @db.Uuid
+  shipmentId   String               @db.Uuid
+  warehouseId  String               @db.Uuid
+  docType      WmsShipmentDocType
+  refNo        String               @db.VarChar(40)
+  validUntil   DateTime?
+  mediaKey     String?              @db.VarChar(300)
+  status       WmsShipmentDocStatus @default(ACTIVE)
+  note         String?              @db.VarChar(300)
+  createdBy    String               @db.Uuid
+  createdAt    DateTime             @default(now())
+  cancelledBy  String?              @db.Uuid
+  cancelledAt  DateTime?
+  cancelReason String?              @db.VarChar(300)
+
+  @@index([shipmentId])
+  @@map("warehouse_shipment_documents")
+}
+
+enum WmsAttemptOutcome {
+  FAILED
+  DELIVERED
+}
+
+enum WmsAttemptDecision {
+  REATTEMPT
+  RETURN
+}
+
+/// One row per delivery attempt; a failed one gets the REATTEMPT (with the slot) or RETURN decision.
+model WmsDeliveryAttempt {
+  id         String              @id @default(uuid(7)) @db.Uuid
+  shipmentId String              @db.Uuid
+  attemptNo  Int
+  tripId     String?             @db.Uuid
+  outcome    WmsAttemptOutcome
+  reason     String?             @db.VarChar(300)
+  note       String?             @db.VarChar(500)
+  /// STAFF · DRIVER · SERVICE
+  actorType  String              @db.VarChar(10)
+  actorId    String?             @db.Uuid
+  at         DateTime
+  decision   WmsAttemptDecision?
+  slotStart  DateTime?
+  slotEnd    DateTime?
+  decidedBy  String?             @db.Uuid
+  decidedAt  DateTime?
+
+  @@unique([shipmentId, attemptNo])
+  /// D-76 #42: failed attempts by day.
+  @@index([at])
+  @@map("warehouse_delivery_attempts")
+}
+
+/// Customer tracking link: 128-bit random token, a bearer secret (never in events, logs or stored
+/// notification text). One per shipment; rotate = delete + insert in one transaction.
+model WmsTrackingLink {
+  token      String   @id @db.VarChar(32)
+  shipmentId String   @unique @db.Uuid
+  expiresAt  DateTime
+  createdBy  String?  @db.Uuid
+  createdAt  DateTime
+
+  @@map("warehouse_tracking_links")
+}

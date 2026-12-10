@@ -1,0 +1,76 @@
+// ads-service (D-73) feature: creatives. The Creative Studio exports one image (or MP4) per
+// placement size, uploaded through media-service purpose ad_creative (signed receipt). The app
+// draws the live product name / pack / price chip and the fixed Sponsored tag on top, so a
+// creative never carries a typed price. The server keeps the text layers for the eight prechecks.
+
+enum AdCreativeFormat {
+  IMAGE
+  /// MP4 ≤ 2 MB, ≤ 10 s, looping and muted; the poster image is the offline fallback.
+  VIDEO
+}
+
+enum AdCreativeSource {
+  STUDIO
+  UPLOAD
+}
+
+enum AdCreativeStatus {
+  DRAFT
+  /// All eight prechecks pass: it can be booked or resubmitted.
+  READY
+}
+
+/// Words the prechecks and the claim check look for (admin "Banned & Claim Words").
+enum AdReviewTermKind {
+  BANNED_WORD
+  /// Beyond-label claims ("stops", "cures"); `suggestion` holds the label-safe wording.
+  PROHIBITED_CLAIM
+  /// A disease named in the text adds the Clinical Lead step.
+  DISEASE_TERM
+}
+
+model AdCreative {
+  id            String           @id @default(uuid(7)) @db.Uuid
+  advertiserId  String           @db.Uuid
+  name          String           @db.VarChar(80)
+  source        AdCreativeSource
+  /// Studio template (HERO_PRODUCT, …); null for an uploaded design.
+  templateCode  String?          @db.VarChar(40)
+  format        AdCreativeFormat
+  /// The advertised product and pack: the app draws their live chip.
+  productId     String?          @db.Uuid
+  variantId     String?          @db.Uuid
+  /// { headline, subline?, cta, textBoxes: [{ x, y, w, h }] } — text boxes as canvas fractions.
+  layers        Json
+  /// { [placementCode]: { url, key, width, height, bytes, sha256, durationSeconds?, poster? } }
+  renditions    Json             @default("{}")
+  /// Last precheck run: [{ check, passed, code, fix, detail }].
+  precheck      Json             @default("[]")
+  precheckAt    DateTime?
+  status        AdCreativeStatus @default(DRAFT)
+  /// Rx product or a disease term in the text: the booking adds the Clinical Lead step.
+  needsClinical Boolean          @default(false)
+  createdBy     String           @db.Uuid
+  updatedBy     String?          @db.Uuid
+  version       Int              @default(0)
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @default(now()) @updatedAt
+
+  @@index([advertiserId, createdAt, id])
+  @@map("ad_creatives")
+}
+
+model AdReviewTerm {
+  id         String           @id @default(uuid(7)) @db.Uuid
+  kind       AdReviewTermKind
+  /// Lower case; matched on word boundaries.
+  term       String           @db.VarChar(80)
+  /// Label-safe wording shown to the vendor and the reviewer (claims only).
+  suggestion String?          @db.VarChar(160)
+  note       String?          @db.VarChar(300)
+  createdBy  String?          @db.Uuid
+  createdAt  DateTime         @default(now())
+
+  @@unique([kind, term])
+  @@map("ad_review_terms")
+}

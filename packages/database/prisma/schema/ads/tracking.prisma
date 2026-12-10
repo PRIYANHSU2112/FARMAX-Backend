@@ -1,0 +1,118 @@
+// ads-service feature: tracking (D-73). App events, per-farm reach (kept 180 days), farm-free
+// delivery cells, order attribution and call leads.
+
+enum AdEventType {
+  IMPRESSION
+  CLICK
+  ADD_TO_CART
+}
+
+enum AdAttributionKind {
+  /// Last ad click within 7 days before the order.
+  AD
+  /// A sales-call lead within 30 days wins over the ad (BL-23).
+  LEAD
+}
+
+/// Raw app events, deduplicated by the app's eventId. Kept 30 days (last-click attribution).
+model AdTrackingEvent {
+  /// The app's eventId.
+  id             String      @id @db.Uuid
+  bookingId      String      @db.Uuid
+  farmId         String      @db.Uuid
+  userId         String      @db.Uuid
+  productId      String?     @db.Uuid
+  variantId      String?     @db.Uuid
+  type           AdEventType
+  at             DateTime
+  /// From the serve token: where the farm is (orders and leads take it from the click).
+  mandalKey      String?     @db.VarChar(90)
+  productionType String?     @db.VarChar(30)
+  receivedAt     DateTime    @default(now())
+
+  /// Last click of a buyer (attribution).
+  @@index([userId, type, at])
+  /// Retention.
+  @@index([receivedAt])
+  @@map("ad_tracking_events")
+}
+
+/// One farm × booking × day. Impressions are capped at the frequency cap. Kept 180 days.
+model AdFarmReachDaily {
+  bookingId      String   @db.Uuid
+  day            DateTime @db.Date
+  farmId         String   @db.Uuid
+  userId         String   @db.Uuid
+  mandalKey      String   @db.VarChar(90)
+  productionType String   @db.VarChar(30)
+  impressions    Int      @default(0)
+  clicks         Int      @default(0)
+  addToCarts     Int      @default(0)
+
+  @@id([bookingId, day, farmId])
+  @@index([farmId, day])
+  @@index([userId])
+  @@index([day])
+  @@map("ad_farm_reach_daily")
+}
+
+/// Farm-free totals per booking × day × mandal × production type (written at day-close, rewritten
+/// at settle; kept after the farm rows are gone).
+model AdDeliveryCell {
+  bookingId      String   @db.Uuid
+  day            DateTime @db.Date
+  mandalKey      String   @db.VarChar(90)
+  productionType String   @db.VarChar(30)
+  impressions    Int      @default(0)
+  clicks         Int      @default(0)
+  addToCarts     Int      @default(0)
+  farms          Int      @default(0)
+
+  @@id([bookingId, day, mandalKey, productionType])
+  @@index([day])
+  @@map("ad_delivery_cells")
+}
+
+/// An order line credited to an ad click or to a sales-call lead. Reversed on cancellation.
+model AdAttribution {
+  id             String            @id @default(uuid(7)) @db.Uuid
+  orderId        String            @db.Uuid
+  orderNo        String            @db.VarChar(30)
+  variantId      String            @db.Uuid
+  userId         String            @db.Uuid
+  kind           AdAttributionKind
+  /// AD: the clicked booking.
+  bookingId      String?           @db.Uuid
+  /// LEAD: the call booking.
+  leadId         String?           @db.Uuid
+  quantity       Int
+  amountPaise    BigInt
+  clickedAt      DateTime?
+  /// The clicked farm's mandal and production type (territory report; null = no click).
+  mandalKey      String?           @db.VarChar(90)
+  productionType String?           @db.VarChar(30)
+  orderedAt      DateTime
+  reversedAt     DateTime?
+  createdAt      DateTime          @default(now())
+
+  @@unique([orderId, variantId])
+  @@index([bookingId, createdAt])
+  @@map("ad_attributions")
+}
+
+/// Sales-call bookings (call.booking_created.v1), for lead precedence and cost per lead.
+model AdLead {
+  /// call-service booking id.
+  id             String   @id @db.Uuid
+  userId         String   @db.Uuid
+  productId      String?  @db.Uuid
+  /// The ad clicked within 7 days before the call, if any (cost per lead).
+  bookingId      String?  @db.Uuid
+  mandalKey      String?  @db.VarChar(90)
+  productionType String?  @db.VarChar(30)
+  createdAt      DateTime
+
+  @@index([userId, createdAt])
+  @@index([bookingId])
+  @@map("ad_leads")
+}

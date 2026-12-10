@@ -75,6 +75,8 @@ model Order {
   farmId           String             @db.Uuid
   /// APP · WEB · ASSISTED
   channel          String             @default("APP") @db.VarChar(12)
+  /// D-76: primary fulfilment node (the warehouse holding most of its lines at reservation commit).
+  nodeId           String?            @db.Uuid
   status           OrderStatus        @default(PENDING_ADMIN_CONFIRMATION)
   /// PAYMENT_NOT_COMPLETED · STOCK_UNAVAILABLE · STOCK_UNAVAILABLE_AFTER_PAYMENT · PLACEMENT_ERROR
   failureCode      String?            @db.VarChar(40)
@@ -96,8 +98,13 @@ model Order {
   grandTotal       Decimal            @db.Decimal(14, 2)
   paidAmount       Decimal            @default(0) @db.Decimal(14, 2)
   refundedAmount   Decimal            @default(0) @db.Decimal(14, 2)
+  /// Σ cancelledQty × unitPrice of the lines (ex-GST). GMV = itemSubtotal − cancelledGross (D-76).
+  cancelledGross   Decimal            @default(0) @db.Decimal(14, 2)
   /// Full pricing waterfall (BL-02), kept for the life of the order.
   priceTrace       Json
+  /// K1 (D-76): every line was charged its published LIST / TIER / MEMBER price, checked against
+  /// priceTrace in the transaction that writes the order. null = never checked.
+  priceVerified    Boolean?
   /// Farm, GSTIN (when billed to GST), ITC eligibility, place of supply.
   billing          Json
   /// user-service address snapshot (never re-read).
@@ -141,37 +148,40 @@ model Order {
   @@index([farmId])
   @@index([status, paymentStatus, stockStatus, placedAt])
   @@index([refundStatus, updatedAt])
-  /// Sales report: a range on placedAt; the other columns make it index-only.
-  @@index([placedAt, status, paymentMethod, userId, farmId, grandTotal], map: "orders_placedAt_sales_idx")
+  /// GMV, K1 and the sales report (D-76): a range on placedAt; the other columns make it index-only.
+  @@index([placedAt, status, paidAt, paymentMethod, channel, userId, farmId, itemSubtotal, cancelledGross, priceVerified], map: "orders_placedAt_gmv_idx")
   @@map("orders")
 }
 
 model OrderLine {
-  id               String  @id @db.Uuid
-  orderId          String  @db.Uuid
+  id               String   @id @db.Uuid
+  orderId          String   @db.Uuid
   lineNo           Int
-  variantId        String  @db.Uuid
-  productId        String  @db.Uuid
-  sku              String  @db.VarChar(40)
-  name             String  @db.VarChar(250)
-  hsnCode          String  @db.VarChar(8)
-  gstRate          Decimal @db.Decimal(5, 2)
-  temperatureClass String  @db.VarChar(10)
+  variantId        String   @db.Uuid
+  productId        String   @db.Uuid
+  sku              String   @db.VarChar(40)
+  name             String   @db.VarChar(250)
+  hsnCode          String   @db.VarChar(8)
+  gstRate          Decimal  @db.Decimal(5, 2)
+  temperatureClass String   @db.VarChar(10)
   qty              Int
-  cancelledQty     Int     @default(0)
-  unitPrice        Decimal @db.Decimal(14, 2)
-  lineGross        Decimal @db.Decimal(14, 2)
-  lineDiscount     Decimal @db.Decimal(14, 2)
-  taxableValue     Decimal @db.Decimal(14, 2)
-  cgst             Decimal @db.Decimal(14, 2)
-  sgst             Decimal @db.Decimal(14, 2)
-  igst             Decimal @db.Decimal(14, 2)
-  lineTotal        Decimal @db.Decimal(14, 2)
+  cancelledQty     Int      @default(0)
+  unitPrice        Decimal  @db.Decimal(14, 2)
+  lineGross        Decimal  @db.Decimal(14, 2)
+  lineDiscount     Decimal  @db.Decimal(14, 2)
+  taxableValue     Decimal  @db.Decimal(14, 2)
+  cgst             Decimal  @db.Decimal(14, 2)
+  sgst             Decimal  @db.Decimal(14, 2)
+  igst             Decimal  @db.Decimal(14, 2)
+  lineTotal        Decimal  @db.Decimal(14, 2)
   /// Exact share of every promotion on this line (rupee strings).
   allocations      Json
   /// D-63: the prescription line this order line dispenses ("the order stays linked to RX-2296").
-  rxId             String? @db.Uuid
-  rxItemId         String? @db.Uuid
+  rxId             String?  @db.Uuid
+  rxItemId         String?  @db.Uuid
+  /// D-76: the variant's category ids (root → self) and Rx rule when the order was placed.
+  categoryPath     String[] @default([]) @db.Uuid
+  rxRequired       Boolean  @default(false)
 
   order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
 
@@ -275,4 +285,40 @@ model OrderSequence {
 
   @@id([kind, year])
   @@map("order_sequences")
+}
+
+/// D-76 rollup (metrics-rollup job, rebuilt nightly): GMV orders and GMV per farm per IST month.
+model OrderFarmMonth {
+  farmId String   @db.Uuid
+  month  DateTime @db.Date
+  orders Int
+  gmv    Decimal  @db.Decimal(14, 2)
+
+  @@id([farmId, month])
+  @@index([month, gmv])
+  @@map("order_farm_months")
+}
+
+/// D-76 rollup: each farm's first and second GMV order (repeat rate, days between, cross-category).
+model OrderFarmFirst {
+  farmId        String    @id @db.Uuid
+  firstAt       DateTime
+  secondAt      DateTime?
+  /// The second order holds a root category the first did not.
+  crossCategory Boolean   @default(false)
+  /// Node and delivery district of the first order (retention by territory); null = not known.
+  nodeId        String?   @db.Uuid
+  district      String?   @db.VarChar(60)
+
+  @@index([firstAt])
+  @@map("order_farm_firsts")
+}
+
+/// D-76 K9: the first support ticket raised about an order (support.ticket_created.v1).
+model OrderSupportLink {
+  orderId  String   @id @db.Uuid
+  ticketId String   @db.Uuid
+  ticketAt DateTime
+
+  @@map("order_support_links")
 }

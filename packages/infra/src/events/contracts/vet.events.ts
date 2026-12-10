@@ -53,6 +53,8 @@ export interface VetConsultationStatusChangedV1 {
   to: string;
   slotStart: string | null;
   reason: string | null;
+  /** D-76 (additive): the product the consult is about (`context.variantId`); null / absent = none. */
+  variantId?: string | null;
 }
 
 /** T-minus reminder of a booked consultation (push now; WhatsApp when the farmer opted in). */

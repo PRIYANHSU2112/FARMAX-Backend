@@ -26,6 +26,13 @@ enum NotificationCategory {
   CONTENT
 }
 
+/// D-74 warehouse inbox tabs: ALERT / ANNOUNCEMENT / INFO (everything else).
+enum NotificationKind {
+  INFO
+  ALERT
+  ANNOUNCEMENT
+}
+
 enum NotificationPriority {
   LOW
   NORMAL
@@ -112,6 +119,11 @@ model Notification {
   recipientCount  Int                   @default(0)
   cancelledAt     DateTime?
   cancelledBy     String?               @db.Uuid
+  /// D-74: inbox kind, tags (e.g. COLD_CHAIN), button text, must be acknowledged.
+  kind            NotificationKind      @default(INFO)
+  tags            String[]              @default([])
+  actionLabel     String?               @db.VarChar(40)
+  requiresAck     Boolean               @default(false)
   createdAt       DateTime              @default(now())
   updatedAt       DateTime              @default(now()) @updatedAt
 
@@ -134,6 +146,11 @@ model NotificationRecipient {
   category       NotificationCategory
   expiresAt      DateTime?
   readAt         DateTime?
+  /// D-74: copied at fan-out so the warehouse inbox filters / sorts on this table.
+  kind           NotificationKind     @default(INFO)
+  priority       NotificationPriority @default(NORMAL)
+  warehouseId    String?              @db.Uuid
+  acknowledgedAt DateTime?
   createdAt      DateTime             @default(now())
 
   notification Notification           @relation(fields: [notificationId], references: [id], onDelete: Cascade)
@@ -142,6 +159,8 @@ model NotificationRecipient {
   @@unique([notificationId, userId])
   // Inbox paging (cursor = createdAt + id, newest first). Unread: partial index in the migration.
   @@index([userId, app, createdAt(sort: Desc), id(sort: Desc)])
+  // D-74 warehouse filter (equality-first like the inbox index above).
+  @@index([userId, app, warehouseId, createdAt(sort: Desc), id(sort: Desc)])
   @@map("notification_recipients")
 }
 

@@ -1,0 +1,138 @@
+// D-74 W13 cycle count (03.12, 03.30–03.48): count tasks (CC-), snapshot lines, recounts (RC-),
+// ABC / zone schedules. Bin freezes live in stock.prisma (WmsBinFreeze, engine-checked).
+
+enum WmsCountType {
+  BIN
+  RACK
+  ZONE
+  SKU
+  ABC
+}
+
+/// SCHEDULED → FROZEN → IN_PROGRESS → (VARIANCE ⇄ RECOUNT) → PENDING_APPROVAL → COMPLETED; CANCELLED before approval.
+enum WmsCountStatus {
+  SCHEDULED
+  FROZEN
+  IN_PROGRESS
+  VARIANCE
+  RECOUNT
+  PENDING_APPROVAL
+  COMPLETED
+  CANCELLED
+}
+
+enum WmsCountFrequency {
+  DAILY
+  WEEKLY
+  MONTHLY
+}
+
+model WmsCountTask {
+  id           String         @id @default(uuid(7)) @db.Uuid
+  countNo      String         @unique @db.VarChar(20)
+  warehouseId  String         @db.Uuid
+  countType    WmsCountType
+  /// { binIds?, rackId?, zoneId?, variantId?, abcClass? } as sent.
+  scope        Json
+  scopeLabel   String         @db.VarChar(160)
+  /// Bins in scope (resolved at create; the freeze locks these).
+  binIds       String[]       @db.Uuid
+  blind        Boolean        @default(true)
+  status       WmsCountStatus @default(SCHEDULED)
+  counterId    String?        @db.Uuid
+  assignedAt   DateTime?
+  abcClass     String?        @db.VarChar(1)
+  dueAt        DateTime?
+  remarks      String?        @db.VarChar(500)
+  scheduleId   String?        @db.Uuid
+  frozenAt     DateTime?
+  frozenBy     String?        @db.Uuid
+  startedAt    DateTime?
+  submittedAt  DateTime?
+  submittedBy  String?        @db.Uuid
+  recountCount Int            @default(0) @db.SmallInt
+  adjustmentId String?        @db.Uuid
+  completedAt  DateTime?
+  cancelledAt  DateTime?
+  cancelledBy  String?        @db.Uuid
+  cancelReason String?        @db.VarChar(500)
+  createKey    String?        @unique @db.VarChar(64)
+  submitKey    String?        @unique @db.VarChar(64)
+  createdBy    String         @db.Uuid
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  version      Int            @default(0)
+
+  @@index([warehouseId, status, createdAt(sort: Desc)])
+  @@index([counterId, status])
+  @@index([createdAt(sort: Desc)])
+  @@map("warehouse_count_tasks")
+}
+
+/// One counted cell: a position × status (systemQty snapshot at freeze), or an unexpected find.
+model WmsCountLine {
+  id         String         @id @default(uuid(7)) @db.Uuid
+  countId    String         @db.Uuid
+  binId      String         @db.Uuid
+  /// null = unexpected find (no position at freeze).
+  positionId String?        @db.Uuid
+  variantId  String         @db.Uuid
+  batchId    String         @db.Uuid
+  ownerType  WmsOwnerType
+  vendorId   String?        @db.Uuid
+  status     WmsStockStatus
+  /// On-shelf quantity at freeze (AVAILABLE includes reserved units still on the shelf).
+  systemQty  Int
+  countedQty Int?
+  /// Latest recount result (replaces countedQty for the variance when set).
+  recountQty Int?
+  countedBy  String?        @db.Uuid
+  countedAt  DateTime?
+  unexpected Boolean        @default(false)
+  reasonCode String?        @db.VarChar(40)
+  lineNo     Int            @db.SmallInt
+
+  @@unique([countId, lineNo])
+  @@index([countId, binId])
+  @@map("warehouse_count_lines")
+}
+
+model WmsCountRecount {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  recountNo   String    @unique @db.VarChar(20)
+  countId     String    @db.Uuid
+  lineIds     String[]  @db.Uuid
+  counterId   String    @db.Uuid
+  /// OPEN · SUBMITTED · CANCELLED
+  status      String    @default("OPEN") @db.VarChar(12)
+  remarks     String?   @db.VarChar(500)
+  mediaIds    String[]  @default([]) @db.Uuid
+  requestedBy String    @db.Uuid
+  submittedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([countId, createdAt])
+  @@map("warehouse_count_recounts")
+}
+
+model WmsCountSchedule {
+  id          String            @id @default(uuid(7)) @db.Uuid
+  warehouseId String            @db.Uuid
+  name        String            @db.VarChar(80)
+  abcClass    String?           @db.VarChar(1)
+  zoneId      String?           @db.Uuid
+  frequency   WmsCountFrequency
+  nextCountAt DateTime
+  blind       Boolean           @default(true)
+  counterId   String?           @db.Uuid
+  active      Boolean           @default(true)
+  lastCountId String?           @db.Uuid
+  createdBy   String            @db.Uuid
+  updatedBy   String?           @db.Uuid
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  version     Int               @default(0)
+
+  @@index([warehouseId, nextCountAt])
+  @@map("warehouse_count_schedules")
+}

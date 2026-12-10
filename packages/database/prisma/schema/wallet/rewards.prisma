@@ -31,12 +31,16 @@ enum PointsJournalKind {
   /// A refund took back (part of) the points an order earned.
   REVERSAL
   ADJUSTMENT
+  /// D-71: a referred farm's first qualifying order delivered → PENDING until it settles.
+  REFERRAL
 }
 
 enum PointsLotSource {
   ORDER
   TOPUP_CASHBACK
   ADJUSTMENT
+  /// D-71: sourceRef = referral id.
+  REFERRAL
 }
 
 enum PointsLotStatus {

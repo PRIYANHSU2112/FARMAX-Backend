@@ -1,0 +1,20 @@
+// ads-service (D-73) feature: audit. Append-only (trigger): configuration, decisions, money
+// requests and exports (rule 30). One row per change, written in the change's transaction.
+
+model AdAuditLog {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  actorUserId String?  @db.Uuid
+  action      String   @db.VarChar(60)
+  targetType  String   @db.VarChar(30)
+  targetId    String   @db.VarChar(64)
+  before      Json?
+  after       Json?
+  reason      String?  @db.VarChar(500)
+  ip          String?  @db.VarChar(45)
+  requestId   String?  @db.VarChar(64)
+  createdAt   DateTime @default(now())
+
+  @@index([targetType, targetId, createdAt])
+  @@index([createdAt])
+  @@map("ad_audit_log")
+}

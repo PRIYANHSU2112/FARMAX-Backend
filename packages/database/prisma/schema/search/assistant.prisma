@@ -1,0 +1,66 @@
+// search-service feature: assistant (D-70). The farmer in-app assistant: one conversation per chat
+// and one row per turn (the user's message + the reply). A lease on the conversation lets one turn
+// run at a time; cart-add intents are written BEFORE the cart call, so a retried turn never adds
+// twice. Message text is masked before it is stored. Rows older than 90 days are purged, and
+// `user.deleted.v1` deletes the user's conversations.
+
+enum AssistantTurnStatus {
+  RUNNING
+  DONE
+  FAILED
+}
+
+model AssistantConversation {
+  id             String          @id @default(uuid(7)) @db.Uuid
+  userId         String          @db.Uuid
+  /// Turn lease: set by a conditional UPDATE when free or expired; the finish is fenced by it.
+  turnLeaseToken String?         @db.Uuid
+  turnLeaseUntil DateTime?
+  lastMessageAt  DateTime        @default(now())
+  createdAt      DateTime        @default(now())
+  turns          AssistantTurn[]
+
+  @@index([userId, lastMessageAt(sort: Desc)])
+  @@index([lastMessageAt])
+  @@map("assistant_conversations")
+}
+
+model AssistantTurn {
+  id              String                @id @default(uuid(7)) @db.Uuid
+  conversationId  String                @db.Uuid
+  conversation    AssistantConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  userId          String                @db.Uuid
+  seq             Int
+  /// The app's id of this message: a retry with the same id replays the stored reply.
+  clientMessageId String                @db.Uuid
+  /// sha256 of the request body: the same clientMessageId with another body is a 422.
+  requestHash     String                @db.VarChar(64)
+  status          AssistantTurnStatus   @default(RUNNING)
+  attempts        Int                   @default(1)
+  /// Masked (phones, emails, UPI handles, long digit runs).
+  userText        String                @db.VarChar(600)
+  replyText       String?
+  /// UI blocks: `{type:'products', productIds}` · `{type:'button', action}`.
+  blocks          Json                  @default("[]")
+  /// Provider-neutral replay items of this turn (assistant text + tool calls, tool results).
+  items           Json                  @default("[]")
+  /// Cart-add intents `{variantId, quantity, status: PENDING|DONE|FAILED}`, written before the call.
+  sideEffects     Json                  @default("[]")
+  /// sha256 of app-policies.md when the turn ran (trace a disputed answer to the exact text).
+  policiesHash    String                @db.VarChar(64)
+  provider        String?               @db.VarChar(20)
+  model           String?               @db.VarChar(80)
+  modelCalls      Int                   @default(0)
+  inputTokens     Int                   @default(0)
+  outputTokens    Int                   @default(0)
+  cacheReadTokens Int                   @default(0)
+  latencyMs       Int?
+  errorCode       String?               @db.VarChar(60)
+  createdAt       DateTime              @default(now())
+  finishedAt      DateTime?
+
+  @@unique([conversationId, seq])
+  @@unique([userId, clientMessageId])
+  @@index([createdAt])
+  @@map("assistant_turns")
+}

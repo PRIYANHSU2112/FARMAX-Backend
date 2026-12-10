@@ -1,0 +1,147 @@
+// ads-service (D-73) feature: wallet. The prepaid ad wallet of an advertiser (FR-VDR-32: ring-
+// fenced, buys slot-days only) with two buckets: cash (top-ups, refunds) and bonus (top-up bonus,
+// never cash, never refunded through Razorpay). Every movement is an append-only entry with a
+// unique key, traceable to a booking, payment, invoice or money request. Razorpay checkouts for
+// bookings and top-ups are ad_payments (their id is the payment-service referenceId); refunds to
+// the original source are ad_source_refunds.
+
+enum AdWalletEntryKind {
+  TOP_UP
+  BONUS
+  BOOKING
+  REFUND
+  CREDIT
+  /// Bonus reserved for a Razorpay payment that never captured, given back.
+  RELEASE
+  /// Cash paid out to the vendor's bank on an approved wallet refund.
+  PAYOUT
+  BONUS_FORFEITED
+}
+
+enum AdWalletBucket {
+  CASH
+  BONUS
+}
+
+model AdWallet {
+  advertiserId String    @id @db.Uuid
+  cashPaise    BigInt    @default(0)
+  bonusPaise   BigInt    @default(0)
+  /// Set when the advertiser closes: later credits are refused (money goes back to source).
+  closedAt     DateTime?
+  version      Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @default(now()) @updatedAt
+
+  @@map("ad_wallets")
+}
+
+model AdWalletEntry {
+  id              String            @id @default(uuid(7)) @db.Uuid
+  advertiserId    String            @db.Uuid
+  kind            AdWalletEntryKind
+  bucket          AdWalletBucket
+  /// Signed: + in, − out.
+  amountPaise     BigInt
+  cashAfterPaise  BigInt
+  bonusAfterPaise BigInt
+  /// One movement per key (`topup:<paymentId>`, `booking:<id>:pay` …): a replay is a no-op.
+  entryKey        String            @unique @db.VarChar(120)
+  bookingId       String?           @db.Uuid
+  paymentId       String?           @db.Uuid
+  invoiceId       String?           @db.Uuid
+  adjustmentId    String?           @db.Uuid
+  /// Why (CANCELLED_90, SOURCE_REFUND_FAILED …); shown as a label.
+  reason          String?           @db.VarChar(60)
+  /// null = the system.
+  createdBy       String?           @db.Uuid
+  createdAt       DateTime          @default(now())
+
+  @@index([advertiserId, createdAt, id])
+  /// Finance flows over a date range (range column first).
+  @@index([createdAt, advertiserId])
+  @@map("ad_wallet_entries")
+}
+
+enum AdPaymentKind {
+  BOOKING
+  TOPUP
+}
+
+enum AdPaymentStatus {
+  /// Checkout open until expiresAt.
+  PENDING
+  /// Applied: booking paid or wallet credited.
+  CAPTURED
+  /// Never paid (failed for good or expired); a reserved bonus went back.
+  FAILED
+  /// Captured but not applicable (booking gone or changed, seats taken, wallet closed):
+  /// 100 % back to the source.
+  RETURNED
+}
+
+model AdPayment {
+  /// Also the payment-service referenceId (one payment-service payment per row).
+  id                 String          @id @default(uuid(7)) @db.Uuid
+  advertiserId       String          @db.Uuid
+  kind               AdPaymentKind
+  bookingId          String?         @db.Uuid
+  /// Booking editVersion at pay start (a late capture applies only if unchanged).
+  bookingVersion     Int?
+  /// What was paid for: days, fares and totals (a late capture re-takes exactly these seats).
+  quote              Json?
+  amountPaise        BigInt
+  bonusReservedPaise BigInt          @default(0)
+  status             AdPaymentStatus @default(PENDING)
+  /// payment-service payment id once the checkout is open.
+  gatewayPaymentId   String?         @unique @db.Uuid
+  providerOrderId    String?         @db.VarChar(64)
+  expiresAt          DateTime
+  capturedAt         DateTime?
+  capturedPaise      BigInt          @default(0)
+  failureCode        String?         @db.VarChar(60)
+  /// The vendor user who started it.
+  userId             String          @db.Uuid
+  version            Int             @default(0)
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @default(now()) @updatedAt
+
+  /// Edit / delete guard (a PENDING payment blocks both).
+  @@index([bookingId, status])
+  /// Closure check.
+  @@index([advertiserId, status])
+  @@map("ad_payments")
+}
+
+enum AdSourceRefundStatus {
+  /// Asked of payment-service (ads.refund_requested.v1), outcome pending.
+  REQUESTED
+  PROCESSED
+  /// The gateway refused for good: closed in payment-service, then paid into wallet cash.
+  WALLET_CREDITED
+}
+
+model AdSourceRefund {
+  /// Also the payment-service sourceRef suffix (`ads:<id>`).
+  id              String               @id @default(uuid(7)) @db.Uuid
+  advertiserId    String               @db.Uuid
+  /// The ad payment refunded (its gateway payment).
+  paymentId       String               @db.Uuid
+  bookingId       String?              @db.Uuid
+  adjustmentId    String?              @db.Uuid
+  /// Credit note issued for this refund, if any.
+  invoiceId       String?              @db.Uuid
+  amountPaise     BigInt
+  /// LATE_CAPTURE, REJECTED, UNDER_DELIVERY, MANUAL_CREDIT, WALLET_CLOSED
+  reason          String               @db.VarChar(40)
+  status          AdSourceRefundStatus @default(REQUESTED)
+  /// payment-service refund id and bank reference, from the outcome.
+  gatewayRefundId String?              @db.Uuid
+  arn             String?              @db.VarChar(64)
+  createdAt       DateTime             @default(now())
+  settledAt       DateTime?
+
+  @@index([advertiserId, status])
+  @@index([paymentId])
+  @@map("ad_source_refunds")
+}

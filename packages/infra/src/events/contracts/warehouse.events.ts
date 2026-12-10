@@ -42,6 +42,16 @@ export const WAREHOUSE_EVENTS = {
   /** D-67: trip snapshot (logistics-service projection; driver push on assignment changes). */
   tripChanged: 'dispatch.trip_changed.v1',
   tripAssetsReconciled: 'dispatch.trip_assets_reconciled.v1',
+  /** D-74 W6: GRNs posted for a receiving (accounting stock; analytics / finance consume later). */
+  grnPosted: 'warehouse.grn_posted.v1',
+  /** D-74 W1: an alert opened (notification-service fans HIGH / CRITICAL out to the warehouse). */
+  alertRaised: 'warehouse.alert_raised.v1',
+  /** D-74 W13: bins frozen for a cycle count. */
+  binsFrozen: 'warehouse.bins_frozen.v1',
+  /** D-74: a personal notice for one staff user (notification-service USER audience). */
+  userNotice: 'warehouse.user_notice.v1',
+  /** D-75 W11.13: message the buyer about a shipment (template + ids; no tracking token). */
+  notifyRequested: 'shipment.notify_requested.v1',
 } as const;
 
 export type WarehouseEventType = (typeof WAREHOUSE_EVENTS)[keyof typeof WAREHOUSE_EVENTS];
@@ -392,7 +402,77 @@ export interface DispatchTripAssetsReconciledV1 {
   confirmedAt: string;
 }
 
+/** D-74 W6: one GRN per CN of a receiving, posted in one transaction. */
+export interface WarehouseGrnPostedV1 {
+  receivingId: string;
+  rcvNo: string;
+  warehouseId: string;
+  vendorId: string | null;
+  grns: { grnNo: string; cnNo: string; receiptId: string; poNo: string | null; acceptedUnits: number }[];
+  postedAt: string;
+}
+
+/** D-74 W1: alert opened. Severity HIGH / CRITICAL is pushed to staff holding inventory.view there. */
+export interface WarehouseAlertRaisedV1 {
+  alertId: string;
+  warehouseId: string;
+  type: string;
+  severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  title: string;
+  detail: string;
+  deepLink: string | null;
+  raisedAt: string;
+}
+
+/** D-74 W13: bins frozen by a count (ids + codes only). */
+export interface WarehouseBinsFrozenV1 {
+  countId: string;
+  countNo: string;
+  warehouseId: string;
+  binCodes: string[];
+  frozenBy: string;
+  frozenAt: string;
+}
+
+/** D-74: personal notice → notification-service USER audience (reaches the handheld via SSE). */
+export interface WarehouseUserNoticeV1 {
+  userId: string;
+  warehouseId: string;
+  /** D-75 adds SHORT_PICK (resolved), WAVE (released / zone), RESTOCK, MAINTENANCE_DUE. */
+  kind: 'OVERRIDE_DECIDED' | 'COUNT_ASSIGNED' | 'TASK_ASSIGNED' | 'SHORT_PICK' | 'WAVE' | 'RESTOCK' | 'MAINTENANCE_DUE';
+  refNo: string;
+  title: string;
+  body: string;
+  deepLink: string | null;
+}
+
+/**
+ * D-75 W11.13: message the buyer about a shipment (staff "Notify" or a confirmed re-delivery slot).
+ * Ids, numbers and the template only: the tracking link is fetched at SMS send time, never carried.
+ */
+/**
+ * Stored / shown in place of a tracking URL (the token is a bearer secret). notification-service
+ * renders it into the SMS text it stores and swaps in the real link only in memory at send time.
+ */
+export const TRACKING_URL_MASK = '…/track/••••';
+
+export interface ShipmentNotifyRequestedV1 {
+  shipmentId: string;
+  shipmentNo: string;
+  orderId: string;
+  orderNo: string;
+  template: 'shipment.dispatched' | 'shipment.slot_confirmed';
+  channel: 'SMS' | 'PUSH';
+  /** slot_confirmed: the new delivery window as an IST label, e.g. "10 Dec, 10:00-13:00". */
+  slotLabel: string | null;
+  requestedAt: string;
+}
+
 export interface WarehouseEventMap {
+  'warehouse.grn_posted.v1': WarehouseGrnPostedV1;
+  'warehouse.alert_raised.v1': WarehouseAlertRaisedV1;
+  'warehouse.bins_frozen.v1': WarehouseBinsFrozenV1;
+  'warehouse.user_notice.v1': WarehouseUserNoticeV1;
   'dispatch.driver_changed.v1': DispatchDriverChangedV1;
   'dispatch.vehicle_changed.v1': DispatchVehicleChangedV1;
   'dispatch.trip_changed.v1': DispatchTripChangedV1;
@@ -406,6 +486,7 @@ export interface WarehouseEventMap {
   'shipment.status_changed.v1': ShipmentStatusChangedV1;
   'shipment.dispatched.v1': ShipmentDispatchedV1;
   'shipment.split_planned.v1': ShipmentSplitPlannedV1;
+  'shipment.notify_requested.v1': ShipmentNotifyRequestedV1;
   'warehouse.job_failed.v1': WarehouseJobFailedV1;
   'warehouse.stock_cutover.v1': WarehouseStockCutoverV1;
   'warehouse.stock_changed.v1': WarehouseStockChangedV1;

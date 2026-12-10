@@ -18,6 +18,7 @@
     "./auth": "./src/auth/index.ts",
     "./gst": "./src/gst/index.ts",
     "./stats": "./src/stats/index.ts",
+    "./metrics": "./src/metrics/index.ts",
     "./lookup": "./src/lookup/index.ts"
   },
   "scripts": {

@@ -23,6 +23,8 @@ const SENSITIVE_KEYS = [
   'pan',
   'panNumber',
   'upiId',
+  // D-75: the customer tracking link carries a bearer token.
+  'trackingUrl',
 ] as const;
 
 const HTTP_PATHS = [

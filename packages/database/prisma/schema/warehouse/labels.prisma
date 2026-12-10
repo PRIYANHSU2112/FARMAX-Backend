@@ -1,0 +1,199 @@
+/// D-74 W7 QR labels. UNIT labels are the unit QR rows (`WmsStockUnit`: parentCode, labelJobId,
+/// print / scan status); this file holds the label queue per CN, jobs, PARENT labels only
+/// (PALLET / CARTON / CASE), print jobs, scans and vendor barcode maps.
+
+enum WmsLabelLevel {
+  PALLET
+  CARTON
+  CASE
+  UNIT
+}
+
+enum WmsLabelQueueStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  VOID
+}
+
+enum WmsLabelJobStatus {
+  GENERATING
+  GENERATED
+  FAILED
+  CANCELLED
+}
+
+enum WmsLabelStatus {
+  ACTIVE
+  /// Some of its units moved apart (engine move); scan the units instead.
+  BROKEN
+  VOID
+  /// Relabelled with WRONG_DATA: `replacesCode` on the new label points here.
+  REPLACED
+}
+
+enum WmsPrintJobStatus {
+  QUEUED
+  PRINTING
+  DONE
+  FAILED
+  CANCELLED
+}
+
+/// Label queue: one row per vendor CN (made at receiving confirm). Hierarchy per CN line lives
+/// here as JSON `{ "<lineNo>": [{ level, qtyPerParent }] }`.
+model WmsLabelConsignment {
+  receiptId        String              @id @db.Uuid
+  cnNo             String              @db.VarChar(20)
+  warehouseId      String              @db.Uuid
+  vendorId         String?             @db.Uuid
+  restockRequestId String?             @db.Uuid
+  poNo             String?             @db.VarChar(20)
+  receivingId      String?             @db.Uuid
+  status           WmsLabelQueueStatus @default(PENDING)
+  hierarchy        Json                @default("{}")
+  /// Distinct SKUs on the CN (queue product filter).
+  variantIds       String[]            @db.Uuid
+  productCount     Int
+  totalQty         Int
+  labelsCount      Int                 @default(0)
+  createdAt        DateTime            @default(now())
+  completedAt      DateTime?
+  completedBy      String?             @db.Uuid
+  version          Int                 @default(1)
+
+  @@index([warehouseId, status, createdAt(sort: Desc)])
+  @@index([cnNo])
+  @@index([variantIds], type: Gin)
+  @@map("warehouse_label_consignments")
+}
+
+/// LBL-YYMM-#### label job for one CN line. One open (GENERATING / GENERATED) job per line
+/// (partial unique index in the migration). > 500 labels run as a BullMQ job (202 + poll).
+model WmsLabelJob {
+  id             String            @id @default(uuid(7)) @db.Uuid
+  jobNo          String            @unique @db.VarChar(20)
+  warehouseId    String            @db.Uuid
+  receiptId      String            @db.Uuid
+  lineNo         Int
+  batchId        String            @db.Uuid
+  variantId      String            @db.Uuid
+  unitQty        Int
+  /// [{ level, qtyPerParent }] (top level first, UNIT last).
+  levels         Json
+  /// { PALLET?: n, CARTON?: n, CASE?: n, UNIT: n }
+  counts         Json
+  labelCount     Int
+  status         WmsLabelJobStatus
+  attempts       Int               @default(0)
+  lastError      String?           @db.VarChar(500)
+  idempotencyKey String            @unique @db.VarChar(64)
+  createdBy      String?           @db.Uuid
+  createdAt      DateTime          @default(now())
+  generatedAt    DateTime?
+  cancelledAt    DateTime?
+  cancelledBy    String?           @db.Uuid
+  version        Int               @default(1)
+
+  @@index([warehouseId, createdAt(sort: Desc)])
+  @@index([receiptId, lineNo])
+  @@map("warehouse_label_jobs")
+}
+
+/// Parent labels (PALLET / CARTON / CASE). Units point at their lowest parent
+/// (`WmsStockUnit.parentCode`); parents point at the level above.
+model WmsLabel {
+  code          String         @id @db.VarChar(64)
+  level         WmsLabelLevel
+  warehouseId   String         @db.Uuid
+  jobId         String         @db.Uuid
+  receiptId     String         @db.Uuid
+  lineNo        Int
+  batchId       String         @db.Uuid
+  variantId     String         @db.Uuid
+  parentCode    String?        @db.VarChar(64)
+  seq           Int
+  childCount    Int
+  unitCount     Int
+  status        WmsLabelStatus @default(ACTIVE)
+  /// NOT_PRINTED · PRINTED
+  printStatus   String         @default("NOT_PRINTED") @db.VarChar(12)
+  printCount    Int            @default(0)
+  /// NOT_SCANNED · VERIFIED · INVALID
+  scanStatus    String         @default("NOT_SCANNED") @db.VarChar(12)
+  lastScannedAt DateTime?
+  replacesCode  String?        @db.VarChar(64)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  @@index([jobId, level, seq])
+  @@index([parentCode])
+  @@map("warehouse_labels")
+}
+
+/// PRJ-YYMM-#### print job: the backend renders PDF / ZPL, the browser prints and reports
+/// progress (`sent`, `printed`, `error` e.g. PAPER_OUT). A reprint carries `reprintOf` + reason.
+model WmsLabelPrintJob {
+  id          String            @id @default(uuid(7)) @db.Uuid
+  printNo     String            @unique @db.VarChar(20)
+  warehouseId String            @db.Uuid
+  labelJobId  String?           @db.Uuid
+  receiptId   String?           @db.Uuid
+  codes       String[]
+  format      String            @db.VarChar(4)
+  printerId   String?           @db.VarChar(64)
+  total       Int
+  sent        Int               @default(0)
+  printed     Int               @default(0)
+  status      WmsPrintJobStatus @default(QUEUED)
+  error       String?           @db.VarChar(200)
+  reprintOf   String?           @db.Uuid
+  reason      String?           @db.VarChar(300)
+  createdBy   String?           @db.Uuid
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  version     Int               @default(1)
+
+  @@index([warehouseId, createdAt(sort: Desc)])
+  @@index([labelJobId])
+  @@index([codes], type: Gin)
+  @@map("warehouse_label_print_jobs")
+}
+
+/// Append-only label scan log (unit and parent codes): VERIFIED or INVALID + reason.
+model WmsLabelScan {
+  id                String         @id @default(uuid(7)) @db.Uuid
+  warehouseId       String         @db.Uuid
+  code              String         @db.VarChar(64)
+  level             WmsLabelLevel?
+  result            String         @db.VarChar(10)
+  reason            String?        @db.VarChar(24)
+  receiptId         String?        @db.Uuid
+  expectedReceiptId String?        @db.Uuid
+  scannedBy         String?        @db.Uuid
+  scannedAt         DateTime       @default(now())
+
+  @@index([warehouseId, scannedAt(sort: Desc)])
+  @@index([code, scannedAt(sort: Desc)])
+  @@map("warehouse_label_scans")
+}
+
+/// Vendor barcode → variant (02.65). One ACTIVE row per barcode (partial unique in the migration).
+model WmsBarcodeMap {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  vendorBarcode String    @db.VarChar(64)
+  variantId     String    @db.Uuid
+  vendorId      String?   @db.Uuid
+  /// ACTIVE · RETIRED
+  status        String    @default("ACTIVE") @db.VarChar(8)
+  note          String?   @db.VarChar(300)
+  createdBy     String?   @db.Uuid
+  createdAt     DateTime  @default(now())
+  retiredAt     DateTime?
+  retiredBy     String?   @db.Uuid
+  version       Int       @default(1)
+
+  @@index([variantId])
+  @@index([vendorBarcode])
+  @@map("warehouse_barcode_maps")
+}

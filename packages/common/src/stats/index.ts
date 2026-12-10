@@ -46,6 +46,26 @@ export const statsQuery = (extra: Record<string, Joi.Schema> = {}): Joi.ObjectSc
       'stats.wide': `The range may be at most ${String(MAX_STATS_DAYS)} days`,
     });
 
+const IST_MS = 5.5 * 3_600_000;
+
+/** The India day of an instant, `YYYY-MM-DD` (default: now). */
+export const istToday = (now = Date.now()): string =>
+  new Date(now + IST_MS).toISOString().slice(0, 10);
+
+/** Midnight India time of the day holding `now` (a server in UTC must not use setHours). */
+export const istDayStart = (now = Date.now()): Date =>
+  new Date(`${istToday(now)}T00:00:00.000+05:30`);
+
+/** The range of the same length just before `range` ("vs previous period"). */
+export const previousRange = ({ from, to }: StatsRange): StatsRange => {
+  const days = Math.round((Date.parse(to) - Date.parse(from)) / DAY_MS) + 1;
+  const end = Date.parse(from) - DAY_MS;
+  return {
+    from: new Date(end - (days - 1) * DAY_MS).toISOString().slice(0, 10),
+    to: new Date(end).toISOString().slice(0, 10),
+  };
+};
+
 /** IST days → half-open instants for a database filter: `gte` ≤ t < `lt`. */
 export const istRange = ({ from, to }: StatsRange): { gte: Date; lt: Date } => ({
   gte: new Date(`${from}T00:00:00.000+05:30`),

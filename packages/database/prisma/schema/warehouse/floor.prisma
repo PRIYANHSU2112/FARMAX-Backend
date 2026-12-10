@@ -1,0 +1,155 @@
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// D-74 W8 floor: put-away (PA), replenishment (RP) and bin transfer (BT) tasks, their scans,
+// unit claims (one open task per unit QR), override / deviation approvals (OVR) and the per
+// warehouse put-away strategy. Stock moves only through the stock engine (BIN_MOVE + refNo).
+// Partial unique indexes (raw SQL in the migration): one live put-away per receipt line, one open
+// replenishment per destination bin + SKU.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+enum WmsFloorTaskKind {
+  PUTAWAY
+  REPLENISH
+  BIN_TRANSFER
+}
+
+enum WmsFloorTaskStatus {
+  OPEN
+  ASSIGNED
+  IN_PROGRESS
+  PENDING_APPROVAL
+  DONE
+  CANCELLED
+}
+
+model WmsFloorTask {
+  id              String             @id @default(uuid(7)) @db.Uuid
+  /// PA- / RP- / BT-YYMM-NNNN
+  taskNo          String             @unique @db.VarChar(20)
+  kind            WmsFloorTaskKind
+  status          WmsFloorTaskStatus @default(OPEN)
+  warehouseId     String             @db.Uuid
+  variantId       String             @db.Uuid
+  batchId         String             @db.Uuid
+  ownerType       WmsOwnerType
+  vendorId        String?            @db.Uuid
+  /// Put-away source: the CN line (receipt) the stock came in on.
+  receiptId       String?            @db.Uuid
+  lineNo          Int?
+  cnNo            String?            @db.VarChar(20)
+  /// Bin the stock leaves (null = unbinned dock stock for put-away).
+  sourceBinId     String?            @db.Uuid
+  /// Planned destination (replenishment / bin transfer); put-away uses allocatedBinId.
+  destBinId       String?            @db.Uuid
+  qty             Int
+  scannedQty      Int                @default(0)
+  allocatedBinId  String?            @db.Uuid
+  /// Units held on allocatedBinId while the task is open (counts against bin capacity).
+  allocatedQty    Int                @default(0)
+  approvalId      String?            @db.Uuid
+  usedAlternate   Boolean            @default(false)
+  sourceScannedAt DateTime?
+  binVerifiedAt   DateTime?
+  /// LOW · NORMAL · HIGH · URGENT
+  priority        String             @default("NORMAL") @db.VarChar(8)
+  /// Variant temperature class at creation (queue filter).
+  storageClass    String             @db.VarChar(10)
+  assigneeId      String?            @db.Uuid
+  assignedAt      DateTime?
+  startedAt       DateTime?
+  completedAt     DateTime?
+  completedBy     String?            @db.Uuid
+  movedQty        Int                @default(0)
+  cancelledAt     DateTime?
+  cancelledBy     String?            @db.Uuid
+  cancelReason    String?            @db.VarChar(300)
+  createKey       String?            @unique @db.VarChar(80)
+  confirmKey      String?            @unique @db.VarChar(80)
+  createdBy       String?            @db.Uuid
+  version         Int                @default(0)
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  @@index([warehouseId, kind, status, createdAt])
+  @@index([assigneeId, status])
+  @@index([allocatedBinId, status])
+  @@index([receiptId])
+  @@index([destBinId, status])
+  @@map("warehouse_floor_tasks")
+}
+
+/// Append-only: every scan / verify attempt on a floor task (accepted or refused).
+model WmsFloorScan {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  taskId     String   @db.Uuid
+  /// ITEM · BIN · SOURCE · DEST
+  step       String   @db.VarChar(8)
+  code       String   @db.VarChar(80)
+  /// SCAN · MANUAL
+  method     String   @db.VarChar(8)
+  reasonCode String?  @db.VarChar(30)
+  /// UNIT · PARENT · BATCH · BIN
+  kind       String?  @db.VarChar(8)
+  qty        Int      @default(0)
+  ok         Boolean
+  reason     String?  @db.VarChar(40)
+  userId     String   @db.Uuid
+  createdAt  DateTime @default(now())
+
+  @@index([taskId, createdAt])
+  @@map("warehouse_floor_scans")
+}
+
+/// One open floor task per unit QR: inserted on scan, deleted when the task closes.
+model WmsUnitClaim {
+  unitCode  String   @id @db.VarChar(64)
+  taskId    String   @db.Uuid
+  createdAt DateTime @default(now())
+
+  @@index([taskId])
+  @@map("warehouse_unit_claims")
+}
+
+enum WmsFloorApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model WmsFloorApproval {
+  id           String                 @id @default(uuid(7)) @db.Uuid
+  /// OVR-YYMM-NNNN
+  approvalNo   String                 @unique @db.VarChar(20)
+  taskId       String                 @db.Uuid
+  warehouseId  String                 @db.Uuid
+  /// OVERRIDE (bin outside the suggestion) · DEVIATION (qty / step deviation)
+  type         String                 @db.VarChar(10)
+  binId        String                 @db.Uuid
+  reasonCode   String                 @db.VarChar(30)
+  note         String?                @db.VarChar(500)
+  status       WmsFloorApprovalStatus @default(PENDING)
+  requestedBy  String                 @db.Uuid
+  decidedBy    String?                @db.Uuid
+  decidedAt    DateTime?
+  decisionNote String?                @db.VarChar(500)
+  version      Int                    @default(0)
+  createdAt    DateTime               @default(now())
+
+  @@index([warehouseId, status, createdAt])
+  @@index([taskId])
+  @@map("warehouse_floor_approvals")
+}
+
+/// Put-away strategy per warehouse (rule order + switches). Compatibility can never be bypassed.
+model WmsPutawayStrategy {
+  warehouseId String   @id @db.Uuid
+  /// [{type, priority, enabled, params?}]
+  rules       Json
+  /// RULE-YYMM-NNNN of the last change.
+  auditNo     String?  @db.VarChar(20)
+  version     Int      @default(0)
+  updatedBy   String?  @db.Uuid
+  updatedAt   DateTime @updatedAt
+
+  @@map("warehouse_putaway_strategies")
+}

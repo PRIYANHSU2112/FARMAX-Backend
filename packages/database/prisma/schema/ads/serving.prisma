@@ -1,0 +1,22 @@
+// ads-service feature: serving (D-73). Ad-side read model of packs, fed by inventory, product
+// and quality events; the serve API reads it with the farm's depot.
+
+/// One pack as ads see it. A pack with no row (or stockSequence 0) has no depot report yet:
+/// serving then uses product-service's network stock flag.
+model AdProductState {
+  variantId     String   @id @db.Uuid
+  productId     String?  @db.Uuid
+  /// false after product.suspended / variant_deactivated; true again on product.published.
+  active        Boolean  @default(true)
+  /// A batch of this pack was recalled (quality decision).
+  recalled      Boolean  @default(false)
+  /// Depots with sellable stock (inventory byNode, the full set).
+  stockNodeIds  String[] @default([])
+  inStock       Boolean  @default(true)
+  /// inventory sequence (monotonic per variant): older events are ignored.
+  stockSequence Int      @default(0)
+  updatedAt     DateTime @default(now()) @updatedAt
+
+  @@index([productId])
+  @@map("ad_product_states")
+}

@@ -1,0 +1,224 @@
+// ads-service (D-73) feature: bookings. A campaign groups an advertiser's bookings; a booking is
+// one placement on chosen days for one frozen audience. One TRANSITIONS table drives its status,
+// every step is an ad_booking_events row. Money is integer paise; fares and tax parts are whole
+// rupees. A booking keeps the fare of each day it was held at (rate card changes never touch it).
+
+enum AdObjective {
+  BRAND_AWARENESS
+  PRODUCT_PROMOTION
+  /// Needs a live clearance offer; the only objective that may book P6.
+  CLEARANCE_PUSH
+  /// The click opens Book a Sales Call.
+  SALES_CALL
+}
+
+enum AdBookingStatus {
+  DRAFT
+  /// Seats held for 15 minutes (longer while a Razorpay payment is open).
+  HELD
+  PENDING_AUTHORIZATION
+  PENDING_VALIDATION
+  PENDING_CLINICAL
+  RETURNED
+  SCHEDULED
+  LIVE
+  PAUSED
+  COMPLETED
+  CANCELLED
+  REJECTED
+  /// Creative still unapproved 24 h before the start: seats freed, 100 % back to the wallet.
+  RELEASED
+}
+
+/// Where a click on the ad goes (the objective decides which are allowed).
+enum AdDestination {
+  PRODUCT_PAGE
+  BRAND_STORE
+  CATEGORY_PAGE
+  CLEARANCE_OFFER
+  SALES_CALL
+}
+
+enum AdPaidVia {
+  WALLET
+  RAZORPAY
+}
+
+enum AdBookingDayStatus {
+  HELD
+  SOLD
+}
+
+model AdCampaign {
+  id           String      @id @default(uuid(7)) @db.Uuid
+  advertiserId String      @db.Uuid
+  name         String      @db.VarChar(80)
+  objective    AdObjective
+  createdBy    String      @db.Uuid
+  createdAt    DateTime    @default(now())
+
+  @@index([advertiserId, createdAt, id])
+  @@map("ad_campaigns")
+}
+
+model AdBooking {
+  id                  String           @id @default(uuid(7)) @db.Uuid
+  /// AD-26-0318: year of creation + a database sequence.
+  bookingNo           String           @unique @db.VarChar(16)
+  advertiserId        String           @db.Uuid
+  campaignId          String           @db.Uuid
+  objective           AdObjective
+  /// The advertised product and pack (every objective except brand awareness).
+  productId           String?          @db.Uuid
+  variantId           String?          @db.Uuid
+  /// Category of the product (P2 / P3 seats are per category).
+  categoryId          String?          @db.Uuid
+  brandId             String?          @db.Uuid
+  // Audience filters, AND-combined (an empty list = any); frozen by the hold.
+  territoryCodes      String[]
+  mandalKeys          String[]
+  pinCodes            String[]
+  /// farm-service AgeBand values.
+  ageBands            String[]
+  /// farm-service ProductionType values.
+  productionTypes     String[]
+  /// Backyard (B2C) farms too: only for packs listed for B2C (FR-ADS-09).
+  includeB2c          Boolean          @default(false)
+  /// Mandals with reachable farms at the hold: one seat per mandal per day.
+  seatMandals         String[]
+  audienceFarms       Int?
+  placementCode       AdPlacementCode?
+  /// Chosen IST days, sorted.
+  days                DateTime[]       @db.Date
+  startDate           DateTime?        @db.Date
+  endDate             DateTime?        @db.Date
+  creativeId          String?          @db.Uuid
+  /// Creative version sent to review (frozen at pay / resubmit; edits are refused while in review).
+  creativeVersion     Int?
+  /// Rx product or disease claim: content approval goes on to the Clinical Lead.
+  needsClinical       Boolean          @default(false)
+  destination         AdDestination?
+  status              AdBookingStatus  @default(DRAFT)
+  statusReason        String?          @db.VarChar(500)
+  holdExpiresAt       DateTime?
+  // Review gates (FR-ADS-06/07): three different people; the SLA clock runs in working time.
+  gateEnteredAt       DateTime?
+  slaDueAt            DateTime?
+  slaBreachedAt       DateTime?
+  authorizedBy        String?          @db.Uuid
+  authorizedAt        DateTime?
+  validatedBy         String?          @db.Uuid
+  validatedAt         DateTime?
+  clinicalBy          String?          @db.Uuid
+  clinicalAt          DateTime?
+  /// Codes of the last return (CV-01 …); the vendor fixes these.
+  returnCodes         String[]         @default([])
+  returnCount         Int              @default(0)
+  /// The rate card that priced the hold.
+  rateCardId          String?          @db.Uuid
+  subtotalPaise       BigInt           @default(0)
+  /// Launch-partner discount (a separate invoice line).
+  launchDiscountPaise BigInt           @default(0)
+  /// Wallet bonus used (a discount before GST).
+  bonusUsedPaise      BigInt           @default(0)
+  taxablePaise        BigInt           @default(0)
+  cgstPaise           BigInt           @default(0)
+  sgstPaise           BigInt           @default(0)
+  igstPaise           BigInt           @default(0)
+  totalPaise          BigInt           @default(0)
+  paidVia             AdPaidVia?
+  paidAt              DateTime?
+  invoiceId           String?          @db.Uuid
+  /// Cash and bonus refunded so far (cumulative allocation: totals never drift).
+  refundedPaise       BigInt           @default(0)
+  bonusRefundedPaise  BigInt           @default(0)
+  // Serving (rule 21): the eight conditions and why the ad is stopped. The ad resumes on its own
+  // only when `pauseCauses` is empty; ADMIN is cleared only by a manual resume.
+  /// STOCK_OUT · PRODUCT · RECALL · LICENCE · CREATIVE · PLACEMENT · AUDIENCE · ADMIN
+  pauseCauses         String[]         @default([])
+  /// Status to return to when every cause clears (SCHEDULED or LIVE).
+  pausedFrom          AdBookingStatus?
+  /// { authorised, paid, inStock, audience, creative, product, licence, placement, checkedAt }
+  conditions          Json             @default("{}")
+  /// Depots serving the booking's mandals (farm pin codes): out of stock = none of them has stock.
+  serveNodeIds        String[]         @default([])
+  liveAt              DateTime?
+  completedAt         DateTime?
+  cancelledAt         DateTime?
+  /// The one free date change (≥ 7 days before the start) is used.
+  dateChangeUsed      Boolean          @default(false)
+  /// Delivery totals frozen at settle (last day + 7 days, after the event replay window).
+  results             Json?
+  resultsFinalAt      DateTime?
+  /// A make-good: the zero-fare booking that makes up for this one.
+  makeGoodOf          String?          @db.Uuid
+  /// Bumped by vendor edits only; a late Razorpay capture applies only if it is unchanged.
+  editVersion         Int              @default(0)
+  createdBy           String           @db.Uuid
+  version             Int              @default(0)
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @default(now()) @updatedAt
+
+  dayRows AdBookingDay[]
+  events  AdBookingEvent[]
+
+  @@index([advertiserId, createdAt, id])
+  /// Admin stats over a date range (range column first).
+  @@index([createdAt, status])
+  @@index([campaignId])
+  /// Review queue in SLA order + the SLA sweep.
+  @@index([status, slaDueAt, id])
+  @@index([makeGoodOf])
+  // Partial (raw SQL): settle sweep `(endDate) WHERE status = 'COMPLETED' AND resultsFinalAt IS NULL`.
+  @@map("ad_bookings")
+}
+
+/// A held or sold slot-day with the fare it was held at.
+model AdBookingDay {
+  bookingId       String             @db.Uuid
+  day             DateTime           @db.Date
+  farePaise       BigInt
+  /// Launch-partner discount on this day's fare.
+  discountPaise   BigInt             @default(0)
+  /// { reachBase, season, fillTag, multipliers, floor, ceiling, clamped }
+  breakdown       Json
+  status          AdBookingDayStatus @default(HELD)
+  /// Minutes the ad was stopped that day, per cause (day-close): { STOCK_OUT: 90, … , total }.
+  downMinutes     Json?
+  /// Stopped ≥ 12 h that day: credited back in full (rule 21).
+  creditedAt      DateTime?
+  /// Net fare (after launch discount and bonus, before GST) recognised as revenue at day-close.
+  recognisedPaise BigInt             @default(0)
+
+  booking AdBooking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@id([bookingId, day])
+  @@index([day, status])
+  @@map("ad_booking_days")
+}
+
+/// Every step of a booking (status changes and money steps), with who did it.
+model AdBookingEvent {
+  id            String           @id @default(uuid(7)) @db.Uuid
+  bookingId     String           @db.Uuid
+  /// HOLD, HOLD_EXPIRED, PAYMENT_STARTED, PAID, … (a step may keep the status).
+  action        String           @db.VarChar(40)
+  fromStatus    AdBookingStatus?
+  toStatus      AdBookingStatus
+  note          String?          @db.VarChar(500)
+  /// Review gate that decided: AUTHORIZATION, VALIDATION, CLINICAL.
+  gate          String?          @db.VarChar(16)
+  /// Return / reject codes (CV-01 …, AU-01 …).
+  codes         String[]         @default([])
+  /// Label-safe wording a reviewer offers with a return.
+  suggestedText String?          @db.VarChar(500)
+  /// null = the system.
+  actorId       String?          @db.Uuid
+  at            DateTime         @default(now())
+
+  booking AdBooking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId, at])
+  @@index([at, toStatus])
+  @@map("ad_booking_events")
+}
