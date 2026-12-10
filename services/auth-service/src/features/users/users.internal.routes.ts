@@ -27,6 +27,21 @@ export const usersInternalRoutes: FastifyPluginAsync = async (app) => {
     },
   );
 
+  // D-71 wallet-service referral claim: account age + latest device hashes (no PII).
+  app.get<{ Params: { id: string } }>(
+    '/:id/risk',
+    { schema: { hide: true, params: Joi.object({ id: ID.required() }) }, onRequest: [guard] },
+    async (request) => {
+      const { id } = request.params;
+      const [createdAt, deviceHashes] = await Promise.all([
+        request.diScope.resolve('usersService').createdAtOf(id),
+        request.diScope.resolve('authService').recentDeviceHashes(id),
+      ]);
+      if (createdAt === null) throw new NotFoundError('User not found');
+      return { success: true, data: { createdAt: createdAt.toISOString(), deviceHashes } };
+    },
+  );
+
   // POST (not GET): up to 100 ids do not fit a query string. warehouse-service team / manager names.
   app.post<{ Body: { ids: string[] } }>(
     '/contacts',

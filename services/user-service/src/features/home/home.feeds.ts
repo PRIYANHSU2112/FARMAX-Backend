@@ -23,6 +23,8 @@ export const FEED_DEFS: Readonly<Record<FeedKey, { available: boolean; requiresL
     VET_AVAILABILITY: { available: false, requiresLogin: false },
     /** ⏳ no requirement calendar / vaccination schedule backend yet. */
     REQUIREMENT_DUE: { available: false, requiresLogin: true },
+    /** ads-service `GET /ads/serve?placement=P1_HOME_HERO` (D-73), never cached (frequency cap). */
+    SPONSORED_HERO: { available: true, requiresLogin: true },
   };
 
 const FEED_TIMEOUT_MS = 400;
@@ -51,7 +53,10 @@ export const flockContext = (farm: FarmFacts) => ({
  */
 export class HomeFeedsService {
   constructor(
-    private readonly deps: Pick<Cradle, 'orderClient' | 'farmClient' | 'redis' | 'logger'>,
+    private readonly deps: Pick<
+      Cradle,
+      'orderClient' | 'farmClient' | 'adsClient' | 'redis' | 'logger'
+    >,
   ) {}
 
   feeds(keys: readonly FeedKey[], ctx: HomeContext): Promise<FeedResult[]> {
@@ -83,6 +88,12 @@ export class HomeFeedsService {
           const items = await this.cached(key, userId, NEWS_TTL_SECONDS, () =>
             this.deps.farmClient.latestNews(bearer, NEWS_LIMIT, FEED_TIMEOUT_MS),
           );
+          return items.length === 0
+            ? { key, status: 'EMPTY', data: { items: [] } }
+            : { key, status: 'OK', data: { items } };
+        }
+        case 'SPONSORED_HERO': {
+          const items = await this.deps.adsClient.homeHero(bearer, FEED_TIMEOUT_MS);
           return items.length === 0
             ? { key, status: 'EMPTY', data: { items: [] } }
             : { key, status: 'OK', data: { items } };

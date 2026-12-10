@@ -135,12 +135,20 @@ export class AccessRepository {
     );
     const permissions = new Set<string>();
     const scoped = new Map<string, Set<string>>();
+    const vendorScoped = new Map<string, Set<string>>();
     const idle = rows
       .map((row) => row.role.sessionIdleMinutes)
       .filter((m): m is number => m !== null);
     for (const row of rows) {
       if (row.scopeType === 'GLOBAL') {
         for (const rp of row.role.permissions) permissions.add(rp.permission.key);
+        continue;
+      }
+      if (row.scopeType === 'VENDOR' && row.scopeId !== null) {
+        const keys = vendorScoped.get(row.scopeId) ?? new Set<string>();
+        for (const rp of row.role.permissions)
+          if (rp.permission.allowedScopes.includes('VENDOR')) keys.add(rp.permission.key);
+        vendorScoped.set(row.scopeId, keys);
         continue;
       }
       if (row.scopeType !== 'WAREHOUSE' || row.scopeId === null) continue;
@@ -154,10 +162,14 @@ export class AccessRepository {
       const extra = [...keys].filter((key) => !permissions.has(key)).sort();
       if (extra.length > 0) warehouses[warehouseId] = extra;
     }
+    const vendors: Record<string, string[]> = {};
+    for (const [vendorId, keys] of vendorScoped)
+      if (keys.size > 0) vendors[vendorId] = [...keys].sort();
     return {
       roles: [...new Set(rows.map((row) => row.role.key))].sort(),
       permissions: [...permissions].sort(),
       warehouses,
+      vendors,
       mfaRequired: rows.some((row) => row.role.mfaRequired),
       sessionIdleMinutes: idle.length > 0 ? Math.min(...idle) : null,
     };
@@ -389,8 +401,10 @@ export class AccessRepository {
     permission: string,
     warehouseId: string | null,
     now: Date,
+    vendorId: string | null = null,
   ): Promise<string[]> {
-    const scopes: Prisma.UserRoleWhereInput[] = [{ scopeType: 'GLOBAL' }];
+    const scopes: Prisma.UserRoleWhereInput[] =
+      vendorId === null ? [{ scopeType: 'GLOBAL' }] : [{ scopeType: 'VENDOR', scopeId: vendorId }];
     if (warehouseId !== null) scopes.push({ scopeType: 'WAREHOUSE', scopeId: warehouseId });
     const rows = await withPrismaErrors(() =>
       this.db.userRole.findMany({

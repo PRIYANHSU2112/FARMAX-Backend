@@ -35,6 +35,24 @@ export interface SearchConfig extends BaseConfig {
   EMBEDDING_DIMENSIONS: number;
   /** Query-embedding budget per search; over it → keyword fallback (`meta.degraded`). */
   EMBED_TIMEOUT_MS: number;
+  /** D-70 farmer assistant. false = kill switch (503 ASSISTANT_DISABLED). */
+  ASSISTANT_ENABLED: boolean;
+  /** Which LLM answers (embeddings stay OpenAI either way). */
+  AI_PROVIDER: 'anthropic' | 'openai';
+  /** Unset (anthropic) → the assistant answers 503 ASSISTANT_DISABLED. */
+  ANTHROPIC_API_KEY?: string;
+  /** Only for an API key not scoped to a workspace: sent as `anthropic-workspace-id`. */
+  ANTHROPIC_WORKSPACE_ID?: string;
+  /** Anthropic model id (default claude-opus-5-5; claude-haiku-5-5 is ~1/40 the cost). */
+  ASSISTANT_MODEL: string;
+  ASSISTANT_EFFORT: 'low' | 'medium' | 'high';
+  /** OpenAI chat model (required when AI_PROVIDER=openai). */
+  OPENAI_CHAT_MODEL?: string;
+  ASSISTANT_NAME: string;
+  /** Messages per user per 24 h. */
+  ASSISTANT_DAILY_LIMIT: number;
+  /** Whole-turn deadline; must stay below the 60 s turn lease. */
+  ASSISTANT_TURN_MS: number;
 }
 
 const offInTests = (parent: { NODE_ENV?: string }) => parent.NODE_ENV !== 'test';
@@ -75,6 +93,19 @@ const schema = Joi.object<SearchConfig>({
   OPENAI_EMBEDDING_MODEL: Joi.string().max(80).default('text-embedding-3-small'),
   EMBEDDING_DIMENSIONS: Joi.number().integer().min(64).max(3072).default(512),
   EMBED_TIMEOUT_MS: Joi.number().integer().min(100).max(10_000).default(800),
+  ASSISTANT_ENABLED: Joi.boolean().truthy('1').falsy('0').default(true),
+  AI_PROVIDER: Joi.string().valid('anthropic', 'openai').default('anthropic'),
+  ANTHROPIC_API_KEY: Joi.string().empty(''),
+  ANTHROPIC_WORKSPACE_ID: Joi.string().trim().max(100).empty(''),
+  ASSISTANT_MODEL: Joi.string().max(80).default('claude-opus-5-5'),
+  ASSISTANT_EFFORT: Joi.string().valid('low', 'medium', 'high').default('low'),
+  OPENAI_CHAT_MODEL: Joi.string()
+    .max(80)
+    .empty('')
+    .when('AI_PROVIDER', { is: 'openai', then: Joi.required() }),
+  ASSISTANT_NAME: Joi.string().trim().max(40).default('FarmX Sahayak'),
+  ASSISTANT_DAILY_LIMIT: Joi.number().integer().min(1).max(1000).default(50),
+  ASSISTANT_TURN_MS: Joi.number().integer().min(5_000).max(55_000).default(40_000),
 });
 
 /** The root `.env` sets a generic PORT for the gateway; this service reads SEARCH_SERVICE_PORT. */

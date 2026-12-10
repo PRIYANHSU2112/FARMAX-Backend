@@ -10,6 +10,7 @@ import type { EffectiveAttribute } from '../attributes/index.js';
 import type { StorefrontFilter } from './products.repository.js';
 import type {
   ProductCard,
+  VariantView,
   ProductFilterQuery,
   PublicListQuery,
   PublicSort,
@@ -19,6 +20,7 @@ import {
   toCard,
   toProductView,
   toPublicDetail,
+  toVariantView,
 } from './products.views.js';
 
 type Deps = Pick<
@@ -315,6 +317,27 @@ export class StorefrontService {
         row.deletedAt === null &&
         (visible === undefined || visible.has(row.categoryId)),
     }));
+  }
+
+  /**
+   * Internal (ads-service, D-73): the PUBLISHED products of some brands with every active pack
+   * (B2C flag per pack). Hidden categories are left out, so a page may be short.
+   */
+  async brandCards(
+    brandIds: readonly string[],
+    page: { cursor?: string; limit: number },
+    ids?: readonly string[],
+  ): Promise<Paginated<ProductCard & { variants: VariantView[] }>> {
+    const [rows, visible] = await Promise.all([
+      this.deps.productsRepository.brandCards(brandIds, page, ids),
+      this.deps.catalogClient.visibleCategoryIds(),
+    ]);
+    return {
+      ...rows,
+      items: rows.items
+        .filter((row) => visible === undefined || visible.has(row.categoryId))
+        .map((row) => ({ ...toCard(row), variants: row.variants.map(toVariantView) })),
+    };
   }
 
   async alternatives(slugOrId: string): Promise<ProductCard[]> {

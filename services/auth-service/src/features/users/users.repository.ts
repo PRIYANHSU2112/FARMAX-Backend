@@ -251,6 +251,15 @@ export class UsersRepository {
 
   // ── Internal lookups (notification-service, /internal/users) ─────────────────────────────
 
+  /** D-71: when a live user signed up (null when unknown or deleted). */
+  async createdAtOf(id: string): Promise<Date | null> {
+    const row = await this.db.user.findFirst({
+      where: { id, deletedAt: null },
+      select: { createdAt: true },
+    });
+    return row?.createdAt ?? null;
+  }
+
   /** Delivery details of one user (never credentials). Null when unknown or deleted. */
   async findContact(id: string): Promise<UserContact | null> {
     const row = await withPrismaErrors(() =>

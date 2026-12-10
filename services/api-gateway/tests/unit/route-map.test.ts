@@ -46,6 +46,7 @@ describe('route map', () => {
         VET_SERVICE_URL: 'http://vet:3016',
         SEARCH_SERVICE_URL: 'http://search:3017',
         LOGISTICS_SERVICE_URL: 'http://logistics:3018',
+        ADS_SERVICE_URL: 'http://ads:3019',
       }),
     ).toEqual([
       { prefix: '/v1/auth', upstream: 'http://auth:3001', rewritePrefix: '' },
@@ -152,10 +153,22 @@ describe('route map', () => {
       },
       { prefix: '/v1/wallet', upstream: 'http://wallet:3012', rewritePrefix: '/wallet' },
       { prefix: '/v1/rewards', upstream: 'http://wallet:3012', rewritePrefix: '/rewards' },
+      { prefix: '/v1/membership', upstream: 'http://wallet:3012', rewritePrefix: '/membership' },
+      { prefix: '/v1/referrals', upstream: 'http://wallet:3012', rewritePrefix: '/referrals' },
       {
         prefix: '/v1/admin/wallet',
         upstream: 'http://wallet:3012',
         rewritePrefix: '/admin/wallet',
+      },
+      {
+        prefix: '/v1/admin/membership',
+        upstream: 'http://wallet:3012',
+        rewritePrefix: '/admin/membership',
+      },
+      {
+        prefix: '/v1/admin/referrals',
+        upstream: 'http://wallet:3012',
+        rewritePrefix: '/admin/referrals',
       },
       {
         prefix: '/v1/wallet-service/health',
@@ -194,6 +207,12 @@ describe('route map', () => {
         prefix: '/v1/warehouse-service/health',
         upstream: 'http://warehouse:3014',
         rewritePrefix: '/health',
+      },
+      {
+        prefix: '/v1/public/track',
+        upstream: 'http://warehouse:3014',
+        rewritePrefix: '/public/track',
+        forwardPeer: true,
       },
       {
         prefix: '/v1/admin/quality',
@@ -237,6 +256,12 @@ describe('route map', () => {
         rewritePrefix: '/admin/search',
       },
       {
+        prefix: '/v1/assistant',
+        upstream: 'http://search:3017',
+        rewritePrefix: '/assistant',
+        forwardPeer: true,
+      },
+      {
         prefix: '/v1/search-service/health',
         upstream: 'http://search:3017',
         rewritePrefix: '/health',
@@ -251,6 +276,12 @@ describe('route map', () => {
         upstream: 'http://logistics:3018',
         rewritePrefix: '/health',
       },
+      ...['/ads', '/vendor/ads', '/admin/ads'].map((path) => ({
+        prefix: '/v1' + path,
+        upstream: 'http://ads:3019',
+        rewritePrefix: path,
+      })),
+      { prefix: '/v1/ads-service/health', upstream: 'http://ads:3019', rewritePrefix: '/health' },
     ]);
   });
 

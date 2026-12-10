@@ -130,6 +130,13 @@ export const createDocsSources = (config: GatewayConfig): DocsSource[] => [
     summary:
       'Driver app and logistics management (D-67): driver profiles, consent, compliance documents with four-eyes review, eligibility for warehouse trips, fleet and trip copies',
   },
+  {
+    service: 'ads-service',
+    baseUrl: config.ADS_SERVICE_URL,
+    publicPrefix: '/v1',
+    summary:
+      'Ad & campaign management (D-73): placements P1–P7, effective-dated rate cards approved by a second person, advertiser profiles, seat-map fares',
+  },
 ];
 
 /**

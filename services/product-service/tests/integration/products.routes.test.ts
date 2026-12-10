@@ -51,6 +51,9 @@ const build = async (
     alternatives: vi.fn(() => Promise.resolve([])),
     filters: vi.fn(() => Promise.resolve({ attributes: [], brands: [] })),
     internalCards: vi.fn(() => Promise.resolve([{ id: ID, name: 'Enrocin', available: true }])),
+    brandCards: vi.fn(() =>
+      Promise.resolve({ items: [{ id: ID, name: 'Enrocin', variants: [] }], nextCursor: null }),
+    ),
   };
   const products = {
     create: vi.fn(() => Promise.resolve({ id: ID, version: 0 })),
@@ -352,6 +355,22 @@ describe('internal + docs', () => {
       (await a.inject({ method: 'GET', url: `/internal/products/cards?${tooMany}`, headers }))
         .statusCode,
     ).toBe(422);
+  });
+
+  it('internal brand cards (ads-service): token required, paged, brandIds array or single', async () => {
+    const { a, storefront } = await build(null, [], { ...ENV, INTERNAL_SERVICE_TOKEN: TOKEN });
+    const url = `/internal/products/brand-cards?brandIds=${CAT}&brandIds=${ID}&limit=20`;
+    expect((await a.inject({ method: 'GET', url })).statusCode).toBe(401);
+    const res = await a.inject({ method: 'GET', url, headers: { 'x-internal-token': TOKEN } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json<{ data: { id: string }[] }>().data[0]?.id).toBe(ID);
+    expect(storefront.brandCards).toHaveBeenCalledWith([CAT, ID], { limit: 20 }, undefined);
+    const none = await a.inject({
+      method: 'GET',
+      url: '/internal/products/brand-cards',
+      headers: { 'x-internal-token': TOKEN },
+    });
+    expect(none.statusCode).toBe(422);
   });
 
   it('publishes an OpenAPI spec with storefront + admin product routes and no internal ones', async () => {

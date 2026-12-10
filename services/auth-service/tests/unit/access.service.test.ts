@@ -1,4 +1,5 @@
 import type { Tx } from '@farmx/database';
+import { authKeys } from '@farmx/infra/redis';
 import { describe, expect, it, vi } from 'vitest';
 
 import { AccessService } from '../../src/features/access/access.service.js';
@@ -10,6 +11,8 @@ const actor = { userId: 'admin', ip: null, userAgent: null, requestId: 'r' };
 const access = {
   roles: ['warehouse_manager'],
   permissions: ['inventory.view'],
+  warehouses: {},
+  vendors: {},
   mfaRequired: true,
   sessionIdleMinutes: 30,
 };
@@ -109,6 +112,17 @@ describe('permission resolution (Redis cache)', () => {
     expect(await t.service.hasPermission('u1', 'inventory.view')).toBe(true);
     expect(await t.service.hasPermission('u1', 'users.view')).toBe(false);
     expect(t.accessRepository.loadUserAccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads a cached entry written before vendors grants existed (D-73)', async () => {
+    const t = setup();
+    await t.service.getUserAccess('u1');
+    const key = authKeys.permissions('u1');
+    const before = JSON.parse((await t.redis.get(key)) ?? '{}') as Record<string, unknown>;
+    delete before.vendors;
+    await t.redis.set(key, JSON.stringify(before));
+    expect((await t.service.getUserAccess('u1')).vendors).toEqual({});
+    expect(t.accessRepository.loadUserAccess).toHaveBeenCalledTimes(2);
   });
 
   it('a role change (version bump) invalidates every cached entry', async () => {

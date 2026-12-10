@@ -226,6 +226,9 @@ const homeMeta = Joi.object({
 
 const FEED_DATA: Record<string, Joi.Schema> = {
   ORDER_LIVE: Joi.object().unknown(true).description('order-service order summary').allow(null),
+  SPONSORED_HERO: Joi.object({ items: Joi.array().items(Joi.object().unknown(true)) })
+    .description('ads-service served ads (P1 home hero): draw the Sponsored label + live chip')
+    .allow(null),
   NEWS_LATEST: Joi.object({ items: Joi.array().items(Joi.object().unknown(true)) }).allow(null),
   FLOCK_CONTEXT: Joi.object({
     farmId: Joi.string().guid(),
@@ -633,7 +636,7 @@ export const HOME_DOCS = {
     operationId: 'getHomeFeeds',
     summary: 'Live widget data by allowlisted key',
     description:
-      'Keys: ORDER_LIVE (latest active order), NEWS_LATEST, FLOCK_CONTEXT (your farm; stage / week / shed are ⏳ Future), and ⏳ Future keys APPOINTMENT_NEXT, BUY_AGAIN, VET_AVAILABILITY, REQUIREMENT_DUE (always `NOT_AVAILABLE` for now). Each key resolves on its own (400 ms); one slow service only makes its key `UNAVAILABLE`. Guests get `AUTH_REQUIRED` for personal keys.',
+      'Keys: ORDER_LIVE (latest active order), NEWS_LATEST, FLOCK_CONTEXT (your farm; stage / week / shed are ⏳ Future), SPONSORED_HERO (home hero ads for your farm; report views and taps with each serveToken to POST /v1/ads/events), and ⏳ Future keys APPOINTMENT_NEXT, BUY_AGAIN, VET_AVAILABILITY, REQUIREMENT_DUE (always `NOT_AVAILABLE` for now). Each key resolves on its own (400 ms); one slow service only makes its key `UNAVAILABLE`. Guests get `AUTH_REQUIRED` for personal keys.',
     rateLimit: FEEDS_RATE,
     headers: CLIENT_HEADERS,
     success: {

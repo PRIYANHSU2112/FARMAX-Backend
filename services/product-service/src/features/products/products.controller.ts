@@ -48,6 +48,14 @@ const asArrays = <Q extends ProductFilterQuery>(q: Q): Q => ({
 });
 
 /** HTTP only: read the request, call the service, shape the response. */
+/** D-73 ads-service: `?brandIds=a&brandIds=b[&ids=…]&cursor=&limit=`. */
+export interface BrandCardsQuery {
+  brandIds: string | string[];
+  ids?: string | string[];
+  cursor?: string;
+  limit: number;
+}
+
 export class ProductsController {
   private readonly productsService: Cradle['productsService'];
   private readonly storefrontService: Cradle['storefrontService'];
@@ -294,6 +302,16 @@ export class ProductsController {
 
   async variantFacts(request: Req<{ Querystring: { ids: string | string[] } }>) {
     return ok(await this.productsService.variantFacts(toArray(request.query.ids) ?? []));
+  }
+
+  async brandCards(request: Req<{ Querystring: BrandCardsQuery }>) {
+    const { brandIds, ids, cursor, limit } = request.query;
+    const page = await this.storefrontService.brandCards(
+      toArray(brandIds) ?? [],
+      { limit, ...(cursor === undefined ? {} : { cursor }) },
+      toArray(ids),
+    );
+    return paginated(page);
   }
 
   async internalCards(request: Req<{ Querystring: { ids: string | string[] } }>) {

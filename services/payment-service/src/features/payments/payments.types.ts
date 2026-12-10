@@ -19,9 +19,9 @@ export const CAPTURED_STATUSES: readonly PaymentStatus[] = [
 ];
 
 /** Row shape inside the service (money in paise as bigint). */
-export type PaymentPurpose = 'ORDER' | 'WALLET_TOPUP' | 'VET_SERVICE';
-/** VET_SERVICE only (D-63): what referenceId points at. */
-export type PaymentReferenceType = 'CONSULTATION' | 'LAB_BOOKING';
+export type PaymentPurpose = 'ORDER' | 'WALLET_TOPUP' | 'VET_SERVICE' | 'ADS';
+/** VET_SERVICE (D-63) and ADS (D-73): what referenceId points at. */
+export type PaymentReferenceType = 'CONSULTATION' | 'LAB_BOOKING' | 'AD_BOOKING' | 'AD_TOPUP';
 
 export interface PaymentRow {
   id: string;
@@ -170,6 +170,19 @@ export interface CreateVetPaymentInput {
   amountPaise: number;
   currency: string;
   /** End of the vet-service payment window. */
+  expiresAt: string;
+}
+
+/** ads-service (D-73): the payment of one booking or ad-wallet top-up (idempotent per referenceId). */
+export interface CreateAdsPaymentInput {
+  referenceType: 'AD_BOOKING' | 'AD_TOPUP';
+  /** The ads-service ad_payments id. */
+  referenceId: string;
+  /** The vendor user who pays. */
+  userId: string;
+  amountPaise: number;
+  currency: string;
+  /** End of the ads-service payment window. */
   expiresAt: string;
 }
 

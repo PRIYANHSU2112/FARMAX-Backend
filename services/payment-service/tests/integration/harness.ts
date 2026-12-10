@@ -10,13 +10,14 @@ import { WalletRefusal } from '../../src/adapters/wallet-client.js';
 import { buildApp } from '../../src/app.js';
 import type { PaymentRow } from '../../src/features/payments/payments.types.js';
 import type { RefundRow } from '../../src/features/refunds/refunds.types.js';
+import { MemoryRedis } from './memory-redis.js';
 
 /**
  * Integration tests against REAL Postgres (local dev DB, never Neon) and a real redis-cache DB 7
  * (mock gateway state + rate limits), with the MOCK gateway:
  *   PAYMENT_IT_DATABASE_URL=postgresql://farmx:farmx@127.0.0.1:5433/farmx pnpm --filter @farmx/payment-service test
  * Skipped when the variable is not set. Token verification + permissions are stubbed: the bearer
- * token IS the user id.
+ * token IS the user id. No Redis server? Add PAYMENT_IT_REDIS=memory (an in-memory stand-in).
  */
 export const DB_URL = process.env.PAYMENT_IT_DATABASE_URL;
 export const INTERNAL_TOKEN = 'it-internal-token-0123456789abcdef0123456789';
@@ -136,6 +137,9 @@ export const buildTestApp = async (
         Promise.resolve(users.get(userId)?.permissions.includes(key) ?? false),
     } as never),
     walletClient: asValue(wallet as never),
+    ...(process.env.PAYMENT_IT_REDIS === 'memory'
+      ? { redis: asValue(new MemoryRedis() as never) }
+      : {}),
     tokenVerifier: asValue((token: string) => {
       const u = users.get(token);
       return u === undefined ? Promise.reject(new Error('bad token')) : Promise.resolve(u.user);

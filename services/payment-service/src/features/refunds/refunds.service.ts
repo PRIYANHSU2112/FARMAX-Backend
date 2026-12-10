@@ -3,6 +3,7 @@ import { ConflictError, ForbiddenError, NotFoundError } from '@farmx/common/erro
 import type { Paginated } from '@farmx/common/types';
 import type { Tx } from '@farmx/database';
 import {
+  type AdsRefundRequestedV1,
   type OrderRefundRequestedV1,
   PAYMENT_EVENTS,
   type VetRefundRequestedV1,
@@ -107,6 +108,23 @@ export class RefundsService {
    * amount guard and the sourceRef dedup are the same as for orders.
    */
   async requestVetInTx(tx: Tx, d: VetRefundRequestedV1, correlationId: string): Promise<void> {
+    return this.requestServiceInTx(tx, 'VET_SERVICE', d, correlationId);
+  }
+
+  /**
+   * D-73: ads-service refund to the original source (ads.refund_requested.v1): gate rejection, a
+   * late capture that cannot apply, under-delivery or an approved credit. Same rules as vet.
+   */
+  async requestAdsInTx(tx: Tx, d: AdsRefundRequestedV1, correlationId: string): Promise<void> {
+    return this.requestServiceInTx(tx, 'ADS', d, correlationId);
+  }
+
+  private async requestServiceInTx(
+    tx: Tx,
+    purpose: 'VET_SERVICE' | 'ADS',
+    d: VetRefundRequestedV1 | AdsRefundRequestedV1,
+    correlationId: string,
+  ): Promise<void> {
     const repo = this.deps.refundsRepository;
     const existing = await repo.bySourceRef(d.sourceRef, tx);
     if (existing !== null) return this.answerRepeat(tx, existing, correlationId);
@@ -124,7 +142,7 @@ export class RefundsService {
       requestedBy: d.requestedBy,
     };
     const matches =
-      p?.purpose === 'VET_SERVICE' &&
+      p?.purpose === purpose &&
       p.referenceId === d.referenceId &&
       p.referenceType === d.referenceType;
     let why: string | null = null;
@@ -156,6 +174,9 @@ export class RefundsService {
         return;
       case 'PROCESSED':
         return this.emitProcessed(tx, r, correlationId);
+      case 'CLOSED':
+        // Settled another way by its owner: never refunded again; answer FAILED once more.
+        return this.emitFailed(tx, r, r.lastError ?? 'CLOSED', correlationId);
       case 'PROCESSING':
         if (r.providerRefundId !== null) return this.emitInitiated(tx, r, correlationId);
         return;
@@ -195,6 +216,29 @@ export class RefundsService {
         reason: input.reason,
       });
       return toRefundView(after);
+    });
+  }
+
+  /**
+   * Internal (ads-service, D-73): FAILED_FINAL → CLOSED before its owner pays the money back another
+   * way (ad wallet). Under the refund lock, so an admin retry and the close never both win; a
+   * closed refund is never retried. Repeating the call is a no-op.
+   */
+  async close(id: string, reason: string): Promise<RefundView> {
+    return this.deps.runInTransaction(async (tx) => {
+      const r = await this.locked(tx, id);
+      if (r.status === 'CLOSED') return toRefundView(r);
+      if (r.status !== 'FAILED_FINAL')
+        throw new ConflictError(`Refund is ${r.status}`, {
+          details: { reason: 'NOT_FAILED', status: r.status },
+        });
+      return toRefundView(
+        await this.deps.refundsRepository.update(
+          id,
+          { status: 'CLOSED', lastError: reason.slice(0, 300), nextRetryAt: null },
+          tx,
+        ),
+      );
     });
   }
 
@@ -471,7 +515,7 @@ export class RefundsService {
     ctx: string,
     totals?: { refundedPaise: bigint; capturedPaise: bigint },
   ): Promise<void> {
-    if (r.orderId === null) return this.emitVetOutcome(tx, r, 'PROCESSED', null, ctx);
+    if (r.orderId === null) return this.emitServiceOutcome(tx, r, 'PROCESSED', null, ctx);
     const t = totals ?? (await this.deps.paymentsService.get(r.paymentId));
     await emitPaymentEvent(
       tx,
@@ -491,7 +535,7 @@ export class RefundsService {
   }
 
   private async emitFailed(tx: Tx, r: RefundRow, reason: string, ctx: string): Promise<void> {
-    if (r.orderId === null) return this.emitVetOutcome(tx, r, 'FAILED', reason, ctx);
+    if (r.orderId === null) return this.emitServiceOutcome(tx, r, 'FAILED', reason, ctx);
     await emitPaymentEvent(
       tx,
       PAYMENT_EVENTS.refundFailed,
@@ -507,31 +551,34 @@ export class RefundsService {
     );
   }
 
-  /** D-63: the outcome of a vet-service refund (vet-service records it on the consult / booking). */
-  private emitVetOutcome(
+  /** D-63 / D-73: the outcome of a vet or ads refund (the owner records it by reference). */
+  private emitServiceOutcome(
     tx: Tx,
     r: RefundRow,
     status: 'PROCESSED' | 'FAILED',
     reason: string | null,
     ctx: string,
   ): Promise<void> {
-    if (r.referenceType === null || r.referenceId === null)
+    const type = r.referenceType;
+    if (type === null || r.referenceId === null)
       throw new Error(`refund ${r.id} has neither an order nor a reference`);
-    return emitPaymentEvent(
-      tx,
-      PAYMENT_EVENTS.vetServiceRefunded,
-      {
-        refundId: r.id,
-        sourceRef: r.sourceRef,
-        paymentId: r.paymentId,
-        referenceType: r.referenceType,
-        referenceId: r.referenceId,
-        amountPaise: Number(r.amountPaise),
-        status,
-        arn: r.arn,
-        reason: reason?.slice(0, 300) ?? null,
-      },
-      ctx,
-    );
+    const data = {
+      refundId: r.id,
+      sourceRef: r.sourceRef,
+      paymentId: r.paymentId,
+      referenceId: r.referenceId,
+      amountPaise: Number(r.amountPaise),
+      status,
+      arn: r.arn,
+      reason: reason?.slice(0, 300) ?? null,
+    };
+    return type === 'AD_BOOKING' || type === 'AD_TOPUP'
+      ? emitPaymentEvent(tx, PAYMENT_EVENTS.adsRefunded, { ...data, referenceType: type }, ctx)
+      : emitPaymentEvent(
+          tx,
+          PAYMENT_EVENTS.vetServiceRefunded,
+          { ...data, referenceType: type },
+          ctx,
+        );
   }
 }

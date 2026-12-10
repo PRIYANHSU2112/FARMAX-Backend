@@ -107,8 +107,29 @@ describe('auth internal routes (notification-service)', () => {
     });
     expect(res.statusCode).toBe(200);
     expect(dataOf(res)).toEqual({ userIds: [USER] });
-    expect(accessService.listPermissionHolderIds).toHaveBeenCalledWith('inventory.view', WAREHOUSE);
+    expect(accessService.listPermissionHolderIds).toHaveBeenCalledWith(
+      'inventory.view',
+      WAREHOUSE,
+      null,
+    );
     expect(usersService.filterActiveIds).toHaveBeenCalledWith([USER, WAREHOUSE], 'INTERNAL');
+    // D-73: a vendor scope reaches only that vendor's ACTIVE vendor users.
+    const vendor = await a.inject({
+      url: `/internal/access/recipients?permission=vendor_ads.view&vendorId=${WAREHOUSE}`,
+      headers: internal,
+    });
+    expect(vendor.statusCode).toBe(200);
+    expect(accessService.listPermissionHolderIds).toHaveBeenLastCalledWith(
+      'vendor_ads.view',
+      null,
+      WAREHOUSE,
+    );
+    expect(usersService.filterActiveIds).toHaveBeenLastCalledWith([USER, WAREHOUSE], 'VENDOR');
+    const both = await a.inject({
+      url: `/internal/access/recipients?permission=vendor_ads.view&vendorId=${WAREHOUSE}&warehouseId=${WAREHOUSE}`,
+      headers: internal,
+    });
+    expect(both.statusCode).toBe(422);
     const bad = await a.inject({
       url: '/internal/access/recipients?permission=DROP TABLE',
       headers: internal,

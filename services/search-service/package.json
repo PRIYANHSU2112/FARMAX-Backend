@@ -9,9 +9,11 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "eval:assistant": "node --import tsx --env-file-if-exists=../../.env tests/eval/assistant.eval.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
     "@farmx/common": "workspace:*",
     "@farmx/database": "workspace:*",
     "@farmx/infra": "workspace:*",

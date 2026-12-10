@@ -6,7 +6,7 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import Joi from 'joi';
 
 import { AUTH_ADMIN, IDS, ok as okDoc } from '../../docs/shared.js';
-import { admin, adminWrite } from '../../middleware/guards.js';
+import { admin, adminWrite, internalGuard } from '../../middleware/guards.js';
 import { ID, PAGE, REASON, idParams } from '../../middleware/http.js';
 import { actorOf } from '../audit/index.js';
 import type { DecisionInput, RefundListQuery } from './refunds.types.js';
@@ -21,6 +21,7 @@ const STATUSES = [
   'RETRYING',
   'PROCESSED',
   'FAILED_FINAL',
+  'CLOSED',
 ] as const;
 
 const refundSchema = Joi.object({
@@ -36,7 +37,7 @@ const refundSchema = Joi.object({
   status: Joi.string()
     .valid(...STATUSES)
     .description(
-      'APPROVED → PROCESSING (gateway accepted) → PROCESSED; RETRYING with backoff 1 m … 24 h; FAILED_FINAL needs a person (retry)',
+      'APPROVED → PROCESSING (gateway accepted) → PROCESSED; RETRYING with backoff 1 m … 24 h; FAILED_FINAL needs a person (retry); CLOSED = refused for good and paid back another way by its owner (ads: into the ad wallet), never retried',
     ),
   requestedBy: Joi.string().guid().allow(null),
   approvedBy: Joi.string().guid().allow(null),
@@ -166,5 +167,23 @@ export const refundsAdminRoutes: FastifyPluginAsync = async (app) => {
       preHandler: adminWrite('refunds.initiate'),
     },
     async (req) => ok(await svc(req).retry(actorOf(req), req.params.id, req.body)),
+  );
+};
+
+/**
+ * Mounted at `/internal/refunds` (service token; never routed by the gateway; not in Swagger).
+ * D-73 ads-service: close a refund the gateway refused for good before paying it into the ad
+ * wallet (a closed refund is never retried, so the money moves once).
+ */
+export const refundsInternalRoutes: FastifyPluginAsync = async (app) => {
+  const guard = internalGuard(app);
+  if (guard === null) return;
+  app.post<{ Params: IdParams; Body: { reason: string } }>(
+    '/:id/close',
+    {
+      schema: { hide: true, ...idParams, body: Joi.object({ reason: REASON.required() }) },
+      onRequest: [guard],
+    },
+    async (req) => ok(await svc(req).close(req.params.id, req.body.reason)),
   );
 };

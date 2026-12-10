@@ -8,10 +8,13 @@ import { type AwilixContainer, asFunction, asValue, createContainer } from 'awil
 
 import { AccessClient, buildTokenVerifier } from './adapters/auth.js';
 import { type Embedder, OpenAiEmbedder } from './adapters/embedder.js';
+import type { LlmClient } from './adapters/llm.js';
+import { AnthropicLlm } from './adapters/llm-anthropic.js';
+import { OpenAiLlm } from './adapters/llm-openai.js';
 import { EventsRuntime } from './adapters/events.js';
 import { Metrics } from './adapters/metrics.js';
 import { OpenSearch } from './adapters/opensearch.js';
-import { OwnerClient } from './adapters/owners.js';
+import { AppApi, OwnerClient } from './adapters/owners.js';
 import type { SearchConfig } from './config/index.js';
 
 declare module '@fastify/awilix' {
@@ -30,6 +33,10 @@ declare module '@fastify/awilix' {
     embedder: Embedder;
     /** Owner services' `/internal/…/search-docs` + product variant facts. */
     ownerClient: OwnerClient;
+    /** Customer APIs called as the signed-in user (D-70 assistant tools). */
+    appApi: AppApi;
+    /** The assistant's LLM (AI_PROVIDER: Anthropic SDK or OpenAI). */
+    llm: LlmClient;
     metrics: Metrics;
     /** Event consumer (started by server.ts when EVENTS_ENABLED). */
     eventsRuntime: EventsRuntime;
@@ -78,6 +85,12 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     ).singleton(),
     ownerClient: asFunction(
       ({ config: cfg }: Cradle) => new OwnerClient({ config: cfg }),
+    ).singleton(),
+    appApi: asFunction(({ config: cfg }: Cradle) => new AppApi({ config: cfg })).singleton(),
+    llm: asFunction(({ config: cfg }: Cradle): LlmClient =>
+      cfg.AI_PROVIDER === 'openai'
+        ? new OpenAiLlm({ config: cfg })
+        : new AnthropicLlm({ config: cfg }),
     ).singleton(),
     metrics: asFunction(({ config: cfg }: Cradle) => new Metrics(cfg.SERVICE_NAME)).singleton(),
     eventsRuntime: asFunction((cradle: Cradle) => new EventsRuntime(cradle))

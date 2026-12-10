@@ -33,6 +33,11 @@ export interface UserAccess {
    * id. Only keys whose catalog scopes allow WAREHOUSE; keys already in `permissions` are left out.
    */
   warehouses: Record<string, string[]>;
+  /**
+   * Permissions granted for ONE vendor (VENDOR-scoped assignments, D-73), keyed by vendor id (= the
+   * ads advertiser id). Only keys whose catalog scopes allow VENDOR.
+   */
+  vendors: Record<string, string[]>;
   /** Any held role requires MFA. */
   mfaRequired: boolean;
   /** Shortest idle timeout across the user's roles (null = none set). */

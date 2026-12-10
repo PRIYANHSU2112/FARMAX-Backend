@@ -30,7 +30,7 @@ export const SEARCH_BINDINGS = [
   'order.delivery_updated.v1',
   // Prescriptions.
   'vet.prescription_issued.v1',
-  // Privacy: the user's search history is anonymised.
+  // Privacy: the user's search history is anonymised; assistant conversations are deleted.
   'user.deleted.v1',
 ];
 
@@ -71,7 +71,11 @@ export class EventsRuntime {
       consumer: SEARCH_QUEUE,
       runInTransaction: this.cradle.runInTransaction,
       claim: claimInboxEvent,
-      handlers: combineHandlers(this.cradle.indexingEventHandlers, this.cradle.searchEventHandlers),
+      handlers: combineHandlers(
+        this.cradle.indexingEventHandlers,
+        this.cradle.searchEventHandlers,
+        this.cradle.assistantEventHandlers,
+      ),
     });
   }
 

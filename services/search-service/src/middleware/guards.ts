@@ -112,6 +112,24 @@ export const adminWrite = (key: string) => [
   rateLimit('admin-write', { user: 30, ip: 30 }),
 ];
 
+const customerOnly: preHandlerAsyncHookHandler = async (request) => {
+  if (request.user?.userType !== 'CUSTOMER')
+    throw new ForbiddenError('The assistant is for signed-in customers');
+};
+
+/** D-70 assistant: signed-in customers; 10 messages per minute and `daily` per 24 h per user. */
+export const assistantSend = (daily: number) => [
+  signIn,
+  customerOnly,
+  rateLimit('assistant', { user: 10, ip: 10 }),
+  rateLimit('assistant-day', { user: daily, ip: daily }, 86_400),
+];
+export const assistantRead = [
+  signIn,
+  customerOnly,
+  rateLimit('assistant-read', { user: 120, ip: 120 }),
+];
+
 /** Who is searching: decides the OpenSearch filters (never request parameters). */
 export interface SearchCaller {
   kind: 'ANON' | 'CUSTOMER' | 'STAFF';

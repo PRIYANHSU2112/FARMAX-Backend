@@ -908,6 +908,11 @@ export class ProductsService {
       gstRate: Number(v.gstRate ?? v.product.gstRate).toFixed(2),
       // Gross grams of one sellable pack: warehouse capacity in kg (D-56).
       weightGrams: v.weightGrams,
+      // D-74: MRP + dimensions for the warehouse projection.
+      mrp: Number(v.mrp).toFixed(2),
+      lengthMm: v.lengthMm,
+      widthMm: v.widthMm,
+      heightMm: v.heightMm,
       minOrderQty: v.minOrderQty,
       maxOrderQty: v.maxOrderQty,
       version: v.version,
@@ -1207,6 +1212,10 @@ export class ProductsService {
       hsnCode: v.hsnCode ?? product.hsnCode,
       gstRate: Number(v.gstRate ?? product.gstRate).toFixed(2),
       weightGrams: v.weightGrams,
+      mrp: Number(v.mrp).toFixed(2),
+      lengthMm: v.lengthMm,
+      widthMm: v.widthMm,
+      heightMm: v.heightMm,
       minOrderQty: v.minOrderQty,
       maxOrderQty: v.maxOrderQty,
       version: v.version,

@@ -39,6 +39,7 @@ const GV: readonly PermissionScope[] = ['GLOBAL', 'REGION', 'VENDOR'];
 const GWO: readonly PermissionScope[] = ['GLOBAL', 'REGION', 'WAREHOUSE', 'OWN'];
 const GRO: readonly PermissionScope[] = ['GLOBAL', 'REGION', 'OWN'];
 const ALL: readonly PermissionScope[] = ['GLOBAL', 'REGION', 'WAREHOUSE', 'VENDOR', 'OWN'];
+const V: readonly PermissionScope[] = ['VENDOR'];
 
 export const PERMISSION_CATALOG: readonly PermissionModule[] = [
   {
@@ -309,6 +310,14 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
         scopes: G,
       },
       {
+        key: 'inventory.adjust_major',
+        description:
+          'Approve large stock adjustments (approval matrix tier 2: ≥ 50 units, ≥ 5 % or ≥ ₹50,000)',
+        sensitive: true,
+        assignable: false,
+        scopes: G,
+      },
+      {
         key: 'inventory.quarantine_release',
         description: 'Release stock from quarantine',
         sensitive: true,
@@ -413,6 +422,78 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
         sensitive: true,
         scopes: GW,
       },
+    ],
+  },
+  {
+    module: 'receiving',
+    label: 'Receiving, inspection & GRN (W6)',
+    permissions: [
+      {
+        key: 'receiving.inspect',
+        description: 'Record receiving inspection checks and decide accepted / held quantities',
+        scopes: GW,
+      },
+      { key: 'receiving.grn', description: 'Post the GRN of a received consignment', scopes: GW },
+      {
+        key: 'receiving.debit_note_manage',
+        description: 'Create, edit and submit vendor debit notes',
+        scopes: GW,
+      },
+      {
+        key: 'receiving.variance_approve',
+        description: 'Approve or reject receiving variances (approval matrix)',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'receiving.debit_note_approve',
+        description: 'Approve or reject vendor debit notes (finance)',
+        sensitive: true,
+        scopes: G,
+      },
+    ],
+  },
+  {
+    module: 'labels',
+    label: 'QR labels (W7)',
+    permissions: [
+      {
+        key: 'labels.manage',
+        description: 'Generate, print, reprint, verify and relabel QR labels; vendor barcode maps',
+        scopes: GW,
+      },
+    ],
+  },
+  {
+    module: 'putaway',
+    label: 'Put-away (W8)',
+    permissions: [
+      { key: 'putaway.assign', description: 'Assign and prioritise put-away tasks', scopes: GW },
+      {
+        key: 'putaway.approve',
+        description: 'Approve bin override / deviation requests (maker ≠ checker)',
+        sensitive: true,
+        scopes: GW,
+      },
+    ],
+  },
+  {
+    module: 'floor',
+    label: 'Floor moves (W8)',
+    permissions: [
+      { key: 'floor.move', description: 'Replenishment and bin-to-bin transfers', scopes: GW },
+    ],
+  },
+  {
+    module: 'counts',
+    label: 'Cycle counts (W13)',
+    permissions: [
+      {
+        key: 'counts.manage',
+        description: 'Create, assign, schedule, freeze and unfreeze cycle counts',
+        scopes: GW,
+      },
+      { key: 'counts.count', description: 'Count and recount assigned bins', scopes: GW },
     ],
   },
   {
@@ -579,6 +660,13 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
       {
         key: 'fulfilment.fefo_override',
         description: 'Pick a batch out of FEFO order (reason required)',
+        sensitive: true,
+        scopes: GW,
+      },
+      {
+        key: 'fulfilment.supervise',
+        description:
+          'Floor supervisor: resolve short picks, release / close / cancel waves, zone operators, approve consumables restock',
         sensitive: true,
         scopes: GW,
       },
@@ -751,6 +839,13 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
         description: 'Release a quality hold',
         sensitive: true,
         scopes: G,
+      },
+      {
+        key: 'quality.release_local',
+        description:
+          'Release QC-hold stock at a warehouse after GRN when the batch is RELEASED or its COA is valid (handheld)',
+        sensitive: true,
+        scopes: GW,
       },
       {
         key: 'quality.deviation_close',
@@ -1028,6 +1123,76 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
         key: 'search.admin',
         description: 'Search indexes: health, reindex, failed tasks and search analytics',
         scopes: G,
+      },
+    ],
+  },
+  {
+    // D-73 ads-service: staff side of Ad & Campaign Management (P18 Ad Ops, P19 content reviewer,
+    // Clinical Lead, P16 finance). Rate cards are approved by the Super Admin only (§17).
+    module: 'ads',
+    label: 'Ads',
+    permissions: [
+      {
+        key: 'ads.view',
+        description: 'View ad bookings, advertisers, placements, rate cards, wallets and results',
+        scopes: G,
+      },
+      {
+        key: 'ads.authorize',
+        description:
+          'Authorise ad bookings (gate 1: KYC, licences, capacity); pause and resume ads',
+        scopes: G,
+      },
+      {
+        key: 'ads.validate',
+        description: 'Validate ad content (gate 2): approve, return or send to the Clinical Lead',
+        scopes: G,
+      },
+      {
+        key: 'ads.clinical_review',
+        description: 'Clinical Lead review of prescription and disease ads',
+        scopes: G,
+      },
+      {
+        key: 'ads.configure',
+        description: 'Maintain advertisers, placements, banned and claim words; propose rate cards',
+        scopes: G,
+      },
+      {
+        key: 'ads.rates_approve',
+        description: 'Approve or reject a proposed ad rate card',
+        sensitive: true,
+        assignable: false,
+        scopes: G,
+      },
+      {
+        key: 'ads.adjust',
+        description: 'Request ad credits, make-goods and ad wallet refunds',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'ads.adjust_approve',
+        description: 'Approve, reject and mark paid ad credits, make-goods and ad wallet refunds',
+        sensitive: true,
+        scopes: G,
+      },
+    ],
+  },
+  {
+    // D-73: a vendor user acts only for the advertisers named by their VENDOR-scoped roles.
+    module: 'vendor_ads',
+    label: 'Vendor ads',
+    permissions: [
+      {
+        key: 'vendor_ads.view',
+        description: 'Vendor: see own ad bookings, ad wallet, invoices and reports',
+        scopes: V,
+      },
+      {
+        key: 'vendor_ads.manage',
+        description: 'Vendor: book and pay for ads, build creatives, top up the ad wallet',
+        scopes: V,
       },
     ],
   },

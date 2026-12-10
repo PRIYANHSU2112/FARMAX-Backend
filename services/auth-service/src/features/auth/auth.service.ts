@@ -274,6 +274,11 @@ export class AuthService {
 
   // ── Tokens ───────────────────────────────────────────────────────────────────────────────
 
+  /** D-71 wallet-service referral check (internal route): latest device hashes of a user. */
+  recentDeviceHashes(userId: string): Promise<string[]> {
+    return this.deps.authRepository.recentDeviceHashes(userId);
+  }
+
   /** Deletes credentials, password history, MFA factors / codes and devices (account purge). */
   purgeUserData(userId: string, tx: Tx): Promise<void> {
     return this.deps.authRepository.purgeUser(userId, tx);

@@ -2,6 +2,7 @@ import type { DocsOptions, ServiceModule } from '@farmx/common/server';
 import type { FastifyPluginAsync } from 'fastify';
 
 import type { SearchConfig } from '../config/index.js';
+import { ASSISTANT_TAG, assistantModule } from '../features/assistant/index.js';
 import { ADMIN_TAG, indexingModule } from '../features/indexing/index.js';
 import {
   ADMIN_ANALYTICS_TAG,
@@ -14,9 +15,15 @@ import {
  * search-service (D-66, delivery 1: unified search). The gateway maps
  *   /v1/search/*        → /search/*         anonymous, customers, staff (ACL from the token)
  *   /v1/admin/search/*  → /admin/search/*   admin panel (GLOBAL `search.admin`)
+ *   /v1/assistant/*     → /assistant/*      customer app farmer assistant (D-70, customers only)
  * `/metrics` and `/internal/*` are never routed by the gateway.
  */
-export const features: readonly ServiceModule[] = [indexingModule, searchModule, searchAdminModule];
+export const features: readonly ServiceModule[] = [
+  indexingModule,
+  searchModule,
+  searchAdminModule,
+  assistantModule,
+];
 
 /** Scrape collectors of `/metrics` (the route itself comes from @farmx/common, fed by `metrics`). */
 export const opsRoutes: FastifyPluginAsync = async (app) => {
@@ -52,6 +59,11 @@ export const createDocsOptions = (config: SearchConfig): DocsOptions => ({
     {
       name: ADMIN_ANALYTICS_TAG,
       description: 'Admin panel (GLOBAL `search.admin`): search analytics.',
+    },
+    {
+      name: ASSISTANT_TAG,
+      description:
+        'Customer app (D-70): the farmer assistant. Product search, cart adds and own orders run as the signed-in customer; replies carry UI blocks (product cards, CHECKOUT / VET_CALL / SUPPORT buttons).',
     },
   ],
 });

@@ -393,6 +393,9 @@ const build = async (opts: Opts = {}, repo = homeRepo()) => {
       Promise.resolve({ id: 'o1', orderNo: 'ORD-91842', status: 'IN_FULFILMENT' }),
     ),
   };
+  const adsClient = {
+    homeHero: vi.fn(() => Promise.resolve([{ bookingId: 'b1', serveToken: 'tok' }])),
+  };
   const audit = {
     record: vi.fn(() => Promise.resolve()),
     history: vi.fn(() => Promise.resolve({ items: [], nextCursor: null, limit: 20 })),
@@ -412,6 +415,7 @@ const build = async (opts: Opts = {}, repo = homeRepo()) => {
     catalogClient: asValue(catalogClient as never),
     farmClient: asValue(farmClient as never),
     orderClient: asValue(orderClient as never),
+    adsClient: asValue(adsClient as never),
     runInTransaction: asValue(((work: (tx: unknown) => Promise<unknown>) => work({})) as never),
     tokenVerifier: asValue(() =>
       opts.expired === true
@@ -421,7 +425,17 @@ const build = async (opts: Opts = {}, repo = homeRepo()) => {
           : Promise.resolve(caller),
     ),
   });
-  return { a: app, repo, redis, productClient, catalogClient, farmClient, orderClient, audit };
+  return {
+    a: app,
+    repo,
+    redis,
+    productClient,
+    catalogClient,
+    farmClient,
+    orderClient,
+    adsClient,
+    audit,
+  };
 };
 
 interface SectionJson {
@@ -672,7 +686,7 @@ describe('home sections + feeds', () => {
     const farmer = await build({ caller: userOf(FARMER, 'CUSTOMER') });
     const res = await farmer.a.inject({
       method: 'GET',
-      url: '/home/feeds?keys=ORDER_LIVE,APPOINTMENT_NEXT,FLOCK_CONTEXT,NEWS_LATEST',
+      url: '/home/feeds?keys=ORDER_LIVE,APPOINTMENT_NEXT,FLOCK_CONTEXT,NEWS_LATEST,SPONSORED_HERO',
       headers: { ...APP, ...BEARER },
     });
     const data = res.json<{
@@ -683,8 +697,11 @@ describe('home sections + feeds', () => {
       ['APPOINTMENT_NEXT', 'NOT_AVAILABLE'],
       ['FLOCK_CONTEXT', 'OK'],
       ['NEWS_LATEST', 'OK'],
+      ['SPONSORED_HERO', 'OK'],
     ]);
     expect(farmer.orderClient.latestActiveOrder).toHaveBeenCalledWith('t', 400);
+    expect(farmer.adsClient.homeHero).toHaveBeenCalledWith('t', 400);
+    expect(data[4]!.data).toEqual({ items: [{ bookingId: 'b1', serveToken: 'tok' }] });
     expect(data[2]!.data).toMatchObject({ birdCount: 18_500, region: 'WG', stage: null });
     await farmer.a.close();
 

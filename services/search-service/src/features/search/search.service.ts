@@ -83,7 +83,8 @@ export class SearchService {
     >,
   ) {}
 
-  async search(caller: SearchCaller, input: SearchInput) {
+  /** `log: false` = not in analytics or the caller's history (assistant tool searches, D-70). */
+  async search(caller: SearchCaller, input: SearchInput, options: { log?: boolean } = {}) {
     const started = performance.now();
     const { indexStore, metrics, queryLog } = this.deps;
     const q = normalizeQuery(input.q);
@@ -125,17 +126,18 @@ export class SearchService {
     );
     metrics.searchLatency.observe({ mode }, tookMs / 1000);
     if (degraded) metrics.degraded.inc();
-    queryLog.add({
-      userId: caller.userId,
-      callerType: caller.kind,
-      query: maskQuery(q),
-      types: [...requested],
-      mode,
-      resultCount: results.reduce((n, r) => n + r.total, 0),
-      tookMs,
-      degraded,
-      createdAt: new Date(),
-    });
+    if (options.log !== false)
+      queryLog.add({
+        userId: caller.userId,
+        callerType: caller.kind,
+        query: maskQuery(q),
+        types: [...requested],
+        mode,
+        resultCount: results.reduce((n, r) => n + r.total, 0),
+        tookMs,
+        degraded,
+        createdAt: new Date(),
+      });
     return { groups: results, degraded, tookMs };
   }
 

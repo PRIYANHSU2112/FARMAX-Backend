@@ -54,6 +54,7 @@ export const FEED_KEYS = [
   'VET_AVAILABILITY',
   'FLOCK_CONTEXT',
   'REQUIREMENT_DUE',
+  'SPONSORED_HERO',
 ] as const;
 export type FeedKey = (typeof FEED_KEYS)[number];
 

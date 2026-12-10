@@ -74,6 +74,28 @@ export const createVetPaymentSchema = {
   }),
 };
 
+export const createAdsPaymentSchema = {
+  body: Joi.object({
+    referenceType: Joi.string().valid('AD_BOOKING', 'AD_TOPUP').required(),
+    referenceId: ID.required(),
+    userId: ID.required(),
+    /** Integer paise (₹1 … ₹1 crore; ads-service prices it). */
+    amountPaise: Joi.number().integer().min(100).max(1_000_000_000).required(),
+    currency: Joi.string().valid('INR').default('INR'),
+    expiresAt: Joi.date().iso().required(),
+  }),
+};
+
+/** Internal (ads-service): verify or mock-pay for its vendor user (vendors cannot call /v1/payments). */
+export const internalVerifySchema = {
+  ...idParams,
+  body: verifySchema.body.keys({ userId: ID.required() }),
+};
+export const internalMockPaySchema = {
+  ...idParams,
+  body: Joi.object({ userId: ID.required(), method: Joi.string().valid('upi', 'card', 'netbanking') }),
+};
+
 export const cancelSchema = {
   ...idParams,
   body: Joi.object({ reason: Joi.string().trim().min(3).max(300).required() }),

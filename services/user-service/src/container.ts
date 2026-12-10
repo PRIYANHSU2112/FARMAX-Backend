@@ -9,6 +9,7 @@ import { type AwilixContainer, asFunction, asValue, createContainer } from 'awil
 import { AccessClient, buildTokenVerifier } from './adapters/auth.js';
 import { CatalogClient } from './adapters/catalog-client.js';
 import { FarmClient } from './adapters/farm-client.js';
+import { AdsClient } from './adapters/ads-client.js';
 import { OrderClient } from './adapters/order-client.js';
 import { ProductClient } from './adapters/product-client.js';
 import type { UserConfig } from './config/index.js';
@@ -34,6 +35,8 @@ declare module '@fastify/awilix' {
     farmClient: FarmClient;
     /** order-service customer API with the caller's token (home: ORDER_LIVE feed). */
     orderClient: OrderClient;
+    /** ads-service customer API with the caller's token (home: SPONSORED_HERO feed). */
+    adsClient: AdsClient;
   }
 }
 
@@ -88,6 +91,9 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     ).singleton(),
     farmClient: asFunction(
       (cradle: Cradle) => new FarmClient({ config: cradle.config }),
+    ).singleton(),
+    adsClient: asFunction(
+      (cradle: Cradle) => new AdsClient({ config: cradle.config }),
     ).singleton(),
     orderClient: asFunction(
       (cradle: Cradle) => new OrderClient({ config: cradle.config }),

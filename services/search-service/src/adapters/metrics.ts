@@ -64,6 +64,42 @@ export class Metrics {
     registers: [this.registry],
   });
 
+  /** D-70 assistant: whole turn (user waits this long), by how it ended. */
+  readonly assistantTurnSeconds = new Histogram({
+    name: 'assistant_turn_seconds',
+    help: 'Assistant turn latency by outcome (end, refusal, max_tokens, too_many_calls, empty, replay, error)',
+    labelNames: ['outcome'],
+    buckets: [0.5, 1, 2, 3, 4, 6, 8, 12, 20, 40],
+    registers: [this.registry],
+  });
+
+  readonly assistantToolCalls = new Counter({
+    name: 'assistant_tool_calls_total',
+    help: 'Assistant tool calls by tool and outcome',
+    labelNames: ['tool', 'outcome'],
+    registers: [this.registry],
+  });
+
+  readonly assistantLlmErrors = new Counter({
+    name: 'assistant_llm_errors_total',
+    help: 'Assistant turns that failed on the LLM provider (or the turn deadline)',
+    labelNames: ['provider', 'code'],
+    registers: [this.registry],
+  });
+
+  readonly assistantTokens = new Counter({
+    name: 'assistant_tokens_total',
+    help: 'LLM tokens of assistant turns (input = uncached incl. cache writes)',
+    labelNames: ['kind'],
+    registers: [this.registry],
+  });
+
+  readonly assistantRefusals = new Counter({
+    name: 'assistant_refusals_total',
+    help: 'Turns the model refused (after the server-side fallback, when sent)',
+    registers: [this.registry],
+  });
+
   constructor(serviceName: string) {
     this.registry.setDefaultLabels({ service: serviceName });
     collectDefaultMetrics({ register: this.registry });

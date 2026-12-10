@@ -24,6 +24,8 @@ export interface UserConfig extends BaseConfig {
   FARM_SERVICE_URL: string;
   /** Home SDUI: the ORDER_LIVE feed (latest active order). */
   ORDER_SERVICE_URL: string;
+  /** Home SDUI: the SPONSORED_HERO feed (P1 home hero ads, D-73). */
+  ADS_SERVICE_URL: string;
   /** Home SDUI: hosts a https deep link may point to (comma list; subdomains allowed). */
   HOME_LINK_HOSTS: string;
   /** Home SDUI: CDN hosts an item image may come from (comma list; subdomains allowed). */
@@ -64,6 +66,9 @@ const schema = Joi.object<UserConfig>({
   ORDER_SERVICE_URL: Joi.string()
     .uri({ scheme: ['http', 'https'] })
     .default('http://localhost:3007'),
+  ADS_SERVICE_URL: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .default('http://localhost:3019'),
   HOME_LINK_HOSTS: Joi.string().default('farmx.in'),
   HOME_IMAGE_HOSTS: Joi.string().default('cdn.farmx.in,digitaloceanspaces.com'),
   MAX_ADDRESSES_PER_USER: Joi.number().integer().min(1).max(100).default(20),

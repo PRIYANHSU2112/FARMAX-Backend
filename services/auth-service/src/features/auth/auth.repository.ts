@@ -37,6 +37,17 @@ export class AuthRepository {
     this.db = db;
   }
 
+  /** D-71 referral fraud check: the user's 5 most recent device hashes (newest first). */
+  async recentDeviceHashes(userId: string): Promise<string[]> {
+    const rows = await this.db.userDevice.findMany({
+      where: { userId },
+      orderBy: { lastSeenAt: 'desc' },
+      take: 5,
+      select: { deviceHash: true },
+    });
+    return rows.map((r) => r.deviceHash);
+  }
+
   /** Account purge (deletion feature): every secret and device of the user, in the caller's tx. */
   async purgeUser(userId: string, tx: Tx): Promise<void> {
     await tx.mfaRecoveryCode.deleteMany({ where: { userId } });

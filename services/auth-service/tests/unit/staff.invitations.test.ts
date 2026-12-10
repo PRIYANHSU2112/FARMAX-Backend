@@ -42,6 +42,7 @@ function accessSetup() {
         roles: ['picker', 'viewer'],
         permissions: ['dashboard.view'],
         warehouses: { [W1]: ['inventory.pick', 'warehouse.view'] },
+        vendors: {},
         mfaRequired: false,
         sessionIdleMinutes: null,
       }),

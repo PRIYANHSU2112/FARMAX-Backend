@@ -6,6 +6,7 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
 import { admin, rateLimit } from '../../middleware/guards.js';
 import { idParams, reasonQuery } from '../../middleware/http.js';
+import type { BrandCardsQuery } from './products.controller.js';
 import { PRODUCT_DOCS } from './products.docs.js';
 import type { SearchDocsQuery } from './products.search.repository.js';
 import type { StatusAction } from './products.status.js';
@@ -40,6 +41,7 @@ import {
   updateMediaSchema,
   updateSchema,
   updateVariantSchema,
+  brandCardsSchema,
   productIdsSchema,
   variantActionSchema,
   variantIdParamsSchema,
@@ -248,6 +250,11 @@ export const productsInternalRoutes: FastifyPluginAsync = async (app) => {
     '/clinical',
     { schema: { hide: true, ...variantIdsSchema }, preHandler: guard },
     (req) => c(req).clinicalFacts(req),
+  );
+  app.get<{ Querystring: BrandCardsQuery }>(
+    '/brand-cards',
+    { schema: { hide: true, ...brandCardsSchema }, preHandler: guard },
+    (req) => c(req).brandCards(req),
   );
   app.get<{ Querystring: { ids: string | string[] } }>(
     '/cards',

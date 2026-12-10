@@ -811,6 +811,29 @@ export class ProductsRepository {
     );
   }
 
+  /** D-73 ads: live PUBLISHED cards of some brands, newest first (index on brandId). */
+  async brandCards(
+    brandIds: readonly string[],
+    page: { cursor?: string; limit: number },
+    ids?: readonly string[],
+  ) {
+    const rows = await withPrismaErrors(() =>
+      this.db.product.findMany({
+        where: {
+          ...LIVE,
+          status: 'PUBLISHED',
+          isActive: true,
+          brandId: { in: [...brandIds] },
+          ...(ids === undefined ? {} : { id: { in: [...ids] } }),
+        },
+        select: CARD_SELECT,
+        orderBy: { id: 'desc' },
+        ...cursorArgs(page),
+      }),
+    );
+    return toPage(rows, page.limit);
+  }
+
   /** Cards + visibility flags for any ids (internal: wishlist hydration); deleted rows included. */
   internalCards(ids: readonly string[]) {
     if (ids.length === 0) return Promise.resolve([]);
@@ -1142,6 +1165,10 @@ export class ProductsRepository {
           hsnCode: true,
           gstRate: true,
           weightGrams: true,
+          mrp: true,
+          lengthMm: true,
+          widthMm: true,
+          heightMm: true,
           minOrderQty: true,
           maxOrderQty: true,
           product: {

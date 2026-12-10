@@ -64,3 +64,69 @@ export class OwnerClient {
     );
   }
 }
+
+/** Answer of an app API call: the envelope's data, or its error (status + code + message). */
+export type AppResult<T> =
+  { ok: true; data: T } | { ok: false; status: number; code: string; message: string };
+
+/**
+ * Customer APIs called AS the signed-in user (D-70 assistant): the user's own Bearer token, so
+ * order-service applies its own checks (own cart, own orders). The product page is public; the
+ * farmer's IP goes along so product-service rate-limits per farmer, not per search-service.
+ * Network failures throw (the tool answers an error result).
+ */
+export class AppApi {
+  constructor(private readonly deps: { config: Readonly<SearchConfig> }) {}
+
+  private async call<T>(
+    url: string,
+    init: { method?: 'GET' | 'POST'; auth?: string; clientIp?: string; body?: unknown },
+    signal: AbortSignal,
+    timeoutMs: number,
+  ): Promise<AppResult<T>> {
+    const res = await fetch(url, {
+      method: init.method ?? 'GET',
+      headers: {
+        ...(init.auth === undefined ? {} : { authorization: init.auth }),
+        ...(init.clientIp === undefined ? {} : { 'x-forwarded-for': init.clientIp }),
+        ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      data?: T;
+      error?: { code?: string; message?: string };
+    };
+    if (res.ok) return { ok: true, data: body.data as T };
+    return {
+      ok: false,
+      status: res.status,
+      code: body.error?.code ?? `HTTP_${String(res.status)}`,
+      message: body.error?.message ?? 'Request failed',
+    };
+  }
+
+  /** Public product page (published products only; 404 otherwise). */
+  productPage<T>(id: string, clientIp: string, signal: AbortSignal) {
+    const url = `${this.deps.config.PRODUCT_SERVICE_URL}/products/${encodeURIComponent(id)}`;
+    return this.call<T>(url, { clientIp }, signal, 2_000);
+  }
+
+  /** order-service `POST /cart/items` (adds to the existing quantity). */
+  addToCart<T>(auth: string, input: { variantId: string; qty: number }, signal: AbortSignal) {
+    const url = `${this.deps.config.ORDER_SERVICE_URL}/cart/items`;
+    return this.call<T>(url, { method: 'POST', auth, body: input }, signal, 5_000);
+  }
+
+  /** order-service `GET /orders` (own orders, newest first). */
+  myOrders<T>(auth: string, query: { tab: string; limit: number }, signal: AbortSignal) {
+    const qs = `tab=${encodeURIComponent(query.tab)}&limit=${String(query.limit)}`;
+    return this.call<T>(
+      `${this.deps.config.ORDER_SERVICE_URL}/orders?${qs}`,
+      { auth },
+      signal,
+      5_000,
+    );
+  }
+}

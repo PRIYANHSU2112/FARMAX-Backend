@@ -11,7 +11,11 @@ import {
 } from '@farmx/common/errors';
 import type { AuthUser, Paginated } from '@farmx/common/types';
 import type { Tx } from '@farmx/database';
-import { PAYMENT_EVENTS } from '@farmx/infra/events';
+import {
+  type AdsPaymentReferenceType,
+  PAYMENT_EVENTS,
+  type VetPaymentReferenceType,
+} from '@farmx/infra/events';
 import type { Cradle } from '@fastify/awilix';
 
 import { emitPaymentEvent } from '../../adapters/events.js';
@@ -25,6 +29,7 @@ import {
   type CheckoutView,
   type CreatePaymentInput,
   type CreateTopupPaymentInput,
+  type CreateAdsPaymentInput,
   type CreateVetPaymentInput,
   type PaymentReferenceType,
   type MockPayInput,
@@ -71,12 +76,20 @@ const refOf = (p: PaymentRow): string => {
   if (p.referenceId === null) throw new Error(`payment ${p.id} (${p.purpose}) has no reference`);
   return p.referenceId;
 };
-/** The reference type of a VET_SERVICE payment (the DB CHECK guarantees it is set). */
-const vetRefOf = (p: PaymentRow): PaymentReferenceType => {
-  if (p.referenceType === null)
-    throw new Error(`payment ${p.id} (${p.purpose}) has no reference type`);
-  return p.referenceType;
+/** The reference type of a VET_SERVICE payment (the DB CHECK guarantees it). */
+const vetRefOf = (p: PaymentRow): VetPaymentReferenceType => {
+  const t = p.referenceType;
+  if (t === 'CONSULTATION' || t === 'LAB_BOOKING') return t;
+  throw new Error(`payment ${p.id} (${p.purpose}) has no vet reference type`);
 };
+/** The reference type of an ADS payment (the DB CHECK guarantees it). */
+const adsRefOf = (p: PaymentRow): AdsPaymentReferenceType => {
+  const t = p.referenceType;
+  if (t === 'AD_BOOKING' || t === 'AD_TOPUP') return t;
+  throw new Error(`payment ${p.id} (${p.purpose}) has no ads reference type`);
+};
+/** Purposes whose outcome goes back to the owning service by reference (D-63 vet, D-73 ads). */
+const isServicePurpose = (p: PaymentRow) => p.purpose === 'VET_SERVICE' || p.purpose === 'ADS';
 const isCaptured = (p: PaymentRow) => CAPTURED_STATUSES.includes(p.status);
 
 /** Wallet refusals that end the attempt (anything else is a bug or an outage). */
@@ -195,10 +208,18 @@ export class PaymentsService {
     return this.createReferenced({ ...input, purpose: 'VET_SERVICE' }, 'REFERENCE_MISMATCH');
   }
 
+  /**
+   * Internal (ads-service, D-73): the ONE payment of a booking or ad-wallet top-up (referenceId =
+   * its ad_payments id). Its outcome is published as payment.ads_*.v1 only.
+   */
+  async createForAds(input: CreateAdsPaymentInput): Promise<CheckoutView> {
+    return this.createReferenced({ ...input, purpose: 'ADS' }, 'REFERENCE_MISMATCH');
+  }
+
   /** One payment per referenceId (unique): a repeat call reuses it, a different amount → 409. */
   private async createReferenced(
     input: {
-      purpose: 'WALLET_TOPUP' | 'VET_SERVICE';
+      purpose: 'WALLET_TOPUP' | 'VET_SERVICE' | 'ADS';
       referenceId: string;
       referenceType: PaymentReferenceType | null;
       userId: string;
@@ -319,9 +340,9 @@ export class PaymentsService {
         notes:
           p.purpose === 'WALLET_TOPUP'
             ? { purpose: 'wallet_topup', topupId: p.referenceId ?? '', paymentId: p.id }
-            : p.purpose === 'VET_SERVICE'
+            : isServicePurpose(p)
               ? {
-                  purpose: 'vet_service',
+                  purpose: p.purpose === 'ADS' ? 'ads' : 'vet_service',
                   referenceType: p.referenceType ?? '',
                   referenceId: p.referenceId ?? '',
                   paymentId: p.id,
@@ -368,7 +389,7 @@ export class PaymentsService {
   }
 
   /** Checkout callback: signature (constant time) → gateway fetch → apply. Idempotent. */
-  async verify(user: AuthUser, id: string, input: VerifyInput): Promise<PaymentView> {
+  async verify(user: { id: string }, id: string, input: VerifyInput): Promise<PaymentView> {
     const p = await this.owned(user, id);
     if (p.providerOrderId === null || p.providerOrderId !== input.providerOrderId)
       throw new ValidationError(
@@ -432,7 +453,12 @@ export class PaymentsService {
    * Razorpay returns to the app, and stores a correctly signed webhook (processed by the job), so
    * the real verify + webhook paths run.
    */
-  async mockPay(user: AuthUser, id: string, input: MockPayInput, outcome: 'captured' | 'failed') {
+  async mockPay(
+    user: { id: string },
+    id: string,
+    input: MockPayInput,
+    outcome: 'captured' | 'failed',
+  ) {
     const gateway = this.deps.gateway;
     if (!(gateway instanceof MockGateway)) throw new NotFoundError('Route');
     const p = await this.owned(user, id);
@@ -546,19 +572,11 @@ export class PaymentsService {
           { paymentId, from: p.status, to: 'FAILED', source, errorCode: gp.errorCode },
           'payment attempt failed',
         );
-        if (p.purpose === 'VET_SERVICE')
-          await emitPaymentEvent(
+        if (isServicePurpose(p))
+          await this.emitServiceFailed(
             tx,
-            PAYMENT_EVENTS.vetServiceFailed,
-            {
-              paymentId,
-              referenceType: vetRefOf(p),
-              referenceId: refOf(p),
-              userId: p.userId,
-              final: false,
-              errorCode: gp.errorCode,
-              errorReason: gp.errorReason,
-            },
+            p,
+            { final: false, errorCode: gp.errorCode, errorReason: gp.errorReason },
             ctx,
           );
         else if (p.purpose === 'WALLET_TOPUP')
@@ -594,27 +612,34 @@ export class PaymentsService {
 
   /**
    * Order payments → payment.captured.v1 (order-service); top-ups → payment.topup_captured.v1;
-   * vet fees → payment.vet_service_captured.v1 (D-63).
+   * vet fees → payment.vet_service_captured.v1 (D-63); ads → payment.ads_captured.v1 (D-73).
    */
   private async emitCaptured(tx: Tx, p: PaymentRow, gp: GatewayPayment, ctx: string) {
-    if (p.purpose === 'VET_SERVICE') {
-      await emitPaymentEvent(
-        tx,
-        PAYMENT_EVENTS.vetServiceCaptured,
-        {
-          paymentId: p.id,
-          paymentNo: p.paymentNo,
-          referenceType: vetRefOf(p),
-          referenceId: refOf(p),
-          userId: p.userId,
-          amountPaise: gp.amountPaise,
-          expectedPaise: Number(p.amountPaise),
-          currency: gp.currency,
-          method: gp.method,
-          providerPaymentId: gp.id,
-        },
-        ctx,
-      );
+    if (isServicePurpose(p)) {
+      const data = {
+        paymentId: p.id,
+        paymentNo: p.paymentNo,
+        referenceId: refOf(p),
+        userId: p.userId,
+        amountPaise: gp.amountPaise,
+        expectedPaise: Number(p.amountPaise),
+        currency: gp.currency,
+        method: gp.method,
+        providerPaymentId: gp.id,
+      };
+      await (p.purpose === 'ADS'
+        ? emitPaymentEvent(
+            tx,
+            PAYMENT_EVENTS.adsCaptured,
+            { ...data, referenceType: adsRefOf(p) },
+            ctx,
+          )
+        : emitPaymentEvent(
+            tx,
+            PAYMENT_EVENTS.vetServiceCaptured,
+            { ...data, referenceType: vetRefOf(p) },
+            ctx,
+          ));
       return;
     }
     if (p.purpose === 'WALLET_TOPUP') {
@@ -656,6 +681,24 @@ export class PaymentsService {
       },
       ctx,
     );
+  }
+
+  /** A vet / ads payment attempt failed (final = false) or the payment expired (final = true). */
+  private emitServiceFailed(
+    tx: Tx,
+    p: PaymentRow,
+    f: { final: boolean; errorCode: string | null; errorReason: string | null },
+    ctx: string,
+  ): Promise<void> {
+    const data = { paymentId: p.id, referenceId: refOf(p), userId: p.userId, ...f };
+    return p.purpose === 'ADS'
+      ? emitPaymentEvent(tx, PAYMENT_EVENTS.adsFailed, { ...data, referenceType: adsRefOf(p) }, ctx)
+      : emitPaymentEvent(
+          tx,
+          PAYMENT_EVENTS.vetServiceFailed,
+          { ...data, referenceType: vetRefOf(p) },
+          ctx,
+        );
   }
 
   /** Re-reads the gateway for an open payment (lost webhook guard; order timeout check). */
@@ -751,19 +794,11 @@ export class PaymentsService {
           { status: 'EXPIRED', expiredAt: new Date() },
           tx,
         );
-        if (p.purpose === 'VET_SERVICE')
-          await emitPaymentEvent(
+        if (isServicePurpose(p))
+          await this.emitServiceFailed(
             tx,
-            PAYMENT_EVENTS.vetServiceFailed,
-            {
-              paymentId: p.id,
-              referenceType: vetRefOf(p),
-              referenceId: refOf(p),
-              userId: p.userId,
-              final: true,
-              errorCode: 'EXPIRED',
-              errorReason: null,
-            },
+            p,
+            { final: true, errorCode: 'EXPIRED', errorReason: null },
             `payment:${p.id}`,
           );
         else if (p.purpose === 'WALLET_TOPUP')
@@ -871,7 +906,7 @@ export class PaymentsService {
     return toPaymentView(after);
   }
 
-  private async owned(user: AuthUser, id: string): Promise<PaymentRow> {
+  private async owned(user: { id: string }, id: string): Promise<PaymentRow> {
     const p = await this.deps.paymentsRepository.find(id);
     // Someone else's payment answers exactly like a missing one (no existence leak).
     if (p?.userId !== user.id) throw new NotFoundError('Payment');

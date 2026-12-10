@@ -127,6 +127,11 @@ export class UsersService {
 
   // ── Internal (notification-service) ───────────────────────────────────────────────────
 
+  /** D-71 referral eligibility: account age (null when unknown or deleted). */
+  createdAtOf(id: string): Promise<Date | null> {
+    return this.deps.usersRepository.createdAtOf(id);
+  }
+
   getContact(id: string): Promise<UserContact | null> {
     return this.deps.usersRepository.findContact(id);
   }

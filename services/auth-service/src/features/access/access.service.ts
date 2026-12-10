@@ -39,7 +39,9 @@ const RBAC_VERSION_KEY = authKeys.rbacVersion();
  */
 const ACCESS_CACHE_SCHEMA = 2;
 
-interface CachedAccess extends UserAccess {
+interface CachedAccess extends Omit<UserAccess, 'vendors'> {
+  /** Absent in entries written before D-73. */
+  vendors?: UserAccess['vendors'];
   v: string;
   s: number;
 }
@@ -84,8 +86,17 @@ export class AccessService {
   // ── Checks ───────────────────────────────────────────────────────────────────────────────
 
   /** Holders of `permission` at GLOBAL scope or at `warehouseId` (not yet filtered by user status). */
-  listPermissionHolderIds(permission: string, warehouseId: string | null): Promise<string[]> {
-    return this.deps.accessRepository.listPermissionHolderIds(permission, warehouseId, new Date());
+  listPermissionHolderIds(
+    permission: string,
+    warehouseId: string | null,
+    vendorId: string | null = null,
+  ): Promise<string[]> {
+    return this.deps.accessRepository.listPermissionHolderIds(
+      permission,
+      warehouseId,
+      new Date(),
+      vendorId,
+    );
   }
 
   /** Roles, GLOBAL + per-warehouse permissions, MFA flag and idle timeout for a user (cached). */
@@ -98,11 +109,17 @@ export class AccessService {
       version = v ?? '0';
       if (typeof cached === 'string') {
         const parsed = JSON.parse(cached) as CachedAccess;
-        if (parsed.v === version && parsed.s === ACCESS_CACHE_SCHEMA) {
+        // vendors (D-73) came without a shape bump: older cache entries lack it and are reloaded.
+        if (
+          parsed.v === version &&
+          parsed.s === ACCESS_CACHE_SCHEMA &&
+          parsed.vendors !== undefined
+        ) {
           return {
             roles: parsed.roles,
             permissions: parsed.permissions,
             warehouses: parsed.warehouses,
+            vendors: parsed.vendors,
             mfaRequired: parsed.mfaRequired,
             sessionIdleMinutes: parsed.sessionIdleMinutes,
           };

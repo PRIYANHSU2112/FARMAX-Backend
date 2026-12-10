@@ -61,7 +61,14 @@ export interface UploadedMedia {
   width?: number;
   height?: number;
   durationSeconds?: number;
+  /** purpose=ad_creative only: hash of the bytes received and the signed receipt for ads-service. */
+  sha256?: string;
+  receipt?: string;
+  receiptExpiresAt?: string;
 }
+
+/** Public upload purposes: ad_creative = ad images / MP4 (D-73), kept at full size up to 2400 px. */
+export type PublicPurpose = 'ad_creative';
 
 /** Output of a processor, ready to upload. */
 export interface ProcessedMedia {

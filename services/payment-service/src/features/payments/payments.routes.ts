@@ -15,6 +15,7 @@ import {
 import { actorOf } from '../audit/index.js';
 import { PAYMENT_DOCS } from './payments.docs.js';
 import {
+  type CreateAdsPaymentInput,
   type CreatePaymentInput,
   type CreateTopupPaymentInput,
   type CreateVetPaymentInput,
@@ -25,10 +26,13 @@ import {
 } from './payments.types.js';
 import {
   cancelSchema,
+  createAdsPaymentSchema,
   createPaymentSchema,
   createTopupPaymentSchema,
   createVetPaymentSchema,
   getPaymentSchema,
+  internalMockPaySchema,
+  internalVerifySchema,
   listPaymentsSchema,
   mockPaySchema,
   verifySchema,
@@ -142,7 +146,9 @@ export const paymentsAdminRoutes: FastifyPluginAsync = async (app) => {
 /**
  * Mounted at `/internal/payments` (service token; never routed by the gateway; not in Swagger).
  * Called by order-service checkout ("create / reuse"), order timeout ("live status") and cancel,
- * by wallet-service (top-up payment, live status) and vet-service (vet fees, cancel).
+ * by wallet-service (top-up payment, live status), vet-service (vet fees, cancel) and ads-service
+ * (bookings and ad-wallet top-ups for VENDOR users, who cannot call /v1/payments: verify and the
+ * dev mock checkout go through here with the vendor's user id).
  */
 export const paymentsInternalRoutes: FastifyPluginAsync = async (app) => {
   const guard = internalGuard(app);
@@ -164,6 +170,31 @@ export const paymentsInternalRoutes: FastifyPluginAsync = async (app) => {
     { schema: { hide: true, ...createVetPaymentSchema }, onRequest: [guard] },
     async (req) => ok(await svc(req).createForVet(req.body)),
   );
+  // D-73: ads-service booking / ad-wallet top-up (idempotent per referenceId).
+  app.post<{ Body: CreateAdsPaymentInput }>(
+    '/ads',
+    { schema: { hide: true, ...createAdsPaymentSchema }, onRequest: [guard] },
+    async (req) => ok(await svc(req).createForAds(req.body)),
+  );
+  app.post<{ Params: IdParams; Body: VerifyInput & { userId: string } }>(
+    '/:id/verify',
+    { schema: { hide: true, ...internalVerifySchema }, onRequest: [guard] },
+    async (req) => {
+      const { userId, ...input } = req.body;
+      return ok(await svc(req).verify({ id: userId }, req.params.id, input));
+    },
+  );
+  if (app.diContainer.resolve('config').PAYMENT_PROVIDER === 'mock')
+    for (const outcome of ['succeed', 'fail'] as const)
+      app.post<{ Params: IdParams; Body: MockPayInput & { userId: string } }>(
+        `/:id/mock/${outcome}`,
+        { schema: { hide: true, ...internalMockPaySchema }, onRequest: [guard] },
+        async (req) => {
+          const { userId, ...input } = req.body;
+          const result = outcome === 'succeed' ? 'captured' : 'failed';
+          return ok(await svc(req).mockPay({ id: userId }, req.params.id, input, result));
+        },
+      );
   // D-57b W3.18 (warehouse-service payments view): capture clearance SLA for a period.
   app.get<{ Querystring: { from?: string; to?: string } }>(
     '/stats',

@@ -142,8 +142,19 @@ export const createRouteMap = (config: ServiceUrls): ProxyRoute[] => [
     upstream: config.CALL_SERVICE_URL,
     rewritePrefix: '/health',
   },
-  // wallet-service (D-54): customers' own wallet and reward points. `/internal/*` is never routed.
-  ...(['/wallet', '/rewards', '/admin/wallet'] as const).map((path) => ({
+  // wallet-service (D-54): customers' own wallet and reward points; D-71 membership + referrals.
+  // `/internal/*` is never routed.
+  ...(
+    [
+      '/wallet',
+      '/rewards',
+      '/membership',
+      '/referrals',
+      '/admin/wallet',
+      '/admin/membership',
+      '/admin/referrals',
+    ] as const
+  ).map((path) => ({
     prefix: '/v1' + path,
     upstream: config.WALLET_SERVICE_URL,
     rewritePrefix: path,
@@ -186,6 +197,14 @@ export const createRouteMap = (config: ServiceUrls): ProxyRoute[] => [
     upstream: config.WAREHOUSE_SERVICE_URL,
     rewritePrefix: '/health',
   },
+  // D-75 W11.13 customer tracking page: no login, the 128-bit token is in the path. The peer is
+  // appended: warehouse-service rate-limits guesses per client IP.
+  {
+    prefix: '/v1/public/track',
+    upstream: config.WAREHOUSE_SERVICE_URL,
+    rewritePrefix: '/public/track',
+    forwardPeer: true,
+  },
   // quality-service (D-60, W16 Sampling & COA): /quality = warehouse panel (scoped),
   // /admin/quality = admin panel (GLOBAL), /certificates = customer app, /verify = public.
   ...(['/admin/quality', '/quality', '/certificates', '/verify'] as const).map((path) => ({
@@ -226,6 +245,14 @@ export const createRouteMap = (config: ServiceUrls): ProxyRoute[] => [
     upstream: config.SEARCH_SERVICE_URL,
     rewritePrefix: '/admin/search',
   },
+  // D-70 farmer assistant (customers). The peer is appended so the assistant's product-page
+  // calls are rate-limited per farmer, not per search-service.
+  {
+    prefix: '/v1/assistant',
+    upstream: config.SEARCH_SERVICE_URL,
+    rewritePrefix: '/assistant',
+    forwardPeer: true,
+  },
   {
     prefix: '/v1/search-service/health',
     upstream: config.SEARCH_SERVICE_URL,
@@ -242,6 +269,18 @@ export const createRouteMap = (config: ServiceUrls): ProxyRoute[] => [
   {
     prefix: '/v1/logistics-service/health',
     upstream: config.LOGISTICS_SERVICE_URL,
+    rewritePrefix: '/health',
+  },
+  // ads-service (D-73): /ads = farmer app (serve, events), /vendor/ads = vendor portal (VENDOR-
+  // scoped grants), /admin/ads = admin panel. /v1/ads never takes /v1/ads-service/health.
+  ...(['/ads', '/vendor/ads', '/admin/ads'] as const).map((path) => ({
+    prefix: '/v1' + path,
+    upstream: config.ADS_SERVICE_URL,
+    rewritePrefix: path,
+  })),
+  {
+    prefix: '/v1/ads-service/health',
+    upstream: config.ADS_SERVICE_URL,
     rewritePrefix: '/health',
   },
 ];

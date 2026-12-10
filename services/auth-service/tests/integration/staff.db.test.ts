@@ -116,6 +116,60 @@ describe.skipIf(DB_URL === undefined)('warehouse staff invitations (Postgres + R
     );
   });
 
+  it('a VENDOR-scoped role grants only VENDOR-scoped keys, for that vendor only (D-73)', async () => {
+    const db = app.diContainer.resolve('db');
+    const vendorId = randomUUID();
+    const [ads, wh] = await Promise.all([
+      db.permission.upsert({
+        where: { key: 'vendor_ads.view' },
+        create: {
+          key: 'vendor_ads.view',
+          module: 'vendor_ads',
+          action: 'view',
+          description: 'vendor_ads.view',
+          allowedScopes: ['VENDOR'],
+        },
+        update: {},
+        select: { id: true },
+      }),
+      db.permission.findUniqueOrThrow({ where: { key: 'warehouse.view' }, select: { id: true } }),
+    ]);
+    const role = await db.role.create({
+      data: {
+        key: `it_vendor_ads_${run}`,
+        name: `it vendor ads ${run}`,
+        audience: 'VENDOR',
+        mfaRequired: false,
+        permissions: { create: [{ permissionId: ads.id }, { permissionId: wh.id }] },
+      },
+      select: { id: true },
+    });
+    const vendor = await db.user.create({
+      data: {
+        userType: 'VENDOR',
+        email: `vendor.${run}@farmx-it.in`,
+        fullName: 'Vendor',
+        status: 'ACTIVE',
+      },
+      select: { id: true },
+    });
+    await db.userRole.create({
+      data: { userId: vendor.id, roleId: role.id, scopeType: 'VENDOR', scopeId: vendorId },
+    });
+
+    const access = await app.diContainer.resolve('accessService').getUserAccess(vendor.id);
+    expect(access.permissions).toEqual([]);
+    expect(access.vendors).toEqual({ [vendorId]: ['vendor_ads.view'] });
+    const res = await app.inject({
+      method: 'GET',
+      url: `/internal/access/${vendor.id}/permissions`,
+      headers: internal,
+    });
+    expect(res.json<{ data: { vendors: Record<string, string[]> } }>().data.vendors).toEqual(
+      access.vendors,
+    );
+  });
+
   it('refuses a role that grants more than the manager holds there (no escalation)', async () => {
     const res = await post(
       '/internal/staff/invitations',

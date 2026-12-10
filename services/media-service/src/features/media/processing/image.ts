@@ -29,10 +29,13 @@ export const makeThumbnail = (image: Buffer): Promise<Buffer> =>
     .toBuffer();
 
 /**
- * Auto-orient (EXIF), fit inside 1920×1080 without enlarging, encode WebP q80.
+ * Auto-orient (EXIF), fit inside 1920×1080 (or `box`) without enlarging, encode WebP q80.
  * sharp drops all metadata by default, so EXIF/GPS never reaches the bucket.
  */
-export async function compressImage(input: string | Buffer): Promise<ProcessedMedia> {
+export async function compressImage(
+  input: string | Buffer,
+  box: { width: number; height: number } = { width: IMAGE_MAX_WIDTH, height: IMAGE_MAX_HEIGHT },
+): Promise<ProcessedMedia> {
   try {
     const { data, info } = await sharp(input, {
       limitInputPixels: MAX_INPUT_PIXELS,
@@ -40,8 +43,8 @@ export async function compressImage(input: string | Buffer): Promise<ProcessedMe
     })
       .rotate()
       .resize({
-        width: IMAGE_MAX_WIDTH,
-        height: IMAGE_MAX_HEIGHT,
+        width: box.width,
+        height: box.height,
         fit: 'inside',
         withoutEnlargement: true,
       })

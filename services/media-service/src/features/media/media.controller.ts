@@ -18,7 +18,7 @@ import type { MultipartFile } from '@fastify/multipart';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { type PrivatePurpose, privateMaxBytes } from './media.support.js';
-import { MAX_BYTES, type MediaKind, PARSER_MAX_BYTES } from './media.types.js';
+import { MAX_BYTES, type MediaKind, PARSER_MAX_BYTES, type PublicPurpose } from './media.types.js';
 import { typeForExtension } from './processing/detect.js';
 
 const megabytes = (bytes: number) => `${Math.round(bytes / (1024 * 1024))} MB`;
@@ -53,7 +53,9 @@ export class MediaController {
   }
 
   async upload(
-    request: FastifyRequest<{ Querystring: { type?: MediaKind; purpose?: PrivatePurpose } }>,
+    request: FastifyRequest<{
+      Querystring: { type?: MediaKind; purpose?: PrivatePurpose | PublicPurpose };
+    }>,
     reply: FastifyReply,
   ) {
     if (!request.isMultipart()) {
@@ -78,7 +80,10 @@ export class MediaController {
     }
     let allowedKind: MediaKind;
     try {
-      allowedKind = typeForExtension(file.filename, request.query.purpose).kind;
+      allowedKind = typeForExtension(
+        file.filename,
+        request.query.purpose === 'ad_creative' ? undefined : request.query.purpose,
+      ).kind;
     } catch (error) {
       file.file.resume();
       throw error;
@@ -105,14 +110,16 @@ export class MediaController {
       if (size === 0) throw new BadRequestError('The file is empty');
 
       const incoming = { path: tempPath, filename: file.filename, mimetype: file.mimetype, size };
+      const purpose = request.query.purpose;
       const uploaded =
-        request.query.purpose !== undefined
-          ? await this.supportUploads.upload(
-              incoming,
-              request.user?.id ?? '',
-              request.query.purpose,
-            )
-          : await this.mediaService.uploadMedia(incoming, request.query.type);
+        purpose === 'ad_creative'
+          ? await this.mediaService.uploadMedia(incoming, request.query.type, {
+              name: purpose,
+              uploaderId: request.user?.id ?? '',
+            })
+          : purpose !== undefined
+            ? await this.supportUploads.upload(incoming, request.user?.id ?? '', purpose)
+            : await this.mediaService.uploadMedia(incoming, request.query.type);
       return await reply.code(201).send(ok(uploaded));
     } catch (error) {
       if (isFileTooLarge(error)) {

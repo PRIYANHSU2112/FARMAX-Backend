@@ -23,9 +23,14 @@ describe('OpenAPI spec (merged by the gateway)', () => {
       '/admin/search/tasks',
       '/admin/search/tasks/retry',
       '/admin/search/analytics',
+      '/assistant/messages',
+      '/assistant/conversations',
+      '/assistant/conversations/{id}/messages',
+      '/assistant/conversations/{id}',
     ])
       expect(paths).toContain(p);
     expect(paths.some((p) => p.includes('internal') || p.includes('metrics'))).toBe(false);
     expect(spec.paths['/search']?.get?.tags).toEqual(['Search']);
+    expect(spec.paths['/assistant/messages']?.post?.tags).toEqual(['Assistant']);
   });
 });

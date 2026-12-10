@@ -16,9 +16,9 @@ const paymentSchema = Joi.object({
   id: Joi.string().guid(),
   paymentNo: Joi.string().example('TXN-261121-9F3A21C4'),
   purpose: Joi.string()
-    .valid('ORDER', 'WALLET_TOPUP', 'VET_SERVICE')
+    .valid('ORDER', 'WALLET_TOPUP', 'VET_SERVICE', 'ADS')
     .description(
-      'ORDER (orderId / orderNo set), WALLET_TOPUP (referenceId = wallet top-up id) or VET_SERVICE (referenceType + referenceId = vet consultation / lab booking, D-63)',
+      'ORDER (orderId / orderNo set), WALLET_TOPUP (referenceId = wallet top-up id), VET_SERVICE (referenceType + referenceId = vet consultation / lab booking, D-63) or ADS (referenceType AD_BOOKING / AD_TOPUP + referenceId = ads-service payment, D-73)',
     ),
   orderId: Joi.string().guid().allow(null),
   orderNo: Joi.string().allow(null).example('ORD-26-0091842'),

@@ -6,7 +6,9 @@ export type RefundStatus =
   | 'PROCESSING'
   | 'RETRYING'
   | 'PROCESSED'
-  | 'FAILED_FINAL';
+  | 'FAILED_FINAL'
+  /** D-73: refused for good and settled by its owner another way (never retried). */
+  | 'CLOSED';
 
 export interface RefundRow {
   id: string;
@@ -14,8 +16,8 @@ export interface RefundRow {
   paymentId: string;
   /** Order refunds only (CHECK: exactly one of orderId / referenceId). */
   orderId: string | null;
-  /** vet-service refunds (D-63): CONSULTATION | LAB_BOOKING + its id. */
-  referenceType: 'CONSULTATION' | 'LAB_BOOKING' | null;
+  /** vet-service (D-63) and ads-service (D-73) refunds: the reference type + its id. */
+  referenceType: 'CONSULTATION' | 'LAB_BOOKING' | 'AD_BOOKING' | 'AD_TOPUP' | null;
   referenceId: string | null;
   sourceRef: string;
   amountPaise: bigint;

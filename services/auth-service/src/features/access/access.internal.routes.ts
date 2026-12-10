@@ -35,12 +35,16 @@ export const accessInternalRoutes: FastifyPluginAsync = async (app) => {
         .getUserAccess(request.params.userId);
       return {
         success: true,
-        data: { permissions: access.permissions, warehouses: access.warehouses },
+        data: {
+          permissions: access.permissions,
+          warehouses: access.warehouses,
+          vendors: access.vendors,
+        },
       };
     },
   );
 
-  app.get<{ Querystring: { permission: string; warehouseId?: string } }>(
+  app.get<{ Querystring: { permission: string; warehouseId?: string; vendorId?: string } }>(
     '/recipients',
     {
       schema: {
@@ -51,18 +55,20 @@ export const accessInternalRoutes: FastifyPluginAsync = async (app) => {
             .max(80)
             .required(),
           warehouseId: Joi.string().guid(),
-        }),
+          // D-73: holders at this VENDOR scope only (vendor users, never GLOBAL staff).
+          vendorId: Joi.string().guid(),
+        }).oxor('warehouseId', 'vendorId'),
       },
       onRequest: [guard],
     },
     async (request) => {
-      const { permission, warehouseId } = request.query;
+      const { permission, warehouseId, vendorId } = request.query;
       const holders = await request.diScope
         .resolve('accessService')
-        .listPermissionHolderIds(permission, warehouseId ?? null);
+        .listPermissionHolderIds(permission, warehouseId ?? null, vendorId ?? null);
       const userIds = await request.diScope
         .resolve('usersService')
-        .filterActiveIds(holders, 'INTERNAL');
+        .filterActiveIds(holders, vendorId === undefined ? 'INTERNAL' : 'VENDOR');
       return { success: true, data: { userIds } };
     },
   );

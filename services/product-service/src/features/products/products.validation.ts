@@ -425,6 +425,16 @@ export const variantIdsSchema = {
   }),
 };
 
+/** D-73 ads-service: the PUBLISHED products of an advertiser's brands, paged. */
+export const brandCardsSchema = {
+  querystring: Joi.object({
+    brandIds: Joi.alternatives().try(Joi.array().items(ID).min(1).max(50).unique(), ID).required(),
+    /** Only these products (a booking checks its one product). */
+    ids: Joi.alternatives().try(Joi.array().items(ID).min(1).max(100).unique(), ID),
+    ...PAGE,
+  }),
+};
+
 export const productIdsSchema = {
   querystring: Joi.object({
     ids: Joi.alternatives().try(Joi.array().items(ID).min(1).max(100), ID).required(),
