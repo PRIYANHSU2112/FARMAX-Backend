@@ -9,6 +9,7 @@ import {
   ADMIN_NOTIFICATIONS_TAG,
   INBOX_TAG,
   notificationsAdminModule,
+  notificationsInternalModule,
   notificationsModule,
 } from '../features/notifications/index.js';
 import { PREFERENCES_TAG, preferencesModule } from '../features/preferences/index.js';
@@ -30,6 +31,7 @@ export const features: readonly ServiceModule[] = [
   audienceModule,
   notificationsModule,
   notificationsAdminModule,
+  notificationsInternalModule,
   devicesModule,
   eventsModule,
 ];

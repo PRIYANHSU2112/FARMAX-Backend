@@ -22,9 +22,30 @@ export const WALLET_BINDINGS = [
   'order.delivered.v1',
 ];
 
+/** D-71 membership + referrals: their own queue / inbox consumer, so a loyalty bug never blocks
+ * top-ups or points (and the loyalty transaction locks at most one points account). */
+export const LOYALTY_QUEUE = 'wallet-service.loyalty';
+export const LOYALTY_BINDINGS = [
+  'order.delivered.v1',
+  'payment.refund_processed.v1',
+  'user.deleted.v1',
+];
+
 export type EventHandlerMap = Partial<
   Record<string, (event: EventEnvelope, tx: Tx) => Promise<void>>
 >;
+
+/** One handler per type that runs the given maps' handlers in order, in the same transaction. */
+export const sequence = (...maps: EventHandlerMap[]): EventHandlerMap => {
+  const out: EventHandlerMap = {};
+  for (const type of new Set(maps.flatMap((m) => Object.keys(m)))) {
+    const steps = maps.map((m) => m[type]).filter((h) => h !== undefined);
+    out[type] = async (event, tx) => {
+      for (const step of steps) await step(event, tx);
+    };
+  }
+  return out;
+};
 
 /** Transactional outbox write of a wallet event (commits with the ledger change, or not at all). */
 export const emitWalletEvent = async <T extends WalletEventType>(
@@ -48,7 +69,8 @@ export const emitWalletEvent = async <T extends WalletEventType>(
 };
 
 /**
- * Outbox relay (wallet events → RabbitMQ) + one durable consumer queue (payment top-up outcomes).
+ * Outbox relay (wallet events → RabbitMQ) + two durable consumer queues: wallet-service.events
+ * (top-ups, points) and wallet-service.loyalty (D-71 membership + referrals).
  * Each event runs inside the inbox transaction, so a redelivered event is a no-op. Started by
  * server.ts only (never in tests).
  */
@@ -56,6 +78,7 @@ export class EventsRuntime {
   private relay: OutboxRelay | undefined;
   private publisher: RabbitPublisher | undefined;
   private consumer: RabbitConsumer | undefined;
+  private loyalty: RabbitConsumer | undefined;
 
   constructor(private readonly cradle: Cradle) {}
 
@@ -82,11 +105,26 @@ export class EventsRuntime {
       logger,
     });
     void this.consumer.start();
+    // D-71: membership step first, then referrals (it reads the fact the first step wrote).
+    this.loyalty = new RabbitConsumer({
+      url: config.RABBITMQ_URL,
+      queue: LOYALTY_QUEUE,
+      bindings: LOYALTY_BINDINGS,
+      handle: createInbox<Tx>({
+        consumer: LOYALTY_QUEUE,
+        runInTransaction,
+        claim: claimInboxEvent,
+        handlers: sequence(this.cradle.membershipEventHandlers, this.cradle.referralEventHandlers),
+      }),
+      logger,
+    });
+    void this.loyalty.start();
   }
 
   async stop(): Promise<void> {
     await this.relay?.stop();
     await this.consumer?.close();
+    await this.loyalty?.close();
     await this.publisher?.close();
   }
 }

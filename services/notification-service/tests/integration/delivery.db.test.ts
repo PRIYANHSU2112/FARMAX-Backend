@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
+import { INTERNAL_TOKEN_HEADER } from '@farmx/common/middleware';
+import { TRACKING_URL_MASK } from '@farmx/infra/events';
+import { asValue } from 'awilix';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
@@ -21,10 +24,12 @@ const ACTIVE = {
   phoneVerified: true,
 };
 
+const TOKEN = 'it-internal-token-0123456789abcdef';
+
 describe.skipIf(DB_URL === undefined)('delivery workers against Postgres', () => {
   let t: TestApp;
   beforeAll(async () => {
-    t = await buildTestApp({ DELIVERY_MAX_ATTEMPTS: '3' });
+    t = await buildTestApp({ DELIVERY_MAX_ATTEMPTS: '3', INTERNAL_SERVICE_TOKEN: TOKEN });
   });
   afterAll(async () => {
     await t.app.close();
@@ -220,6 +225,81 @@ describe.skipIf(DB_URL === undefined)('delivery workers against Postgres', () =>
     expect(ids).toEqual(expect.arrayContaining([a.push, b.push]));
     expect(t.deliveriesQueued.find((j) => j.id === a.push)?.attempts).toBe(1);
   });
+
+
+  it('D-75: dispatch SMS keeps the masked link in storage; the live link reaches only the provider; no link → the app', async () => {
+    const order = await placeOrder(t.app);
+    t.contacts.set(order.userId, ACTIVE);
+    const live = 'https://api.farmx.example/v1/public/track/AbCdEf0123456789xyzQ';
+    const shipped = randomUUID();
+    const other = randomUUID();
+    const asked: string[] = [];
+    const links = cradle().warehouseLinks;
+    t.app.diContainer.register({
+      warehouseLinks: asValue({
+        trackingUrl: (id: string) => {
+          asked.push(id);
+          return Promise.resolve(id === shipped ? live : null);
+        },
+      } as never),
+    });
+    try {
+      for (const shipmentId of [shipped, other])
+        await deliver(
+          t.app,
+          envelope('shipment.status_changed.v1', {
+            shipmentId,
+            shipmentNo: `SHP-${shipmentId.slice(0, 6)}`,
+            orderId: order.orderId,
+            orderNo: order.orderNo,
+            warehouseId: randomUUID(),
+            from: 'READY_TO_DISPATCH',
+            to: 'DISPATCHED',
+            at: new Date().toISOString(),
+            orderShipments: [],
+          }),
+        );
+      const sms = async (shipmentId: string) => {
+        const n = (await notificationsOf(t.app, order.orderId)).find(
+          (x) =>
+            x.templateKey === 'shipment.dispatched' &&
+            (x.data as { shipmentId?: string }).shipmentId === shipmentId,
+        );
+        return { n, id: n?.deliveries.find((d) => d.channel === 'SMS')?.id ?? '' };
+      };
+      const a = await sms(shipped);
+      expect(JSON.stringify(a.n?.content)).toContain(TRACKING_URL_MASK);
+      expect(await cradle().deliveryService.deliver(a.id)).toMatchObject({ status: 'sent' });
+      expect(t.providers.sent.at(-1)).toMatchObject({ channel: 'SMS', to: ACTIVE.phone });
+      expect(t.providers.sent.at(-1)?.title).toContain(live);
+      const stored = await cradle().db.notification.findUniqueOrThrow({ where: { id: a.n?.id ?? '' } });
+      expect(JSON.stringify(stored)).not.toContain(live);
+
+      const b = await sms(other);
+      expect(await cradle().deliveryService.deliver(b.id)).toMatchObject({ status: 'sent' });
+      expect(t.providers.sent.at(-1)?.title).toContain('Track it: the FarmX app');
+      expect(asked).toEqual([shipped, other]);
+
+      // warehouse-service reads it back with the service token: masked.
+      const r = await t.app.inject({
+        method: 'GET',
+        url: `/internal/notifications/by-entity?entityType=order&entityId=${order.orderId}`,
+        headers: { [INTERNAL_TOKEN_HEADER]: TOKEN },
+      });
+      expect(r.statusCode, r.body).toBe(200);
+      const items = (JSON.parse(r.body) as { data: { templateKey: string; sms: string | null }[] }).data;
+      expect(items.filter((x) => x.templateKey === 'shipment.dispatched')).toHaveLength(2);
+      expect(items.every((x) => x.sms === null || x.sms.includes(TRACKING_URL_MASK))).toBe(true);
+      expect(r.body).not.toContain(live);
+      const noToken = await t.app.inject({
+        method: 'GET',
+        url: `/internal/notifications/by-entity?entityType=order&entityId=${order.orderId}`,
+      });
+      expect(noToken.statusCode).toBe(401);
+    } finally {
+      t.app.diContainer.register({ warehouseLinks: asValue(links) });
+    }
+  });
 });
 
 describe.skipIf(DB_URL === undefined)('scheduling, expiry and retention', () => {
@@ -297,4 +377,5 @@ describe.skipIf(DB_URL === undefined)('scheduling, expiry and retention', () => 
       0,
     );
   });
+
 });

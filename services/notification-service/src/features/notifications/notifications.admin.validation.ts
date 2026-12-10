@@ -69,6 +69,49 @@ export const sendSchema = {
   }),
 };
 
+export const announcementSchema = {
+  body: Joi.object({
+    title: Joi.string().trim().min(1).max(120).required(),
+    body: Joi.string().trim().min(1).max(2000).required(),
+    priority: Joi.string().valid('LOW', 'NORMAL', 'HIGH').default('NORMAL'),
+    audience: Joi.object({
+      type: Joi.string()
+        .valid('APP', 'PERMISSION')
+        .required()
+        .description('APP = every warehouse user'),
+      permission: Joi.when('type', {
+        is: 'PERMISSION',
+        then: Joi.string()
+          .pattern(/^[a-z_]+\.[a-z_]+$/)
+          .max(80)
+          .required(),
+        otherwise: Joi.forbidden(),
+      }),
+      warehouseId: Joi.when('type', { is: 'PERMISSION', then: ID, otherwise: Joi.forbidden() }),
+    }).required(),
+    tags: Joi.array()
+      .items(Joi.string().pattern(/^[A-Z][A-Z0-9_]{0,39}$/))
+      .max(5)
+      .unique()
+      .default([]),
+    actionLabel: Joi.string().trim().max(40),
+    deepLink: Joi.string()
+      .pattern(/^\/[\w\-./?=&]{0,300}$/)
+      .description('In-app path, e.g. /stock/alerts'),
+    requiresAck: Joi.boolean().default(false),
+    channels: Joi.array()
+      .items(Joi.string().valid('PUSH', 'EMAIL', 'SMS'))
+      .unique()
+      .default([]),
+    scheduledFor: Joi.date()
+      .iso()
+      .greater('now')
+      .max(Date.now() + MAX_SCHEDULE_DAYS * 86_400_000),
+    expiresAt: Joi.date().iso().greater('now'),
+    reason: REASON.required(),
+  }),
+};
+
 export const listSchema = {
   querystring: Joi.object({
     status: Joi.string().valid(...STATUSES),

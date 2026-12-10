@@ -27,6 +27,13 @@ export const queueConnection = (url: string): ConnectionOptions => {
  *   points-expire     every 60 min AVAILABLE lots past expiry → EXPIRE
  *   points-notice     every 24 h   lots expiring within the notice window → points.expiring_soon.v1
  *   ledger-check      every 15 min ledgers vs. postings / lots / top-ups → wallet_ledger_checks
+ * D-71 membership + referrals:
+ *   membership-evaluate every 15 min  version switch, newly settled facts, a stalled backfill
+ *   membership-review   every 15 min  deadlines reached (renew / wait / grace / downgrade)
+ *   membership-remind   every 15 min  "remind me" reminders due (launched only)
+ *   membership-notice   09:00 IST     7-day lapse notices (launched only)
+ *   membership-backfill on demand     the launch backfill (admin), resumable
+ *   referral-expire     02:00 IST     ATTACHED past qualifyBy → EXPIRED
  */
 export class JobsRuntime {
   private queue: Queue | undefined;
@@ -49,6 +56,13 @@ export class JobsRuntime {
     await every('points-expire', 60 * 60_000);
     await every('points-notice', 24 * 60 * 60_000);
     await every('ledger-check', 15 * 60_000);
+    await every('membership-evaluate', 15 * 60_000);
+    await every('membership-review', 15 * 60_000);
+    await every('membership-remind', 15 * 60_000);
+    const dailyIST = (name: string, pattern: string) =>
+      this.queue?.upsertJobScheduler(name, { pattern, tz: 'Asia/Kolkata' }, { name });
+    await dailyIST('membership-notice', '0 9 * * *');
+    await dailyIST('referral-expire', '0 2 * * *');
 
     this.worker = new Worker(
       JOBS_QUEUE,
@@ -66,6 +80,18 @@ export class JobsRuntime {
             return this.cradle.rewardsService.noticeDue();
           case 'ledger-check':
             return this.cradle.checksService.run();
+          case 'membership-evaluate':
+            return this.cradle.membershipService.evaluateDue();
+          case 'membership-review':
+            return this.cradle.membershipService.reviewDue();
+          case 'membership-remind':
+            return this.cradle.membershipService.remindDue();
+          case 'membership-notice':
+            return this.cradle.membershipService.noticeDue();
+          case 'membership-backfill':
+            return this.cradle.membershipService.runBackfill();
+          case 'referral-expire':
+            return this.cradle.referralsService.expireDue();
           default:
             logger.warn({ job: job.name }, 'unknown wallet job');
             return undefined;
@@ -76,6 +102,11 @@ export class JobsRuntime {
     this.worker.on('failed', (job, err) => {
       logger.error({ err, job: job?.name }, 'wallet job failed');
     });
+  }
+
+  /** One on-demand run (jobId = name, freed on completion so a resume can enqueue again). */
+  async enqueue(name: string): Promise<void> {
+    await this.queue?.add(name, {}, { jobId: name, removeOnComplete: true, removeOnFail: true });
   }
 
   async stop(): Promise<void> {

@@ -10,6 +10,7 @@ import { AccessClient, buildTokenVerifier } from './adapters/auth.js';
 import { AuthDirectory } from './adapters/auth-directory.js';
 import { EventsRuntime } from './adapters/events.js';
 import { FarmDirectory } from './adapters/farm-directory.js';
+import { WarehouseLinks } from './adapters/warehouse-links.js';
 import { JobsRuntime } from './adapters/jobs.js';
 import { LiveHub } from './adapters/live.js';
 import { Metrics } from './adapters/metrics.js';
@@ -31,6 +32,8 @@ declare module '@fastify/awilix' {
     /** auth-service internal directory: contacts, staff and app audiences. */
     authDirectory: AuthDirectory;
     farmDirectory: FarmDirectory;
+    /** D-75: shipment tracking link at SMS send time (never stored). */
+    warehouseLinks: WarehouseLinks;
     metrics: Metrics;
     /** Live inbox updates (Redis pub/sub → SSE streams on this replica). */
     liveHub: LiveHub;
@@ -82,6 +85,9 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     ).singleton(),
     authDirectory: asFunction(
       ({ config: cfg, logger: log }: Cradle) => new AuthDirectory({ config: cfg, logger: log }),
+    ).singleton(),
+    warehouseLinks: asFunction(
+      ({ config: cfg, logger: log }: Cradle) => new WarehouseLinks({ config: cfg, logger: log }),
     ).singleton(),
     farmDirectory: asFunction(
       ({ config: cfg, logger: log }: Cradle) => new FarmDirectory({ config: cfg, logger: log }),

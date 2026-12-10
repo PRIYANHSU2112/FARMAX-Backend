@@ -25,6 +25,10 @@ const headerSelect = {
   data: true,
   expiresAt: true,
   createdAt: true,
+  kind: true,
+  tags: true,
+  actionLabel: true,
+  requiresAck: true,
 } as const;
 
 /** Only place that touches notifications, notification_recipients and notification_deliveries. */
@@ -204,10 +208,18 @@ export class NotificationsRepository {
         where: {
           ...visible(userId, app),
           ...(query.unread === true ? { readAt: null } : {}),
+          ...(query.archived === true ? { readAt: { not: null } } : {}),
           ...(query.category === undefined ? {} : { category: query.category }),
+          ...(query.warehouseId === undefined ? {} : { warehouseId: query.warehouseId }),
+          ...(query.kind === undefined ? {} : { kind: query.kind }),
+          ...(query.priority === undefined ? {} : { priority: query.priority }),
+          ...(query.tag === undefined ? {} : { notification: { tags: { has: query.tag } } }),
         },
         select: inboxSelect,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        orderBy:
+          query.sort === 'critical_first'
+            ? [{ priority: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }]
+            : [{ createdAt: 'desc' }, { id: 'desc' }],
         take: query.limit + 1,
         ...(query.cursor === undefined
           ? {}
@@ -245,6 +257,50 @@ export class NotificationsRepository {
     );
   }
 
+  /** D-74 badges: unread split into announcements and the rest (optionally one warehouse). */
+  async countUnreadByKind(userId: string, app: NotificationApp, warehouseId?: string) {
+    const rows = await withPrismaErrors(() =>
+      this.db.notificationRecipient.groupBy({
+        by: ['kind'],
+        where: {
+          ...visible(userId, app),
+          readAt: null,
+          ...(warehouseId === undefined ? {} : { warehouseId }),
+        },
+        _count: { _all: true },
+      }),
+    );
+    const announcements = rows.find((r) => r.kind === 'ANNOUNCEMENT')?._count._all ?? 0;
+    return {
+      notifications: rows.reduce((a, r) => a + r._count._all, 0) - announcements,
+      announcements,
+    };
+  }
+
+  /** Idempotent: the first acknowledgement wins (also marks read). Null when the user has no such entry. */
+  async acknowledge(
+    userId: string,
+    app: NotificationApp,
+    notificationId: string,
+    at: Date,
+  ): Promise<Date | null> {
+    await withPrismaErrors(() =>
+      this.db.notificationRecipient.updateMany({
+        where: { ...visible(userId, app), notificationId, acknowledgedAt: null },
+        data: { acknowledgedAt: at },
+      }),
+    );
+    await this.db.notificationRecipient.updateMany({
+      where: { ...visible(userId, app), notificationId, readAt: null },
+      data: { readAt: at },
+    });
+    const row = await this.db.notificationRecipient.findFirst({
+      where: { ...visible(userId, app), notificationId },
+      select: { acknowledgedAt: true },
+    });
+    return row?.acknowledgedAt ?? null;
+  }
+
   /** Idempotent: 0 when already read. Null when the user has no such entry. */
   async markRead(userId: string, app: NotificationApp, notificationId: string, at: Date) {
     const { count } = await withPrismaErrors(() =>
@@ -275,8 +331,21 @@ export class NotificationsRepository {
 const inboxSelect = {
   readAt: true,
   createdAt: true,
+  acknowledgedAt: true,
+  warehouseId: true,
   notification: {
-    select: { id: true, category: true, priority: true, title: true, body: true, data: true },
+    select: {
+      id: true,
+      category: true,
+      priority: true,
+      title: true,
+      body: true,
+      data: true,
+      kind: true,
+      tags: true,
+      actionLabel: true,
+      requiresAck: true,
+    },
   },
 } as const;
 
@@ -288,13 +357,29 @@ const visible = (userId: string, app: NotificationApp) =>
     OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
   }) satisfies Prisma.NotificationRecipientWhereInput;
 
+const str = (o: unknown, k: string): string | null => {
+  const v = typeof o === 'object' && o !== null ? (o as Record<string, unknown>)[k] : undefined;
+  return typeof v === 'string' ? v : null;
+};
+
 const toItem = (row: {
   readAt: Date | null;
   createdAt: Date;
-  notification: Omit<InboxItem, 'read' | 'readAt' | 'createdAt'>;
+  acknowledgedAt: Date | null;
+  warehouseId: string | null;
+  notification: Omit<
+    InboxItem,
+    'read' | 'readAt' | 'createdAt' | 'deepLink' | 'acknowledgedAt' | 'warehouse'
+  >;
 }): InboxItem => ({
   ...row.notification,
   read: row.readAt !== null,
   readAt: row.readAt,
   createdAt: row.createdAt,
+  deepLink: str(row.notification.data, 'deepLink'),
+  acknowledgedAt: row.acknowledgedAt,
+  warehouse:
+    row.warehouseId === null
+      ? null
+      : { id: row.warehouseId, code: str(row.notification.data, 'warehouseCode') },
 });

@@ -34,6 +34,24 @@ export interface WalletSettings {
   /** Largest single manual adjustment (staff console). */
   adjustmentMaxPaise: number;
   adjustmentMaxPoints: number;
+  /** D-71 launch gate (D4): tier changes notify and benefits show only when true (after M6). */
+  membershipLaunched: boolean;
+  /** "Remind Me in 3 Days" on the lapse modal (default delay). */
+  membershipRemindDays: number;
+  /** D-71 launch gate (D4): Refer & Earn claims and codes (after M6). Needs referralMinOrderPaise > 0. */
+  referralEnabled: boolean;
+  /** Points to the referrer per qualifying referee (Figma: 2,000). */
+  referralRewardPoints: number;
+  /** The referee's first order must count at least this (counted = net paid after refunds). */
+  referralMinOrderPaise: number;
+  /** A code can be claimed only this many days after the referee signed up. */
+  referralClaimWindowDays: number;
+  /** The referee's qualifying order must be delivered within this many days of the claim. */
+  referralQualifyWindowDays: number;
+  /** Rewards per referrer per IST calendar month; more go ON_HOLD (MONTHLY_CAP). */
+  referralMonthlyCap: number;
+  /** Share message; {code} and {url} are filled in. */
+  referralShareText: string;
 }
 
 const PAISE = Joi.number().integer().min(1);
@@ -63,6 +81,19 @@ const RULES: Record<keyof WalletSettings, Joi.Schema> = {
   pointsExpiryNoticeDays: Joi.number().integer().min(1).max(90),
   adjustmentMaxPaise: PAISE,
   adjustmentMaxPoints: Joi.number().integer().min(1),
+  membershipLaunched: Joi.boolean(),
+  membershipRemindDays: Joi.number().integer().min(1).max(30),
+  referralEnabled: Joi.boolean(),
+  referralRewardPoints: Joi.number().integer().min(1).max(1_000_000),
+  referralMinOrderPaise: Joi.number().integer().min(0),
+  referralClaimWindowDays: Joi.number().integer().min(1).max(365),
+  referralQualifyWindowDays: Joi.number().integer().min(1).max(365),
+  referralMonthlyCap: Joi.number().integer().min(1).max(1_000),
+  referralShareText: Joi.string()
+    .trim()
+    .min(1)
+    .max(300)
+    .pattern(/\{code\}/),
 };
 
 const CACHE_MS = 15_000;
@@ -132,6 +163,13 @@ export class SettingsService {
     if (next.pointsMinConvert % next.pointsConvertStep !== 0)
       throw new ValidationError([
         { path: 'body.value', message: 'pointsMinConvert must be a multiple of pointsConvertStep' },
+      ]);
+    if (next.referralEnabled && next.referralMinOrderPaise === 0)
+      throw new ValidationError([
+        {
+          path: 'body.value',
+          message: 'set referralMinOrderPaise above 0 before enabling referrals',
+        },
       ]);
     const before = await this.deps.settingsRepository.get(tx, key);
     await this.deps.settingsRepository.set(tx, key, checked.value, actorUserId);

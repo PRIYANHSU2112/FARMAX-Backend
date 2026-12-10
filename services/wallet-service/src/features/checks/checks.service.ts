@@ -5,7 +5,12 @@ import type { CheckRow, Finding } from './checks.repository.js';
 
 type Deps = Pick<
   Cradle,
-  'checksRepository' | 'ledgerService' | 'rewardsService' | 'topupsService' | 'logger'
+  | 'checksRepository'
+  | 'ledgerService'
+  | 'rewardsService'
+  | 'topupsService'
+  | 'referralsService'
+  | 'logger'
 >;
 
 /** Completed top-ups re-checked each run (a day back covers late events and restarts). */
@@ -19,6 +24,7 @@ const TOPUP_LIMIT = 2_000;
  *   WALLET_BALANCE  USER balance ≠ SUM(postings)        WALLET_JOURNAL  a journal ≠ 0
  *   WALLET_TOTAL    all postings ≠ 0                     POINTS_BUCKETS  buckets ≠ postings
  *   POINTS_LOTS     buckets ≠ open lots                  TOPUP_CREDIT    completed top-up ≠ its credit
+ *   REFERRAL_REWARD (D-71) a rewarded referral ≠ its REFERRAL journal
  * Findings stay OPEN while seen and become RESOLVED when a later run no longer sees them.
  */
 export class ChecksService {
@@ -30,6 +36,7 @@ export class ChecksService {
       ...(await this.deps.ledgerService.mismatches()),
       ...(await this.deps.rewardsService.mismatches()),
       ...(await this.topupCredits()),
+      ...(await this.deps.referralsService.mismatches()),
     ];
     for (const f of findings) await this.deps.checksRepository.upsert(f, started);
     const resolved = await this.deps.checksRepository.resolveUnseen(started);

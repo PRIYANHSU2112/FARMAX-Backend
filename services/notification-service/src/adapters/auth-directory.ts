@@ -38,10 +38,18 @@ export class AuthDirectory {
     return body ?? null;
   }
 
-  /** ACTIVE staff holding `permission` at GLOBAL scope or at `warehouseId`. */
-  async listPermissionHolders(permission: string, warehouseId?: string | null): Promise<string[]> {
+  /**
+   * ACTIVE staff holding `permission` at GLOBAL scope or at `warehouseId`; with `vendorId`, only
+   * that vendor's ACTIVE vendor users holding it at its VENDOR scope (D-73).
+   */
+  async listPermissionHolders(
+    permission: string,
+    warehouseId?: string | null,
+    vendorId?: string | null,
+  ): Promise<string[]> {
     const query = new URLSearchParams({ permission });
     if (warehouseId != null) query.set('warehouseId', warehouseId);
+    if (vendorId != null) query.set('vendorId', vendorId);
     const body = await this.get<{ userIds: string[] }>(
       `/internal/access/recipients?${query.toString()}`,
     );

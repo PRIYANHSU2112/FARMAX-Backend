@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto';
 
+import { TRACKING_URL_MASK } from '@farmx/infra/events';
 import type { Cradle } from '@fastify/awilix';
 
 import type { SendResult } from '../../adapters/providers/index.js';
@@ -17,6 +18,7 @@ type Deps = Pick<
   | 'metrics'
   | 'config'
   | 'logger'
+  | 'warehouseLinks'
 >;
 
 export type DeliveryOutcome =
@@ -193,9 +195,22 @@ export class DeliveryService {
     if (contact?.status !== 'ACTIVE') return { kind: 'skip', reason: 'USER_INACTIVE' };
     if (contact.phone === null || !contact.phoneVerified)
       return { kind: 'skip', reason: 'NO_ADDRESS' };
+    const text = content.text.includes(TRACKING_URL_MASK)
+      ? await this.withTrackingLink(d, content.text)
+      : content.text;
     return this.timed('SMS', provider.name, () =>
-      provider.send({ to: contact.phone ?? '', text: content.text }),
+      provider.send({ to: contact.phone ?? '', text }),
     );
+  }
+
+  /**
+   * D-75: the stored SMS text keeps the masked link; the live one is fetched now and used only for
+   * this provider call. No link (expired / rotated / warehouse down) → the app is named instead.
+   */
+  private async withTrackingLink(d: ClaimedDelivery, text: string): Promise<string> {
+    const shipmentId = typeof d.data.shipmentId === 'string' ? d.data.shipmentId : null;
+    const url = shipmentId === null ? null : await this.deps.warehouseLinks.trackingUrl(shipmentId);
+    return text.replaceAll(TRACKING_URL_MASK, url ?? 'the FarmX app');
   }
 
   private async timed(

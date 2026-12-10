@@ -18,21 +18,38 @@ interface Item {
 const notify = async (
   app: FastifyInstance,
   userIds: string[],
-  o: { app?: NotificationApp; category?: NotificationCategory; title?: string } = {},
+  o: {
+    app?: NotificationApp;
+    category?: NotificationCategory;
+    title?: string;
+    kind?: 'INFO' | 'ALERT' | 'ANNOUNCEMENT';
+    priority?: 'NORMAL' | 'HIGH' | 'CRITICAL';
+    warehouseId?: string;
+    tags?: string[];
+    requiresAck?: boolean;
+  } = {},
 ): Promise<string> => {
   const { notificationsService, runInTransaction } = app.diContainer.cradle;
   const accepted = await runInTransaction((tx) =>
     notificationsService.accept(tx, {
       dedupeKey: `it-inbox:${randomUUID()}`,
       category: o.category ?? 'SYSTEM',
-      priority: 'NORMAL',
+      priority: o.priority ?? 'NORMAL',
       app: o.app ?? 'CUSTOMER',
       audience: { kind: 'users', userIds },
       channels: [],
       templateKey: 'admin.message',
       vars: { title: o.title ?? 'Hello', body: 'Body text' },
-      data: { entityType: 'order', entityId: randomUUID() },
+      data: {
+        entityType: 'order',
+        entityId: randomUUID(),
+        warehouseId: o.warehouseId ?? null,
+        deepLink: '/alerts',
+      },
       source: 'admin',
+      ...(o.kind === undefined ? {} : { kind: o.kind }),
+      ...(o.tags === undefined ? {} : { tags: o.tags }),
+      ...(o.requiresAck === undefined ? {} : { requiresAck: o.requiresAck }),
     }),
   );
   if (accepted === null) throw new Error('duplicate');
@@ -100,6 +117,84 @@ describe.skipIf(DB_URL === undefined)('user APIs against Postgres + Redis', () =
     expect(
       (await call(t.app, 'GET', `/notifications/${adminOnly}?app=WAREHOUSE`, { user: staff }))
         .statusCode,
+    ).toBe(404);
+  });
+
+  it('D-74 warehouse inbox: filters, critical-first sort, tab badges, acknowledge (idempotent, audited)', async () => {
+    const staff = signIn('INTERNAL');
+    const w1 = randomUUID();
+    const w2 = randomUUID();
+    const info = await notify(t.app, [staff], { app: 'WAREHOUSE', title: 'info', warehouseId: w1 });
+    const crit = await notify(t.app, [staff], {
+      app: 'WAREHOUSE',
+      title: 'crit',
+      kind: 'ALERT',
+      priority: 'CRITICAL',
+      warehouseId: w1,
+      tags: ['COLD_CHAIN'],
+      requiresAck: true,
+    });
+    await notify(t.app, [staff], {
+      app: 'WAREHOUSE',
+      title: 'news',
+      kind: 'ANNOUNCEMENT',
+      warehouseId: w1,
+    });
+    await notify(t.app, [staff], { app: 'WAREHOUSE', title: 'other wh', warehouseId: w2 });
+    const q = (s: string) =>
+      call(t.app, 'GET', `/notifications?app=WAREHOUSE&${s}`, { user: staff });
+    const titles = async (s: string) => data<Item[]>(await q(s)).map((i) => i.title);
+
+    expect(await titles(`warehouseId=${w1}`)).toEqual(['news', 'crit', 'info']);
+    expect(await titles(`warehouseId=${w1}&sort=critical_first`)).toEqual(['crit', 'news', 'info']);
+    expect(await titles('kind=ANNOUNCEMENT')).toEqual(['news']);
+    expect(await titles('tag=COLD_CHAIN')).toEqual(['crit']);
+    expect(await titles('priority=CRITICAL')).toEqual(['crit']);
+    const [row] = data<(Item & Record<string, unknown>)[]>(await q('tag=COLD_CHAIN'));
+    expect(row).toMatchObject({
+      kind: 'ALERT',
+      tags: ['COLD_CHAIN'],
+      requiresAck: true,
+      acknowledgedAt: null,
+      deepLink: '/alerts',
+      warehouse: { id: w1, code: null },
+    });
+    expect((await q('unread=true&archived=true')).statusCode).toBe(422);
+
+    const badges = await call(
+      t.app,
+      'GET',
+      `/notifications/unread-count?app=WAREHOUSE&warehouseId=${w1}`,
+      { user: staff },
+    );
+    expect(data(badges)).toEqual({ unreadCount: 3, notifications: 2, announcements: 1 });
+
+    const acks = await Promise.all(
+      [1, 2, 3].map(() =>
+        call(t.app, 'POST', `/notifications/${crit}/acknowledge?app=WAREHOUSE`, { user: staff }),
+      ),
+    );
+    expect(acks.map((r) => r.statusCode)).toEqual([200, 200, 200]);
+    const at = new Set(acks.map((r) => data<{ acknowledgedAt: string }>(r).acknowledgedAt));
+    expect(at.size).toBe(1);
+    expect(await titles('archived=true')).toEqual(['crit']);
+    const db = t.app.diContainer.resolve('db');
+    expect(
+      (await db.notificationRecipient.findFirst({ where: { notificationId: info, userId: staff } }))
+        ?.readAt,
+    ).toBeNull();
+    expect(
+      await db.notificationAuditLog.count({
+        where: { action: 'notification.acknowledged', targetId: crit },
+      }),
+    ).toBe(1);
+    const other = signIn('INTERNAL');
+    expect(
+      (
+        await call(t.app, 'POST', `/notifications/${crit}/acknowledge?app=WAREHOUSE`, {
+          user: other,
+        })
+      ).statusCode,
     ).toBe(404);
   });
 

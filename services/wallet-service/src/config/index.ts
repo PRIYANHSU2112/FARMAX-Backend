@@ -22,6 +22,14 @@ export interface WalletConfig extends BaseConfig {
   INTERNAL_SERVICE_TOKEN?: string;
   /** payment-service `/internal/payments/*` (top-up payments, live status). */
   PAYMENT_SERVICE_URL: string;
+  /** D-71: order-service `/internal/orders/*` (membership backfill, referral eligibility). */
+  ORDER_SERVICE_URL: string;
+  /** D-71: farm-service `/internal/farms/owners/:userId/identity` (referral SAME_GSTIN / SAME_PAN). */
+  FARM_SERVICE_URL: string;
+  /** D-71: base of the referral share link (`<base>/<code>`); unset → no link, code only. */
+  REFERRAL_SHARE_BASE_URL?: string;
+  /** D-71: referee phone HMAC keys "kid:hex64,…" (first = current). Unset → claims are 503. */
+  REFERRAL_HASH_KEYS?: string;
   RABBITMQ_URL: string;
   EVENTS_ENABLED: boolean;
   JOBS_ENABLED: boolean;
@@ -54,6 +62,14 @@ const schema = Joi.object<WalletConfig>({
   PAYMENT_SERVICE_URL: Joi.string()
     .uri({ scheme: ['http', 'https'] })
     .default('http://localhost:3009'),
+  ORDER_SERVICE_URL: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .default('http://localhost:3007'),
+  FARM_SERVICE_URL: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .default('http://localhost:3003'),
+  REFERRAL_SHARE_BASE_URL: Joi.string().uri({ scheme: ['http', 'https'] }),
+  REFERRAL_HASH_KEYS: Joi.string().pattern(/^\d{1,4}:[0-9a-f]{64}(,\d{1,4}:[0-9a-f]{64})*$/),
   RABBITMQ_URL: Joi.string()
     .uri({ scheme: ['amqp', 'amqps'] })
     .default('amqp://farmx:farmx@localhost:5672'),

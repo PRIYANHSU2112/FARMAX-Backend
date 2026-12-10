@@ -56,6 +56,7 @@ export class AudienceService {
         const ids = await this.deps.authDirectory.listPermissionHolders(
           spec.permission,
           spec.warehouseId ?? null,
+          spec.vendorId ?? null,
         );
         return { userIds: ids, nextCursor: null };
       }
@@ -90,7 +91,11 @@ export const toColumns = (spec: AudienceSpec): AudienceColumns => {
     case 'permission':
       return {
         audienceType: 'PERMISSION',
-        audience: { permission: spec.permission, warehouseId: spec.warehouseId ?? null },
+        audience: {
+          permission: spec.permission,
+          warehouseId: spec.warehouseId ?? null,
+          vendorId: spec.vendorId ?? null,
+        },
       };
     case 'app':
       return { audienceType: 'APP', audience: {} };
@@ -107,6 +112,7 @@ export const fromColumns = (type: NotificationAudience, audience: unknown): Audi
     userIds?: string[];
     permission?: string;
     warehouseId?: string;
+    vendorId?: string | null;
     contentId?: string;
     scope?: ContentAudienceScope;
   };
@@ -115,7 +121,12 @@ export const fromColumns = (type: NotificationAudience, audience: unknown): Audi
     case 'USERS':
       return { kind: 'users', userIds: a.userIds ?? [] };
     case 'PERMISSION':
-      return { kind: 'permission', permission: a.permission ?? '', warehouseId: a.warehouseId };
+      return {
+        kind: 'permission',
+        permission: a.permission ?? '',
+        warehouseId: a.warehouseId,
+        vendorId: a.vendorId,
+      };
     case 'APP':
       return { kind: 'app' };
     case 'FARM_CONTENT':

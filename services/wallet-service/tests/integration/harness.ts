@@ -6,6 +6,8 @@ import type { EventEnvelope } from '@farmx/infra/events';
 import { asValue } from 'awilix';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 
+import { sequence } from '../../src/adapters/events.js';
+import type { LoyaltyFact } from '../../src/adapters/loyalty-client.js';
 import {
   type PaymentCheckout,
   PaymentRefusal,
@@ -112,6 +114,66 @@ export class FakePayments {
 
 export const payments = new FakePayments();
 
+/** In-memory order / auth / farm hidden reads (D-71). Unknown users look new and clean. */
+export class FakeLoyalty {
+  pages: { facts: LoyaltyFact[]; nextCursor: string | null }[] = [];
+  readonly cursors: (string | null)[] = [];
+  readonly orders = new Map<string, number>();
+  readonly createdAt = new Map<string, Date>();
+  readonly devices = new Map<string, string[]>();
+  readonly identity = new Map<string, { gstins: string[]; panHashes: string[] }>();
+  readonly names = new Map<string, string>();
+  readonly phones = new Map<string, string>();
+  down = false;
+
+  private up(): Promise<void> {
+    return this.down ? Promise.reject(new ServiceUnavailableError('down')) : Promise.resolve();
+  }
+
+  async loyaltyFacts(_placedFrom: Date, cursor: string | null) {
+    await this.up();
+    this.cursors.push(cursor);
+    const i = cursor === null ? 0 : Number(cursor);
+    return this.pages[i] ?? { facts: [], nextCursor: null };
+  }
+
+  async orderHistory(userId: string) {
+    await this.up();
+    return { openOrPastOrders: this.orders.get(userId) ?? 0, firstPlacedAt: null };
+  }
+
+  async risk(userId: string) {
+    await this.up();
+    return {
+      createdAt: (this.createdAt.get(userId) ?? new Date()).toISOString(),
+      deviceHashes: this.devices.get(userId) ?? [userId],
+    };
+  }
+
+  async contact(userId: string) {
+    await this.up();
+    return {
+      id: userId,
+      fullName: this.names.get(userId) ?? 'Ravi Kumar',
+      phone: this.phones.get(userId) ?? this.newPhone(userId),
+    };
+  }
+
+  /** A fresh, never-used phone per user (random so reruns on the same DB never collide). */
+  private newPhone(userId: string): string {
+    const phone = `+91${String(6_000_000_000 + Math.floor(Math.random() * 3_999_999_999))}`;
+    this.phones.set(userId, phone);
+    return phone;
+  }
+
+  async ownerIdentity(userId: string) {
+    await this.up();
+    return this.identity.get(userId) ?? { gstins: [], panHashes: [] };
+  }
+}
+
+export const loyalty = new FakeLoyalty();
+
 let eventSeq = 0;
 /** Runs a consumer handler directly (no RabbitMQ / inbox) inside one transaction. */
 export const deliver = async (app: FastifyInstance, type: string, payload: object) => {
@@ -125,6 +187,30 @@ export const deliver = async (app: FastifyInstance, type: string, payload: objec
     type,
     version: 1,
     occurredAt: new Date(Date.now() + (eventSeq += 1)).toISOString(),
+    source: 'test',
+    correlationId: 'it',
+    data: payload,
+  };
+  await app.diContainer.resolve('runInTransaction')((tx) => handler(envelope, tx));
+};
+
+/** Runs the wallet-service.loyalty handlers (membership, then referrals) in one transaction. */
+export const deliverLoyalty = async (
+  app: FastifyInstance,
+  type: string,
+  payload: object,
+  occurredAt = new Date(),
+) => {
+  const handler = sequence(
+    app.diContainer.resolve('membershipEventHandlers'),
+    app.diContainer.resolve('referralEventHandlers'),
+  )[type];
+  if (handler === undefined) throw new Error(`no loyalty handler for ${type}`);
+  const envelope: EventEnvelope = {
+    id: randomUUID(),
+    type,
+    version: 1,
+    occurredAt: occurredAt.toISOString(),
     source: 'test',
     correlationId: 'it',
     data: payload,
@@ -170,9 +256,12 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
     DB_POOL_SIZE: '20',
     REDIS_CACHE_URL: 'redis://localhost:6379/8',
     INTERNAL_SERVICE_TOKEN: INTERNAL_TOKEN,
+    REFERRAL_HASH_KEYS: `1:${'c'.repeat(64)}`,
+    REFERRAL_SHARE_BASE_URL: 'https://farmx.test/r',
   });
   app.diContainer.register({
     paymentClient: asValue(payments as never),
+    loyaltyClient: asValue(loyalty as never),
     accessClient: asValue({
       hasPermission: (userId: string, key: string) =>
         Promise.resolve(users.get(userId)?.permissions.includes(key) ?? false),

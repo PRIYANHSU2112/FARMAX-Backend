@@ -7,6 +7,7 @@ import { NotificationsAdminService } from './notifications.admin.service.js';
 import { DeliveriesRepository } from './notifications.deliveries.repository.js';
 import { DeliveryService } from './notifications.delivery.service.js';
 import { InboxService } from './notifications.inbox.service.js';
+import { internalRoutes } from './notifications.internal.routes.js';
 import { NotificationsRepository } from './notifications.repository.js';
 import { inboxRoutes } from './notifications.routes.js';
 import { NotificationsService } from './notifications.service.js';
@@ -39,6 +40,13 @@ export const notificationsModule = defineModule({
     });
   },
   routes: inboxRoutes,
+});
+
+/** D-75: service-to-service reads at `/internal/notifications` (never routed by the gateway). */
+export const notificationsInternalModule = defineModule({
+  name: 'notifications-internal',
+  prefix: '/internal/notifications',
+  routes: internalRoutes,
 });
 
 /** Staff: send / schedule / cancel, deliveries + retry, analytics at `/admin/notifications`. */

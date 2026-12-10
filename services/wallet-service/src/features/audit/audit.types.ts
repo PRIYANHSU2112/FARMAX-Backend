@@ -1,6 +1,13 @@
 import type { FastifyRequest } from 'fastify';
 
-export type AuditTarget = 'account' | 'adjustment' | 'settings';
+export type AuditTarget =
+  | 'account'
+  | 'adjustment'
+  | 'settings'
+  | 'membership_program'
+  | 'membership_run'
+  | 'referral'
+  | 'referral_code';
 
 export interface AuditEntry {
   action: string;

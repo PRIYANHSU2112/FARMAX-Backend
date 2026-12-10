@@ -5,8 +5,13 @@ import type { NotificationApp, NotificationAudience } from '../../domain.js';
 /** Who a notification is for. Stored as (`audienceType`, `audience` JSON) on the notification. */
 export type AudienceSpec =
   | { kind: 'users'; userIds: string[] }
-  /** ACTIVE staff with the permission at GLOBAL scope, or at `warehouseId`. */
-  | { kind: 'permission'; permission: string; warehouseId?: string | null }
+  /** ACTIVE staff with the permission at GLOBAL scope, or at `warehouseId`; with `vendorId`, that vendor's own users only. */
+  | {
+      kind: 'permission';
+      permission: string;
+      warehouseId?: string | null;
+      vendorId?: string | null;
+    }
   /** Every ACTIVE user of the app's user type. */
   | { kind: 'app' }
   /** Readers of a farm-service content item (target segment and/or savers), paged from farm-service. */

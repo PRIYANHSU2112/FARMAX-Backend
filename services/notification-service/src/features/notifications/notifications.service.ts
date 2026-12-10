@@ -33,6 +33,15 @@ const DAY_MS = 24 * 60 * 60_000;
 /** Routine CONTENT pushes per user per rolling 24 h (then inbox only). */
 export const CONTENT_DAILY_CAP = 3;
 
+/** A string field of a JSON object (audience / data), else null. */
+const field = (o: unknown, k: string): string | null => {
+  const v = typeof o === 'object' && o !== null ? (o as Record<string, unknown>)[k] : undefined;
+  return typeof v === 'string' ? v : null;
+};
+/** Warehouse of a notification: the permission audience's, else `data.warehouseId`. */
+const warehouseOf = (h: { audience: unknown; data: unknown }) =>
+  field(h.audience, 'warehouseId') ?? field(h.data, 'warehouseId');
+
 export class NotificationsService {
   constructor(private readonly deps: Deps) {}
 
@@ -64,6 +73,10 @@ export class NotificationsService {
       data: draft.data ?? {},
       expiresAt: draft.expiresAt ?? null,
       createdAt: new Date(),
+      kind: draft.kind ?? 'INFO',
+      tags: draft.tags ?? [],
+      actionLabel: draft.actionLabel ?? null,
+      requiresAck: draft.requiresAck ?? false,
     };
     const inserted = await notificationsRepository.insertNotification(tx, {
       id: header.id,
@@ -90,6 +103,10 @@ export class NotificationsService {
       scheduledFor: draft.scheduledFor ?? null,
       expiresAt: header.expiresAt,
       createdAt: header.createdAt,
+      kind: header.kind,
+      tags: header.tags,
+      actionLabel: header.actionLabel,
+      requiresAck: header.requiresAck,
     });
     if (!inserted) return null;
     const dispatched = inline === null ? null : await this.materialize(tx, header, inline, true);
@@ -235,6 +252,9 @@ export class NotificationsService {
         category: header.category,
         expiresAt: header.expiresAt,
         createdAt: header.createdAt,
+        kind: header.kind,
+        priority: header.priority,
+        warehouseId: warehouseOf(header),
       })),
     );
     await notificationsRepository.insertDeliveries(
@@ -265,6 +285,16 @@ export class NotificationsService {
         read: false,
         readAt: null,
         createdAt: header.createdAt,
+        kind: header.kind,
+        tags: header.tags,
+        actionLabel: header.actionLabel,
+        deepLink: field(header.data, 'deepLink'),
+        requiresAck: header.requiresAck,
+        acknowledgedAt: null,
+        warehouse:
+          warehouseOf(header) === null
+            ? null
+            : { id: warehouseOf(header) ?? '', code: field(header.data, 'warehouseCode') },
       },
       recipients,
       deliveries: deliveries.map(({ id, userId, channel, priority }) => ({

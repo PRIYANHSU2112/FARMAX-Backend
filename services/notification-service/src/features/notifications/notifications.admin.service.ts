@@ -30,8 +30,30 @@ const MAX_ANALYTICS_DAYS = 92;
 const BULK_RETRY_LIMIT = 1000;
 
 /** Staff operations: send / schedule / cancel, delivery DLQ + retry, analytics. All audited. */
+/** Any "/track/<token>" left in stored text (second guard: the stored SMS holds the mask). */
+const TRACK_URL = /\/track\/[A-Za-z0-9_-]{8,}/g;
+const maskTrack = (s: string) => s.replace(TRACK_URL, '/track/••••');
+
 export class NotificationsAdminService {
   constructor(private readonly deps: Deps) {}
+
+  /** D-75 W11.13 (service token): what an entity's owner was sent, with delivery status. */
+  async byEntity(entityType: string, entityId: string) {
+    const rows = await this.deps.notificationsAdminRepository.byEntity(entityType, entityId, 50);
+    return rows.map((r) => {
+      const sms = (r.content as { SMS?: { text?: unknown } } | null)?.SMS?.text;
+      return {
+        id: r.id,
+        templateKey: r.templateKey,
+        title: maskTrack(r.title),
+        body: maskTrack(r.body),
+        sms: typeof sms === 'string' ? maskTrack(sms) : null,
+        createdAt: r.createdAt,
+        data: r.data,
+        deliveries: r.deliveries,
+      };
+    });
+  }
 
   /**
    * Sends (or schedules) a notification. Idempotent per (staff user, Idempotency-Key): a replay
@@ -74,6 +96,10 @@ export class NotificationsAdminService {
         reason: input.reason,
         ...(input.scheduledFor === undefined ? {} : { scheduledFor: input.scheduledFor }),
         ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
+        ...(input.kind === undefined ? {} : { kind: input.kind }),
+        ...(input.tags === undefined ? {} : { tags: input.tags }),
+        ...(input.actionLabel === undefined ? {} : { actionLabel: input.actionLabel }),
+        ...(input.requiresAck === undefined ? {} : { requiresAck: input.requiresAck }),
       });
       if (a !== null)
         await auditService.record(tx, actor, {
@@ -90,6 +116,7 @@ export class NotificationsAdminService {
             channels: input.channels,
             templateKey: input.templateKey,
             scheduledFor: input.scheduledFor?.toISOString() ?? null,
+            kind: input.kind ?? 'INFO',
           },
           reason: input.reason,
         });

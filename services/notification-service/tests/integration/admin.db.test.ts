@@ -59,6 +59,67 @@ describe.skipIf(DB_URL === undefined)('admin notification APIs', () => {
   const send = (over: object = {}, key: string = randomUUID(), user = manager) =>
     as(t.app, user, 'POST', '/admin/notifications', message(over), key);
 
+  it('D-74 warehouse announcement: WAREHOUSE / ANNOUNCEMENT, tags + ack stored, audited, idempotent', async () => {
+    const body = {
+      title: 'Cold room maintenance',
+      body: 'CR-2 offline 2-4 pm.',
+      priority: 'HIGH',
+      audience: { type: 'PERMISSION', permission: 'inventory.view', warehouseId: randomUUID() },
+      tags: ['COLD_CHAIN'],
+      actionLabel: 'View bins',
+      deepLink: '/storage/grid',
+      requiresAck: true,
+      reason: REASON,
+    };
+    const url = '/admin/notifications/announcements';
+    expect((await as(t.app, viewer, 'POST', url, body, randomUUID())).statusCode).toBe(403);
+    expect(
+      (
+        await as(
+          t.app,
+          manager,
+          'POST',
+          url,
+          { ...body, audience: { type: 'APP', permission: 'x.y' } },
+          randomUUID(),
+        )
+      ).statusCode,
+    ).toBe(422);
+    const key = randomUUID();
+    const res = await as(t.app, manager, 'POST', url, body, key);
+    expect(res.statusCode).toBe(201);
+    const id = data<Detail>(res).id;
+    expect((await as(t.app, manager, 'POST', url, body, key)).statusCode).toBe(200);
+    const db = t.app.diContainer.resolve('db');
+    expect(
+      await db.notification.findUnique({
+        where: { id },
+        select: {
+          app: true,
+          kind: true,
+          tags: true,
+          actionLabel: true,
+          requiresAck: true,
+          data: true,
+        },
+      }),
+    ).toEqual({
+      app: 'WAREHOUSE',
+      kind: 'ANNOUNCEMENT',
+      tags: ['COLD_CHAIN'],
+      actionLabel: 'View bins',
+      requiresAck: true,
+      data: { deepLink: '/storage/grid' },
+    });
+    const audit = await db.notificationAuditLog.findMany({ where: { targetId: id } });
+    expect(audit).toHaveLength(1);
+    expect(audit[0]?.after).toMatchObject({
+      app: 'WAREHOUSE',
+      kind: 'ANNOUNCEMENT',
+      permission: 'inventory.view',
+    });
+  });
+
   it('requires staff + permission; customers and viewers cannot send', async () => {
     const customer = signIn('CUSTOMER');
     expect((await send({}, randomUUID(), customer)).statusCode).toBe(403);

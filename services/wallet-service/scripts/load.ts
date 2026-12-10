@@ -11,6 +11,12 @@
  *   S2 top-ups    every customer starts 5 top-ups at once, pays (mock) and verifies
  *   S3 hot wallet 300 parallel checkout debits on ONE wallet that can pay exactly 100
  *   S4 mixed      checkout debits racing points conversions on the same wallets
+ *   S5 loyalty    CUSTOMERS × 30 GET /v1/membership/status + /v1/referrals/me + /me/list (D-71,
+ *                 target p95 ≤ 50 ms; meaningful once membershipLaunched / referralEnabled are on)
+ *   S6 admin      40 × each admin loyalty read: members (all / tier / status), member detail,
+ *                 membership stats, programmes, referrals (all / ON_HOLD), referral stats (D-72 P4,
+ *                 target p95 ≤ 50 ms). Needs ADMIN_TOKEN. `ONLY=S6` runs it alone (no customers,
+ *                 no payment-service).
  * Then: per-customer balance == SUM(postings) is checked by the ledger check (0 findings).
  */
 import { randomUUID } from 'node:crypto';
@@ -148,7 +154,40 @@ const debit = (userId: string, amountPaise: number) =>
     },
   });
 
+/** S6: admin loyalty reads (lists in index order, one-round-trip detail, stats). */
+const adminLoyaltyReads = async () => {
+  if (ADMIN === '') {
+    log('S6 skipped: ADMIN_TOKEN not set');
+    return;
+  }
+  const istDay = (daysAgo: number) =>
+    new Date(Date.now() + 330 * 60_000 - daysAgo * 86_400_000).toISOString().slice(0, 10);
+  const first = data<{ userId: string }[]>(
+    await call(`${GATEWAY}/v1/admin/membership/accounts?limit=1`, { token: ADMIN }),
+  )[0];
+  const paths = [
+    '/v1/admin/membership/accounts?limit=20',
+    '/v1/admin/membership/accounts?tierCode=GOLD&limit=20',
+    '/v1/admin/membership/accounts?status=ACTIVE&limit=20',
+    '/v1/admin/membership/stats',
+    '/v1/admin/membership/programs',
+    '/v1/admin/referrals?limit=20',
+    '/v1/admin/referrals?status=ON_HOLD&limit=20',
+    `/v1/admin/referrals/stats?from=${istDay(29)}&to=${istDay(0)}`,
+    ...(first === undefined ? [] : [`/v1/admin/membership/accounts/${first.userId}`]),
+  ];
+  await timed('S6 admin loyalty reads', () =>
+    pool(paths.length * 40, 20, (i) =>
+      call(`${GATEWAY}${paths[i % paths.length] ?? ''}`, { token: ADMIN }),
+    ),
+  );
+};
+
 const main = async () => {
+  if (process.env.ONLY === 'S6') {
+    await adminLoyaltyReads();
+    return;
+  }
   log(`wallet load test → ${GATEWAY} (${String(CUSTOMERS)} customers)\n`);
   const people = await pool(CUSTOMERS, 5, () => customer());
 
@@ -182,6 +221,20 @@ const main = async () => {
       return call(`${GATEWAY}${path}`, { token: p?.token });
     }),
   );
+
+  // ── S5: D-71 loyalty reads (status = program memo + one account read + one facts query) ──
+  await timed('S5 loyalty reads (membership status / referrals me / list)', () =>
+    pool(CUSTOMERS * 30, 50, (i) => {
+      const p = people[i % CUSTOMERS];
+      const path =
+        ['/v1/membership/status', '/v1/referrals/me', '/v1/referrals/me/list?limit=20'][i % 3] ??
+        '';
+      return call(`${GATEWAY}${path}`, { token: p?.token });
+    }),
+  );
+
+  // ── S6: admin loyalty reads ──
+  await adminLoyaltyReads();
 
   // ── S3: one hot wallet, 300 parallel debits, room for exactly 100 ──
   const hot = people[0];

@@ -2,17 +2,22 @@ import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
-import type { NotificationApp, NotificationCategory } from '../../domain.js';
+import type {
+  NotificationApp,
+  NotificationCategory,
+  NotificationKind,
+  NotificationPriority,
+} from '../../domain.js';
 import { requireUser, userWrite } from '../../middleware/guards.js';
 import { appOf, userOf } from '../../middleware/http.js';
 import { INBOX_DOCS } from './notifications.docs.js';
 import { openStream } from './notifications.stream.js';
 import {
-  appOnlySchema,
   inboxItemSchema,
   listInboxSchema,
   readAllSchema,
   streamSchema,
+  unreadCountSchema,
 } from './notifications.validation.js';
 
 interface AppQuery {
@@ -33,6 +38,12 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
     Querystring: AppQuery & {
       unread?: boolean;
       category?: NotificationCategory;
+      warehouseId?: string;
+      kind?: NotificationKind;
+      priority?: NotificationPriority;
+      tag?: string;
+      archived?: boolean;
+      sort?: 'newest' | 'critical_first';
       cursor?: string;
       limit: number;
     };
@@ -49,13 +60,14 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
     },
   );
 
-  app.get<{ Querystring: AppQuery }>(
+  app.get<{ Querystring: AppQuery & { warehouseId?: string } }>(
     '/unread-count',
-    { schema: { ...appOnlySchema, ...routeDocs(INBOX_DOCS.unreadCount) }, preHandler: requireUser },
+    {
+      schema: { ...unreadCountSchema, ...routeDocs(INBOX_DOCS.unreadCount) },
+      preHandler: requireUser,
+    },
     async (req) =>
-      ok({
-        unreadCount: await inbox(req).unreadCount(userOf(req).id, appOf(req, req.query.app)),
-      }),
+      ok(await inbox(req).badges(userOf(req).id, appOf(req, req.query.app), req.query.warehouseId)),
   );
 
   app.get<{ Querystring: AppQuery }>(
@@ -91,5 +103,21 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req) =>
       ok(await inbox(req).markRead(userOf(req).id, appOf(req, req.query.app), req.params.id)),
+  );
+
+  app.post<{ Params: IdParams; Querystring: AppQuery }>(
+    '/:id/acknowledge',
+    {
+      schema: { ...inboxItemSchema, ...routeDocs(INBOX_DOCS.acknowledge) },
+      preHandler: userWrite('acknowledge', 120),
+    },
+    async (req) =>
+      ok(
+        await inbox(req).acknowledge(
+          { userId: userOf(req).id, ip: req.ip, requestId: req.id },
+          appOf(req, req.query.app),
+          req.params.id,
+        ),
+      ),
   );
 };

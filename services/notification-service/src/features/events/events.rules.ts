@@ -16,18 +16,23 @@ import type {
   RefundFailedV1,
   RefundInitiatedV1,
   RefundProcessedV1,
+  ShipmentNotifyRequestedV1,
   ShipmentSplitPlannedV1,
   ShipmentStatusChangedV1,
 } from '@farmx/infra/events';
+import { TRACKING_URL_MASK } from '@farmx/infra/events';
 
 import type { OrderRef } from '../audience/index.js';
 import type { NotificationPriority } from '../../domain.js';
 import type { ContentAudienceScope } from '../../adapters/farm-directory.js';
 import type { NotificationDraft } from '../notifications/index.js';
+import { ADS_RULES } from './events.ads.js';
 import { LOGISTICS_RULES } from './events.logistics.js';
+import { MEMBERSHIP_RULES } from './events.membership.js';
 import { QUALITY_RULES } from './events.quality.js';
 import { SUPPORT_RULES } from './events.support.js';
 import { VET_RULES } from './events.vet.js';
+import { WAREHOUSE_RULES } from './events.warehouse.js';
 
 /**
  * Event → notification rules (pure). Only events that are PUBLISHED today are bound
@@ -45,12 +50,13 @@ const paise = (amount: number) => amount / 100;
 
 const base = (event: EventEnvelope) => ({ source: 'event', sourceEventId: event.id }) as const;
 
-/** Buyer notification for one order (customer app, deep link to the order). */
+/** Buyer notification for one order (customer app, deep link to the order; + shipment id). */
 const buyer = (
   event: EventEnvelope,
   order: OrderRef,
   d: Pick<NotificationDraft, 'dedupeKey' | 'category' | 'templateKey' | 'channels' | 'vars'> &
     Partial<Pick<NotificationDraft, 'priority'>>,
+  shipmentId?: string,
 ): NotificationDraft => ({
   ...base(event),
   priority: 'NORMAL',
@@ -59,7 +65,12 @@ const buyer = (
   audience: { kind: 'users', userIds: [order.userId] },
   entityType: 'order',
   entityId: order.orderId,
-  data: { entityType: 'order', entityId: order.orderId, orderNo: order.orderNo },
+  data: {
+    entityType: 'order',
+    entityId: order.orderId,
+    orderNo: order.orderNo,
+    ...(shipmentId === undefined ? {} : { shipmentId }),
+  },
 });
 
 const must = (order: OrderRef | null, event: EventEnvelope): OrderRef => {
@@ -276,16 +287,57 @@ const CORE_RULES: Readonly<Record<string, Rule>> = {
       const d = event.data as ShipmentStatusChangedV1;
       const key = SHIPMENT_TEMPLATES[d.to];
       if (key === undefined) return [];
+      const sms = d.to === 'OUT_FOR_DELIVERY' || d.to === 'DISPATCHED';
       return [
-        buyer(event, must(order, event), {
-          dedupeKey: `${key}:${d.shipmentId}:${d.at}`,
-          category: 'ORDER',
-          templateKey: key,
-          channels: d.to === 'OUT_FOR_DELIVERY' ? ['PUSH', 'SMS'] : ['PUSH'],
-          // Never an OTP: the code is shown inside the app only (D-40).
-          vars: { orderNo: d.orderNo, shipmentNo: d.shipmentNo },
-          ...(d.to === 'OUT_FOR_DELIVERY' ? { priority: 'HIGH' as const } : {}),
-        }),
+        buyer(
+          event,
+          must(order, event),
+          {
+            dedupeKey: `${key}:${d.shipmentId}:${d.at}`,
+            category: 'ORDER',
+            templateKey: key,
+            channels: sms ? ['PUSH', 'SMS'] : ['PUSH'],
+            // Never an OTP: the code is shown inside the app only (D-40). D-75: the dispatch SMS
+            // carries the masked tracking link; the real one is filled in at send time only.
+            vars: {
+              orderNo: d.orderNo,
+              shipmentNo: d.shipmentNo,
+              ...(d.to === 'DISPATCHED' ? { trackingUrl: TRACKING_URL_MASK } : {}),
+            },
+            // SMS goes out only at HIGH (cost / DLT policy): dispatched + out for delivery.
+            ...(sms ? { priority: 'HIGH' as const } : {}),
+          },
+          d.shipmentId,
+        ),
+      ];
+    },
+  },
+  /** D-75 W11.13: staff "Notify" (dispatch / tracking link) or a confirmed re-delivery slot. */
+  'shipment.notify_requested.v1': {
+    needsOrder: true,
+    build: (event, order) => {
+      const d = event.data as ShipmentNotifyRequestedV1;
+      return [
+        buyer(
+          event,
+          must(order, event),
+          {
+            // every request is its own message (warehouse caps it at 3 an hour per shipment)
+            dedupeKey: `shipment.notify:${event.id}`,
+            category: 'ORDER',
+            // staff-requested (capped): HIGH so the SMS is not dropped by the SMS policy
+            priority: 'HIGH',
+            templateKey: d.template,
+            channels: [d.channel],
+            vars: {
+              orderNo: d.orderNo,
+              shipmentNo: d.shipmentNo,
+              trackingUrl: TRACKING_URL_MASK,
+              ...(d.template === 'shipment.slot_confirmed' ? { slotLabel: d.slotLabel ?? '' } : {}),
+            },
+          },
+          d.shipmentId,
+        ),
       ];
     },
   },
@@ -447,8 +499,11 @@ export const RULES: Readonly<Record<string, Rule>> = {
   ...CONTENT_RULES,
   ...SUPPORT_RULES,
   ...QUALITY_RULES,
+  ...MEMBERSHIP_RULES,
   ...VET_RULES,
   ...LOGISTICS_RULES,
+  ...ADS_RULES,
+  ...WAREHOUSE_RULES,
 };
 
 /** Routing keys the consumer queue binds. */

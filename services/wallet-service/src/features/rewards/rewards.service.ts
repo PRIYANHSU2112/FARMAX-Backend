@@ -171,6 +171,115 @@ export class RewardsService {
       ]);
   }
 
+  // ── Referral (D-71) ──
+
+  /** Lock the customer's points account first (the referral cap is counted under this lock, R13). */
+  async lockAccountInTx(tx: Tx, userId: string): Promise<void> {
+    await this.deps.rewardsRepository.lockAccount(tx, userId);
+  }
+
+  /**
+   * Referral reward → a REFERRAL lot, PENDING until `availableAt` (the qualifying order's settlesAt)
+   * so it cannot be converted before the return window closes; AVAILABLE at once when that is
+   * already past (a late approval), then an open DEBT is settled first. Idempotent per referral.
+   */
+  async grantReferralInTx(
+    tx: Tx,
+    g: {
+      referralId: string;
+      userId: string;
+      points: bigint;
+      availableAt: Date;
+      subtitle: string;
+      correlationId: string;
+    },
+  ): Promise<{ status: 'PENDING' | 'AVAILABLE' } | null> {
+    if (g.points <= 0n) return null;
+    const repo = this.deps.rewardsRepository;
+    const s = await this.deps.settingsService.current(tx);
+    const account = await repo.lockAccount(tx, g.userId);
+    if ((await repo.lotBySource(tx, 'REFERRAL', g.referralId)) !== null) return null;
+    const pending = g.availableAt.getTime() > Date.now();
+    const settle = pending ? 0n : min(g.points, account.debtPts);
+    const journal = await this.move(tx, account, {
+      key: `referral:${g.referralId}`,
+      userId: g.userId,
+      kind: 'REFERRAL',
+      points: g.points,
+      dAvailable: pending ? 0n : g.points - settle,
+      dPending: pending ? g.points : 0n,
+      dDebt: -settle,
+      counterparty: 'POINTS_ISSUED',
+      earned: g.points,
+      title: 'Referral reward',
+      subtitle: g.subtitle,
+      refType: 'REFERRAL',
+      refId: g.referralId,
+      correlationId: g.correlationId,
+    });
+    if (journal === null) return null;
+    const remaining = g.points - settle;
+    const lot = await repo.insertLot(tx, {
+      id: uuidv7(),
+      userId: g.userId,
+      sourceType: 'REFERRAL',
+      sourceRef: g.referralId,
+      journalId: journal.id,
+      earnedPts: g.points,
+      remainingPts: remaining,
+      status: remaining === 0n ? 'EXHAUSTED' : pending ? 'PENDING' : 'AVAILABLE',
+      availableAt: g.availableAt,
+      expiresAt: addMonths(pending ? g.availableAt : new Date(), s.pointsExpiryMonths),
+    });
+    if (settle > 0n)
+      await repo.insertConsumptions(tx, [
+        { id: uuidv7(), lotId: lot.id, journalId: journal.id, points: settle },
+      ]);
+    return { status: pending ? 'PENDING' : 'AVAILABLE' };
+  }
+
+  /**
+   * Clawback of a referral reward — ONLY while its lot is still PENDING (nothing of it can have been
+   * spent, so no DEBT). After maturing the points are the referrer's (R11: same account → lot lock
+   * order as the mature job). True when reversed.
+   */
+  async reverseReferralInTx(
+    tx: Tx,
+    r: { referralId: string; userId: string; correlationId: string },
+  ): Promise<boolean> {
+    const repo = this.deps.rewardsRepository;
+    const account = await repo.lockAccount(tx, r.userId);
+    const peek = await repo.lotBySource(tx, 'REFERRAL', r.referralId);
+    if (peek === null) return false;
+    const lot = await repo.lockLot(tx, peek.id);
+    if (lot?.status !== 'PENDING' || lot.remainingPts === 0n) return false;
+    const journal = await this.move(tx, account, {
+      key: `referral-reverse:${r.referralId}`,
+      userId: r.userId,
+      kind: 'REVERSAL',
+      points: lot.remainingPts,
+      dAvailable: 0n,
+      dPending: -lot.remainingPts,
+      dDebt: 0n,
+      counterparty: 'POINTS_REVERSED',
+      title: 'Referral reward reversed',
+      subtitle: 'Order refunded',
+      refType: 'REFERRAL',
+      refId: r.referralId,
+      correlationId: r.correlationId,
+    });
+    if (journal === null) return false;
+    await repo.insertConsumptions(tx, [
+      { id: uuidv7(), lotId: lot.id, journalId: journal.id, points: lot.remainingPts },
+    ]);
+    await repo.updateLot(tx, lot.id, {
+      remainingPts: 0n,
+      reversedPts: lot.reversedPts + lot.remainingPts,
+      status: 'REVERSED',
+    });
+    return true;
+  }
+
   // ── Reversal ──
 
   /**
@@ -575,6 +684,11 @@ export class RewardsService {
   }
 
   /** Reconciliation findings (ledger-check job). */
+  /** D-71 ledger check: journal points per idempotency key. */
+  pointsByKeys(keys: readonly string[]): Promise<Map<string, bigint>> {
+    return this.deps.rewardsRepository.pointsByKeys(keys);
+  }
+
   mismatches() {
     return this.deps.rewardsRepository.mismatches();
   }

@@ -21,6 +21,9 @@ export const CATEGORIES = [
 export type NotificationCategory = (typeof CATEGORIES)[number];
 
 export const PRIORITIES = ['LOW', 'NORMAL', 'HIGH', 'CRITICAL'] as const;
+/** D-74 warehouse inbox tabs. */
+export const KINDS = ['INFO', 'ALERT', 'ANNOUNCEMENT'] as const;
+export type NotificationKind = (typeof KINDS)[number];
 export type NotificationPriority = (typeof PRIORITIES)[number];
 
 export const CHANNELS = ['IN_APP', 'PUSH', 'EMAIL', 'SMS'] as const;

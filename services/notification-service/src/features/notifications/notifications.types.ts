@@ -3,6 +3,7 @@ import type {
   NotificationCategory,
   NotificationAudience,
   NotificationChannel,
+  NotificationKind,
   NotificationPriority,
   NotificationStatus,
 } from '../../domain.js';
@@ -31,6 +32,11 @@ export interface NotificationDraft {
   reason?: string;
   scheduledFor?: Date;
   expiresAt?: Date;
+  /** D-74 warehouse inbox (default INFO, no tags, no action label, no acknowledgement). */
+  kind?: NotificationKind;
+  tags?: string[];
+  actionLabel?: string;
+  requiresAck?: boolean;
 }
 
 /** One inbox entry as the apps see it (uid=197609(HP) gid=197121 groups=197121 = the notification id, same for every recipient). */
@@ -45,11 +51,26 @@ export interface InboxItem {
   read: boolean;
   readAt: Date | null;
   createdAt: Date;
+  kind: NotificationKind;
+  tags: string[];
+  actionLabel: string | null;
+  /** `data.deepLink` when the sender gave one. */
+  deepLink: string | null;
+  requiresAck: boolean;
+  acknowledgedAt: Date | null;
+  warehouse: { id: string; code: string | null } | null;
 }
 
 export interface InboxQuery {
   unread?: boolean;
   category?: NotificationCategory;
+  warehouseId?: string;
+  kind?: NotificationKind;
+  priority?: NotificationPriority;
+  tag?: string;
+  /** Read entries only. */
+  archived?: boolean;
+  sort?: 'newest' | 'critical_first';
   cursor?: string;
   limit: number;
 }
@@ -80,6 +101,10 @@ export interface NewNotification {
   scheduledFor: Date | null;
   expiresAt: Date | null;
   createdAt: Date;
+  kind: NotificationKind;
+  tags: string[];
+  actionLabel: string | null;
+  requiresAck: boolean;
 }
 
 /** The notification fields fan-out needs (row-locked during a page). */
@@ -98,6 +123,10 @@ export interface FanoutHeader {
   data: unknown;
   expiresAt: Date | null;
   createdAt: Date;
+  kind: NotificationKind;
+  tags: string[];
+  actionLabel: string | null;
+  requiresAck: boolean;
 }
 
 /** Rows created in one transaction (inbox rows + their pending deliveries). */

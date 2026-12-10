@@ -67,6 +67,30 @@ export class NotificationsAdminRepository {
     this.db = db;
   }
 
+  /** D-75: the notifications about one entity with their external deliveries (newest first). */
+  byEntity(entityType: string, entityId: string, take: number) {
+    return withPrismaErrors(() =>
+      this.db.notification.findMany({
+        where: { entityType, entityId },
+        orderBy: { createdAt: 'desc' },
+        take,
+        select: {
+          id: true,
+          templateKey: true,
+          title: true,
+          body: true,
+          content: true,
+          data: true,
+          createdAt: true,
+          deliveries: {
+            select: { channel: true, status: true, attempts: true, sentAt: true, lastError: true },
+            orderBy: { createdAt: 'asc' },
+          },
+        },
+      }),
+    );
+  }
+
   async findIdByDedupeKey(dedupeKey: string): Promise<string | null> {
     const row = await withPrismaErrors(() =>
       this.db.notification.findUnique({ where: { dedupeKey }, select: { id: true } }),

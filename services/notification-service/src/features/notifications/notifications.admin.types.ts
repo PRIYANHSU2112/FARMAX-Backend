@@ -5,6 +5,7 @@ import type {
   NotificationAudience,
   NotificationCategory,
   NotificationChannel,
+  NotificationKind,
   NotificationPriority,
   NotificationStatus,
 } from '../../domain.js';
@@ -73,7 +74,27 @@ export interface SendInput {
   channels: ('PUSH' | 'EMAIL' | 'SMS')[];
   templateKey: string;
   vars: TemplateVars;
-  data?: { entityType?: string; entityId?: string };
+  data?: { entityType?: string; entityId?: string; deepLink?: string };
+  scheduledFor?: Date;
+  expiresAt?: Date;
+  reason: string;
+  kind?: NotificationKind;
+  tags?: string[];
+  actionLabel?: string;
+  requiresAck?: boolean;
+}
+
+/** D-74 warehouse announcement (sent as WAREHOUSE / SYSTEM / admin.message). */
+export interface AnnouncementInput {
+  title: string;
+  body: string;
+  priority: NotificationPriority;
+  audience: { type: 'APP' | 'PERMISSION'; permission?: string; warehouseId?: string };
+  tags: string[];
+  actionLabel?: string;
+  deepLink?: string;
+  requiresAck: boolean;
+  channels: ('PUSH' | 'EMAIL' | 'SMS')[];
   scheduledFor?: Date;
   expiresAt?: Date;
   reason: string;

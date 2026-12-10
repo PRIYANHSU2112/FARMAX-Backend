@@ -14,6 +14,7 @@ export const convertSchema = {
 export const POINTS_KINDS = [
   'EARN',
   'CASHBACK',
+  'REFERRAL',
   'MATURE',
   'CONVERT',
   'EXPIRE',

@@ -157,6 +157,40 @@ export const ADMIN_DOCS = {
       400: { message: 'Idempotency-Key header is required (8–64 of A-Z a-z 0-9 . _ : -)' },
     },
   },
+  announce: {
+    tag: ADMIN_NOTIFICATIONS_TAG,
+    summary: 'Warehouse announcement',
+    description:
+      'Sends an ANNOUNCEMENT to the warehouse panel (Announcements tab): every warehouse user (`APP`) or holders of a permission, optionally at one warehouse. Same pipeline, idempotency and audit as send.',
+    operationId: 'sendWarehouseAnnouncement',
+    auth: AUTH_ADMIN,
+    permission: 'notifications.manage',
+    rateLimit: '30 writes per user per minute',
+    headers: {
+      'Idempotency-Key': {
+        description: '8–64 chars [A-Za-z0-9._:-], unique per send',
+        required: true,
+      },
+    },
+    requestExample: {
+      title: 'Cold room maintenance',
+      body: 'Cold room CR-2 is offline 2–4 pm. Move urgent picks to CR-1.',
+      priority: 'HIGH',
+      audience: { type: 'PERMISSION', permission: 'inventory.view', warehouseId: IDS.notification },
+      tags: ['COLD_CHAIN'],
+      actionLabel: 'View bins',
+      deepLink: '/storage/grid',
+      requiresAck: true,
+      reason: 'Planned maintenance',
+    },
+    success: {
+      status: 201,
+      description: 'Created (200 on an idempotent replay)',
+      data: detail,
+      example: ok(detailExample),
+    },
+    errors: [400, 422],
+  },
   list: {
     tag: ADMIN_NOTIFICATIONS_TAG,
     summary: 'Notification history',

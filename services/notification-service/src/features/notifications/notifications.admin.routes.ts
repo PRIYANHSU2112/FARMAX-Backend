@@ -8,9 +8,15 @@ import { admin, adminWrite } from '../../middleware/guards.js';
 import { idempotencyKeyOf } from '../../middleware/http.js';
 import { actorOf } from '../audit/index.js';
 import { ADMIN_DOCS } from './notifications.admin.docs.js';
-import type { AdminListQuery, DeliveryListQuery, SendInput } from './notifications.admin.types.js';
+import type {
+  AdminListQuery,
+  AnnouncementInput,
+  DeliveryListQuery,
+  SendInput,
+} from './notifications.admin.types.js';
 import {
   analyticsSchema,
+  announcementSchema,
   cancelSchema,
   deliveriesSchema,
   getSchema,
@@ -43,6 +49,28 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
         idempotencyKeyOf(req),
         req.body,
       );
+      if (replayed) void reply.header('idempotent-replay', 'true');
+      return reply.code(replayed ? 200 : 201).send(ok(notification));
+    },
+  );
+
+  app.post<{ Body: AnnouncementInput }>(
+    '/announcements',
+    {
+      schema: { ...announcementSchema, ...routeDocs(ADMIN_DOCS.announce) },
+      preHandler: adminWrite('notifications.manage'),
+    },
+    async (req, reply) => {
+      const { title, body, deepLink, ...rest } = req.body;
+      const { notification, replayed } = await svc(req).send(actorOf(req), idempotencyKeyOf(req), {
+        ...rest,
+        app: 'WAREHOUSE',
+        category: 'SYSTEM',
+        kind: 'ANNOUNCEMENT',
+        templateKey: 'admin.message',
+        vars: { title, body },
+        ...(deepLink === undefined ? {} : { data: { deepLink } }),
+      });
       if (replayed) void reply.header('idempotent-replay', 'true');
       return reply.code(replayed ? 200 : 201).send(ok(notification));
     },

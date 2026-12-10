@@ -64,6 +64,34 @@ const CASES: Case[] = [
     range: true,
   },
   {
+    url: `/admin/referrals/stats?${RANGE}`,
+    permission: 'wallet.view',
+    repo: 'referralsRepository',
+    method: 'adminStats',
+    returns: [
+      {
+        status: 'REWARDED',
+        _count: { _all: 2 },
+        _sum: { rewardPoints: 4000n, rewardValuePaise: 40_000n },
+      },
+      {
+        status: 'ON_HOLD',
+        _count: { _all: 1 },
+        _sum: { rewardPoints: null, rewardValuePaise: null },
+      },
+    ],
+    data: {
+      from: '2026-11-01',
+      to: '2026-11-30',
+      total: 3,
+      byStatus: { REWARDED: 2, ON_HOLD: 1 },
+      rewardedPoints: 4000,
+      rewardedValuePaise: 40_000,
+    },
+    args: [NOVEMBER],
+    range: true,
+  },
+  {
     url: '/admin/wallet/points/journals?userId=01900000-0000-7000-8000-000000000005&kind=EARN&limit=20',
     permission: 'wallet.view',
     repo: 'rewardsRepository',

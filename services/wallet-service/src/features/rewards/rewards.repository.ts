@@ -241,6 +241,16 @@ export class RewardsRepository {
   }
 
   /** Buckets that differ from SUM(postings) or from the open lots (ledger-check job). */
+  /** Points of the journals with these idempotency keys (D-71 referral ↔ journal check). */
+  async pointsByKeys(keys: readonly string[]): Promise<Map<string, bigint>> {
+    if (keys.length === 0) return new Map();
+    const rows = await this.db.pointsJournal.findMany({
+      where: { idempotencyKey: { in: [...keys] } },
+      select: { idempotencyKey: true, points: true },
+    });
+    return new Map(rows.map((r) => [r.idempotencyKey, r.points]));
+  }
+
   async mismatches(): Promise<
     { checkType: string; refId: string; userId: string; expected: string; actual: string }[]
   > {

@@ -1,10 +1,10 @@
 export type PointsKind =
-  'EARN' | 'CASHBACK' | 'MATURE' | 'CONVERT' | 'EXPIRE' | 'REVERSAL' | 'ADJUSTMENT';
+  'EARN' | 'CASHBACK' | 'MATURE' | 'CONVERT' | 'EXPIRE' | 'REVERSAL' | 'ADJUSTMENT' | 'REFERRAL';
 
 export type PointsSystemCode =
   'POINTS_ISSUED' | 'POINTS_REDEEMED' | 'POINTS_EXPIRED' | 'POINTS_REVERSED';
 
-export type LotSource = 'ORDER' | 'TOPUP_CASHBACK' | 'ADJUSTMENT';
+export type LotSource = 'ORDER' | 'TOPUP_CASHBACK' | 'ADJUSTMENT' | 'REFERRAL';
 export type LotStatus = 'PENDING' | 'AVAILABLE' | 'EXHAUSTED' | 'EXPIRED' | 'REVERSED';
 
 export interface PointsAccountRow {

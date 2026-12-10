@@ -2,7 +2,7 @@ import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
 import { AUTH_USER, IDS, ok } from '../../docs/shared.js';
-import { CATEGORIES, PRIORITIES } from '../../domain.js';
+import { CATEGORIES, KINDS, PRIORITIES } from '../../domain.js';
 
 export const INBOX_TAG = 'Notifications';
 
@@ -23,6 +23,15 @@ const inboxItem = Joi.object({
   read: Joi.boolean(),
   readAt: Joi.date().iso().allow(null),
   createdAt: Joi.date().iso(),
+  kind: Joi.string()
+    .valid(...KINDS)
+    .description('Warehouse inbox tab'),
+  tags: Joi.array().items(Joi.string()).example(['COLD_CHAIN']),
+  actionLabel: Joi.string().allow(null).example('Resolve QA'),
+  deepLink: Joi.string().allow(null).description('`data.deepLink` when the sender gave one'),
+  requiresAck: Joi.boolean(),
+  acknowledgedAt: Joi.date().iso().allow(null),
+  warehouse: Joi.object({ id: Joi.string().guid(), code: Joi.string().allow(null) }).allow(null),
 }).meta({ className: 'InboxItem' });
 
 const item = {
@@ -35,9 +44,20 @@ const item = {
   read: false,
   readAt: null,
   createdAt: '2026-11-24T10:15:00.000Z',
+  kind: 'INFO',
+  tags: [],
+  actionLabel: null,
+  deepLink: null,
+  requiresAck: false,
+  acknowledgedAt: null,
+  warehouse: null,
 };
 
-const unread = Joi.object({ unreadCount: Joi.number().integer().min(0) }).meta({
+const unread = Joi.object({
+  unreadCount: Joi.number().integer().min(0).description('All unread'),
+  notifications: Joi.number().integer().min(0).description('Unread, not announcements'),
+  announcements: Joi.number().integer().min(0),
+}).meta({
   className: 'UnreadCount',
 });
 
@@ -49,7 +69,7 @@ export const INBOX_DOCS = {
     tag: INBOX_TAG,
     summary: 'My notifications (newest first)',
     description:
-      'Cursor paging: pass `meta.nextCursor` as `cursor` for the next page (stable while new notifications arrive). Expired notifications are hidden. Each app has its own inbox; an admin message for the warehouse panel never appears in the customer app.',
+      'Cursor paging: pass `meta.nextCursor` as `cursor` for the next page (stable while new notifications arrive). Expired notifications are hidden. Each app has its own inbox; an admin message for the warehouse panel never appears in the customer app. Warehouse panel filters: `warehouseId`, `kind` (Notifications / Announcements tabs), `priority`, `tag`, `archived` (read only), `sort=critical_first` (priority, then newest; use it without a cursor from another sort).',
     operationId: 'listMyNotifications',
     auth: AUTH_USER,
     success: {
@@ -65,14 +85,15 @@ export const INBOX_DOCS = {
   unreadCount: {
     tag: INBOX_TAG,
     summary: 'Unread count (badge)',
-    description: 'Cheap (index-only). Live updates arrive on the SSE stream as `unread_count`.',
+    description:
+      'Cheap (index-only). `notifications` / `announcements` are the warehouse tab badges; `warehouseId` limits them to one warehouse. Live updates arrive on the SSE stream as `unread_count`.',
     operationId: 'getMyUnreadCount',
     auth: AUTH_USER,
     success: {
       status: 200,
       description: 'Unread count',
       data: unread,
-      example: ok({ unreadCount: 3 }),
+      example: ok({ unreadCount: 15, notifications: 12, announcements: 3 }),
     },
     errors: [422],
     errorExamples: { 403: WRONG_APP },
@@ -102,6 +123,32 @@ export const INBOX_DOCS = {
         unreadCount: Joi.number().integer(),
       }),
       example: ok({ id: IDS.notification, read: true, unreadCount: 2 }),
+    },
+    errors: [404, 422],
+    errorExamples: { 404: NOT_FOUND },
+  },
+  acknowledge: {
+    tag: INBOX_TAG,
+    summary: 'Acknowledge',
+    description: 'Idempotent: the first call sets `acknowledgedAt` (audited) and marks it read.',
+    operationId: 'acknowledgeMyNotification',
+    auth: AUTH_USER,
+    rateLimit: '120 per user per minute',
+    success: {
+      status: 200,
+      description: 'Acknowledged',
+      data: Joi.object({
+        id: Joi.string().guid(),
+        acknowledgedAt: Joi.date().iso(),
+        read: Joi.boolean(),
+        unreadCount: Joi.number().integer(),
+      }),
+      example: ok({
+        id: IDS.notification,
+        acknowledgedAt: '2026-12-09T10:15:00.000Z',
+        read: true,
+        unreadCount: 2,
+      }),
     },
     errors: [404, 422],
     errorExamples: { 404: NOT_FOUND },
