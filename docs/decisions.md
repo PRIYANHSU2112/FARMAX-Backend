@@ -929,6 +929,170 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
 - **Deviations from the plan (phases 4–8):** cycle orders are created at Pay, not 3 days ahead by a job; one pack size per Rx line; a post-confirm return is seen only as `order.cancelled` (there is no return event yet); PDFs are rendered on request from immutable snapshots instead of stored; OTP-style masked call and video stay as planned (VOICE mock in dev, off in prod; VIDEO Future). Future / null until a source exists: vet reply time, consignment number, product images in the order context, shed history, follow-up reminders, cycle delivery notes, WhatsApp.
 - **Deviations from the plan text:** no VET role is seeded (auth seeds only `super_admin`; roles are made in the admin panel, and doctors get `vet.consult` there); permissions, settings, the realtime outbox and the doc-number counters arrive with the phases that first use them (no placeholder code). Migration `20261226100000_vet_service_flocks` is applied to the local DB (5433) only, not Neon.
 
+### D-76 · Marketplace metrics (farmX-matrix.pdf): federated, one definition, K tiles
+
+- **Scope (owner, 2026-12-10):** all 75 metrics and 11 platform KPIs of `Documents/farmX-matrix.pdf` in the admin panel, each in its own section, the dashboard as the K-tile console home. Plan approved after two review rounds; P1–P2 then Stop B (browser check), then P3–P9 back to back.
+- **Federated:** each metric is computed once, in the service that owns its data, under `GET /v1/admin/<area>/metrics/<group>`; the dashboard and the section page read the same answer. Shape: `@farmx/common/metrics` `MetricValue` (value, previous, change, numerator / denominator, target, state). No analytics service.
+- **States (owner):** leaf = target met, maize = up to 5 points short, danger beyond; K5 (₹0 write-off) is leaf only with no write-off. Not in the PDF. Shown as a dot + word (On target / Near target / Off target / No data).
+- **GMV (owner):** published unit price (list, tier or member, before offers and coupons) × (qty − cancelled qty), without GST and freight, of paid orders that are not REJECTED / CANCELLED / FAILED, by the IST day of `placedAt`. Stored as `orders.cancelledGross` (recomputed from the lines in the cancel transaction, under the order lock) so GMV = `itemSubtotal − cancelledGross` is read live from one covering index; no nightly facts table (deviation from the plan's `order_daily_facts`: exact, real-time, no job). Returns come off when the Returns module exists. `orders/stats` and `reports/sales` switched to it.
+- **K1:** `orders.priceVerified` = every stored line matches a LIST / TIER / MEMBER line of the stored `priceTrace` at the charged unit price; set in the checkout transaction, backfilled by migration. No job (no per-minute polling); orders never checked (null) are left out of K1, not counted as failures.
+- **Future tiles:** a metric whose source module is not built shows "Not available yet — waiting for <module>" to holders of the permission that module will use (`has(key)` in the panel); later-phase metrics stay hidden until built. 16 Future: take rate, revenue mix, CAC, unit economics, vendor / farm NPS, settlement exposure, wallet share, K2, settlement lag, reversals, K11, sales calls, K15, lead conversion, offline sync.
+- **Panel:** `features/metrics/registry.ts` holds every metric (PDF formula + exact rule, refresh, KPI, live API + tiles + drill, or Future reason, or phase); its test checks the 75 rows, one state each, and that every drill filter exists on the list API. Tiles link to the list behind them (`/orders?inGmv=true…`, `?priceVerified=false`), whose CSV export already exists. All panel dates in IST.
+- **P3 (2026-12-10):** farms, cohorts, liquidity, K4, K9, blocked Rx in order-service; farm IDs (farm-service), consult → Rx / Rx → cart (vet-service), support load (support-service).
+  - Rollups `order_farm_months` + `order_farm_firsts` rebuilt whole by a nightly BullMQ job (01:30 IST, advisory lock, boot run per day); farm GMV = line GMV per IST month of `placedAt`.
+  - Territory (#35) = delivery-address district + the order's primary node (most lines, then most qty, then lower id) stored as `orders.nodeId` at reservation commit; no pin→node projection (deviation: the committed reservation is the real node).
+  - K4 pharma = lines with `rxRequired` or under `order_settings.pharmaCategoryIds` (`categoryPath` copied onto the line at checkout); K9 links a ticket through `support.ticket_created.v1` `orderId` → `order_support_links` (earliest ticket kept).
+  - #64 blocked Rx: `cart_rx_blocks` (one row per user × variant × IST day), routed when `vet.consultation_status_changed.v1` carries the variant (BOOKED / WAITING within 7 days). Aggregate only: no list drill.
+  - #73 support load reads the order count over an internal HTTP route (`/internal/orders/metrics/order-count`); failure → null, never a wrong ratio. One-off cross-service backfills (`orders.nodeId`, ticket links) ran inside the migration's guarded DO block.
+  - Channel split / ads attribution (#2) moved to P7 with the ads metrics.
+  - Panel: Customers › Farm Metrics, Retention (heat grids drill to Farms by Spend), Farms by Spend; Prescriptions › Rx Metrics; Support › Service Overview; Products › Liquidity. Dashboard K row: K1, K4, K9.
+- **P4 (2026-12-10):** fulfilment (#36–45, K6) in warehouse-service; cold chain (#63) and driver pay in logistics-service.
+  - Per-order facts in `warehouse_order_daily` (one row per complete order, grouped from shipment rows), rebuilt for the last 35 days by the existing daily rollup job under an advisory lock; today is computed live. No columns on `warehouse_orders` (delivery locks the shipment first, so writing the order there could deadlock).
+  - Complete order = no open shipment and no OPEN backorder; it counts on the IST day of its last delivery. On time = last delivery ≤ the original `promisedBy` (a rescheduled slot never moves it).
+  - Fill rate is over completed orders (complete at first allocation: no backorder, reallocation, short pick or SHORTAGE / PARTIAL / ALLOCATION_ISSUE exception). Perfect order = on time × in full × no damage × POD + e-way bill when the value needs one; the returns part waits for Returns.
+  - Cancel-before-pick reads the warehouse order copy, not `order_cancellations` (deviation: warehouse owns the pick state).
+  - Delivery cost (#44) = warehouse trip costs + logistics driver pay from statements (not REJECTED) per node, joined in the panel registry (`deliveryCostPerOrder`, unit-tested). Pack / weight bands split each trip's cost equally over its shipments and use trip cost only.
+  - Node health (#45) = LIMITED days from the status history + the new `WEATHER` hold reason (own migration). Cold chain (#63) = handover temperature readings only (IoT feed is Future).
+  - Panel: Reports › Delivery is now a metrics page; the old shipment-counter board moved to Reports › Shipment Counters. Traceability › Compliance (cold chain). Dashboard K row adds K6.
+
+### D-74 · Warehouse Figma v2 (186 screens) → API alignment
+
+- **Scope (user, 2026-12-08):** read every screen in `Documents/FarmX warehouse-1` + the v2 flow PDF and make every warehouse API match the Figma (change / remove / create), naming the service; dashboards may defer widgets without data. Plan approved after two review rounds; Phases 0–7 run back to back without stops (user).
+- **CN at unload, GRN later (user):** the CN is custody (QC_HOLD / QUARANTINED, physical, not sellable); the GRN posts accounting. Unposted = `pendingGrnQty` (accepted, waiting for GRN) + `rejectedUnpostedQty` (damaged / held, until a disposal). Accounting = physical − unposted. Release before the GRN → 409 `GRN_PENDING`; only pending quantity is subtracted from releasable QC_HOLD.
+- **Stock value (user):** qty × selling price, else MRP; `basis` on every value. `pricing.price_changed.v1` has no producer, so values are MRP until pricing-service exists.
+- **PO (user):** an approved PROCUREMENT restock request is the PO (`poNo`, prices, PDF, close). No separate PO entity.
+- **Approvals (user):** admin-only, tiered matrix per subject (GLOBAL key per tier, maker ≠ checker); replaces `stock.adjustApprovalUnits` (no auto-apply).
+- **Quality release (user):** `quality.hold_release` (G) or new W-scoped `quality.release_local` only after GRN, accepted inspection, not blocked, and `qualityState = RELEASED` or certificate VALID; else `NEEDS_GLOBAL_RELEASE`. GRN auto-releases only when `qualityState = RELEASED` (from `quality.batch_state_changed.v1`, highest version wins).
+- **One truck, several POs:** one receiving per gate entry, one CN per PO (+ one for unplanned lines, last `finalForGate`), one GRN per CN.
+- **Labels:** unit QR stays `WmsStockUnit`; PALLET / CARTON / CASE are parent labels; a split move marks parents BROKEN; parent scans need one bin + one status.
+- **Floor:** one `WmsFloorTask` table (PA / RP / BT); `WmsUnitClaim` PK stops one unit on two tasks; bin capacity computed at read time (positions × unit dims + open allocations), never stored.
+- **Counts:** freeze locks bins then positions before the snapshot; the engine checks the freeze after its own locks (423); adjustments apply the delta, never a set value.
+- **Dashboards:** read models only (daily stats, movement daily with full SET recompute of today + yesterday — no watermark because uuid7 order ≠ commit order — stock summary, fulfilment daily, alerts); per-warehouse cache version + minute bucket ETag; Redis down → computed, no ETag.
+- **Notifications:** warehouse-service mounts no stream; personal notices go `warehouse.user_notice.v1` → notification-service USER audience → existing SSE. Inbox gets kind / tags / ack / warehouse filter; recipients copy `warehouseId` at fan-out.
+- **Deviations:** dock-to-stock starts at CN unload (`receivedAt`), not gate arrival; overview warehouse totals live in `meta.totals`; status-mix keeps `slices` beside the new `buckets`; product-KPI deltas Future (no daily SKU snapshot); the ASN step is not in the traceability chain (receiving has no ASN number); SOR return-due uses 90 days in SQL (= `SOR_RETURN_DAYS`); gate tabs map gate stages only. Migrations on the private test DB (5434) only.
+
+### D-73 · Ads: ads-service (:3019) — booking, money, review, serving, reporting (Phases 1–6)
+
+- **Scope (user, 2026-12-07, plan v3 after two review rounds, 20 points):** the guide PDF + §16
+  FR-ADS-01…19 in one new service. Advertiser profile lives in ads-service (id = the auth VENDOR
+  scope id); creatives are an uploaded image per size + live chips drawn by the app; all wiring in
+  other services allowed; vendor portal wired later (op names match). Nothing cut for dates.
+  Guide: `docs/ads/README.md`.
+- **Money:** fares and GST parts in whole rupees (`Bᵣ = round(base × (reach/100)^0.8)`, then the
+  season / fill / lead / last-minute multipliers clamped to 0.6–2.0 × Bᵣ); integer paise in the DB.
+  Bonus is a discount before GST; tax invoice at capture (top-up = deposit). One refund calculator
+  (cumulative allocation; every part back to its bucket; credit note whenever an invoiced value
+  goes down). Manual money moves (CREDIT, MAKE_GOOD, WALLET_REFUND) are two-person requests.
+  A refused card refund is closed in payment-service (state `CLOSED`) before wallet cash is paid.
+- **Bookings:** one `TRANSITIONS` table under a row lock; seats are an all-or-nothing conditional
+  update; holds 15 min (extended to the Razorpay expiry + 2 min); a late capture re-holds the same
+  seats or refunds 100 %. Pauses are a set of causes; ADMIN / RECALL clear only by staff resume.
+- **Review:** gate 1 authorise (4 working hours), gate 2 content (1 working day), Clinical Lead
+  for disease claims (1 working day); three different people; working time Mon–Sat 09:30–18:30 IST
+  minus holidays from the rate-card calendar.
+- **Serving:** per-depot stock (`byNode`), 8 conditions, frequency cap 3 per farm / ad / day,
+  HMAC serve tokens with `kid`; events ≤ 7 days late; attribution = last tap within 7 days, a
+  sales-call lead within 30 days wins, reversed on cancellation. Settle at last day + 7 freezes
+  results and raises under-delivery credits (platform-side minutes only, credited days skipped).
+- **Reporting (Phase 5, 2026-12-08):** delivery from `ad_farm_reach_daily` (180 days) + farm-free
+  `ad_delivery_cells` after that; outcomes from `ad_attributions` + `ad_leads`; cells under 25 farms
+  hidden. XLSX writer in-house (`node:zlib`, no dependency), PDF via pdfkit; weekly (Mon 07:00 IST)
+  and monthly (1st 07:00 IST) schedules send `ads.report_ready.v1` with a link (no file in mail).
+  Admin insights: net revenue (less `ADJ-` credit notes), take rate (÷ marketplace GMV from
+  `order.paid.v1`), fill (sold ÷ capacity × scopes × mandals × days), alerts written as actions,
+  health funnel / speed / return codes / pause causes; cached 60 s. GST register CSV (BOM, CRLF,
+  formula-injection guard, audited).
+- **Hardening (Phase 6, 2026-12-08):** retention moves whole booking-days into cells in one
+  statement (a half-finished run lost totals before; fixed). Campaign rollups skip the distinct-farm
+  count. In-process p95 with volume (20k farm-days, 300 bookings): lists 6–42 ms, reports 5–125 ms,
+  cold insights ≤ 74 ms. Concurrency tests: last seat, pay ∥ pay, pay ∥ hold expiry, verify ∥
+  webhook, 5 pays → consecutive invoice numbers, two credits on one invoice, approve ∥ reject,
+  cancel ∥ auto-release, 10 copies of one event. `scripts/load.ts` for the running stack.
+- **Runtime:** `mem_limit 384m`, heap 256 MB, pool 5; delayed jobs + a 15-min sweeper (no
+  per-minute polling).
+- **Future (no source yet):** `call.booking_created.v1` (call-service booking confirm not built:
+  leads arrive once it publishes); ad complaints and the organic tap rate (null); clearance
+  objective (no clearance-offer source); vendor portal wiring. Migrations `20261231210500` …
+  `20261231211310` are on the private test DB (5434) only — not Neon.
+
+### D-71 · Membership tiers + Refer & Earn live in wallet-service; both OFF until M6
+
+- **Scope (user, 2026-12-05, plan rev 2 after one review round):** Gold / Platinum tiers on 12
+  months of delivered, paid, not-refunded spend, and Refer & Earn paid in reward points. Built
+  M1–M5 in wallet-service (:3012); M6 (business inputs, backfill, switching on) needs a separate OK.
+- **Why wallet-service:** the reward is a points lot (same ledger, hold, expiry and checks as
+  D-54) and the spend facts come from the same `order.delivered.v1` / refund events. A second queue
+  `wallet-service.loyalty` runs membership then referral handlers in one transaction, so the
+  points earn queue and the loyalty queue never wait on each other.
+- **Spend:** one fact row per delivered order + refund rows; `counted = net − max(0, Σrefunds −
+refundedAtDelivery)` gives the same number whatever order the events arrive in. Window = 12 IST
+  calendar months (month-end clamp); spend counts only after the points hold (`settlesAt`).
+- **Tier rules:** upgrade at once on the window ending now (valid 12 months, end of day IST);
+  renewal only at the anniversary on the window ending at the deadline; WAIT when held spend could
+  still reach the threshold (no false GRACE); then GRACE (`graceDays`, ≥ the points hold, checked at
+  publish) or DOWNGRADE. History keys from the account version, never a date.
+- **Programmes:** versioned rows, one DRAFT, publish by someone who neither created nor edited
+  it, PUBLISHED immutable (triggers), scheduled `effectiveFrom`; a tier code never disappears.
+- **Referral safety:** one referral per referee ever (unique id + phone HMAC that survives account
+  deletion, keys with ids for rotation); only new accounts with no orders, within the claim
+  window; the qualifying order must be placed after the claim, inside the qualify window and above
+  `referralMinOrderPaise` (switching on is refused at 0). The reward lot stays PENDING until that
+  order settles, so a refund before then claws it back and nothing can be cashed first; after
+  maturing it is the referrer's. Same device / GSTIN / PAN and the monthly cap → ON_HOLD for a
+  person (approve re-checks the order).
+- **Launch gates:** `membershipLaunched` / `referralEnabled` false → NOT_AVAILABLE / PROGRAM_OFF;
+  benefits show COMING_SOON and no message names a benefit until its owner service builds it;
+  tier changes before launch or from the backfill are `silent` (never notified).
+- **Deviations from the plan text:** auth `/risk` returns device **hashes** (comparable across
+  users) instead of device ids; the active-programme cache is an in-process memo bounded by
+  min(15 s, next switch) instead of a Redis key bump; the backfill is idempotent by its single run
+  row + 409 instead of an Idempotency-Key store; the seeded share text names no referee offer (no
+  "₹500 off" before M6); events carry `changeKey` / `valuePaise` for notification dedupe and text.
+- **Not on Neon:** migrations `20261231200000`–`20261231200400` are on the private test DB only.
+
+### D-70 · Farmer in-app assistant ("FarmX Sahayak") in search-service — delivery 2 of D-66
+
+- **Scope (user, 2026-12-05):** the customer app's chat / voice assistant on the user's own system
+  prompt. Tools: `search_products`, `show_products`, `add_to_cart`, `my_orders`, `show_button`
+  (CHECKOUT / VET_CALL / SUPPORT). Customers only; no staff assistant and no admin screens.
+- **Policies — option A (user, round 2):** the FAQ / policy docs are under 30 pages, so they go
+  into the cached system prompt as `<app_policies>` from one file,
+  `src/features/assistant/app-policies.md` (written by the user; missing → "None yet." → every
+  policy question gets SUPPORT). This replaces the D-66 plan of KB documents + RAG: no KB tables,
+  no index, no `kb_search`, no KB admin. Upgrade path: A+ per-category files + `read_policy` tool
+  → B DB-edited with maker ≠ checker → C full KB + RAG (Future in `docs/search.md`). 60 KB size
+  guard test; each turn stores `policiesHash`.
+- **Prompt edits to the user's text (3):** the `kb_search` rule → the `<app_policies>` rule; the
+  `<data_rules>` first line now names `<app_policies>` as the only policy source; one `<style>`
+  line: "Write your reply in the same message as show_products / show_button."
+- **Model loop:** Messages API with a manual tool loop (not Managed Agents): tools call FarmX
+  services with the user's token and must run on OpenAI too (`AI_PROVIDER`). Default
+  `claude-opus-5-5`, `effort: low`, thinking left out (always on), prompt cache on the static
+  system block, India date in a separate block after it. At most 5 model calls; one 40 s turn
+  deadline, each call gets min(20 s, time left). Server-side refusal fallback only on Opus 5.5 /
+  Sonnet 5.5 (Haiku 5.5 has none, so a model switch is env-only). Text + only show_* calls ends
+  the turn without another model call (may not apply on Opus 5.5 when pre-tool text comes back
+  as a progress block; the eval measures it). History replays neutral items of the last 6 turns,
+  never thinking blocks.
+- **Cart safety:** order-service cart add increments and has no idempotency key, so a PENDING
+  intent is committed before the call, the lease is fenced first, and a retried turn that holds
+  **any** intent is never re-run: it finishes with a fixed "cart check karein" + CHECKOUT.
+  Missing one add beats adding twice. Guards in code: product / variant from this conversation's
+  search results, no prescription items, min ≤ quantity ≤ max, one add per variant per turn.
+- **Concurrency:** turn lease on the conversation (conditional UPDATE, 60 s, fenced finish);
+  idempotency on `(userId, clientMessageId)` + request hash (DONE → replay, other body → 422,
+  RUNNING → 409); DELETE while a turn runs → 409.
+- **Limits and cost:** 10 / min and 50 / 24 h per user (`ASSISTANT_DAILY_LIMIT`),
+  `ASSISTANT_ENABLED` kill switch, about $0.03–0.04 per message on Opus 5.5. Model choice is the
+  user's (env only).
+- **Privacy:** only masked text (phones, emails, UPI handles, long digit runs) and compact tool
+  results reach the provider; no address / phone; logs never hold message text; turns purged after
+  90 days; `user.deleted.v1` removes all chats. Assistant searches are not written to the user's
+  search history or analytics.
+- **Product-page rate limit:** the gateway forwards the client IP on `/v1/assistant`
+  (`forwardPeer`), and search-service passes it as `x-forwarded-for` to product-service, so the
+  public product-page limit stays per farmer.
+
 ### D-69 · Farms register from any Indian pin code (outside the delivery directory = not serviceable)
 
 - Farm location (`PUT /farms/:id/location`) and backyard quick sign-up accept **any valid Indian pin**. A pin in `pin_codes` keeps its territory, district and nodes as before.

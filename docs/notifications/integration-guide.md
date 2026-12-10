@@ -63,6 +63,7 @@ GET /v1/notifications?app=CUSTOMER&unread=true&category=ORDER
   Unknown types: just show the notification.
 
 - Badge: `GET /v1/notifications/unread-count?app=CUSTOMER` → `{ "unreadCount": 3 }`.
+- Warehouse panel (D-74): tabs `kind=ALERT|ANNOUNCEMENT|INFO`, filters `warehouseId`, `priority`, `tag`, `archived=true` (read only), `sort=critical_first`; badges `GET /unread-count?app=WAREHOUSE&warehouseId=…` → `{ unreadCount, notifications, announcements }`; `requiresAck` items show an "Acknowledge" button → `POST /v1/notifications/{id}/acknowledge?app=WAREHOUSE` (idempotent, also marks read); open `deepLink` on tap.
 - Tap an item: `POST /v1/notifications/{id}/read?app=CUSTOMER` → `{ id, read: true, unreadCount }`
   (idempotent; update the badge from the response).
 - "Mark all as read": `POST /v1/notifications/read-all` with

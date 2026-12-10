@@ -16,6 +16,9 @@ Warehouse Team**, **Warehouse Portal**.
 | P3    | Stock / capacity numbers, W2.03 overview, active orders                                                  | ✅    |
 | D-57a | Stock W4.00–W4.11, interim inbound, restock / transfers, cutover (Phases 1–2)                            | ✅    |
 | D-57b | Fulfilment W3.01–W3.16, W3.18 prepaid, W3.19 views, dispatch, delivery, routing, ATP, split (Phases 3–5) | ✅    |
+| D-62  | Gate & weighbridge (W5)                                                                                  | ✅    |
+| D-74  | Warehouse Figma v2 (W1, W6, W7, W8, W13)                                                                 | ✅    |
+| D-75  | Warehouse Figma v3: fulfilment control, picking, packing, dispatch wizard, fleet (05, 06, 07, W11, W18)  | ✅    |
 
 `GET /v1/admin/wms/me` → `modules` tells the UI which screens have a backend today.
 
@@ -735,3 +738,498 @@ the same handlers answer on `/v1/admin/wms` (GLOBAL grants). Setup routes live u
 | Gate · Weighbridge                 | `POST /gate/entries/{id}/weighments`                   | Capture a reading (gross / tare / exit check)                           | `gate.operate`   |
 | Gate · Weighbridge                 | `POST /gate/weighments/{id}/override`                  | W5.10c Manual weighment override (save for review)                      | `gate.operate`   |
 | Gate · Weighbridge                 | `POST /gate/weighments/{id}/review`                    | Approve / reject a manual weighment                                     | `gate.approve`   |
+
+## D-74 · Warehouse Figma v2 (186 screens) — W1, W6, W7, W8, W13 + field changes
+
+Built 2026-12-08 / 09 (Phases 0–7). Decision record: `docs/decisions.md` D-74. Panel prefix `/v1/wms`
+(scoped); the same handlers answer on `/v1/admin/wms` (GLOBAL grants). Every create / confirm / submit
+takes `Idempotency-Key`; editable documents take `expectedVersion`; dashboards return an `ETag`
+(`If-None-Match` → 304; no ETag while Redis is down). History lists and exports need `from` + `to`
+(≤ 92 days).
+
+**Inbound flow (decision 1, CN at unload, GRN later):** ASN → gate entry → handover creates `RCV` →
+challan → count (standard or blind) → **confirm = one CN per PO** (accepted → QC_HOLD, `pendingGrnQty`;
+damaged → QUARANTINED, `rejectedUnpostedQty`) → inspection `QC-` (per-line hold) → variances `VAR-`
+(matrix approval, maker ≠ checker) → **GRN per CN** (accounting post; PO line `acceptedQty`) → labels
+`LBL-` / print `PRJ-` / scan verify → put-away `PA-` (scan → suggest → allocate → verify bin → confirm)
+→ quality release → AVAILABLE. Rejected stock leaves by disposal (WRITE_OFF, matrix-approved).
+Release before the GRN → 409 `GRN_PENDING`.
+
+**Stock value (decision 2):** qty × selling price, else MRP (`basis: SELLING | MRP | MIXED`). No service
+publishes `pricing.price_changed.v1` yet, so today every value is MRP.
+
+**PO (decision 3):** an approved PROCUREMENT restock request is the PO (`poNo` PO-YYMM-NNNN, `po.pdf`,
+line `unitPrice` / GST, `close`).
+
+**Approvals (decision 4):** `/v1/admin/wms/approval-rules` matrix (STOCK_ADJUSTMENT, RECEIVING_VARIANCE,
+DEBIT_NOTE, RESTOCK, WRITE_OFF → GLOBAL admin key per tier). Adjustments are never auto-applied.
+
+### New routes (generated from the Swagger spec, 2026-12-09)
+
+| Area                               | Route                                             | Screen / summary                                                               | Permission                    |
+| ---------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------- |
+| Admin Warehouse Put-away Strategy  | `GET /v1/admin/warehouses/{id}/putaway-strategy`  | Put-away strategy                                                              | `warehouse.view`              |
+| Admin Warehouse Put-away Strategy  | `PUT /v1/admin/warehouses/{id}/putaway-strategy`  | Save the put-away strategy                                                     | `warehouse.configure`         |
+| Alerts                             | `GET /alerts/counts`                              | Alert tab badges                                                               | `inventory.view`              |
+| Alerts                             | `GET /alerts/export.csv`                          | Export alerts (CSV)                                                            | `inventory.view`              |
+| Alerts                             | `GET /alerts`                                     | Alerts (01.09)                                                                 | `inventory.view`              |
+| Alerts                             | `POST /alerts/{id}/acknowledge`                   | Acknowledge an alert                                                           | `inventory.exception_raise`   |
+| Cycle count                        | `GET /counts/freeze-preview`                      | Freeze preview (03.34)                                                         | `inventory.view`              |
+| Cycle count                        | `GET /counts/kpis`                                | Cycle count KPIs (03.12)                                                       | `inventory.view`              |
+| Cycle count                        | `GET /counts/schedules`                           | Count schedules (03.32)                                                        | `inventory.view`              |
+| Cycle count                        | `GET /counts/settings`                            | Count settings                                                                 | `inventory.view`              |
+| Cycle count                        | `GET /counts/{id}/lines`                          | Count lines (03.36 / 03.43)                                                    | `inventory.view`              |
+| Cycle count                        | `GET /counts/{id}/variance`                       | Variance review (03.45)                                                        | `inventory.view`              |
+| Cycle count                        | `GET /counts/{id}`                                | Count detail                                                                   | `inventory.view`              |
+| Cycle count                        | `GET /counts`                                     | Cycle counts (03.12)                                                           | `inventory.view`              |
+| Cycle count                        | `POST /counts/schedules`                          | Create a schedule (03.33)                                                      | `counts.manage`               |
+| Cycle count                        | `POST /counts/{id}/assign`                        | Assign a counter (03.42)                                                       | `counts.manage`               |
+| Cycle count                        | `POST /counts/{id}/cancel`                        | Cancel a count                                                                 | `counts.manage`               |
+| Cycle count                        | `POST /counts/{id}/freeze`                        | Freeze the bins and snapshot (03.35)                                           | `counts.manage`               |
+| Cycle count                        | `POST /counts/{id}/recount`                       | Request a recount (03.46)                                                      | `counts.manage`               |
+| Cycle count                        | `POST /counts/{id}/recounts/{rcId}/submit`        | Submit a recount (03.47 / 03.48)                                               | `counts.count`                |
+| Cycle count                        | `POST /counts/{id}/submit`                        | Submit the count (03.37 / 03.44)                                               | `counts.count`                |
+| Cycle count                        | `POST /counts/{id}/unfreeze`                      | Unfreeze the bins (manual)                                                     | `counts.manage`               |
+| Cycle count                        | `POST /counts`                                    | Create a count (03.40 / 03.41)                                                 | `counts.manage`               |
+| Cycle count                        | `PUT /counts/schedules/{id}`                      | Edit a schedule                                                                | `counts.manage`               |
+| Cycle count                        | `PUT /counts/settings`                            | Update count settings                                                          | `inventory.configure`         |
+| Cycle count                        | `PUT /counts/{id}/progress`                       | Save counted quantities (draft)                                                | `counts.count`                |
+| Dashboard                          | `GET /dashboard/actions`                          | Action counts (01.01)                                                          | `inventory.view`              |
+| Dashboard                          | `GET /dashboard/category-movement`                | Stock movement by category (01.01)                                             | `inventory.view`              |
+| Dashboard                          | `GET /dashboard/kpis`                             | Dashboard KPI row (01.01 / 01.07 / 01.12 / 01.14 / 03.50)                      | `inventory.view`              |
+| Dashboard                          | `GET /dashboard/movement-trend`                   | Inbound vs outbound + on hand per day (01.02 / 01.07 / 01.13 / 03.50)          | `inventory.view`              |
+| Dashboard                          | `GET /dashboard/ops-cards`                        | Ops cards (01.07 / 01.14)                                                      | `inventory.view`              |
+| Dashboard                          | `GET /dashboard/sla/breaches`                     | SLA breaches (01.08)                                                           | `inventory.view`              |
+| Dashboard                          | `GET /dashboard/sla/targets`                      | SLA targets                                                                    | `inventory.view`              |
+| Dashboard                          | `GET /dashboard/sla`                              | SLA metrics (01.08)                                                            | `inventory.view`              |
+| Dashboard                          | `GET /dashboard/today-activity`                   | Today's activity (01.14)                                                       | `inventory.view`              |
+| Dashboard                          | `GET /dashboard/top-movers`                       | Top movers (01.12 / 01.13)                                                     | `inventory.view`              |
+| Dashboard                          | `GET /dashboard/velocity`                         | Stock velocity + ABC (01.01)                                                   | `inventory.view`              |
+| Dashboard                          | `PUT /dashboard/sla/targets`                      | Update SLA targets                                                             | `inventory.configure`         |
+| Fulfilment floor                   | `GET /fulfilment/orders/export.csv`               | D-74 01.10 Export orders CSV (processing filters)                              | `fulfilment.view`             |
+| Gate · Dock appointments & ASN     | `GET /gate/asns/{id}/documents`                   | D-74 W5.02 ASN documents                                                       | `gate.view`                   |
+| Gate · Dock appointments & ASN     | `POST /gate/asns/{id}/documents`                  | D-74 W5.02 Attach a document to an ASN                                         | `gate.operate`                |
+| Gate · Dock appointments & ASN     | `POST /gate/asns/{id}/link-shipment`              | D-74 W5.12a Link the ASN to an existing shipment                               | `gate.operate`                |
+| Gate · Dock appointments & ASN     | `POST /gate/asns/{id}/request-document`           | D-74 W5.02 Request a document from the vendor                                  | `gate.operate`                |
+| Gate · Entries, documents & passes | `GET /gate/entries/live`                          | D-74 W5.05a Live vehicle register (at gate / weighbridge / blocked)            | `gate.view`                   |
+| Put-away                           | `GET /floor/my-stats`                             | My shift stats (01.04)                                                         | `inventory.view`              |
+| Put-away                           | `GET /floor/my-tasks`                             | My tasks today (01.04)                                                         | `inventory.view`              |
+| Put-away                           | `GET /putaway/approvals/{id}`                     | Override approval                                                              | `inventory.view`              |
+| Put-away                           | `GET /putaway/approvals`                          | Override approvals (02.75)                                                     | `inventory.view`              |
+| Put-away                           | `GET /putaway/strategy`                           | Put-away strategy (read)                                                       | `inventory.view`              |
+| Put-away                           | `GET /putaway/tasks/summary`                      | Put-away summary chips                                                         | `inventory.view`              |
+| Put-away                           | `GET /putaway/tasks/{id}/bins`                    | Other compatible bins (02.73)                                                  | `inventory.receive`           |
+| Put-away                           | `GET /putaway/tasks/{id}/preview`                 | Inventory effect (02.17)                                                       | `inventory.receive`           |
+| Put-away                           | `GET /putaway/tasks/{id}`                         | Put-away task (02.13)                                                          | `inventory.view`              |
+| Put-away                           | `GET /putaway/tasks`                              | Put-away queue (02.89 / 02.68)                                                 | `inventory.view`              |
+| Put-away                           | `PATCH /putaway/tasks/{id}`                       | Assign / prioritise (02.69)                                                    | `putaway.assign`              |
+| Put-away                           | `POST /putaway/approvals/{id}/approve`            | Approve an override                                                            | `putaway.approve`             |
+| Put-away                           | `POST /putaway/approvals/{id}/reject`             | Reject an override                                                             | `putaway.approve`             |
+| Put-away                           | `POST /putaway/tasks/{id}/allocate`               | Allocate the suggested bin                                                     | `inventory.receive`           |
+| Put-away                           | `POST /putaway/tasks/{id}/approvals`              | Request an override / deviation (02.74 / 02.77)                                | `inventory.receive`           |
+| Put-away                           | `POST /putaway/tasks/{id}/cancel`                 | Cancel a task                                                                  | `putaway.assign`              |
+| Put-away                           | `POST /putaway/tasks/{id}/confirm`                | Confirm put-away (02.84 / 02.85 / 02.80 / 02.81)                               | `inventory.receive`           |
+| Put-away                           | `POST /putaway/tasks/{id}/scan`                   | Scan items (02.14 / 02.70–02.72)                                               | `inventory.receive`           |
+| Put-away                           | `POST /putaway/tasks/{id}/start`                  | Start a task                                                                   | `inventory.receive`           |
+| Put-away                           | `POST /putaway/tasks/{id}/suggest`                | Suggested bin (02.15)                                                          | `inventory.receive`           |
+| Put-away                           | `POST /putaway/tasks/{id}/verify-bin`             | Scan / verify the bin (02.16 / 02.76–02.79)                                    | `inventory.receive`           |
+| Put-away                           | `POST /putaway/tasks`                             | Create a put-away task for a CN line                                           | `putaway.assign`              |
+| QR labels                          | `GET /labels/barcode-maps`                        | Vendor barcode maps (02.65)                                                    | `inventory.view`              |
+| QR labels                          | `GET /labels/consignments/{receiptId}/completion` | Label completion check (02.12)                                                 | `inventory.view`              |
+| QR labels                          | `GET /labels/consignments/{receiptId}`            | CN label detail (lines, hierarchy, jobs)                                       | `inventory.view`              |
+| QR labels                          | `GET /labels/jobs/{id}/manifest.csv`              | Label manifest CSV of a job                                                    | `inventory.view`              |
+| QR labels                          | `GET /labels/jobs/{id}`                           | Label job (status + progress)                                                  | `inventory.view`              |
+| QR labels                          | `GET /labels/print-jobs/{id}/file`                | Print file (PDF or ZPL)                                                        | `inventory.view`              |
+| QR labels                          | `GET /labels/print-jobs/{id}`                     | Print job                                                                      | `inventory.view`              |
+| QR labels                          | `GET /labels/print-log/export.csv`                | Print log export (CSV)                                                         | `inventory.view`              |
+| QR labels                          | `GET /labels/print-log/kpis`                      | Print log KPIs                                                                 | `inventory.view`              |
+| QR labels                          | `GET /labels/print-log`                           | Print log (02.64)                                                              | `inventory.view`              |
+| QR labels                          | `GET /labels/print-settings`                      | Label print settings                                                           | `inventory.view`              |
+| QR labels                          | `GET /labels/queue/kpis`                          | Label queue KPIs                                                               | `inventory.view`              |
+| QR labels                          | `GET /labels/queue`                               | Label queue per CN (02.09 / 02.59 / 02.61)                                     | `inventory.view`              |
+| QR labels                          | `GET /labels/resolve`                             | Resolve a scanned code                                                         | `inventory.view`              |
+| QR labels                          | `GET /labels/{code}/history`                      | Label history (prints + scans)                                                 | `inventory.view`              |
+| QR labels                          | `GET /labels/{code}`                              | Label detail (parent or unit)                                                  | `inventory.view`              |
+| QR labels                          | `GET /labels`                                     | Generated labels (02.63)                                                       | `inventory.view`              |
+| QR labels                          | `PATCH /labels/barcode-maps/{id}`                 | Change a vendor barcode map                                                    | `labels.manage`               |
+| QR labels                          | `POST /labels/barcode-maps/{id}/retire`           | Retire a vendor barcode map                                                    | `labels.manage`               |
+| QR labels                          | `POST /labels/barcode-maps`                       | Map a vendor barcode                                                           | `labels.manage`               |
+| QR labels                          | `POST /labels/consignments/{receiptId}/complete`  | Complete a CN's labels                                                         | `labels.manage`               |
+| QR labels                          | `POST /labels/jobs/preview`                       | Preview a label job (counts per level)                                         | `inventory.view`              |
+| QR labels                          | `POST /labels/jobs/{id}/cancel`                   | Cancel a label job (before printing)                                           | `labels.manage`               |
+| QR labels                          | `POST /labels/jobs/{id}/retry`                    | Retry a FAILED label job                                                       | `labels.manage`               |
+| QR labels                          | `POST /labels/jobs`                               | Generate labels for a CN line (Idempotency-Key)                                | `labels.manage`               |
+| QR labels                          | `POST /labels/print-jobs/{id}/progress`           | Report print progress                                                          | `labels.manage`               |
+| QR labels                          | `POST /labels/print-jobs/{id}/retry`              | Retry a FAILED print job                                                       | `labels.manage`               |
+| QR labels                          | `POST /labels/print-jobs`                         | Create a print job (02.11)                                                     | `labels.manage`               |
+| QR labels                          | `POST /labels/reprint`                            | Reprint labels                                                                 | `labels.manage`               |
+| QR labels                          | `POST /labels/scan`                               | Scan-verify a label                                                            | `labels.manage`               |
+| QR labels                          | `POST /labels/{code}/relabel`                     | Relabel (02.66)                                                                | `labels.manage`               |
+| QR labels                          | `POST /labels/{code}/reprint`                     | Reprint one label                                                              | `labels.manage`               |
+| QR labels                          | `PUT /labels/consignments/{receiptId}/hierarchy`  | Set the label hierarchy per CN line (02.62)                                    | `labels.manage`               |
+| QR labels                          | `PUT /labels/print-settings`                      | Change label print settings                                                    | `labels.manage`               |
+| Receiving & GRN                    | `GET /receiving/counts`                           | Receiving tab badges                                                           | `inventory.view`              |
+| Receiving & GRN                    | `GET /receiving/export.csv`                       | Receiving export (CSV)                                                         | `inventory.view`              |
+| Receiving & GRN                    | `GET /receiving/overview`                         | Inbound overview (02.01 / 02.114)                                              | `inventory.view`              |
+| Receiving & GRN                    | `GET /receiving/top-vendors`                      | Top suppliers by GRNs                                                          | `inventory.view`              |
+| Receiving & GRN                    | `GET /receiving/vendor-scorecard/shipments`       | Scorecard shipments                                                            | `inventory.view`              |
+| Receiving & GRN                    | `GET /receiving/vendor-scorecard`                 | Vendor scorecard (02.50)                                                       | `inventory.view`              |
+| Receiving & GRN                    | `GET /receiving/{id}/blind`                       | Blind count: scans so far (expected hidden)                                    | `inventory.view`              |
+| Receiving & GRN                    | `GET /receiving/{id}/grn.pdf`                     | GRN PDF                                                                        | `inventory.view`              |
+| Receiving & GRN                    | `GET /receiving/{id}/inspection`                  | Inspection screen (CN lines, sample size, checks)                              | `inventory.view`              |
+| Receiving & GRN                    | `GET /receiving/{id}/summary`                     | Receiving summary before the CN                                                | `inventory.view`              |
+| Receiving & GRN                    | `GET /receiving/{id}/verification`                | GRN verification (reconciliation + prerequisites)                              | `inventory.view`              |
+| Receiving & GRN                    | `GET /receiving/{id}`                             | Receiving detail (stepper, lines, CNs, variances)                              | `inventory.view`              |
+| Receiving & GRN                    | `GET /receiving`                                  | Receiving queue (tabs pending / received / variances)                          | `inventory.view`              |
+| Receiving & GRN                    | `POST /receiving/{id}/blind/scans/{scanId}/void`  | Void a blind scan                                                              | `inventory.receive`           |
+| Receiving & GRN                    | `POST /receiving/{id}/blind/scans`                | Blind count scan                                                               | `inventory.receive`           |
+| Receiving & GRN                    | `POST /receiving/{id}/blind/submit`               | Submit the blind count                                                         | `inventory.receive`           |
+| Receiving & GRN                    | `POST /receiving/{id}/confirm`                    | Confirm: one CN per PO (Idempotency-Key)                                       | `inventory.receive`           |
+| Receiving & GRN                    | `POST /receiving/{id}/grn`                        | Post the GRN: one per CN (Idempotency-Key)                                     | `receiving.grn`               |
+| Receiving & GRN                    | `POST /receiving/{id}/inspection/decide`          | Inspection decision per CN line (QC-)                                          | `receiving.inspect`           |
+| Receiving & GRN                    | `POST /receiving/{id}/void`                       | Void / cancel a receiving                                                      | `inventory.receive`           |
+| Receiving & GRN                    | `POST /receiving`                                 | Start a receiving without a gate entry                                         | `inventory.receive`           |
+| Receiving & GRN                    | `PUT /receiving/{id}/challan`                     | Capture the delivery challan                                                   | `inventory.receive`           |
+| Receiving & GRN                    | `PUT /receiving/{id}/inspection`                  | Save inspection checks                                                         | `receiving.inspect`           |
+| Receiving & GRN                    | `PUT /receiving/{id}/lines`                       | Save the standard count (verify + variance + photos)                           | `inventory.receive`           |
+| Receiving & GRN                    | `PUT /receiving/{id}/staging`                     | Set dock / staging area                                                        | `inventory.receive`           |
+| Replenishment & bin transfer       | `GET /bin-transfers/{id}`                         | Bin transfer (02.113)                                                          | `inventory.view`              |
+| Replenishment & bin transfer       | `GET /replenishment/tasks/{id}`                   | Replenishment task (02.104)                                                    | `inventory.view`              |
+| Replenishment & bin transfer       | `GET /replenishment/tasks`                        | Replenishment tasks (02.103)                                                   | `inventory.view`              |
+| Replenishment & bin transfer       | `POST /bin-transfers/{id}/cancel`                 | Cancel a bin transfer                                                          | `floor.move`                  |
+| Replenishment & bin transfer       | `POST /bin-transfers/{id}/confirm`                | Confirm a bin transfer (02.108 / 02.109)                                       | `floor.move`                  |
+| Replenishment & bin transfer       | `POST /bin-transfers/{id}/scan-destination`       | Bin transfer: scan destination (02.111)                                        | `floor.move`                  |
+| Replenishment & bin transfer       | `POST /bin-transfers/{id}/scan-source`            | Bin transfer: scan source (02.110)                                             | `floor.move`                  |
+| Replenishment & bin transfer       | `POST /bin-transfers`                             | Create a bin transfer (02.112)                                                 | `floor.move`                  |
+| Replenishment & bin transfer       | `POST /replenishment/tasks/{id}/cancel`           | Cancel a replenishment                                                         | `floor.move`                  |
+| Replenishment & bin transfer       | `POST /replenishment/tasks/{id}/complete`         | Complete a replenishment (02.107)                                              | `floor.move`                  |
+| Replenishment & bin transfer       | `POST /replenishment/tasks/{id}/scan-destination` | Scan the destination bin (02.106)                                              | `floor.move`                  |
+| Replenishment & bin transfer       | `POST /replenishment/tasks/{id}/scan-source`      | Scan the source bin (02.105)                                                   | `floor.move`                  |
+| Replenishment & bin transfer       | `POST /replenishment/tasks`                       | Create a replenishment task                                                    | `floor.move`                  |
+| Restock & transfers                | `GET /stock/restock-requests/{id}/po.pdf`         | PO PDF (D-74)                                                                  | `inventory.view`              |
+| Stock                              | `GET /stock/accounting/kpis`                      | D-74 Physical vs accounting stock KPIs (01.01, 03.01)                          | `inventory.view`              |
+| Stock                              | `GET /stock/accounting/reconciliation`            | D-74 End-of-day reconciliation (01.01)                                         | `inventory.view`              |
+| Stock                              | `GET /stock/accounting/unposted`                  | D-74 Unposted receivings drill-down (GRN pending / rejected awaiting disposal) | `inventory.view`              |
+| Stock                              | `GET /stock/adjustments/approval-preview`         | Approval tier preview (03.30 "Approval: Super Admin")                          | `inventory.view`              |
+| Stock                              | `GET /stock/ageing`                               | D-74 03.01 Ageing & turnover buckets                                           | `inventory.view`              |
+| Stock                              | `GET /stock/lookups`                              | D-74 Reason codes and status labels                                            | `inventory.view`              |
+| Stock                              | `GET /stock/ownership/ageing`                     | D-74 01.05 Ownership ageing & return buckets                                   | `inventory.view`              |
+| Stock                              | `GET /stock/ownership/vendors`                    | D-74 01.05 Ownership by vendor                                                 | `inventory.view`              |
+| Stock                              | `GET /stock/products/export.csv`                  | D-74 03.49 Export product list CSV (same filters)                              | `inventory.view`              |
+| Stock                              | `GET /stock/products/kpis`                        | D-74 03.49 Product KPIs + health donut                                         | `inventory.view`              |
+| Stock                              | `GET /stock/quality/release-check`                | Release check (02.86 / 02.18)                                                  | `inventory.view`              |
+| Stock                              | `GET /stock/slow-moving`                          | D-74 03.49 Slow moving SKUs                                                    | `inventory.view`              |
+| Stock                              | `POST /stock/quality/review`                      | Keep on quality hold (02.86)                                                   | `quality.hold_create`         |
+| Storage floor                      | `GET /storage/bins/{binId}/capacity`              | Bin capacity (02.93)                                                           | `inventory.view`              |
+| Storage floor                      | `GET /storage/bins/{binId}/history`               | Bin history (02.95)                                                            | `inventory.view`              |
+| Storage floor                      | `GET /storage/bins/{binId}`                       | Bin details (02.92 / 02.94)                                                    | `inventory.view`              |
+| Storage floor                      | `GET /storage/grid`                               | Storage grid (02.88)                                                           | `inventory.view`              |
+| Storage floor                      | `PATCH /storage/bins/{binId}/capacity`            | Edit bin capacity (02.96 / 02.97)                                              | `warehouse.configure`         |
+| Storage floor                      | `POST /storage/bins/{binId}/exceptions`           | Report a bin exception (02.90 / 02.91)                                         | `inventory.exception_raise`   |
+| Variances & debit notes            | `GET /receiving/debit-notes/{id}/pdf`             | Debit note PDF                                                                 | `inventory.view`              |
+| Variances & debit notes            | `GET /receiving/debit-notes/{id}`                 | Debit note detail                                                              | `inventory.view`              |
+| Variances & debit notes            | `GET /receiving/debit-notes`                      | Debit notes                                                                    | `inventory.view`              |
+| Variances & debit notes            | `GET /receiving/disposals`                        | Disposals                                                                      | `inventory.view`              |
+| Variances & debit notes            | `GET /receiving/variances/{id}`                   | Variance detail (+ approval tier preview)                                      | `inventory.view`              |
+| Variances & debit notes            | `GET /receiving/variances`                        | Receiving variances                                                            | `inventory.view`              |
+| Variances & debit notes            | `PATCH /receiving/debit-notes/{id}`               | Edit a draft debit note                                                        | `receiving.debit_note_manage` |
+| Variances & debit notes            | `PATCH /receiving/variances/{id}`                 | Edit an open variance                                                          | `inventory.receive`           |
+| Variances & debit notes            | `POST /receiving/debit-notes/{id}/cancel`         | Cancel a debit note                                                            | `receiving.debit_note_manage` |
+| Variances & debit notes            | `POST /receiving/debit-notes/{id}/submit`         | Submit a debit note                                                            | `receiving.debit_note_manage` |
+| Variances & debit notes            | `POST /receiving/debit-notes`                     | Create a debit note                                                            | `receiving.debit_note_manage` |
+| Variances & debit notes            | `POST /receiving/variances/{id}/resolve`          | Resolve an approved variance                                                   | `inventory.receive`           |
+| Variances & debit notes            | `POST /receiving/variances/{id}/submit`           | Submit a variance for approval                                                 | `inventory.receive`           |
+| Variances & debit notes            | `POST /receiving/variances/{id}/vendor-response`  | Record the vendor response                                                     | `inventory.receive`           |
+| Variances & debit notes            | `POST /receiving/{id}/rejected/dispose`           | Raise a disposal of rejected stock (WRITE_OFF)                                 | `inventory.receive`           |
+| WMS Admin · Approval matrix        | `GET /v1/admin/wms/approval-rules`                | Approval matrix by subject                                                     | `inventory.configure`         |
+| WMS Admin · Approval matrix        | `PUT /v1/admin/wms/approval-rules/{subject}`      | Replace the tiers of one subject                                               | `inventory.configure`         |
+| Warehouse Portal                   | `GET /scan`                                       | Scan resolver                                                                  | `warehouse.view`              |
+
+### Changed routes (additive unless marked)
+
+- **Portal:** `GET /search` adds types `grn`, `po`, `asn`, `receiving`, `order` (shipment / order no),
+  `vehicle` (dispatch fleet), `invoice` (order-service `GET /internal/invoices/lookup`, 150 ms, only for
+  an invoice-shaped query). `GET /scan?code=` → `{kind, id, route, warehouseId}`. `GET /me` modules
+  `dashboard` + `putaway` = true.
+- **Stock W4:** `landing/by-category` `groupBy=category|brand` + `skuCount`; `category-matrix`
+  `groupBy=brandCategory`; `products` `tab`, `levelPct`, `primaryBin`, `binCount`, `value`;
+  `overview/kpis` `nearExpiryBatches`, `daysOnHand`, `sorPct`, `outrightPct`; `overview/warehouses`
+  rows `physical`, `accounting`, `inToday`, `outToday`, `utilizationPct` + `meta.totals{inflow, outflow,
+net}`; `overview/status-mix` `locationGroups`; `records` `levelStatus`; product KPIs `unposted`,
+  `value`; product batches `bins[]`, `quality`; batch header `quality`, `uom`, `grnNo`, `unposted`;
+  traceability `chain[]` (gate → RCV → inspection → CN → GRN → labels → put-away → release →
+  allocate / issue); movements `refNo`, `actorName`, filter `binId`; ownership KPIs `pctOfTotal`,
+  `value`, `SOR.vendorCount`; reservations `warehouse{id, name}`; reconciliation for past days reads the
+  daily snapshot.
+- **Fulfilment:** `dashboard/kpis` `from` / `to` + `period` block; `status-mix` `buckets` (slices kept);
+  `recent-orders` `route` / `routeName`; `warehouse-performance` `otifPct`, `cycleHours`,
+  `activeOrders`; `ops-status` `trucksInTransit`; `processing` rows `routeName`, `skuCount`, `totalKg`,
+  `eta`; operators load counts pick + floor + count tasks.
+- **Gate W5:** shipment tabs `IN_TRANSIT`, `AT_DOCK`, `RECEIVING`, `RECEIVED`; ASN header / line
+  fields; licence + reefer fields; hold `reasonCode`; override `reasonCode`; handover returns
+  `receivingId`; hold-resolve `ACCEPT_WITH_DEBIT_NOTE` drafts a DN.
+- **Notifications (notification-service):** `GET /v1/notifications` filters `warehouseId`, `kind`,
+  `priority`, `tag`, `archived`, `sort=critical_first`; items add `kind`, `tags`, `actionLabel`,
+  `deepLink`, `requiresAck`, `acknowledgedAt`, `warehouse`; `GET /unread-count` →
+  `{unreadCount, notifications, announcements}` (+ `warehouseId`); `POST /:id/acknowledge`;
+  `POST /v1/admin/notifications/announcements`; consumers `warehouse.alert_raised.v1` (HIGH / CRITICAL),
+  `warehouse.user_notice.v1`, `warehouse.bins_frozen.v1`.
+
+### Breaking changes for the admin panel / clients
+
+- `POST /gate/entries`: bay required. `POST /gate/appointments`: PO, ASN or shipment required.
+- `POST /stock/quality/release`: 409 `GRN_PENDING`; `quality.release_local` accepted under decision 8.
+- Stock adjustments: always PENDING_APPROVAL; matrix tier decides the approver key.
+- `/fulfilment/dashboard/status-mix`: new `buckets` (old `slices` still sent).
+- `POST /stock/receipts`: vendor inbound refused (use `/receiving`).
+- `POST /stock/moves`: storage rules enforced (422 `INCOMPATIBLE_BIN`).
+- Restock approve: permission from the matrix; response adds `po`.
+- `GET /stock/overview/warehouses`: totals moved to `meta.totals`.
+- Bin `usedWeightKg` / `usedVolumeM3`: same names, now computed (columns dropped).
+
+### Future (no data source yet)
+
+Live scale / CCTV / OCR / IoT temperature, sensors and cold items out; printer discovery; "Import CN";
+repack; RTV dispatch + debit-note ledger posting; pick accuracy, quota, route optimisation, device
+pairing; pallets / containers / isometric map; JIT SLA window; valuation at cost; pricing-service
+producer; product-KPI deltas (no daily SKU snapshot); ASN step in the traceability chain (receiving has
+no ASN number); vendor-side ASN and document requests; admin-panel screen fixes for the breaking list.
+
+## D-75 · Warehouse Figma v3 (101 screens) — 05 fulfilment, 06 picking + packing, 07 / W11 dispatch, W18 fleet
+
+Built 2026-12-09 / 10 (P1–P6). Decision record: `docs/decisions.md` D-75 (P1–P5, with the as-built
+notes). Same conventions as D-74: panel prefix `/v1/wms` (scoped), the same handlers on `/v1/admin/wms`
+(GLOBAL grants); every create / quantity move takes `Idempotency-Key` (same key + other body → 422
+`IDEMPOTENCY_KEY_REUSED`); editable rows take `expectedVersion`; lists are keyset (`cursor`, `limit` ≤ 50).
+
+**Order flow:** prepaid order → admin confirm in OMS (unchanged) → shipment RELEASED → job
+`shipment-released` runs auto FEFO (`fulfilment.autoAllocate`, default on; a short line raises SHORTAGE
+and the shipment stays RELEASED) → job `invoice-order` issues the GST invoice from the **planned** lines
+(`fulfilment.invoiceAt` = CONFIRMATION, default; GATE_OUT = the old D-61 timing, no code change) → 05.07
+pick plan → **Confirm & assign** (task + picker push) → scan-checked picking (WRONG_BIN / WRONG_BATCH /
+WRONG_SKU / EXCESS / UNKNOWN_CODE are refused and logged) → short pick (picker reports, a supervisor ≠
+reporter reallocates to the next FEFO lot or escalates; the bin gets a BIN_LOCATION block + a count) →
+waves / carts / put-walls → scan-to-pack → packages → verify each package → `pack/complete` (= QC PASS)
+→ stage → dispatch wizard: fit check → schedule → checklist → scan-out (staff + driver acknowledgement
+for drivers without the app; app drivers keep D-67 pickup custody) → depart → POD → closure.
+
+- **Invoice changes after confirmation** (amendment, partial ship, cancelled lines, split): the order's
+  dirty flag is set in the same transaction; the job voids (full credit note) and re-issues. Quantity
+  moved between two shipments of one order settles in the job's second pass. A shipment still refused
+  after 3 tries gets `invoiceError` + an INVOICE alert; staff retry with `POST …/invoice`. **CA sign-off
+  before production:** tax point at confirmation; delivery note enough for vet medicines
+  (`docs/invoices/gst-compliance.md`).
+- **No batch on the invoice.** Batch + expiry per line are on the delivery note
+  (`GET /fulfilment/shipments/{id}/manifest.pdf`). A batch change never re-issues the invoice.
+- **Cut-over:** the new depart gates (checklist, scan-out / custody, load plan when confirmed) apply only
+  to trips with `flowVersion = 1` (created after the deploy). Older trips depart with the old rules.
+- **Re-delivery:** REATTEMPT `{slotStart, slotEnd}` on a later day joins a new trip as leg 2+ (packages
+  are scanned out again; e-way bill validity, fit check, scan-out re-checked; no second invoice or stock
+  move). A leg that fails again needs a new decision. RETURN uses the existing return to warehouse.
+- **Tracking link:** created at dispatch, 128-bit bearer token, never in events, logs or stored
+  notification text (SMS text is filled at send time, stored masked). Expiry moves with the status
+  (30 days while open, 7 days after delivery, at once on cancel / return). Rotate = manual
+  (`POST …/tracking-link`); the old link answers 410.
+- **Fleet (W18):** vehicle size / cold fields; load plan from package L×W×H (unsized boxes counted
+  apart); stop order + ETA; per-stop outcome; closure (a note is required when loaded ≠ delivered +
+  failed + returned); running costs (paise, immutable: only ACTIVE → VOID, DB trigger); maintenance
+  (SCHEDULED → IN_PROGRESS → DONE / CANCELLED; a vehicle on a trip cannot start a service and a vehicle
+  in service cannot take a trip). Insurance / fitness dates and temperatures come from logistics-service
+  (`docs/logistics/README.md`).
+
+**Settings** (`db:seed`): `fulfilment.autoAllocate` (true), `fulfilment.invoiceAt` (CONFIRMATION),
+`fulfilment.highValuePaise` (2500000, 05.20 high-value tab), `fulfilment.carrierDivisor` (5000,
+dimensional weight), `fulfilment.redeliveryHoldDays` (3).
+
+**Permissions:** new `fulfilment.supervise` (warehouse scope, sensitive): short-pick resolve, wave
+release / close / cancel, zone operators, slot empty-confirm, consumables restock approve / receive.
+Reused: `inventory.pick` (pick scan, short-pick report), `fulfilment.manage` (assign, pack, verify),
+`fulfilment.fefo_override` (a lot that is not next in FEFO), `logistics.dispatch_assign` (wizard,
+scan-out, courier, gate link, tracking, load plan, stop order), `logistics.delivery_exception_manage`
+(REATTEMPT / RETURN), `logistics.fleet_manage` (vehicle fields, costs, maintenance), `warehouse.configure`
+(containers, stations, materials), `inventory.restock_request` (consumables request). Maker ≠ checker:
+short pick, restock, REATTEMPT / RETURN.
+
+**Jobs:** queue `warehouse-fulfilment-jobs` (concurrency 4): `shipment-released`, `invoice-order`
+(8 attempts, 30 s exponential base, one job id per order). Main queue: `maintenance-due` (delayed, 09:00
+IST the day before), scan-log partitions (with the trip-ping job, 6 months). The 5-minute `alerts-sweep`
+recovers stuck RELEASED shipments and dirty invoices, raises re-delivery hold and MAINTENANCE_DUE alerts
+(MEDIUM within 3 days, HIGH when overdue). Dead-letter check now uses each job's own attempts.
+
+**Events:** new `shipment.notify_requested.v1 {shipmentId, template, channel}` (notification-service:
+`shipment.dispatched` with `{{trackingUrl}}`, `shipment.slot_confirmed`). Reused
+`warehouse.user_notice.v1` (picker assigned, short pick, restock, maintenance due, invoice blocked),
+`shipment.status_changed.v1`, `dispatch.trip_changed.v1`.
+
+**Speed:** in-process p95 of the D-75 reads on the test DB: `tests/integration/d75.p95.db.test.ts`
+(`WAREHOUSE_P95=1`, 10 in flight, fails above 200 ms, marks reads above 50 ms). Live run through the
+gateway: `scripts/load.ts` (D-75 paths added).
+
+### New routes (generated from the admin contract, 2026-12-10)
+
+| Area                      | Route                                                         | Screen / summary                                                                    | Permission                      |
+| ------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ------------------------------- |
+| Dispatch wizard & courier | `GET /dispatch/activity`                                      | Dispatch activity feed                                                              | `fulfilment.view`               |
+| Dispatch wizard & courier | `GET /dispatch/board`                                         | Dispatch board (W11.01)                                                             | `fulfilment.view`               |
+| Dispatch wizard & courier | `GET /dispatch/board/kpis`                                    | Dispatch KPIs (07 overview / W11.01)                                                | `fulfilment.view`               |
+| Dispatch wizard & courier | `GET /dispatch/courier-consignments`                          | Courier consignments (W11.11)                                                       | `fulfilment.view`               |
+| Dispatch wizard & courier | `GET /dispatch/courier-consignments/{id}`                     | Courier consignment                                                                 | `fulfilment.view`               |
+| Dispatch wizard & courier | `GET /dispatch/shipments/{id}/readiness`                      | Order dispatch details (W11.02)                                                     | `fulfilment.view`               |
+| Dispatch wizard & courier | `GET /dispatch/trips/{id}/checklist`                          | Dispatch checklist (W11.05)                                                         | `fulfilment.view`               |
+| Dispatch wizard & courier | `GET /dispatch/trips/{id}/scan-out`                           | Scan-out state (W11.06)                                                             | `fulfilment.view`               |
+| Dispatch wizard & courier | `POST /dispatch/courier-consignments`                         | Book a courier (AWB)                                                                | `logistics.dispatch_assign`     |
+| Dispatch wizard & courier | `POST /dispatch/courier-consignments/{id}/cancel`             | Cancel a courier booking                                                            | `logistics.dispatch_assign`     |
+| Dispatch wizard & courier | `POST /dispatch/courier-consignments/{id}/handover`           | Hand over to the courier                                                            | `logistics.dispatch_assign`     |
+| Dispatch wizard & courier | `POST /dispatch/trips/{id}/acknowledge`                       | Driver signs for the load                                                           | `logistics.dispatch_assign`     |
+| Dispatch wizard & courier | `POST /dispatch/trips/{id}/checklist/confirm`                 | Confirm the checklist                                                               | `logistics.dispatch_assign`     |
+| Dispatch wizard & courier | `POST /dispatch/trips/{id}/gate-entry`                        | Link the truck gate entry (W11.12)                                                  | `logistics.dispatch_assign`     |
+| Dispatch wizard & courier | `POST /dispatch/trips/{id}/scan-out`                          | Scan a box onto the truck                                                           | `logistics.dispatch_assign`     |
+| Dispatch wizard & courier | `POST /dispatch/trips/fit-check`                              | Fit check (W11.03, read only)                                                       | `fulfilment.view`               |
+| Fleet operations (W18)    | `GET /dispatch/fleet/board`                                   | Fleet board (W18.01)                                                                | `fulfilment.view`               |
+| Fleet operations (W18)    | `GET /dispatch/fleet/running-cost`                            | Fleet running cost                                                                  | `fulfilment.view`               |
+| Fleet operations (W18)    | `GET /dispatch/fleet/summary`                                 | Fleet dashboard KPIs (W18.01)                                                       | `fulfilment.view`               |
+| Fleet operations (W18)    | `GET /dispatch/maintenance`                                   | Vehicle services (W18.11)                                                           | `fulfilment.view`               |
+| Fleet operations (W18)    | `GET /dispatch/trips/{id}/closure`                            | Trip closure & reconciliation (W18.09)                                              | `fulfilment.view`               |
+| Fleet operations (W18)    | `GET /dispatch/trips/{id}/costs`                              | Trip running cost (W18.10)                                                          | `fulfilment.view`               |
+| Fleet operations (W18)    | `GET /dispatch/trips/{id}/load-plan`                          | Load plan (W18.04)                                                                  | `fulfilment.view`               |
+| Fleet operations (W18)    | `GET /dispatch/vehicles/{id}/maintenance`                     | Vehicle maintenance (W18.11)                                                        | `fulfilment.view`               |
+| Fleet operations (W18)    | `PATCH /dispatch/trips/{id}/route`                            | Reorder stops / set the ETA (W18.05)                                                | `logistics.dispatch_assign`     |
+| Fleet operations (W18)    | `POST /dispatch/maintenance/{id}/cancel`                      | Cancel a service                                                                    | `logistics.fleet_manage`        |
+| Fleet operations (W18)    | `POST /dispatch/maintenance/{id}/complete`                    | Complete a service                                                                  | `logistics.fleet_manage`        |
+| Fleet operations (W18)    | `POST /dispatch/maintenance/{id}/start`                       | Start a service                                                                     | `logistics.fleet_manage`        |
+| Fleet operations (W18)    | `POST /dispatch/trips/{id}/costs`                             | Save running costs                                                                  | `logistics.fleet_manage`        |
+| Fleet operations (W18)    | `POST /dispatch/trips/{id}/costs/{costId}/void`               | Void a running cost line                                                            | `logistics.fleet_manage`        |
+| Fleet operations (W18)    | `POST /dispatch/trips/{id}/load-plan/confirm`                 | Confirm the load plan                                                               | `logistics.dispatch_assign`     |
+| Fleet operations (W18)    | `POST /dispatch/vehicles/{id}/maintenance`                    | Schedule a service                                                                  | `logistics.fleet_manage`        |
+| Fulfilment control        | `GET /fulfilment/control/summary`                             | 05.01 control overview                                                              | `fulfilment.view`               |
+| Fulfilment control        | `GET /fulfilment/ops/orders`                                  | 05.20 priority orders                                                               | `fulfilment.view`               |
+| Fulfilment control        | `GET /fulfilment/orders/{orderId}/allocation`                 | 05.06 auto allocation decision                                                      | `fulfilment.view`               |
+| Fulfilment control        | `GET /fulfilment/shipments/{id}/documents`                    | 05.04 payment & documents                                                           | `fulfilment.view`               |
+| Fulfilment control        | `GET /fulfilment/shipments/{id}/pick-plan`                    | 05.07 auto pick plan                                                                | `fulfilment.view`               |
+| Fulfilment control        | `POST /fulfilment/shipments/{id}/assign`                      | 05.07 Confirm & assign                                                              | `fulfilment.manage`             |
+| Fulfilment control        | `POST /fulfilment/shipments/{id}/invoice`                     | Issue / retry the confirmation invoice                                              | `fulfilment.manage`             |
+| Handover & tracking       | `GET /fulfilment/shipments/{id}/delivery-attempts`            | W11.10 delivery attempts                                                            | `fulfilment.view`               |
+| Handover & tracking       | `GET /fulfilment/shipments/{id}/notifications`                | W11.13 messages sent (log)                                                          | `fulfilment.view`               |
+| Handover & tracking       | `GET /fulfilment/shipments/{id}/tracking-link`                | W11.13 tracking link (masked)                                                       | `fulfilment.view`               |
+| Handover & tracking       | `POST /fulfilment/shipments/{id}/documents`                   | W11.05 enter e-way bill / LR copy                                                   | `logistics.dispatch_assign`     |
+| Handover & tracking       | `POST /fulfilment/shipments/{id}/documents/{docId}/cancel`    | W11.05 cancel a document                                                            | `logistics.dispatch_assign`     |
+| Handover & tracking       | `POST /fulfilment/shipments/{id}/notify`                      | W11.13 message the buyer                                                            | `logistics.dispatch_assign`     |
+| Handover & tracking       | `POST /fulfilment/shipments/{id}/tracking-link`               | W11.13 rotate the tracking link                                                     | `logistics.dispatch_assign`     |
+| Packing                   | `GET /fulfilment/pack-materials`                              | 06.31 packing materials                                                             | `fulfilment.view`               |
+| Packing                   | `GET /fulfilment/pack-materials/requests`                     | 06.33 restock requests                                                              | `fulfilment.view`               |
+| Packing                   | `GET /fulfilment/pack-materials/stock`                        | 06.32 packing material stock                                                        | `fulfilment.view`               |
+| Packing                   | `GET /fulfilment/pack-stations`                               | 06.07 packing stations                                                              | `fulfilment.view`               |
+| Packing                   | `GET /fulfilment/shipments/{id}/cartonisation`                | 06.31 carton recommendation                                                         | `fulfilment.view`               |
+| Packing                   | `GET /fulfilment/shipments/{id}/manifest.pdf`                 | 05.04 delivery note (PDF)                                                           | `fulfilment.view`               |
+| Packing                   | `GET /fulfilment/shipments/{id}/packing`                      | 06.07 pack order                                                                    | `fulfilment.view`               |
+| Packing                   | `PATCH /fulfilment/pack-materials/{id}`                       | 06.31 change a packing material                                                     | `warehouse.configure`           |
+| Packing                   | `PATCH /fulfilment/pack-materials/{id}/stock`                 | 06.32 set minimum / reorder quantity                                                | `warehouse.configure`           |
+| Packing                   | `PATCH /fulfilment/pack-stations/{id}`                        | 06.07 change a packing station                                                      | `warehouse.configure`           |
+| Packing                   | `POST /fulfilment/pack-materials`                             | 06.31 add a packing material                                                        | `warehouse.configure`           |
+| Packing                   | `POST /fulfilment/pack-materials/requests`                    | 06.33 request a restock                                                             | `inventory.restock_request`     |
+| Packing                   | `POST /fulfilment/pack-materials/requests/{id}/approve`       | 06.33 approve a restock                                                             | `fulfilment.supervise`          |
+| Packing                   | `POST /fulfilment/pack-materials/requests/{id}/cancel`        | 06.33 cancel a restock                                                              | `inventory.restock_request`     |
+| Packing                   | `POST /fulfilment/pack-materials/requests/{id}/receive`       | 06.33 receive a restock                                                             | `fulfilment.supervise`          |
+| Packing                   | `POST /fulfilment/pack-materials/requests/{id}/reject`        | 06.33 reject a restock                                                              | `fulfilment.supervise`          |
+| Packing                   | `POST /fulfilment/pack-stations`                              | 06.07 add a packing station                                                         | `warehouse.configure`           |
+| Packing                   | `POST /fulfilment/shipments/{id}/cartonisation/apply`         | 06.31 save the packing plan                                                         | `fulfilment.manage`             |
+| Packing                   | `POST /fulfilment/shipments/{id}/pack/complete`               | 06.10 complete packing                                                              | `fulfilment.manage`             |
+| Packing                   | `POST /fulfilment/shipments/{id}/pack/scan`                   | 06.34 scan picked units                                                             | `fulfilment.manage`             |
+| Packing                   | `POST /fulfilment/shipments/{id}/packages/{packageId}/verify` | 06.09 verify a package                                                              | `fulfilment.manage`             |
+| Packing                   | `PUT /fulfilment/shipments/{id}/packages`                     | 06.07 / 06.08 save packages                                                         | `fulfilment.manage`             |
+| Picking                   | `GET /fulfilment/pick-containers`                             | 06.46 carts & put-walls                                                             | `fulfilment.view`               |
+| Picking                   | `GET /fulfilment/pick-containers/{id}`                        | Cart / put-wall                                                                     | `fulfilment.view`               |
+| Picking                   | `GET /fulfilment/pnp/summary`                                 | 06.01 / 06.30 pick & pack dashboard                                                 | `fulfilment.view`               |
+| Picking                   | `GET /fulfilment/processing/by-zone`                          | 06.02 open picks by zone                                                            | `fulfilment.view`               |
+| Picking                   | `GET /fulfilment/scans/recent`                                | 06.30 recent scans                                                                  | `fulfilment.view`               |
+| Picking                   | `GET /fulfilment/shipments/{id}/pick-path`                    | 06.51 pick path of a shipment                                                       | `fulfilment.view`               |
+| Picking                   | `GET /fulfilment/short-picks`                                 | 06.53 short picks                                                                   | `fulfilment.view`               |
+| Picking                   | `GET /fulfilment/short-picks/{id}`                            | 06.54 short pick                                                                    | `fulfilment.view`               |
+| Picking                   | `GET /fulfilment/tasks/{taskId}/pick-lines`                   | 06.M02 pick lines of a task                                                         | `fulfilment.view`               |
+| Picking                   | `GET /fulfilment/waves`                                       | 06.42 waves                                                                         | `fulfilment.view`               |
+| Picking                   | `GET /fulfilment/waves/{id}`                                  | 06.43 wave                                                                          | `fulfilment.view`               |
+| Picking                   | `GET /fulfilment/waves/{id}/pick-path`                        | 06.51 wave pick path                                                                | `fulfilment.view`               |
+| Picking                   | `GET /fulfilment/waves/eligible`                              | 06.42 orders ready for a wave                                                       | `fulfilment.view`               |
+| Picking                   | `PATCH /fulfilment/pick-containers/{id}`                      | Edit a cart / put-wall                                                              | `warehouse.configure`           |
+| Picking                   | `PATCH /fulfilment/waves/{id}/zones/{zoneId}`                 | 06.45 zone operator                                                                 | `fulfilment.supervise`          |
+| Picking                   | `POST /fulfilment/pick-containers`                            | Add a cart / put-wall                                                               | `warehouse.configure`           |
+| Picking                   | `POST /fulfilment/pick-containers/{id}/slots/{slotNo}/empty`  | Confirm a slot was emptied                                                          | `fulfilment.supervise`          |
+| Picking                   | `POST /fulfilment/shipments/{id}/pick/scan`                   | 06.04 scan & pick                                                                   | `inventory.pick`                |
+| Picking                   | `POST /fulfilment/shipments/{id}/short-picks`                 | 06.M03b report a short pick                                                         | `inventory.pick`                |
+| Picking                   | `POST /fulfilment/short-picks/{id}/cancel`                    | Withdraw a short pick                                                               | `inventory.pick`                |
+| Picking                   | `POST /fulfilment/short-picks/{id}/escalate`                  | 06.54 escalate a short pick                                                         | `fulfilment.supervise`          |
+| Picking                   | `POST /fulfilment/short-picks/{id}/reallocate`                | 06.54 reallocate a short pick                                                       | `fulfilment.supervise`          |
+| Picking                   | `POST /fulfilment/waves`                                      | 06.42 plan a wave                                                                   | `fulfilment.manage`             |
+| Picking                   | `POST /fulfilment/waves/{id}/cancel`                          | Cancel a planned wave                                                               | `fulfilment.supervise`          |
+| Picking                   | `POST /fulfilment/waves/{id}/close`                           | 06.43 close a wave                                                                  | `fulfilment.supervise`          |
+| Picking                   | `POST /fulfilment/waves/{id}/consolidate`                     | 06.47 consolidate                                                                   | `fulfilment.manage`             |
+| Picking                   | `POST /fulfilment/waves/{id}/release`                         | 06.43 release a wave                                                                | `fulfilment.supervise`          |
+| Picking                   | `POST /fulfilment/waves/{id}/slots`                           | 06.46–06.48 assign cart / put-wall slots                                            | `fulfilment.manage`             |
+| Pickup custody            | `GET /v1/logistics/trips/{tripId}/cold-chain`                 | Cold chain of a trip (W18.12)                                                       | `logistics.consignment_view`    |
+| Public tracking           | `GET /v1/public/track/{token}`                                | W11.13 customer tracking page (410 when expired / rotated; per-IP limit)            | none (bearer token in the path) |
+| Internal                  | `GET /internal/shipments/{id}/tracking-link`                  | Link for the SMS sender (notification-service, service token)                       | service token                   |
+| Driver app (logistics)    | `POST /v1/driver-app/issues`                                  | W18.07 report BREAKDOWN / ACCIDENT / ROAD_BLOCK (repeat returns the open exception) | driver session                  |
+
+### Changed routes (additive unless marked)
+
+- **05:** `GET /fulfilment/orders/{id}` adds `paymentVerified`, `deliveryType`, `dueAt`. The documents read
+  shows the invoice from the shipment cache (no order-service call): ISSUED · UPDATING · ERROR, replaced
+  number, retry flag.
+- **06 picking:** processing rows add `coldRequired`, `zoneCodes`, `assigneeName`, `packs`; `stage=picked`
+  and a type filter; `processing/kpis` adds assigned, high priority due today, cold, ready. Pick list lines
+  add quality, pallet, image. `allocation-summary` adds picked, difference, MATCHED / SHORT. Exceptions add
+  the WRONG_BATCH cause, `scannedRef`, `evidenceKeys`, `shipmentId` / `orderId` filters, `nextFefo[]`.
+  `/floor/my-tasks` pick rows add the first lines (bin, pallet, image).
+- **06 packing:** `stage=packing` rows add `coldRequired`, `packs` (packer = `assigneeName`); KPIs
+  awaiting, normal, cold, due today. Packages add material, L×W×H, net kg, status, checks, photos. The old
+  `POST /pack` and `POST /qc` stay for API compatibility.
+- **07 / W11:** carriers add `coldCapable`, `routeIds`, `slaHours` (type COURIER); vehicles and drivers
+  add `busy`, `currentTripNo`, cold range; trip create / add-shipments accept re-delivery legs; trips add
+  `windowStart` / `windowEnd` and list `from` / `to`; routes add `transitMinutes`, `distanceKm`; trip detail
+  adds `steps[]`, `blockers`, `assignmentVersion`; tracking adds `batteryPct`, loggers, packages scanned;
+  POD adds `sealsIntact`, `sealNos`, `receivedPackages` (OTP shown as "verified at"); exception resolve
+  adds REATTEMPT `{slotStart, slotEnd}` and RETURN; gate purpose DISPATCH_TRIP (gate-in on a LOADING or
+  BOTH bay).
+- **W18:** vehicles add `capacityM3`, `coldCapacityKg`, `coldMinC` / `coldMaxC`, `make`, `model`,
+  `fuelType`, availability, next service due; drivers add availability and default vehicle; the trip route
+  adds the delivery outcome per stop.
+
+### Breaking changes for the admin panel / clients
+
+- Trips created after the deploy (`flowVersion = 1`) depart only with a confirmed checklist for the
+  current assignment and a complete scan-out + driver acknowledgement (app drivers: custody ACCEPTED);
+  409 `CHECKLIST_NOT_CONFIRMED` / `SCAN_OUT_INCOMPLETE` / `DRIVER_ACK_MISSING`.
+- A dispatch-trip gate entry gets no outward pass or exit before the trip departs (409).
+- Trip create / add-shipments: 409 `ON_COURIER` for a shipment with a live courier booking; 422
+  `VEHICLE_NOT_ACTIVE` for a vehicle in maintenance.
+- Trip complete (staff): 422 `CLOSURE_NOTE_REQUIRED` when loaded ≠ delivered + failed + returned.
+- REATTEMPT / RETURN: the resolver must not be the reporter.
+- `pick/complete` refuses while a short pick or a SHORTAGE exception is open on the shipment.
+- `pack/complete` needs every package VERIFIED and every picked unit pack-scanned.
+- Invoices are issued at confirmation by default (`fulfilment.invoiceAt`); every later line change sends
+  a credit note + a new invoice.
+- notification-service: `shipment.dispatched` and staff "Notify" are HIGH priority (SMS is sent only at
+  HIGH / CRITICAL).
+
+### Deploy checklist
+
+- Migrations `20261231300000` … `20261231340010` (15 folders, P1–P5; local test DB only so far). Enum
+  values are in their own files; indexes are one CONCURRENTLY statement per file. The notification
+  template migration (`20261231330040`) must land before the notification-service deploy.
+- `pnpm db:seed`: the five settings above, the notification templates, permission `fulfilment.supervise`
+  (give it to supervisors; not to pickers / packers).
+- Env: `TRACKING_LINK_BASE_URL` = the public tracking page base (`.env` has the local value);
+  `NOTIFICATION_SERVICE_URL`; gateway allowlist `/v1/public/track/*`.
+- Redis queue on (`JOBS_ENABLED`): the fulfilment queue worker starts with the service.
+- CA sign-off before production: invoice at confirmation, and the delivery note for vet medicines
+  (else set `fulfilment.invoiceAt` = GATE_OUT).
+- Evidence photos use media purpose `wms_evidence`; the Spaces bucket is public today (fix needs an OK).
+
+### Future (no data source yet)
+
+Vendor fulfilment fallback (05.06 step 3 shows NOT_AVAILABLE); maps provider (route optimisation, road
+ETA); telematics (continuous vehicle / box temperature, phone battery from driver-app pings); Bluetooth
+cold-box pairing (app); live scale readings; e-way bill and e-invoice IRN APIs; courier aggregator (AWB,
+labels, webhooks); WhatsApp; FASTag / fuel-card feeds; running-cost receipt photos; driver performance
+score; cost per km; GST delivery challan for non-sale moves; a tracked staging location for goods held for
+re-delivery.

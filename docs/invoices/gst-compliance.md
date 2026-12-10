@@ -31,6 +31,33 @@ accountant before production.
   `dispatchInTx`. Tests: warehouse `dispatch.db.test.ts` (blocked / unavailable / stale / missing).
 - `DISPATCH_REQUIRE_INVOICE` can only be turned off outside prod (Joi forces it on in prod).
 
+### D-75: invoice at warehouse confirmation (setting `fulfilment.invoiceAt`)
+
+- **CONFIRMATION** (default): the invoice is issued from the **planned** lines (order line +
+  qty − cancelled) as soon as the shipment is allocated. That is after the admin confirmed the
+  prepaid order and the warehouse reserved the stock, and before any goods are removed. So s.31
+  ("before or at the removal") still holds.
+- **Lines change before dispatch** (amendment, partial ship, backorder, split, reallocation): the
+  same order-service route voids the old invoice with a full credit note (`cn:void:<invoice>`,
+  reason "Replaced: shipment quantities changed before dispatch") and issues a new one.
+- **Gate-out is unchanged.** Same packed lines → the confirmation number is replayed. A short pack
+  → void + re-issue. A missing invoice is issued there.
+- **Trigger and recovery:**
+  - `invoiceDirtyAt` is set in the same transaction as the change.
+  - One `invoice-order` job per order runs in two passes. Quantity moved between two shipments of
+    one order never fails for good.
+  - 3 tries per refusal, then `invoiceError` + an INVOICE alert.
+  - The 5-minute sweep re-queues anything lost.
+  - Code: warehouse `fulfilment.invoices.ts`. Tests: warehouse `fulfilment.db.test.ts` (D-75 cases).
+- **GATE_OUT** switches back to D-61 timing with no code change.
+- **CA sign-off needed before production:**
+  - (a) The tax point moves to the confirmation date, even when dispatch falls in the next month.
+  - (b) Every change after confirmation sends the customer a credit note plus a new invoice.
+  - (c) If e-invoicing (IRN) applies: the void is a credit note, not an IRN cancel, so the 24-hour
+    cancel window does not matter. IRN itself is still not built.
+  - (d) Batch and expiry are not on the invoice; they go on the shipment delivery note (D-75 P3).
+    Confirm with the drug-licence advisor that this is enough for veterinary medicines.
+
 ## Credit notes: CGST s.34, Rule 53
 
 | Requirement                                           | Where                                                                                                                                                         | Test                                               |

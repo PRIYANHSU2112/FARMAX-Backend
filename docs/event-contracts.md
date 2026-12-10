@@ -253,15 +253,20 @@ All are `.v1`. Logistics and WMS will consume `order.confirmed.v1` (not `order.p
 
 Contracts: `packages/infra/src/events/contracts/wallet.events.ts`. Ids and amounts only.
 
-| Type                           | When                                                                   | Data                                                                                                                        |
-| ------------------------------ | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `wallet.transaction_posted.v1` | A journal moved a customer wallet (once per journal, same transaction) | `journalId`, `journalNo`, `userId`, `kind`, `category`, `direction`, `amountPaise`, `balanceAfterPaise`, `refType`, `refId` |
-| `points.transaction_posted.v1` | A points journal changed a customer's points (W4)                      | `journalId`, `journalNo`, `userId`, `kind`, `deltaPts`, `availableAfter`, `pendingAfter`, `refType`, `refId`                |
-| `points.expiring_soon.v1`      | A lot's points expire within the notice window (once per lot)          | `userId`, `points`, `expiresAt`                                                                                             |
+| Type                           | When                                                                                                     | Data                                                                                                                          |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `wallet.transaction_posted.v1` | A journal moved a customer wallet (once per journal, same transaction)                                   | `journalId`, `journalNo`, `userId`, `kind`, `category`, `direction`, `amountPaise`, `balanceAfterPaise`, `refType`, `refId`   |
+| `points.transaction_posted.v1` | A points journal changed a customer's points (W4)                                                        | `journalId`, `journalNo`, `userId`, `kind`, `deltaPts`, `availableAfter`, `pendingAfter`, `refType`, `refId`                  |
+| `points.expiring_soon.v1`      | A lot's points expire within the notice window (once per lot)                                            | `userId`, `points`, `expiresAt`                                                                                               |
+| `membership.tier_changed.v1`   | D-71: a tier history row was written (JOINED · UPGRADED · RENEWED · GRACE_STARTED · DOWNGRADED · CLOSED) | `userId`, `kind`, `fromTier`, `toTier`, `validUntil`, `silent` (backfill / before launch: never notify), `changeKey` (dedupe) |
+| `membership.lapse_warning.v1`  | D-71: tier deadline close and spend short (7-day NOTICE once per deadline, or the customer's REMINDER)   | `userId`, `tierCode`, `expiresOn` (IST day), `retainShortfallPaise`, `reason`                                                 |
+| `referral.status_changed.v1`   | D-71: a referral moved (ATTACHED · ON_HOLD · REWARDED · REVERSED · EXPIRED · REJECTED · CANCELLED)       | `referralId`, `referrerUserId`, `refereeUserId`, `from`, `to`, `points`, `valuePaise`, `matureAt`                             |
 
 ### Consumed by wallet-service
 
 Queue `wallet-service.events`: `order.delivered.v1` → reward points (PENDING, needs `netPaidPaise`), `payment.refund_processed.v1` → pro-rata points reversal (once per refund), `payment.topup_captured.v1` → credit the top-up once (ledger key `topup:<id>`), `payment.topup_failed.v1` → FAILED (retry allowed), `payment.topup_expired.v1` → EXPIRED (a later capture still completes it).
+
+Queue `wallet-service.loyalty` (D-71, one transaction per event: membership step, then referral step): `order.delivered.v1` → spend fact (needs `netPaidPaise`; `placedAt` / `refundedPaise` used when present) + referral qualify, `payment.refund_processed.v1` → refund fact + referral hold reject / PENDING reward clawback, `user.deleted.v1` → membership CLOSED (silent), open referrals CANCELLED, code disabled.
 
 ### Consumed by warehouse-service (built 2026-11-23, D-56 P3)
 
@@ -286,7 +291,7 @@ records order → buyer in `notification_order_projections`), `order.confirmed.v
 `order.rejected.v1`, `order.failed.v1` (`ORDER_CLOSED` re-sends notify nobody),
 `order.cancelled.v1`, `order.review_overdue.v1`, `payment.captured.v1`, `payment.failed.v1`,
 `payment.refund_initiated.v1`, `payment.refund_processed.v1`, `payment.refund_failed.v1`,
-`inventory.low_stock.v1`, the five `support.*.v1` events (D-55) and the eight farmer / vet `vet.*.v1` events (D-63). Business dedupe keys absorb recovery re-sends; buyer events need the
+`inventory.low_stock.v1`, the five `support.*.v1` events (D-55), the eight farmer / vet `vet.*.v1` events (D-63) and the three D-71 wallet events (`membership.tier_changed.v1`, `membership.lapse_warning.v1`, `referral.status_changed.v1`: REWARDED / REVERSED only). Business dedupe keys absorb recovery re-sends; buyer events need the
 order projection (an event before its `order.placed` is retried, then dead-lettered). Rules,
 audiences and channels: [`notifications/README.md`](notifications/README.md#consumed-events).
 
@@ -296,7 +301,7 @@ Ids, codes and states only — never message text or phone numbers. Outbox → `
 
 | Type                               | When                                                                 | Payload (`data`)                                                                                         |
 | ---------------------------------- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `support.ticket_created.v1`        | A ticket is raised (app or agent intake)                             | `ticketId`, `ticketNo`, `app`, `requesterId`, `topicCode`, `priority`, `team`, `channel`, `resolveDueAt` |
+| `support.ticket_created.v1`        | A ticket is raised (app or agent intake)                             | `ticketId`, `ticketNo`, `app`, `requesterId`, `topicCode`, `priority`, `team`, `channel`, `resolveDueAt`, `orderId`? (D-76; consumer: order-service K9 links) |
 | `support.ticket_replied.v1`        | An agent posted a PUBLIC message (never internal notes)              | ticket ref + `messageId`, `seq`, `agentId`                                                               |
 | `support.ticket_status_changed.v1` | Any status transition (incl. auto-close)                             | ticket ref + `from`, `to`, `actorId                                                                      | null`            |
 | `support.ticket_escalated.v1`      | Escalation to another team / agent                                   | ticket ref + `team`, `level`, `assigneeId                                                                | null`, `actorId` |
@@ -363,6 +368,17 @@ warehouse-service consumes (queue `warehouse-service.events`): `order.placed|pai
 | ------------------------------ | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
 | `gate_entry.status_changed.v1` | Every gate entry status change (gate-in … exit, block, hold, turn-away, cancel) | `gateEntryId`, `entryNo`, `shipmentId`, `shipmentNo`, `warehouseId`, `vendorId`, `restockRequestId`, `vehicleRegNo`, `status`, `previousStatus`, `outcome` (COMPLETED / REJECTED), `netKg`, `varianceKg`, `debitNoteRequired`, `noReceipt`, `at`. **No driver PII.** Correlation id `gate:<entry>:<status>:<version>` | Future: W6 receiving, analytics, alerts |
 
+### Published by warehouse-service (built 2026-12-09, D-74)
+
+| Event                       | When                                                          | Data (key fields)                                                                                                    | Consumers                                                                              |
+| --------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `warehouse.grn_posted.v1`   | GRNs posted for a receiving (one per CN / PO)                 | `receivingId`, `rcvNo`, `warehouseId`, `vendorId`, `grns[{grnNo, cnNo, receiptId, poNo, acceptedUnits}]`, `postedAt` | Future: finance / AP                                                                   |
+| `warehouse.alert_raised.v1` | A new W1 alert opens                                          | `alertId`, `warehouseId`, `type`, `severity`, `title`, `detail`, `deepLink`, `raisedAt`                              | notification-service (HIGH / CRITICAL → `inventory.view` at the warehouse, kind ALERT) |
+| `warehouse.bins_frozen.v1`  | A cycle count freezes bins                                    | `countId`, `countNo`, `warehouseId`, `binCodes`, `frozenBy`, `frozenAt`                                              | notification-service (`inventory.view` at the warehouse)                               |
+| `warehouse.user_notice.v1`  | Override decided, count assigned, task assigned (to one user) | `userId`, `warehouseId`, `kind`, `refNo`, `title`, `body`, `deepLink`. No PII.                                       | notification-service (USER audience → SSE on the handheld)                             |
+
+Consumed by warehouse-service (D-74): `pricing.price_changed.v1` (no producer yet; values use MRP), `product.variant_*` (adds `mrp`, `lengthMm`, `widthMm`, `heightMm`), `quality.batch_state_changed.v1` (now also stores `state` + `version`).
+
 ### Published by quality-service (built 2026-11-25, D-60)
 
 Contracts: `packages/infra/src/events/contracts/quality.events.ts`. Ids, codes and verdicts only.
@@ -387,7 +403,7 @@ Transactional outbox (shared `outbox_events` + relay). Ids, codes and statuses o
 | Type                                 | When                                                                       | Data                                                                                                                                     |
 | ------------------------------------ | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `vet.refund_requested.v1`            | A paid consult reached a refunding terminal state (once per consult)       | `sourceRef` (`consult:<id>:refund`), `paymentId`, `referenceType`, `referenceId`, `amountPaise`, `reason`, `requestedBy` (null = system) |
-| `vet.consultation_status_changed.v1` | BOOKED, WAITING, ASSIGNED, IN_PROGRESS, COMPLETED and every terminal state | `consultationId`, `consultNo`, `farmId`, `farmerUserId`, `vetId`, `bookingType`, `mode`, `from`, `to`, `slotStart`, `reason`             |
+| `vet.consultation_status_changed.v1` | BOOKED, WAITING, ASSIGNED, IN_PROGRESS, COMPLETED and every terminal state | `consultationId`, `consultNo`, `farmId`, `farmerUserId`, `vetId`, `bookingType`, `mode`, `from`, `to`, `slotStart`, `reason`, `variantId`? (D-76; consumer: order-service blocked-Rx routing) |
 | `vet.consultation_reminder.v1`       | `reminderMinutesBefore` before a BOOKED slot (once)                        | `consultationId`, `consultNo`, `farmerUserId`, `vetId`, `slotStart`, `mode`, `minutesBefore`, `whatsapp`                                 |
 
 | `vet.chat_message_unread.v1` | 20 s after chat messages a user has not received (collapsed) | `conversationId`, `userId`, `role`, `unread`, `lastSeq` |
@@ -420,6 +436,12 @@ Queue `logistics-service.events` (inbox dedup) binds those three + `user.deleted
 ### Consumed by search-service (D-66)
 
 Queue `search-service.events` (inbox dedup). Every event only queues an index task (`generation + 1`); the worker then re-reads the owner's `/internal/…/search-docs` route, so payloads are triggers, never data. `product.variant_created|updated|deactivated.v1`, `product.published.v1`, `product.suspended.v1`, `product.rating_changed.v1`, `product.updated.v1` → product; `product.disease_changed.v1` → disease; `warehouse.upserted.v1` → warehouse; `warehouse.stock_changed.v1` → one task per line (`<warehouseId>:<variantId>`); `warehouse.stock_cutover.v1` ACTIVE / ROLLED_BACK → full inventory reindex; `order.placed|paid|confirmed|rejected|cancelled|failed|delivered|delivery_updated.v1` → order; `vet.prescription_issued.v1` → prescription; `user.deleted.v1` → the user's search history is detached (rows stay for analytics without the id). search-service publishes nothing.
+
+### ads-service (D-73)
+
+Published (outbox, ids and codes only): `ads.booking_status_changed.v1` `{ bookingId, bookingNo, advertiserId, placementCode, from, to, codes[], gate }` (every booking move; vendor + staff notifications), `ads.hold_expiring.v1` `{ bookingId, bookingNo, advertiserId, holdExpiresAt }` (3 min before a seat hold ends), `ads.review_sla_breached.v1` `{ bookingId, bookingNo, gate AUTHORIZATION|VALIDATION|CLINICAL, slaDueAt }` (once per gate), `ads.licence_expiring.v1` `{ advertiserId, licenceType, expiresOn, daysLeft 90|60|30 }`, `ads.adjustment_status_changed.v1` `{ adjustmentId, adjustmentNo, advertiserId, kind CREDIT|MAKE_GOOD|WALLET_REFUND, from, to, amountPaise }`, `ads.report_ready.v1` `{ scheduleId, advertiserId, userId, period, format xlsx|pdf }` (scheduled vendor report: the app opens the export link, no file in the message) and `ads.refund_requested.v1` `{ sourceRef, paymentId, referenceType, referenceId, amountPaise, reason, requestedBy }` → payment-service refunds to the card / UPI. notification-service consumes the first six (`events.ads.ts`, 23 templates; vendor audience = users of the VENDOR scope).
+
+payment-service publishes `payment.ads_captured.v1`, `payment.ads_failed.v1` and `payment.ads_refunded.v1` (purpose ADS: AD_BOOKING / AD_TOPUP; refunds PROCESSED / FAILED). Queue `ads-service.events` (inbox dedup) binds them plus `inventory.availability_changed.v1` (`byNode`: per-depot serving), `product.published|suspended|variant_deactivated.v1`, `quality.batch_recalled.v1`, `pricing.price_changed.v1` (live chip), `farm.facts_changed.v1` (targeting cache), `order.confirmed|cancelled|rejected.v1` (attribution; a job reads `/internal/orders/:id`), `call.booking_created.v1` (lead attribution; **call-service does not publish it yet** — its booking confirm is not built), `user.deleted.v1`, `order.paid.v1` (marketplace GMV counter for the take rate) and `support.ticket_created.v1` (`topicCode` in `ADS_SUPPORT_TOPICS` → ad tickets counter).
 
 ### Pending design
 

@@ -2,8 +2,9 @@
 --
 -- Run as the database OWNER after every `prisma migrate deploy` (idempotent; re-running also
 -- covers tables added by new migrations). Migrations keep using the OWNER url; services use:
---   wallet-service  → farmx_wallet   (wallet_* / points_* + outbox / inbox, nothing else)
---   every other one → farmx_app      (everything EXCEPT wallet_* / points_*)
+--   wallet-service  → farmx_wallet   (wallet_* / points_* / membership_* / referrals /
+--                                     referral_codes (D-71) + outbox / inbox, nothing else)
+--   every other one → farmx_app      (everything EXCEPT those wallet-service tables)
 --
 --   psql "$OWNER_DATABASE_URL" -v ON_ERROR_STOP=1 \
 --        -v wallet_password='…' -v app_password='…' -f infra/sql/wallet-roles.sql
@@ -31,7 +32,9 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO fa
 -- … except the ledgers: no read, no write.
 SELECT format('REVOKE ALL ON TABLE %I FROM farmx_app, PUBLIC', tablename)
   FROM pg_tables
- WHERE schemaname = 'public' AND (tablename LIKE 'wallet\_%' OR tablename LIKE 'points\_%')
+ WHERE schemaname = 'public'
+   AND (tablename LIKE 'wallet\_%' OR tablename LIKE 'points\_%'
+        OR tablename LIKE 'membership\_%' OR tablename IN ('referrals', 'referral_codes'))
 \gexec
 SELECT format('REVOKE ALL ON SEQUENCE %I FROM farmx_app, PUBLIC', sequencename)
   FROM pg_sequences
@@ -43,6 +46,7 @@ SELECT format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I TO farmx_wallet'
   FROM pg_tables
  WHERE schemaname = 'public'
    AND (tablename LIKE 'wallet\_%' OR tablename LIKE 'points\_%'
+        OR tablename LIKE 'membership\_%' OR tablename IN ('referrals', 'referral_codes')
         OR tablename IN ('outbox_events', 'processed_events'))
 \gexec
 SELECT format('GRANT USAGE, SELECT ON SEQUENCE %I TO farmx_wallet', sequencename)

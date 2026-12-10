@@ -94,6 +94,8 @@ by the resumable fan-out job. Category `CONTENT` is opt-out; routine (LOW / NORM
 pushing after 3 per user per rolling 24 h — later ones land in the inbox only. HIGH / CRITICAL
 (alerts, corrections of alerts, withdrawals) are never capped.
 
+Warehouse panel (D-74, `events.warehouse.ts`): `warehouse.alert_raised.v1` (HIGH / CRITICAL only → `inventory.view` at the warehouse, kind ALERT, CRITICAL needs acknowledgement), `warehouse.user_notice.v1` (one user, e.g. override decided / task assigned → reaches the handheld through the SSE stream), `warehouse.bins_frozen.v1` (`inventory.view` at the warehouse). Every draft carries `data.warehouseId` + `data.deepLink`; recipients copy `warehouseId` at fan-out for the warehouse filter.
+
 ### Needed from producers (not built: no fake events)
 
 | Wanted                                                                                                        | Needs                                                                                                               |
@@ -160,13 +162,13 @@ Default keys: `order.placed`, `payment.captured`, `payment.failed`, `order.confi
 
 All under the gateway (`/v1`), documented in the one Swagger UI at `/api-docs`.
 
-| Path                                                                                                                                         | Who                                     | What                                     |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | ---------------------------------------- |
-| `GET /v1/notifications`, `/unread-count`, `/{id}`, `POST /{id}/read`, `/read-all`, `GET /stream`                                             | any signed-in user                      | Own inbox per app + SSE                  |
-| `GET/PUT /v1/notifications/preferences`                                                                                                      | any signed-in user                      | Channel choices per category             |
-| `GET/POST /v1/notifications/devices`, `DELETE /{id}`                                                                                         | any signed-in user                      | FCM tokens                               |
-| `/v1/admin/notifications` (send, list, `{id}`, `{id}/cancel`, `deliveries`, `deliveries/{id}/retry`, `deliveries/retry-failed`, `analytics`) | staff: `notifications.view` / `.manage` | Send / schedule / cancel, DLQ, analytics |
-| `/v1/admin/notification-templates` (list, `{id}`, create, `{id}/versions`, `{id}/activate`, `{id}/preview`)                                  | staff: `notifications.view` / `.manage` | Templates                                |
+| Path                                                                                                                                                                      | Who                                     | What                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | ---------------------------------------- |
+| `GET /v1/notifications`, `/unread-count`, `/{id}`, `POST /{id}/read`, `/{id}/acknowledge`, `/read-all`, `GET /stream`                                                     | any signed-in user                      | Own inbox per app + SSE                  |
+| `GET/PUT /v1/notifications/preferences`                                                                                                                                   | any signed-in user                      | Channel choices per category             |
+| `GET/POST /v1/notifications/devices`, `DELETE /{id}`                                                                                                                      | any signed-in user                      | FCM tokens                               |
+| `/v1/admin/notifications` (send, `announcements` (warehouse), list, `{id}`, `{id}/cancel`, `deliveries`, `deliveries/{id}/retry`, `deliveries/retry-failed`, `analytics`) | staff: `notifications.view` / `.manage` | Send / schedule / cancel, DLQ, analytics |
+| `/v1/admin/notification-templates` (list, `{id}`, create, `{id}/versions`, `{id}/activate`, `{id}/preview`)                                                               | staff: `notifications.view` / `.manage` | Templates                                |
 
 Not routed by the gateway: `/metrics` (Prometheus, service port) and nothing under `/internal`.
 auth-service gained three internal routes for this service: `/internal/users/{id}/contact`,

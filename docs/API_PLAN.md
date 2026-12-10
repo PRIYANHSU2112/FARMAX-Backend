@@ -113,22 +113,24 @@ for the remaining party scope (customers, delegates, vendors).
 
 All are `GET`, staff only, same permission as the list they belong to. **range** = `from` and `to` required, `YYYY-MM-DD` India days, at most 92 days apart. Exact fields: `../ADMIN_API_INTEGRATION.md`.
 
-| Path (`/v1` prefix)                                                                         | Permission                     | Answers                                                         |
-| ------------------------------------------------------------------------------------------- | ------------------------------ | --------------------------------------------------------------- |
-| `/admin/catalog/categories/stats` · `brands/stats` · `banners/stats`                        | catalogue.view / manage        | counts                                                          |
-| `/admin/catalog/products/stats` · `products/variants`                                       | catalogue.manage               | counts · flat variant list (`q`, `ids` ≤ 100, filters, keyset)  |
-| `/admin/catalog/reviews/stats` (range)                                                      | reviews.view                   | counts, average rating, open reports                            |
-| `/admin/farms/content/stats` (range) · `/admin/farms/lookup`                                | content.view · customers.view  | counts · farm names for ≤ 100 ids                               |
-| `/admin/orders/reports/sales` (range)                                                       | orders.view                    | totals, per day, per payment method, top 10 farms (cached 60 s) |
-| `/admin/promotions/stats` · `/admin/invoices/stats` (range)                                 | pricing.view · invoices.view   | counts · counts and amounts per document type                   |
-| `/admin/payments/stats` (range) · `/admin/refunds/stats` (range)                            | payments.view                  | count + amount per status / method                              |
-| `/admin/wallet/adjustments/stats` (range) · `/admin/wallet/points/journals`                 | wallet.view                    | counts · points ledger of all customers (keyset)                |
-| `/admin/inventory/operations/stats` (range) · `/admin/inventory/reservations/stats` (range) | inventory.view                 | counts                                                          |
-| `/admin/notifications/stats` (range)                                                        | notifications.view             | notifications per status, deliveries per channel × status       |
-| `/admin/quality/coas/stats` (range) · `/admin/quality/decisions`                            | quality.view (GLOBAL)          | counts · release / quarantine / recall decisions (keyset)       |
-| `/admin/vet/vets/stats` · `consultations/stats` · `prescriptions/stats` (range)             | vets.view (scoped)             | counts                                                          |
-| `/admin/vet/lab-bookings/stats` (range) · `/admin/vet/reviews/stats` (range)                | vets.labs · vets.manage        | counts · average and per rating                                 |
-| `/admin/vet/repeats` · `follow-ups` · `withdrawals`                                         | vets.view (withdrawals GLOBAL) | lists (keyset)                                                  |
+| Path (`/v1` prefix)                                                                                                          | Permission                                                                 | Answers                                                         |
+| ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `/admin/catalog/categories/stats` · `brands/stats` · `banners/stats`                                                         | catalogue.view / manage                                                    | counts                                                          |
+| `/admin/catalog/products/stats` · `products/variants`                                                                        | catalogue.manage                                                           | counts · flat variant list (`q`, `ids` ≤ 100, filters, keyset)  |
+| `/admin/catalog/reviews/stats` (range)                                                                                       | reviews.view                                                               | counts, average rating, open reports                            |
+| `/admin/farms/content/stats` (range) · `/admin/farms/lookup`                                                                 | content.view · customers.view                                              | counts · farm names for ≤ 100 ids                               |
+| `/admin/orders/reports/sales` (range)                                                                                        | orders.view                                                                | totals, per day, per payment method, top 10 farms (cached 60 s) |
+| `/admin/promotions/stats` · `/admin/invoices/stats` (range)                                                                  | pricing.view · invoices.view                                               | counts · counts and amounts per document type                   |
+| `/admin/payments/stats` (range) · `/admin/refunds/stats` (range)                                                             | payments.view                                                              | count + amount per status / method                              |
+| `/admin/wallet/adjustments/stats` (range) · `/admin/wallet/points/journals`                                                  | wallet.view                                                                | counts · points ledger of all customers (keyset)                |
+| `/admin/membership/programs` (+ `/{id}`, PUT If-Match, `/discard`, `/publish`) · `/accounts` · `/stats` · `/backfill` (D-71) | wallet.view · wallet.configure · wallet.approve (publish, maker ≠ checker) | versioned tier programmes, members, launch backfill             |
+| `/admin/referrals` (from/to) · `/{id}` · `/{id}/approve` · `/{id}/reject` · `/codes/{code}/disable` (D-71)                   | wallet.view · wallet.approve · wallet.adjust                               | referrals, ON_HOLD decisions, fraud code disable                |
+| `/admin/inventory/operations/stats` (range) · `/admin/inventory/reservations/stats` (range)                                  | inventory.view                                                             | counts                                                          |
+| `/admin/notifications/stats` (range)                                                                                         | notifications.view                                                         | notifications per status, deliveries per channel × status       |
+| `/admin/quality/coas/stats` (range) · `/admin/quality/decisions`                                                             | quality.view (GLOBAL)                                                      | counts · release / quarantine / recall decisions (keyset)       |
+| `/admin/vet/vets/stats` · `consultations/stats` · `prescriptions/stats` (range)                                              | vets.view (scoped)                                                         | counts                                                          |
+| `/admin/vet/lab-bookings/stats` (range) · `/admin/vet/reviews/stats` (range)                                                 | vets.labs · vets.manage                                                    | counts · average and per rating                                 |
+| `/admin/vet/repeats` · `follow-ups` · `withdrawals`                                                                          | vets.view (withdrawals GLOBAL)                                             | lists (keyset)                                                  |
 
 More fields, admin view only: `/admin/orders` + `userId`, `farmId`, `farmName`; `/admin/payments` + `userId`; `/admin/invoices` + `userId`, `farmId`.
 
@@ -223,17 +225,19 @@ among live rows. Products will later reference it through a plain indexed (D-21)
 > **payment-service :3009 (D-37): see [`oms/05-api.md`](oms/05-api.md)** for payments, verify, webhooks,
 > refunds and mock APIs. Settlement, wallet and NEFT rows below are deferred (D-42).
 
-| Method   | Path                                                           | Role                       | Request → Response                                        |
-| -------- | -------------------------------------------------------------- | -------------------------- | --------------------------------------------------------- |
-| POST     | `/payments/{orderId}/intent` · `/payments/{id}/retry`          | CUS*                       | Razorpay order / link / QR; NEFT reference for high value |
-| POST     | `/webhooks/razorpay` · `/webhooks/razorpayx`                   | gateway (signature)        | idempotent event processing                               |
-| GET      | `/payments/{id}`                                               | CUS*                       | status                                                    |
-| POST     | `/admin/refunds` · `/admin/refunds/{id}/approve`               | refunds.initiate / approve | to source or bank                                         |
-| GET/POST | `/admin/settlements` · `/admin/payout-batches/{id}/release`    | settlements.view / approve | daily run, dual control                                   |
-| POST     | `/admin/settlements/{id}/reverse`                              | settlements.reverse (P8)   |                                                           |
-| GET      | `/vendor/settlements` · `/vendor/statement` · `/vendor/ledger` | VND                        | statement and ledger                                      |
-| GET      | `/admin/reconciliation` · `/admin/exposure`                    | payments.reconcile         | exceptions, settlement exposure                           |
-| GET      | `/wallet` · POST `/wallet/topups`                              | CUS / VND (ad wallet)      | ledger                                                    |
+| Method   | Path                                                                    | Role                       | Request → Response                                              |
+| -------- | ----------------------------------------------------------------------- | -------------------------- | --------------------------------------------------------------- |
+| POST     | `/payments/{orderId}/intent` · `/payments/{id}/retry`                   | CUS*                       | Razorpay order / link / QR; NEFT reference for high value       |
+| POST     | `/webhooks/razorpay` · `/webhooks/razorpayx`                            | gateway (signature)        | idempotent event processing                                     |
+| GET      | `/payments/{id}`                                                        | CUS*                       | status                                                          |
+| POST     | `/admin/refunds` · `/admin/refunds/{id}/approve`                        | refunds.initiate / approve | to source or bank                                               |
+| GET/POST | `/admin/settlements` · `/admin/payout-batches/{id}/release`             | settlements.view / approve | daily run, dual control                                         |
+| POST     | `/admin/settlements/{id}/reverse`                                       | settlements.reverse (P8)   |                                                                 |
+| GET      | `/vendor/settlements` · `/vendor/statement` · `/vendor/ledger`          | VND                        | statement and ledger                                            |
+| GET      | `/admin/reconciliation` · `/admin/exposure`                             | payments.reconcile         | exceptions, settlement exposure                                 |
+| GET      | `/wallet` · POST `/wallet/topups`                                       | CUS / VND (ad wallet)      | ledger                                                          |
+| GET      | `/membership/status` · POST `/membership/lapse-reminder` (D-71)         | CUS                        | tier card, progress, lapse modal (NOT_AVAILABLE until launch)   |
+| GET      | `/referrals/me` · `/referrals/me/list` · POST `/referrals/claim` (D-71) | CUS                        | Refer & Earn code, share, referrals; claim with Idempotency-Key |
 
 ## 6. Clinical: consultations and prescriptions
 
@@ -249,17 +253,18 @@ among live rows. Products will later reference it through a plain indexed (D-21)
 
 ## 7. Leads, ads, liquidation, loyalty, content, support, notifications
 
-| Method    | Path                                                                                                                 | Role                                                         | Request → Response                       |
-| --------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ---------------------------------------- |
-| GET/POST  | `/leads/slots` · `/leads`                                                                                            | CUS                                                          | slot + question + consent → scored lead  |
-| GET/PATCH | `/vendor/leads` · `/vendor/leads/{id}/disposition`                                                                   | VND (own)                                                    | SLA timers, masked call                  |
-| GET/POST  | `/vendor/ads/fares` · `/vendor/ads/bookings` · `/vendor/creatives`                                                   | VND                                                          | 15-minute hold, payment, creative        |
-| POST      | `/admin/ads/bookings/{id}/authorize` · `/admin/creatives/{id}/validate`                                              | ads (P18) / content (P19)                                    | different users                          |
-| GET/POST  | `/vendor/liquidation/batches` · `/vendor/liquidation/programmes`                                                     | VND                                                          | within guardrails; else approval         |
-| GET       | `/loyalty/me` · `/loyalty/points` · `/referrals`                                                                     | CUS                                                          | tier, points, benefits                   |
-| GET       | ✅ `/farms/content/feed` · `/farms/content/{idOrSlug}` · `/admin/farms/content` (farm-service, D-50)                 | CUS / content.manage · review · publish                      | EN only, targeting by farm segment       |
-| POST/GET  | ✅ `/support/tickets*` · `/support/chat/ws` · `/faqs` · `/legal/{kind}` · `/support/admin/*` (support-service, D-55) | CUS · VND · LOG · WH / support.* · faq.manage · legal.manage | priority + SLA, live chat, order context |
-| GET/PATCH | `/me/notifications` · `/admin/notifications/templates`                                                               | CUS / notifications.manage                                   | inbox, templates                         |
+| Method    | Path                                                                                                                                                                                               | Role                                                         | Request → Response                                                                           |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| GET/POST  | `/leads/slots` · `/leads`                                                                                                                                                                          | CUS                                                          | slot + question + consent → scored lead                                                      |
+| GET/PATCH | `/vendor/leads` · `/vendor/leads/{id}/disposition`                                                                                                                                                 | VND (own)                                                    | SLA timers, masked call                                                                      |
+| GET/POST  | ✅ `/vendor/ads/*` (ads-service :3019, D-73): estimate, calendar, fare-quote, bookings, hold, pay, cancel, change-dates, make-good, Studio, campaigns, wallet, performance + export + schedules    | VND (`vendor_ads.view` / `manage`, own advertiser)           | 15-minute hold, wallet or Razorpay, GST invoice; < 25 farms hidden; see `docs/ads/README.md` |
+| GET/POST  | ✅ `/ads/serve` · `/ads/events` (ads-service)                                                                                                                                                      | CUS                                                          | per-farm targeting, cap 3, serve token; events ≤ 50, ≤ 7 days late                           |
+| GET/POST  | ✅ `/admin/ads/*` (ads-service): review queue + 7 decisions, bookings, credits & refunds, advertisers, placements, rate cards, review words, wallets, invoices + GST CSV, results, revenue, health | ads.* (P18 / P19 / Clinical Lead / Finance)                  | authoriser ≠ validator ≠ Clinical Lead; requester ≠ approver                                 |
+| GET/POST  | `/vendor/liquidation/batches` · `/vendor/liquidation/programmes`                                                                                                                                   | VND                                                          | within guardrails; else approval                                                             |
+| GET       | `/loyalty/me` · `/loyalty/points` · `/referrals`                                                                                                                                                   | CUS                                                          | tier, points, benefits                                                                       |
+| GET       | ✅ `/farms/content/feed` · `/farms/content/{idOrSlug}` · `/admin/farms/content` (farm-service, D-50)                                                                                               | CUS / content.manage · review · publish                      | EN only, targeting by farm segment                                                           |
+| POST/GET  | ✅ `/support/tickets*` · `/support/chat/ws` · `/faqs` · `/legal/{kind}` · `/support/admin/*` (support-service, D-55)                                                                               | CUS · VND · LOG · WH / support.* · faq.manage · legal.manage | priority + SLA, live chat, order context                                                     |
+| GET/PATCH | `/me/notifications` · `/admin/notifications/templates`                                                                                                                                             | CUS / notifications.manage                                   | inbox, templates                                                                             |
 
 ## 8. Logistics, warehouse, QMS (from Logistics PRD §10)
 

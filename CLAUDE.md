@@ -47,8 +47,8 @@
 - Ads · liquidation · leads (Book a Sales Call) · content/news · support tickets · notifications ·
   reports/audit · finance/GST.
 - **Built today:** see `docs/PROGRESS.md` (auth, media, farm, catalog, product, user, order,
-  inventory, payment, notification, call, wallet, support, warehouse, quality, vet, search and
-  logistics services).
+  inventory, payment, notification, call, wallet, support, warehouse, quality, vet, search,
+  logistics and ads services).
 
 ## Tech stack
 
@@ -88,6 +88,7 @@ services/<svc>/tests/{unit,integration}     services/_template = copy for a new 
                     · notification-service :3010 · call-service :3011 · wallet-service :3012
                     · support-service :3013 · warehouse-service :3014 · quality-service :3015
                     · vet-service :3016 · search-service :3017 · logistics-service :3018
+                    · ads-service :3019
 infra/docker        compose.yml (+ compose.prod.yml)     docs/ · implementation-plan/
 ```
 
@@ -168,12 +169,15 @@ API docs (all services, one page): `http://localhost:3000/api-docs` · spec: `ht
 - `docs/logistics/README.md`: logistics-service (D-67, driver app): screen → API map, operating
   paths (request help, earnings, bank change, transfer trucks), deploy checklist (PII keys,
   RazorpayX payouts, TDS sign-off).
-- `docs/search.md`: search-service (D-66): OpenSearch indexes, sync rules (task lease / fence,
+- `docs/search.md`: search-service (D-66) + farmer assistant (D-70: `/v1/assistant`, policies from `app-policies.md`, app guide): OpenSearch indexes, sync rules (task lease / fence,
   `asOf` versions), APIs, runbook (reindex, failed tasks, disk), deploy checklist. An owner that
   adds a searchable field changes its `/internal/…/search-docs` route and `indexing.indexes.ts`.
 - `docs/monitoring.md`: monitoring (D-68): shared `/metrics` in `buildService()`, Grafana stack
   (`infra/docker/compose.monitoring.yml`, profile `monitoring`), 4 dashboards, admin System
   Monitoring. New service → add its target to `infra/monitoring/prometheus.yml`.
+- `docs/ads/README.md`: ads-service (D-73): screen → API map (admin, vendor, farmer app), app guide
+  (viewability, live chips, offline events, banned screens), jobs, runbook, deploy checklist
+  (`ADS_SERVE_KEYS`, `ADS_SERVICE_URL`, `ADS_SUPPORT_TOPICS`, `db:seed`, the `ADS` support topic).
 - `docs/oms/`: approved order-management + payment-service design (D-34…D-45; admin-confirmed
   orders, recovery playbook, refund lifecycles). Build order P1 inventory → P2 payment → P3 orders → P4 admin.
 

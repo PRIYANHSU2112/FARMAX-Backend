@@ -1,4 +1,4 @@
-# search-service (:3017) — unified search (D-66, delivery 1)
+# search-service (:3017) — unified search (D-66, delivery 1) + farmer assistant (D-70, delivery 2)
 
 One search for products, medicines, diseases, warehouses, inventory, orders and prescriptions.
 Exact, keyword, semantic and hybrid modes on **OpenSearch 3.x**, kept in sync from the owner
@@ -155,8 +155,113 @@ binds all 6 search admin ops (no NO_UI entries) and the 3 staff ops via `PANEL_O
 4. `pnpm db:seed` for the `search.admin` permission; grant it to a role.
 5. After the first deploy: reindex all six indexes once.
 
+## Farmer assistant (D-70, delivery 2)
+
+The customer app's chat / voice assistant ("FarmX Sahayak", `ASSISTANT_NAME`). Code:
+`src/features/assistant/`, LLM adapters `src/adapters/llm*.ts`. The app does speech-to-text on the
+phone and sends text; the reply is text plus UI blocks.
+
+**One turn:** idempotency (`userId` + `clientMessageId`) → turn lease on the conversation (60 s) →
+masked text (phones, emails, UPI handles, long digit runs) → model loop (at most 5 model calls,
+40 s deadline). The tools run inside search-service, as the user:
+
+| Tool              | Does                                                                                                                                                   | Guards in code                                                                                                                            |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `search_products` | `GET /v1/search` logic (products, customer ACL, **not** written to the user's history) + product page for the top 5 (pack sizes, price, min / max qty) | compact result only                                                                                                                       |
+| `show_products`   | `products` block                                                                                                                                       | ids must come from a search result in this conversation (last 6 turns)                                                                    |
+| `add_to_cart`     | order-service `POST /cart/items` with the user's token                                                                                                 | known product + variant, not prescription, min ≤ quantity ≤ max, once per variant per turn; a PENDING intent is saved **before** the call |
+| `my_orders`       | order-service `GET /orders?tab&limit`                                                                                                                  | order no, status, date, total, item count, first item — no address / phone                                                                |
+| `show_button`     | `button` block: `CHECKOUT`, `VET_CALL`, `SUPPORT`                                                                                                      | deduped                                                                                                                                   |
+
+Policy questions (delivery, returns, refunds, wallet, payment, account) are answered only from
+`<app_policies>` in the system prompt (no search tool, no RAG — D-70 option A). Refusal, a cut-off
+answer or more than 5 model calls → fixed "sorry" line + `SUPPORT`.
+
+### APIs (customer token only; staff → 403)
+
+| Method | Path                                        | Notes                                                                                                                                                                                      |
+| ------ | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| POST   | `/v1/assistant/messages`                    | `{ conversationId?, clientMessageId (uuid), text 1–500 }` → `{ conversationId, turnId, seq, text, blocks[], cartChanged, replayed }`. 10 / min and `ASSISTANT_DAILY_LIMIT` / 24 h per user |
+| GET    | `/v1/assistant/conversations`               | own conversations, newest first, cursor                                                                                                                                                    |
+| GET    | `/v1/assistant/conversations/{id}/messages` | own turns, newest first, cursor = `seq`                                                                                                                                                    |
+| DELETE | `/v1/assistant/conversations/{id}`          | 409 `TURN_IN_PROGRESS` while a reply is being made                                                                                                                                         |
+
+### App integration guide
+
+- **New chat:** send without `conversationId`; keep the returned `conversationId` for the next
+  messages. One reply at a time per conversation: a second send while one runs → 409
+  `TURN_IN_PROGRESS` (disable the send button until the reply comes).
+- **Retries:** create `clientMessageId` (UUID) once per message the farmer sends and reuse it on
+  every retry (timeout, network drop). Same id + same text → the stored reply (`replayed: true`),
+  never a second cart add. Same id + different text → 422.
+- **Errors:** 503 `details.reason`: `ASSISTANT_UNAVAILABLE` (`retryable: true`, retry the same
+  message after 2–3 s) or `ASSISTANT_DISABLED` (hide the assistant entry point). 429 = limit
+  reached (show "try later").
+- **Blocks** (render under the text, in order): `{type: 'products', productIds: [...]}` → product
+  cards (fetch them by id from the product APIs as usual); `{type: 'button', action}` →
+  `CHECKOUT` opens the cart, `VET_CALL` opens Book a vet consult, `SUPPORT` opens Help & Support.
+- **`cartChanged: true`** → refresh the cart badge.
+- **Voice:** the reply is short and plain (no markdown, no lists), so read `text` aloud with the
+  phone's TTS as is. Send the STT text as spoken (Hinglish, Hindi or English); the reply follows
+  the farmer's language and script.
+- A crashed turn that already tried a cart add is never re-run: the retry answers "cart check
+  karein" + `CHECKOUT`.
+
+### Editing `app-policies.md` (policy answers)
+
+- File: `services/search-service/src/features/assistant/app-policies.md`, read once at start-up.
+  **Draft written 2026-12-05 from the code defaults: needs business sign-off.** Missing or empty → every policy question gets "not sure"
+  - `SUPPORT` (the assistant never invents a policy).
+- Format: one `##` heading per topic (Delivery, Returns, Refunds, Wallet, Payment, Order cancel,
+  Account delete, Contact); exact numbers (days, ₹ limits, times); short Q&A; English is fine.
+- Keep it under 60 KB (a unit test fails above that; then move to per-category files, "A+" in
+  Future).
+- Change = edit, commit, deploy (restart). Each turn stores `policiesHash` (sha256 of the file), so
+  a disputed answer can be traced to the exact text.
+
+### Configuration
+
+| Variable                 | Default           | Notes                                                                                                                        |
+| ------------------------ | ----------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `ASSISTANT_ENABLED`      | true              | false = kill switch (503 `ASSISTANT_DISABLED`)                                                                               |
+| `AI_PROVIDER`            | anthropic         | `openai` needs `OPENAI_API_KEY` + `OPENAI_CHAT_MODEL`                                                                        |
+| `ANTHROPIC_API_KEY`      | —                 | empty = assistant off                                                                                                        |
+| `ANTHROPIC_WORKSPACE_ID` | —                 | only for a key not scoped to a workspace (sent as `anthropic-workspace-id`); a workspace-scoped key needs nothing            |
+| `ASSISTANT_MODEL`        | `claude-opus-5-5` | `claude-sonnet-5-5` / `claude-haiku-5-5` (Haiku: no server-side refusal fallback; disease questions may get the fixed reply) |
+| `ASSISTANT_EFFORT`       | low               | low / medium / high                                                                                                          |
+| `ASSISTANT_NAME`         | FarmX Sahayak     |                                                                                                                              |
+| `ASSISTANT_DAILY_LIMIT`  | 50                | messages per user per 24 h                                                                                                   |
+| `ASSISTANT_TURN_MS`      | 40000             | whole-turn deadline (must stay below the 60 s lease)                                                                         |
+
+Cost (Opus 5.5, prompt cached): about $0.03–0.04 per message. Watch `cache_read` in
+`assistant_tokens_total`; if it is often 0 in production, switch the prompt cache to the 1-hour TTL.
+
+**Metrics:** `assistant_turn_seconds{outcome}`, `assistant_tool_calls_total{tool,outcome}`,
+`assistant_llm_errors_total{provider,code}`, `assistant_tokens_total{kind}`,
+`assistant_refusals_total`.
+
+**Data:** `assistant_conversations`, `assistant_turns` (masked user text, reply, blocks, replay
+items, cart intents, tokens, model). Hourly purge of turns older than 90 days; `user.deleted.v1`
+removes all of a user's chats. Logs never hold message text.
+
+**Eval (costs API money, run by hand):** `pnpm --filter @farmx/search-service eval:assistant [--only <case>]`
+(loads `backend/.env`) — 20 cases (language, dose → vet,
+off-topic, emergency, "pehla wala", 4 disease questions, 3 policy questions) with latency, model
+calls per turn and early-exit rate.
+
+**Deploy checklist (not done; your call):**
+
+1. Migration `20261231190000_search_assistant` (not applied anywhere yet — local DB was down).
+2. Dokploy env: `ANTHROPIC_API_KEY` (+ any non-default `ASSISTANT_*`).
+3. Write and commit `app-policies.md`, then deploy.
+4. Gateway deploy (new `/v1/assistant` prefix).
+5. Run the eval once against the chosen model before turning it on for farmers.
+
 ## Future
 
-KB documents + RAG assistant (delivery 2) · click tracking / CTR · popular-query suggestions ·
+Assistant: per-category policy files + `read_policy` tool (A+) · DB-edited policies with maker ≠
+checker (B) · full KB + RAG for long manuals (C) · staff assistant · streaming replies · server
+STT / TTS · admin conversation review + feedback · global daily cost cap · guest assistant.
+Search: click tracking / CTR · popular-query suggestions ·
 admin-editable synonyms · vendor-portal search · farm-supervisor delegates · OpenSearch auth / TLS
 and multi-node · an autocannon load script against a deployed stack.

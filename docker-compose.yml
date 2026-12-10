@@ -48,6 +48,7 @@ x-env: &env
   VET_SERVICE_URL: http://vet-service:3016
   SEARCH_SERVICE_URL: http://search-service:3017
   LOGISTICS_SERVICE_URL: http://logistics-service:3018
+  ADS_SERVICE_URL: http://ads-service:3019
   # Top APIs on admin System Monitoring (D-68); unreachable = "not available" (profile off).
   PROMETHEUS_URL: http://prometheus:9090
 
@@ -289,6 +290,21 @@ services:
     environment: { <<: *env, PORT: 3018, LOGISTICS_SERVICE_PORT: 3018 }
     depends_on: *deps
 
+  # D-73. Limits (20th service): V8 heap below the container cap, so GC runs before an OOM kill;
+  # small DB pool.
+  ads-service:
+    <<: *app
+    container_name: farmx-ads-service
+    build: { context: ., dockerfile: Dockerfile, args: { SERVICE_NAME: ads-service } }
+    mem_limit: 384m
+    environment:
+      <<: *env
+      PORT: 3019
+      ADS_SERVICE_PORT: 3019
+      DB_POOL_SIZE: 5
+      NODE_OPTIONS: --max-old-space-size=256
+    depends_on: *deps
+
   # ── Public API Gateway (host port ${HOST_PORT:-3090} → 3000) ──
   # depends_on = "started", not "healthy": one broken service must not take the whole API down.
   api-gateway:
@@ -316,6 +332,7 @@ services:
       - vet-service
       - search-service
       - logistics-service
+      - ads-service
 
   # ── Monitoring (profile: monitoring; D-68) ──
   # Read-only Docker API for Alloy and cAdvisor (GET only, no exec / create / delete), so neither
