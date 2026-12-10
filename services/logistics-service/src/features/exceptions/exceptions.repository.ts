@@ -21,6 +21,15 @@ export class ExceptionsRepository {
     return row;
   }
 
+  /** D-75 W18.12: one type on one trip, newest first. */
+  ofTrip(tripId: string, type: string, take: number): Promise<ExceptionRow[]> {
+    return this.deps.db.lgxException.findMany({
+      where: { tripId, type },
+      orderBy: { raisedAt: 'desc' },
+      take,
+    });
+  }
+
   findOpen(tx: Tx, ref: ExceptionRef): Promise<ExceptionRow> {
     return tx.lgxException.findFirstOrThrow({ where: { ...ref, status: { not: 'RESOLVED' } } });
   }

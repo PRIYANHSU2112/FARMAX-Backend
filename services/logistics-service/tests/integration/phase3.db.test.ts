@@ -525,4 +525,88 @@ describe.skipIf(DB_URL === undefined)('logistics-service Phase 3 against Postgre
       1,
     );
   });
+  it('D-75 W18.07 + W18.12: driver issue report (x5 → one exception per type, severity), staff cold-chain read by trip', async () => {
+    const s = await setup();
+    await ready(s);
+    const hot = await call(app, 'POST', `${base(s.tripId)}/readings`, s.userId, reading(s, 11, 0));
+    expect(data(hot)).toMatchObject({ status: 'EXCURSION' });
+
+    const issue = (body: object) => call(app, 'POST', '/driver-app/issues', s.userId, body);
+    const five = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        issue({ type: 'BREAKDOWN', note: 'Clutch failed near Eluru', lat: 16.71, lng: 81.1 }),
+      ),
+    );
+    expect(five.map((r) => r.statusCode)).toEqual([200, 200, 200, 200, 200]);
+    const rows = five.map((r) =>
+      data<{ exceptionId: string; created: boolean; severity: string }>(r),
+    );
+    expect(new Set(rows.map((r) => r.exceptionId)).size).toBe(1);
+    expect(rows.filter((r) => r.created)).toHaveLength(1);
+    expect(rows[0]?.severity).toBe('HIGH');
+    const acc = await issue({ type: 'ACCIDENT', tripId: s.tripId });
+    expect(data(acc)).toMatchObject({
+      type: 'ACCIDENT',
+      severity: 'CRITICAL',
+      created: true,
+      tripId: s.tripId,
+    });
+    expect((await issue({ type: 'FLAT_TYRE' })).statusCode).toBe(422);
+    expect((await issue({ type: 'ROAD_BLOCK', tripId: randomUUID() })).statusCode).toBe(404);
+    const raised = await outbox(app, 'logistics.exception_raised.v1', 'tripId', s.tripId);
+    expect(
+      raised
+        .map((e) => e.type)
+        .filter((t) => t !== 'TEMP_EXCURSION')
+        .sort(),
+    ).toEqual(['ACCIDENT', 'BREAKDOWN']);
+    const open = await db().lgxException.findMany({
+      where: { tripId: s.tripId, refType: 'trip' },
+      select: { type: true, severity: true, driverId: true },
+    });
+    expect(open.map((e) => `${e.type}:${e.severity}`).sort()).toEqual([
+      'ACCIDENT:CRITICAL',
+      'BREAKDOWN:HIGH',
+    ]);
+
+    // Staff read: readings + excursion of this trip; another warehouse → 404; admin mirror (GLOBAL).
+    const viewer = staff([], { [W]: ['logistics.consignment_view'] });
+    const outsider = staff([], { [randomUUID()]: ['logistics.consignment_view'] });
+    const url = `/logistics/trips/${s.tripId}/cold-chain`;
+    const cc = await call(app, 'GET', url, viewer);
+    expect(cc.statusCode, cc.body).toBe(200);
+    expect(data(cc)).toMatchObject({
+      tripId: s.tripId,
+      summary: { readings: 2, excursions: 1, openExceptions: 1, minC: 4.5, maxC: 11 },
+    });
+    expect(data<{ excursions: { type: string }[] }>(cc).excursions.map((e) => e.type)).toEqual([
+      'TEMP_EXCURSION',
+    ]);
+    expect((await call(app, 'GET', url, outsider)).statusCode).toBe(404);
+    expect((await call(app, 'GET', url, staff([]))).statusCode).toBe(403);
+    const admin = await call(app, 'GET', `/admin${url}`, staff(['logistics.consignment_view']));
+    expect(admin.statusCode, admin.body).toBe(200);
+
+    // The trip completed: nothing running to report on.
+    await deliver(app, 'dispatch.trip_changed.v1', {
+      tripId: s.tripId,
+      tripNo: `TRP-${s.tripId.slice(0, 6)}`,
+      warehouseId: W,
+      type: 'STANDARD',
+      status: 'COMPLETED',
+      driverId: s.driverId,
+      vehicleId: s.vehicleId,
+      assignmentVersion: 1,
+      changes: ['STATUS'],
+      shipmentIds: [randomUUID()],
+      plannedDepartAt: null,
+      departedAt: new Date().toISOString(),
+      completedAt: new Date().toISOString(),
+      version: 9,
+    });
+    expect(reasonOf(await issue({ type: 'ROAD_BLOCK' }))).toBe('NO_ACTIVE_TRIP');
+    expect(reasonOf(await issue({ type: 'ROAD_BLOCK', tripId: s.tripId }))).toBe(
+      'TRIP_NOT_RUNNING',
+    );
+  });
 });

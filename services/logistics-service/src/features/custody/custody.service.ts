@@ -16,6 +16,7 @@ import type { ReadingsService } from '../readings/index.js';
 import type { SettingsService } from '../settings/index.js';
 import type { ShiftsService } from '../shifts/index.js';
 import type { TripViewRow, TripsService } from '../trips/index.js';
+import type { VisitsService } from '../visits/index.js';
 import type {
   CustodyRepository,
   CustodyRow,
@@ -34,11 +35,13 @@ interface Deps {
   mediaClient: MediaClient;
   auditService: AuditService;
   driversService: DriversService;
+  visitsService: VisitsService;
   runInTransaction: RunInTransaction;
   logger: Logger;
 }
 
 const KEY = 'logistics.custody_ack';
+const COLD_KEY = 'logistics.consignment_view';
 const OPEN_TRIP = ['PLANNED', 'LOADING'];
 
 const refuse = (reason: string, message: string, extra: Record<string, unknown> = {}) =>
@@ -609,6 +612,44 @@ export class CustodyService {
       })),
       nextCursor: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null,
       limit: q.limit,
+    };
+  }
+
+  /**
+   * D-75 W18.12 (staff): the cold-chain record of one trip: logger readings at pickup, node drops
+   * and farm handovers (oldest first, at most 500) and its TEMP_EXCURSION exceptions.
+   */
+  async coldChain(caller: Caller, tripId: string) {
+    const t = await this.deps.tripsService.find(tripId);
+    if (t === null || !caller.access.can(COLD_KEY, t.warehouseId)) throw new NotFoundError('Trip');
+    const [custodyIds, visits, excursions] = await Promise.all([
+      this.repo.idsOfTrip(tripId),
+      this.deps.visitsService.ofTrips([tripId]),
+      this.deps.exceptionsService.ofTrip(tripId, 'TEMP_EXCURSION'),
+    ]);
+    const readings = await this.deps.readingsService.ofRefs(
+      custodyIds,
+      visits.map((v) => v.id),
+    );
+    const values = readings
+      .flatMap((r) => [r.currentC, r.minC, r.maxC])
+      .filter((v): v is number => v !== null);
+    return {
+      tripId: t.tripId,
+      tripNo: t.tripNo,
+      status: t.status,
+      warehouseId: t.warehouseId,
+      vehicleId: t.vehicleId,
+      summary: {
+        readings: readings.length,
+        excursions: readings.filter((r) => r.status === 'EXCURSION').length,
+        openExceptions: excursions.filter((e) => e.status !== 'RESOLVED').length,
+        minC: values.length === 0 ? null : Math.min(...values),
+        maxC: values.length === 0 ? null : Math.max(...values),
+        lastReadAt: readings.at(-1)?.readAt ?? null,
+      },
+      readings,
+      excursions,
     };
   }
 

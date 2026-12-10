@@ -1116,6 +1116,14 @@ export class StatementsService {
       correlationId,
     );
   }
+
+  /** D-76 #44: driver pay per node (paise) over IST statement days. */
+  async payByNode(range: {
+    from: string;
+    to: string;
+  }): Promise<{ warehouseId: string | null; paise: number; statements: number }[]> {
+    return this.deps.statementsRepository.payByNode(range.from, range.to);
+  }
 }
 
 /** Planned route km: node → stops in order → node, straight line × road factor. */

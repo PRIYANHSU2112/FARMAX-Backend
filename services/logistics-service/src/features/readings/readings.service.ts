@@ -79,7 +79,19 @@ export class ReadingsService {
     return (await this.deps.readingsRepository.ofCustody(custodyId, tx)).map(readingView);
   }
 
+  /** D-75 W18.12: one trip's readings (its custodies + farm visits), at most 500, oldest first. */
+  async ofRefs(custodyIds: readonly string[], visitIds: readonly string[]) {
+    return (await this.deps.readingsRepository.ofRefs(custodyIds, visitIds, 500)).map(readingView);
+  }
+
   async ofVisit(visitId: string, tx?: Tx) {
     return (await this.deps.readingsRepository.ofVisit(visitId, tx)).map(readingView);
+  }
+
+  /** D-76 #63: readings per delivery visit (excursions, incomplete). */
+  async visitStats(
+    visitIds: readonly string[],
+  ): Promise<{ visitId: string; readings: number; excursions: number; incomplete: number }[]> {
+    return this.deps.readingsRepository.visitStats(visitIds);
   }
 }

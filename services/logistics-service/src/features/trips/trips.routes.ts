@@ -5,9 +5,11 @@ import type { FastifyPluginAsync } from 'fastify';
 import { driverOf, driverRead, driverWrite } from '../../middleware/guards.js';
 import { sendIdempotent } from '../../middleware/idempotency.js';
 import { tripsDocs as D } from './trips.docs.js';
+import type { IssueType } from './trips.service.js';
 import {
   declineBody,
   depotBody,
+  issueBody,
   navigationQuery,
   positionQuery,
   tripIdParams,
@@ -48,6 +50,16 @@ export const tripsRoutes: FastifyPluginAsync = async (app) => {
     async (req, reply) =>
       sendIdempotent(req, reply, 'trips.depot', 200, () =>
         service().backAtDepot(driverOf(req), req.params.tripId, req.body),
+      ),
+  );
+  app.post<{
+    Body: { type: IssueType; tripId?: string; note?: string | null; lat?: number; lng?: number };
+  }>(
+    '/issues',
+    { schema: { ...issueBody, ...routeDocs(D.issue) }, preHandler: driverWrite },
+    async (req, reply) =>
+      sendIdempotent(req, reply, 'trips.issue', 200, () =>
+        service().reportIssue(driverOf(req), req.body),
       ),
   );
   app.get<{ Querystring: Position }>(

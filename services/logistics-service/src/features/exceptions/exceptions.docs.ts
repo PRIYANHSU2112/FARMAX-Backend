@@ -27,7 +27,7 @@ const exception = {
   version: 0,
 };
 const TYPES =
-  'Types: `CUSTODY_ISSUE` (damage / missing at pickup), `TEMP_EXCURSION` (logger out of range), `READINESS_FAILED` (vehicle failed a blocking check at shift start), `LONG_SHIFT` (14 h with a running trip), `SEAL_MISMATCH` (broken seal at the farm), `OTP_OVERRIDE_REQUESTED` (driver asked for help), `DELIVERY_SYNC_REJECTED` / `DELIVERY_SYNC_STUCK` (warehouse refused / never confirmed a handover), `ASSET_UNRETURNED` (shippers / loggers not back at shift end). One open exception per subject; raising it again does not duplicate it.';
+  'Types: `CUSTODY_ISSUE` (damage / missing at pickup), `TEMP_EXCURSION` (logger out of range), `READINESS_FAILED` (vehicle failed a blocking check at shift start), `LONG_SHIFT` (14 h with a running trip), `SEAL_MISMATCH` (broken seal at the farm), `OTP_OVERRIDE_REQUESTED` (driver asked for help), `DELIVERY_SYNC_REJECTED` / `DELIVERY_SYNC_STUCK` (warehouse refused / never confirmed a handover), `ASSET_UNRETURNED` (shippers / loggers not back at shift end), `BREAKDOWN` / `ACCIDENT` / `ROAD_BLOCK` (D-75: the driver reported it on the trip; `refType` trip). One open exception per subject; raising it again does not duplicate it.';
 
 export const exceptionsDocs = (
   aud: Audience,

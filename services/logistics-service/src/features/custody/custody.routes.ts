@@ -187,6 +187,14 @@ export const custodyRoutes =
       { schema: { ...V.custodyQuery, ...routeDocs(D.list) }, preHandler: audRead(aud, KEY) },
       async (req) => paginated(await service().list(callerOf(req), req.query)),
     );
+    app.get<{ Params: { tripId: string } }>(
+      '/trips/:tripId/cold-chain',
+      {
+        schema: { ...V.tripParams, ...routeDocs(D.coldChain) },
+        preHandler: audRead(aud, 'logistics.consignment_view'),
+      },
+      async (req) => ok(await service().coldChain(callerOf(req), req.params.tripId)),
+    );
     app.get<{ Params: { id: string } }>(
       '/custody/:id',
       { schema: { ...V.custodyParams, ...routeDocs(D.detail) }, preHandler: audRead(aud, KEY) },

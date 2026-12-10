@@ -38,6 +38,15 @@ export class CustodyRepository {
     return tx.lgxCustody.findUnique({ where: { id } });
   }
 
+  /** D-75 W18.12: every custody of a trip (any status), for its readings. */
+  async idsOfTrip(tripId: string): Promise<string[]> {
+    const rows = await this.deps.db.lgxCustody.findMany({
+      where: { tripId },
+      select: { id: true },
+    });
+    return rows.map((r) => r.id);
+  }
+
   find(id: string): Promise<CustodyRow | null> {
     return this.deps.db.lgxCustody.findUnique({ where: { id } });
   }

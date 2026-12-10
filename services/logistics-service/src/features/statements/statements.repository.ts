@@ -219,4 +219,18 @@ export class StatementsRepository {
   pendingOf(driverId: string): Promise<AdjustmentRow[]> {
     return this.deps.db.lgxStatementAdjustment.findMany({ where: { driverId, statementId: null } });
   }
+
+  /**
+   * D-76 #44: driver pay per node over statement days [fromDay, toDay] (IST): gross + adjustments
+   * + deductions (negative), every statement except REJECTED; paise.
+   */
+  payByNode(fromDay: string, toDay: string) {
+    return this.deps.db.$queryRaw<{ warehouseId: string | null; paise: number; statements: number }[]>`
+      SELECT s."warehouseId"::text AS "warehouseId",
+        sum(s."grossPaise" + s."adjustmentsPaise" + s."deductionsPaise")::float8 AS paise,
+        count(*)::int AS statements
+      FROM "logistics_earning_statements" s
+      WHERE s."date" >= ${fromDay}::date AND s."date" <= ${toDay}::date AND s."status" <> 'REJECTED'
+      GROUP BY s."warehouseId"`;
+  }
 }

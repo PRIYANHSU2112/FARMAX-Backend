@@ -99,4 +99,12 @@ export class VisitsRepository {
       _count: { _all: true },
     });
   }
+
+  /** D-76 #63: visits that delivered in [gte, lt). */
+  deliveredIn(gte: Date, lt: Date): Promise<{ id: string; warehouseId: string }[]> {
+    return this.deps.db.lgxStopVisit.findMany({
+      where: { status: 'DELIVERED', deliveredAt: { gte, lt } },
+      select: { id: true, warehouseId: true },
+    });
+  }
 }

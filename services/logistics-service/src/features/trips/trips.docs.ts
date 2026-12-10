@@ -57,6 +57,7 @@ export const tripsDocs: {
   accept: RouteDocs;
   decline: RouteDocs;
   depot: RouteDocs;
+  issue: RouteDocs;
   route: RouteDocs;
   navigation: RouteDocs;
 } = {
@@ -121,6 +122,40 @@ export const tripsDocs: {
         message: 'Some stops are not finished yet',
         details: { reason: 'OPEN_STOPS', shipmentNos: ['SHP-2612-0190'] },
       },
+    },
+  },
+  issue: {
+    tag: DRIVER_TAG(TRIPS_AREA),
+    summary: 'Report an issue (W18.07)',
+    description:
+      'Breakdown (HIGH), accident (CRITICAL) or road block (MEDIUM) on my running trip, or on one of my running trips by `tripId`: opens a control-tower exception (`logistics.exception_raised.v1`). One open exception per type and trip: a repeat returns it (`created: false`). 409 `NO_ACTIVE_TRIP` / `TRIP_NOT_RUNNING`; a trip of another driver → 404.',
+    auth: AUTH_DRIVER,
+    rateLimit: '60 writes per user per minute',
+    headers: IDEMPOTENCY_HEADER,
+    requestExample: {
+      type: 'BREAKDOWN',
+      note: 'Clutch failed near Eluru bypass',
+      lat: 16.7107,
+      lng: 81.0952,
+    },
+    success: {
+      status: 200,
+      description: 'Reported',
+      example: {
+        success: true,
+        data: {
+          exceptionId: IDS.document,
+          created: true,
+          type: 'BREAKDOWN',
+          severity: 'HIGH',
+          tripId: IDS.trip,
+          tripNo: 'TRP-2612-0042',
+        },
+      },
+    },
+    errors: [404, 409, 422],
+    errorExamples: {
+      409: { message: 'You have no running trip', details: { reason: 'NO_ACTIVE_TRIP' } },
     },
   },
   route: {

@@ -1029,6 +1029,11 @@ export class VisitsService {
       };
     });
   }
+
+  /** D-76 #63: visits that delivered in the range (cold-chain metrics). */
+  deliveredIn(range: { gte: Date; lt: Date }): Promise<{ id: string; warehouseId: string }[]> {
+    return this.repo.deliveredIn(range.gte, range.lt);
+  }
 }
 
 /** `+91 98•••••210` style: never the full number outside an active stop. */

@@ -113,6 +113,11 @@ export class ExceptionsService {
     return this.deps.exceptionsRepository.resolveOpen(tx, ref, by, resolution);
   }
 
+  /** D-75 W18.12: exceptions of one type on a trip (e.g. TEMP_EXCURSION), newest first, at most 100. */
+  async ofTrip(tripId: string, type: string) {
+    return (await this.deps.exceptionsRepository.ofTrip(tripId, type, 100)).map(view);
+  }
+
   /** Open exceptions of a subject (submit guards). */
   openOf(tx: Tx, refType: string, refIds: readonly string[], type?: string) {
     if (refIds.length === 0) return Promise.resolve([]);

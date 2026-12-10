@@ -9,6 +9,7 @@ import type { Manifest, WarehouseClient } from '../../adapters/warehouse-client.
 import { type Driver, driverActorOf } from '../../middleware/guards.js';
 import { conflict } from '../../middleware/http.js';
 import type { AuditService } from '../audit/index.js';
+import type { ExceptionsService } from '../exceptions/index.js';
 import type { SettingsService } from '../settings/index.js';
 import type { TripViewRow, TripsRepository } from './trips.repository.js';
 import { DONE, estimate, kmBetween, plannedKm } from './trips.rules.js';
@@ -18,10 +19,20 @@ interface Deps {
   warehouseClient: WarehouseClient;
   settingsService: SettingsService;
   auditService: AuditService;
+  exceptionsService: ExceptionsService;
   runInTransaction: RunInTransaction;
   redis: Redis;
   logger: Logger;
 }
+
+/** D-75 W18.07 driver issues: control-tower exception severity per type. */
+export type IssueType = 'BREAKDOWN' | 'ACCIDENT' | 'ROAD_BLOCK';
+const ISSUES: Record<IssueType, { label: string; severity: 'MEDIUM' | 'HIGH' | 'CRITICAL' }> = {
+  ACCIDENT: { label: 'Accident', severity: 'CRITICAL' },
+  BREAKDOWN: { label: 'Breakdown', severity: 'HIGH' },
+  ROAD_BLOCK: { label: 'Road block', severity: 'MEDIUM' },
+};
+const RUNNING = ['PLANNED', 'LOADING', 'DEPARTED'];
 
 /** A manifest may be this old (driver actions and trip events drop it at once). */
 const MANIFEST_TTL_SECONDS = 20;
@@ -195,6 +206,56 @@ export class TripsService {
     });
     await this.forget(tripId);
     return out;
+  }
+
+  /**
+   * D-75 W18.07 "Report issue": breakdown / accident / road block on my running trip (or one of my
+   * running trips by id) → a control-tower exception (one open per type and trip; a repeat returns it).
+   */
+  async reportIssue(
+    d: Driver,
+    input: { type: IssueType; tripId?: string; note?: string | null; lat?: number; lng?: number },
+  ) {
+    const t =
+      input.tripId === undefined
+        ? await this.activeOf(d.driverId)
+        : await this.mine(d.driverId, input.tripId);
+    if (t === null) throw conflict('NO_ACTIVE_TRIP', 'You have no running trip');
+    if (!RUNNING.includes(t.status))
+      throw conflict('TRIP_NOT_RUNNING', `The trip is ${t.status}`, { status: t.status });
+    const { label, severity } = ISSUES[input.type];
+    const out = await this.deps.runInTransaction(async (tx) => {
+      const r = await this.deps.exceptionsService.raise(
+        tx,
+        {
+          type: input.type,
+          refType: 'trip',
+          refId: t.tripId,
+          severity,
+          title: `${label} reported on ${t.tripNo}`,
+          warehouseId: t.warehouseId,
+          driverId: d.driverId,
+          tripId: t.tripId,
+          details: {
+            note: input.note ?? null,
+            lat: input.lat ?? null,
+            lng: input.lng ?? null,
+            vehicleId: t.vehicleId,
+          },
+        },
+        d.requestId,
+      );
+      if (r.created)
+        await this.deps.auditService.record(tx, driverActorOf(d), {
+          action: 'trip.issue_reported',
+          targetType: 'trip',
+          targetId: t.tripId,
+          warehouseId: t.warehouseId,
+          after: { type: input.type, exceptionId: r.exceptionId },
+        });
+      return r;
+    });
+    return { ...out, type: input.type, severity, tripId: t.tripId, tripNo: t.tripNo };
   }
 
   /** "Back at depot": warehouse completes the DEPARTED trip when every stop is done. */

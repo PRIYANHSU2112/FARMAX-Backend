@@ -22,6 +22,7 @@ export const LOGISTICS_PERMISSIONS = new Set([
   'logistics.fleet_manage',
   'logistics.settings_manage',
   'logistics.custody_ack',
+  'logistics.consignment_view',
   'logistics.exceptions_manage',
   'logistics.delivery_override',
   'logistics.fare_rate_manage',
@@ -29,6 +30,9 @@ export const LOGISTICS_PERMISSIONS = new Set([
   'logistics.statements_approve',
   'logistics.bank_change_approve',
   'logistics.payout_release',
+  // D-76 admin metrics (aggregates only)
+  'cold_chain.view',
+  'reports.view',
 ]);
 
 /** Warehouse panel (`/logistics`, scoped) or admin panel (`/admin/logistics`, GLOBAL keys only). */

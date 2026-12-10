@@ -5,6 +5,7 @@ import { DRIVER_TAG, tagOf } from '../docs/shared.js';
 import { AUDIT_AREA, auditModule } from '../features/audit/index.js';
 import { CHECKLISTS_AREA, checklistsModule } from '../features/checklists/index.js';
 import { BANK_AREA, bankAdminModule, driverBankModule } from '../features/bank/index.js';
+import { METRICS_TAG, metricsModule } from '../features/metrics/index.js';
 import { CLOSING_AREA, closingModule } from '../features/closing/index.js';
 import {
   CUSTODY_AREA,
@@ -97,6 +98,7 @@ export const features: readonly ServiceModule[] = [
   statementsModule,
   statementsAdminModule,
   projectionsModule,
+  metricsModule,
 ];
 
 const DRIVER_AREAS: [string, string][] = [
@@ -144,6 +146,10 @@ export const createDocsOptions = (config: LogisticsConfig): DocsOptions => ({
     'Driver app and logistics management (D-67): driver profiles and consent, compliance documents with four-eyes review and expiry, eligibility that gates warehouse trips, shifts with the vehicle checklist, trips (accept / decline, route, Back at depot), GPS pings, deliveries, scan and home. Custody, cold chain, delivery handover, end of shift, rate cards, daily statements with TDS, RazorpayX payouts, wallet and bank details.',
   tags: [
     { name: 'Health', description: 'Public liveness and readiness probes.' },
+    {
+      name: METRICS_TAG,
+      description: 'D-76 admin metrics (farmX-matrix.pdf): cold chain and driver pay. Aggregates only.',
+    },
     ...DRIVER_AREAS.map(([area, description]) => ({
       name: DRIVER_TAG(area),
       description: `Driver app: ${description}`,

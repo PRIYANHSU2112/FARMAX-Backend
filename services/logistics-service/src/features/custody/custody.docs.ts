@@ -225,7 +225,68 @@ export const custodyDocs = (
   confirm: RouteDocs;
   reject: RouteDocs;
   resolveIssue: RouteDocs;
+  coldChain: RouteDocs;
 } => ({
+  coldChain: {
+    tag: tagOf(aud, CUSTODY_AREA),
+    summary: 'Cold chain of a trip (W18.12)',
+    description:
+      'Logger readings of one trip (pickup, node drops, farm handovers; oldest first, at most 500) with its TEMP_EXCURSION exceptions and a summary (min / max °C seen, excursions, open exceptions). A trip outside your scope → 404.',
+    auth: AUTH_STAFF(aud),
+    permission: 'logistics.consignment_view',
+    success: {
+      status: 200,
+      description: 'Cold-chain record',
+      example: {
+        success: true,
+        data: {
+          tripId: IDS.trip,
+          tripNo: 'TRP-2612-0042',
+          status: 'DEPARTED',
+          warehouseId: IDS.warehouse,
+          vehicleId: IDS.vehicle,
+          summary: {
+            readings: 2,
+            excursions: 1,
+            openExceptions: 1,
+            minC: 4.5,
+            maxC: 11,
+            lastReadAt: '2026-12-10T05:40:00.000Z',
+          },
+          readings: [
+            {
+              readingId: IDS.document,
+              packageId: '0193a5f2-7c1e-7b2a-9f00-1a2b3c4d9c0b',
+              loggerSerial: 'LG-7781',
+              stage: 'PICKUP',
+              currentC: 4.5,
+              minC: null,
+              maxC: null,
+              range: { minC: 2, maxC: 8 },
+              status: 'COMPLIANT',
+              loggerStarted: true,
+              batteryPct: 81,
+              readAt: '2026-12-10T03:40:00.000Z',
+              receivedAt: '2026-12-10T03:40:05.000Z',
+              source: 'MANUAL',
+            },
+          ],
+          excursions: [
+            {
+              exceptionId: IDS.document,
+              type: 'TEMP_EXCURSION',
+              severity: 'HIGH',
+              status: 'OPEN',
+              title: 'Logger LG-7781 at 11 °C at pickup (SHP-2612-0091-1)',
+              tripId: IDS.trip,
+              raisedAt: '2026-12-10T05:40:02.000Z',
+            },
+          ],
+        },
+      },
+    },
+    errors: [404],
+  },
   list: {
     tag: tagOf(aud, CUSTODY_AREA),
     summary: 'Pickups to confirm',

@@ -36,10 +36,36 @@ export class ReadingsRepository {
     });
   }
 
+  /** D-75 W18.12: every reading of these custodies (pickup / drop) and farm visits, oldest first. */
+  ofRefs(
+    custodyIds: readonly string[],
+    visitIds: readonly string[],
+    take: number,
+  ): Promise<ReadingRow[]> {
+    if (custodyIds.length === 0 && visitIds.length === 0) return Promise.resolve([]);
+    return this.deps.db.lgxTempReading.findMany({
+      where: { OR: [{ custodyId: { in: [...custodyIds] } }, { visitId: { in: [...visitIds] } }] },
+      orderBy: { readAt: 'asc' },
+      take,
+    });
+  }
+
   ofVisit(visitId: string, tx?: Tx): Promise<ReadingRow[]> {
     return (tx ?? this.deps.db).lgxTempReading.findMany({
       where: { visitId },
       orderBy: { readAt: 'asc' },
     });
+  }
+
+  /** D-76 #63: per delivery visit, its readings and how many were excursions / incomplete. */
+  visitStats(visitIds: readonly string[]) {
+    if (visitIds.length === 0) return Promise.resolve([]);
+    return this.deps.db.$queryRaw<{ visitId: string; readings: number; excursions: number; incomplete: number }[]>`
+      SELECT r."visitId"::text AS "visitId", count(*)::int AS readings,
+        count(*) FILTER (WHERE r."status" = 'EXCURSION')::int AS excursions,
+        count(*) FILTER (WHERE r."status" = 'DATA_INCOMPLETE')::int AS incomplete
+      FROM "logistics_temp_readings" r
+      WHERE r."visitId" = ANY(${[...visitIds]}::uuid[])
+      GROUP BY r."visitId"`;
   }
 }
