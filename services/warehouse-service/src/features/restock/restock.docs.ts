@@ -23,6 +23,10 @@ const summary = Joi.object({
   statusLabel: Joi.string().example('Pending approval'),
   products: Joi.number().integer(),
   requestedPacks: Joi.number().integer(),
+  poNo: Joi.string().allow(null).example('PO-2612-0004'),
+  subtotal: Joi.string().allow(null).example('48250.00').description('₹ excl. GST; before approval the priced-request estimate'),
+  taxTotal: Joi.string().allow(null).description('GST ₹ (set at approval from the SKU GST rate)'),
+  total: Joi.string().allow(null),
   createdAt: Joi.string(),
 }).meta({ className: 'RestockRequestSummary' });
 
@@ -44,9 +48,22 @@ const request = summary
         requestedQty: Joi.number().integer(),
         approvedQty: Joi.number().integer().allow(null),
         dispatchedQty: Joi.number().integer(),
-        receivedQty: Joi.number().integer(),
+        receivedQty: Joi.number().integer().description('Physical (CN) quantity'),
+        acceptedQty: Joi.number().integer().description('Accepted by GRN'),
+        unitPrice: Joi.string().allow(null).example('125.50'),
+        gstRate: Joi.string().allow(null).example('12.00'),
+        hsnCode: Joi.string().allow(null),
+        lineTotal: Joi.string().allow(null),
       }),
     ),
+    po: Joi.object({
+      poNo: Joi.string(),
+      issuedAt: Joi.string().allow(null),
+      total: Joi.string().allow(null),
+      pdfPath: Joi.string().example('stock/restock-requests/0193…/po.pdf').description('Relative to /v1/wms or /v1/admin/wms'),
+    }).allow(null),
+    closedAt: Joi.string().allow(null),
+    closeReason: Joi.string().allow(null),
     approvalSummary: Joi.object({
       products: Joi.number().integer(),
       requestedPacks: Joi.number().integer(),
@@ -110,10 +127,15 @@ export const restockDocs = (aud: 'panel' | 'admin') => {
           target: Joi.number().integer(),
           inbound: Joi.number().integer(),
           suggestedQty: Joi.number().integer(),
+          lastPrice: Joi.object({
+            unitPrice: Joi.string().example('125.50'),
+            poNo: Joi.string(),
+            at: Joi.string().allow(null),
+          }).allow(null),
         }),
       ),
       description:
-        'Current available, minimum (reorder level), target, open inbound and suggested quantity = max(target − available − inbound, 0) for each SKU (`variantIds` comma-separated, max 100).',
+        'Current available, minimum (reorder level), target, open inbound and suggested quantity = max(target − available − inbound, 0) for each SKU (`variantIds` comma-separated, max 100). With `vendorId`: `lastPrice` = last PO rate of that vendor per SKU.',
     }),
     create: d('Create a restock request (draft)', 'inventory.restock_request', {
       status: 201,
@@ -156,7 +178,17 @@ export const restockDocs = (aud: 'panel' | 'admin') => {
     approve: d('Approve a restock request', 'inventory.restock_approve', {
       data: request,
       errors: [404, 409, 422],
-      description: `Admin panel only (GLOBAL). PENDING_APPROVAL → APPROVED; \`lines\` may lower the approved quantity per SKU (default = requested). ${SOD}`,
+      description: `Admin panel only (GLOBAL). PENDING_APPROVAL → APPROVED; \`lines\` may lower the approved quantity and set \`unitPrice\` per SKU (default = requested / request price). The permission comes from the approval matrix (subject RESTOCK, by units and value; 403 names the tier). PROCUREMENT: the approved request becomes the PO: PO-YYMM-#### number, GST / HSN copied from the SKU, line totals and \`po.pdfPath\`. ${SOD}`,
+    }),
+    close: d('Short-close a PO (D-74)', 'inventory.restock_approve', {
+      data: request,
+      errors: [404, 409, 422],
+      description:
+        'Admin panel only. APPROVED / PARTIALLY_RECEIVED PROCUREMENT → CLOSED; the gate stops matching it. Reason required; audited.',
+    }),
+    poPdf: d('PO PDF (D-74)', 'inventory.view', {
+      errors: [404, 409],
+      description: 'application/pdf. 409 until the request is approved as a PO.',
     }),
     reject: d('Reject a restock request', 'inventory.restock_approve', {
       data: request,

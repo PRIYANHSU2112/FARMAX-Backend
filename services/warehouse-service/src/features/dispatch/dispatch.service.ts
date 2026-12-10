@@ -50,7 +50,39 @@ const omitVersion = <T extends { expectedVersion: number }>(i: T): Omit<T, 'expe
   delete out.expectedVersion;
   return out as Omit<T, 'expectedVersion'>;
 };
+/** D-75 W18.02 vehicle master fields (decimals as numbers in, Decimal strings out; null clears). */
+interface VehicleFleetFields {
+  capacityM3?: number | null;
+  coldCapacityKg?: number | null;
+  coldMinC?: number | null;
+  coldMaxC?: number | null;
+  make?: string | null;
+  model?: string | null;
+  fuelType?: VehicleRow['fuelType'];
+}
+const fixed = (n: number | null, digits: number) => (n === null ? null : n.toFixed(digits));
+const fleetData = (i: VehicleFleetFields) => ({
+  ...(i.capacityM3 === undefined ? {} : { capacityM3: fixed(i.capacityM3, 2) }),
+  ...(i.coldCapacityKg === undefined ? {} : { coldCapacityKg: fixed(i.coldCapacityKg, 2) }),
+  ...(i.coldMinC === undefined ? {} : { coldMinC: fixed(i.coldMinC, 1) }),
+  ...(i.coldMaxC === undefined ? {} : { coldMaxC: fixed(i.coldMaxC, 1) }),
+  ...(i.make === undefined ? {} : { make: i.make }),
+  ...(i.model === undefined ? {} : { model: i.model }),
+  ...(i.fuelType === undefined ? {} : { fuelType: i.fuelType }),
+});
 const ACTIVE_TRIP: readonly TripRow['status'][] = ['PLANNED', 'LOADING', 'DEPARTED'];
+/** Shipments a trip takes (D-75: + DELIVERY_FAILED with a re-delivery slot = a new leg). */
+const TRIP_READY = [
+  'ALLOCATED',
+  'ASSIGNED',
+  'PICKING',
+  'PACKING',
+  'QC',
+  'READY_TO_DISPATCH',
+  'DELIVERY_FAILED',
+];
+/** Shipment already on the road (split over two trucks, the other one left first). */
+const LEFT = ['DISPATCHED', 'OUT_FOR_DELIVERY', 'DELIVERY_FAILED', 'DELIVERED', 'FULFILLED'];
 
 /** D-67: the driver-app login phone in E.164 (10-digit Indian numbers get +91). */
 const toE164 = (phone: string): string => {
@@ -90,11 +122,23 @@ export class DispatchService {
       | 'auditService'
       | 'assetsService'
       | 'restockService'
+      | 'dispatchFlow'
+      | 'fulfilmentHandover'
+      | 'gateEntries'
+      | 'dispatchFleet'
     >,
   ) {}
 
   private get repo() {
     return this.deps.dispatchRepository;
+  }
+
+  /** For other features (dashboards): route id → name; trucks on the road. */
+  routeNames(ids: readonly string[]): Promise<Map<string, string>> {
+    return this.repo.routeNames(ids);
+  }
+  tripsDeparted(ids: 'ALL' | readonly string[]): Promise<number> {
+    return this.repo.tripsDeparted(ids);
   }
 
   // ── route master ──
@@ -114,6 +158,8 @@ export class DispatchService {
       pinCodes: string[];
       districts?: string[];
       stops?: Stop[];
+      transitMinutes?: number | null;
+      distanceKm?: number | null;
     },
   ) {
     await this.deps.warehousesService.requireVisible(
@@ -130,6 +176,8 @@ export class DispatchService {
         pinCodes: [...new Set(input.pinCodes)],
         districts: input.districts ?? [],
         stops: (input.stops ?? []) as unknown as JsonInput,
+        transitMinutes: input.transitMinutes ?? null,
+        distanceKm: input.distanceKm ?? null,
         createdBy: caller.userId,
       });
       await this.audit(tx, caller, 'dispatch.route_created', r.id, { code: r.code });
@@ -147,6 +195,8 @@ export class DispatchService {
       districts: string[];
       stops: Stop[];
       isActive: boolean;
+      transitMinutes: number | null;
+      distanceKm: number | null;
     }> & { expectedVersion: number },
   ) {
     const cur = await this.repo.route(id);
@@ -181,7 +231,15 @@ export class DispatchService {
 
   async createCarrier(
     caller: Caller,
-    input: { name: string; type: CarrierRow['type']; phone?: string | null; gstin?: string | null },
+    input: {
+      name: string;
+      type: CarrierRow['type'];
+      phone?: string | null;
+      gstin?: string | null;
+      coldCapable?: boolean;
+      routeIds?: string[];
+      slaHours?: number | null;
+    },
   ) {
     this.requireAnywhere(caller, 'logistics.fleet_manage');
     return this.deps.runInTransaction(async (tx) => {
@@ -204,6 +262,9 @@ export class DispatchService {
       phone: string | null;
       gstin: string | null;
       status: CarrierRow['status'];
+      coldCapable: boolean;
+      routeIds: string[];
+      slaHours: number | null;
     }> & { expectedVersion: number },
   ) {
     this.requireAnywhere(caller, 'logistics.fleet_manage');
@@ -230,15 +291,31 @@ export class DispatchService {
     },
   ) {
     const rows = await this.repo.vehicles(this.scope(caller, q.warehouseId), q);
-    const busy = new Set<string>();
-    if (q.available === true)
-      await this.deps.runInTransaction(async (tx) => {
-        for (const v of rows)
-          if ((await this.repo.activeTripOf(tx, 'vehicle', v.id)) !== null) busy.add(v.id);
-      });
+    const ids = rows.map((v) => v.id);
+    const [busy, state] = await Promise.all([
+      this.repo.openTripNos('vehicle', ids),
+      this.repo.serviceState(ids),
+    ]);
     return rows
-      .filter((v) => !busy.has(v.id) && (q.available !== true || v.status === 'ACTIVE'))
-      .map((v) => this.vehicleView(v));
+      .filter((v) => q.available !== true || (!busy.has(v.id) && v.status === 'ACTIVE'))
+      .map((v) => {
+        const st = state.get(v.id);
+        return {
+          ...this.vehicleView(v),
+          busy: busy.has(v.id),
+          currentTripNo: busy.get(v.id) ?? null,
+          /** D-75 W18.02: ON_TRIP · IN_SERVICE · AVAILABLE · INACTIVE. */
+          availability:
+            v.status === 'INACTIVE'
+              ? 'INACTIVE'
+              : st?.inService != null || v.status === 'MAINTENANCE'
+                ? 'IN_SERVICE'
+                : busy.has(v.id)
+                  ? 'ON_TRIP'
+                  : 'AVAILABLE',
+          nextServiceDue: st?.nextDue == null ? null : st.nextDue.toISOString().slice(0, 10),
+        };
+      });
   }
 
   async createVehicle(
@@ -251,12 +328,14 @@ export class DispatchService {
       capacityKg: number;
       refrigerated?: boolean;
       sensorsEnabled?: boolean;
-    },
+    } & VehicleFleetFields,
   ) {
     if (input.warehouseId != null)
       caller.access.require('logistics.fleet_manage', input.warehouseId);
     else this.requireAnywhere(caller, 'logistics.fleet_manage');
     const regNo = input.regNo.replace(/\s+/g, '').toUpperCase();
+    if (input.coldMinC != null && input.coldMaxC != null && input.coldMinC > input.coldMaxC)
+      throw new ValidationError([{ path: 'body.coldMinC', message: 'is above coldMaxC' }]);
     return this.deps.runInTransaction(async (tx) => {
       if ((await this.repo.vehicleByReg(regNo, tx)) !== null)
         throw new ConflictError(`Vehicle ${regNo} already exists`, {
@@ -270,6 +349,7 @@ export class DispatchService {
         capacityKg: input.capacityKg.toFixed(2),
         refrigerated: input.refrigerated ?? false,
         sensorsEnabled: input.sensorsEnabled ?? false,
+        ...fleetData(input),
         createdBy: caller.userId,
       });
       await this.audit(tx, caller, 'dispatch.vehicle_created', v.id, { regNo });
@@ -289,7 +369,8 @@ export class DispatchService {
       refrigerated: boolean;
       sensorsEnabled: boolean;
       status: VehicleRow['status'];
-    }> & { expectedVersion: number },
+    }> &
+      VehicleFleetFields & { expectedVersion: number },
   ) {
     const cur = await this.repo.vehicle(id);
     if (cur === null) throw new NotFoundError('Vehicle');
@@ -297,7 +378,12 @@ export class DispatchService {
     else this.requireAnywhere(caller, 'logistics.fleet_manage');
     if (cur.version !== input.expectedVersion)
       throw new ConflictError('The vehicle changed', { details: { reason: 'VERSION_CONFLICT' } });
-    const { capacityKg, ...rest } = omitVersion(input);
+    const { capacityKg, capacityM3, coldCapacityKg, coldMinC, coldMaxC, ...rest } =
+      omitVersion(input);
+    const minC = coldMinC === undefined ? num(cur.coldMinC) : coldMinC;
+    const maxC = coldMaxC === undefined ? num(cur.coldMaxC) : coldMaxC;
+    if (minC !== null && maxC !== null && minC > maxC)
+      throw new ValidationError([{ path: 'body.coldMinC', message: 'is above coldMaxC' }]);
     if (rest.warehouseId !== undefined && rest.warehouseId !== cur.warehouseId) {
       if (rest.warehouseId !== null)
         caller.access.require('logistics.fleet_manage', rest.warehouseId);
@@ -315,6 +401,7 @@ export class DispatchService {
       const v = await this.repo.updateVehicle(tx, id, {
         ...rest,
         ...(capacityKg === undefined ? {} : { capacityKg: capacityKg.toFixed(2) }),
+        ...fleetData({ capacityM3, coldCapacityKg, coldMinC, coldMaxC }),
       });
       await this.audit(tx, caller, 'dispatch.vehicle_updated', id, input);
       await emitVehicleChanged(tx, v, caller.requestId);
@@ -327,7 +414,25 @@ export class DispatchService {
     q: { warehouseId?: string; status?: string; carrierId?: string; q?: string },
   ) {
     const rows = await this.repo.drivers(this.scope(caller, q.warehouseId), q);
-    return rows.map((d) => this.driverView(d));
+    const [busy, vehicles] = await Promise.all([
+      this.repo.openTripNos(
+        'driver',
+        rows.map((d) => d.id),
+      ),
+      this.repo.vehiclesByIds(
+        rows.flatMap((d) => (d.defaultVehicleId === null ? [] : [d.defaultVehicleId])),
+      ),
+    ]);
+    return rows.map((d) => ({
+      ...this.driverView(d),
+      busy: busy.has(d.id),
+      currentTripNo: busy.get(d.id) ?? null,
+      /** D-75 W18.03: ON_TRIP · AVAILABLE · OFF (not ACTIVE). */
+      availability: d.status !== 'ACTIVE' ? 'OFF' : busy.has(d.id) ? 'ON_TRIP' : 'AVAILABLE',
+      defaultVehicleRegNo: vehicles.find((v) => v.id === d.defaultVehicleId)?.regNo ?? null,
+      /** Future: no driver score source yet (W18.03 performance). */
+      performanceScore: null,
+    }));
   }
 
   async createDriver(
@@ -528,6 +633,8 @@ export class DispatchService {
       routeStops?: Stop[];
       plannedDepartAt?: string | null;
       etaAt?: string | null;
+      windowStart?: string | null;
+      windowEnd?: string | null;
       note?: string | null;
     },
   ) {
@@ -536,15 +643,14 @@ export class DispatchService {
       input.warehouseId,
       'logistics.dispatch_assign',
     );
+    if (
+      input.windowStart != null &&
+      input.windowEnd != null &&
+      new Date(input.windowEnd) <= new Date(input.windowStart)
+    )
+      throw new ValidationError([{ path: 'body.windowEnd', message: 'must be after windowStart' }]);
     const facts = await this.deps.fulfilmentQueries.shipmentFacts(input.shipmentIds);
-    this.checkShipments(input.warehouseId, input.shipmentIds, facts, [
-      'ALLOCATED',
-      'ASSIGNED',
-      'PICKING',
-      'PACKING',
-      'QC',
-      'READY_TO_DISPATCH',
-    ]);
+    this.checkShipments(input.warehouseId, input.shipmentIds, facts, TRIP_READY);
     const cold = facts.some((f) => f.coldRequired);
     const id = await this.busyOnRace(input.driverId ?? null, input.vehicleId ?? null, () =>
       this.deps.runInTransaction(async (tx) => {
@@ -580,12 +686,17 @@ export class DispatchService {
             lng: f.destination.lng,
             shipmentId: f.id,
           }));
+        const legs = await this.legsFor(tx, facts);
         const t = await this.repo.createTrip(
           tx,
           {
             tripNo: await this.deps.stockService.nextDocNo(tx, 'TRP'),
             warehouseId: input.warehouseId,
             type: input.type ?? (facts.some((f) => f.isBulk) ? 'BULK' : 'STANDARD'),
+            // D-75 cut-over: checklist + scan-out gates at depart.
+            flowVersion: 1,
+            windowStart: input.windowStart == null ? null : new Date(input.windowStart),
+            windowEnd: input.windowEnd == null ? null : new Date(input.windowEnd),
             vehicleId: input.vehicleId ?? null,
             driverId: input.driverId ?? null,
             carrierId: input.carrierId ?? vehicle?.carrierId ?? null,
@@ -598,7 +709,12 @@ export class DispatchService {
             note: input.note ?? null,
             createdBy: caller.userId,
           },
-          facts.map((f, i) => ({ shipmentId: f.id, seq: i + 1, plannedKg: f.weightKg.toFixed(2) })),
+          facts.map((f, i) => ({
+            shipmentId: f.id,
+            seq: i + 1,
+            plannedKg: f.weightKg.toFixed(2),
+            leg: legs.get(f.id) ?? 1,
+          })),
         );
         await this.audit(tx, caller, 'dispatch.trip_created', t.id, {
           tripNo: t.tripNo,
@@ -728,12 +844,16 @@ export class DispatchService {
 
   async trip(caller: Caller, id: string) {
     const t = await this.visibleTrip(caller, id);
-    const [view] = await this.tripViews([t]);
-    const shipments = await this.deps.fulfilmentQueries.shipmentFacts(
-      t.shipments.map((s) => s.shipmentId),
-    );
+    // One facts read shared with the step evaluation.
+    const facts = this.deps.fulfilmentQueries.shipmentFacts(t.shipments.map((s) => s.shipmentId));
+    const [[view], shipments, flow] = await Promise.all([
+      this.tripViews([t]),
+      facts,
+      this.deps.dispatchFlow.steps(t, facts),
+    ]);
     return {
       ...view,
+      ...flow,
       routeStops: t.routeStops,
       note: t.note,
       shipments: t.shipments.map((ts) => ({
@@ -751,14 +871,8 @@ export class DispatchService {
       if (t.status !== 'PLANNED' && t.status !== 'LOADING')
         throw new ConflictError('The trip has left', { details: { reason: 'TRIP_LOCKED' } });
       const facts = await this.deps.fulfilmentQueries.shipmentFacts(shipmentIds);
-      this.checkShipments(t.warehouseId, shipmentIds, facts, [
-        'ALLOCATED',
-        'ASSIGNED',
-        'PICKING',
-        'PACKING',
-        'QC',
-        'READY_TO_DISPATCH',
-      ]);
+      this.checkShipments(t.warehouseId, shipmentIds, facts, TRIP_READY);
+      const legs = await this.legsFor(tx, facts);
       if (facts.some((f) => f.coldRequired))
         await this.assertAssignable(tx, t.warehouseId, {
           driverId: t.driverId,
@@ -774,6 +888,7 @@ export class DispatchService {
           shipmentId: f.id,
           seq: t.shipments.length + i + 1,
           plannedKg: f.weightKg.toFixed(2),
+          leg: legs.get(f.id) ?? 1,
         })),
       );
       await this.audit(tx, caller, 'dispatch.trip_shipments_added', id, { shipmentIds });
@@ -790,6 +905,7 @@ export class DispatchService {
       if (!t.shipments.some((s) => s.shipmentId === shipmentId))
         throw new NotFoundError('Trip shipment');
       await this.repo.removeTripShipment(tx, id, shipmentId);
+      await this.deps.fulfilmentHandover.resetLoadsInTx(tx, { shipmentId, loadedTripId: id });
       await this.audit(tx, caller, 'dispatch.trip_shipment_removed', id, { shipmentId });
       await this.emitTrip(tx, id, ['SHIPMENTS'], caller);
     });
@@ -878,10 +994,12 @@ export class DispatchService {
   async weighbridgeView(caller: Caller, id: string) {
     const t = await this.visibleTrip(caller, id);
     const planned = t.shipments.reduce((n, s) => n + (num(s.loadedKg) ?? num(s.plannedKg) ?? 0), 0);
-    const urls =
+    const [urls, gateEntry] = await Promise.all([
       t.weighSlipMediaKey === null
-        ? {}
-        : await this.deps.mediaClient.signRead([t.weighSlipMediaKey]);
+        ? Promise.resolve({} as Record<string, string>)
+        : this.deps.mediaClient.signRead([t.weighSlipMediaKey]),
+      this.deps.dispatchFlow.gateOf(t.id),
+    ]);
     return {
       tripId: t.id,
       tripNo: t.tripNo,
@@ -897,6 +1015,8 @@ export class DispatchService {
       slipNo: t.weighSlipNo,
       slipUrl: t.weighSlipMediaKey === null ? null : (urls[t.weighSlipMediaKey] ?? null),
       weighedAt: t.weighedAt,
+      /** D-75 W11.12: the linked gate entry (purpose DISPATCH_TRIP) and its weighments. */
+      gateEntry,
       modules: { liveWeighbridge: false },
     };
   }
@@ -936,6 +1056,8 @@ export class DispatchService {
         details: { reason: 'VEHICLE_OR_DRIVER_MISSING' },
       });
     const transferTrip = pre.type === 'TRANSFER';
+    // D-75 (flowVersion 1): every blocking checklist item still holds.
+    await this.deps.dispatchFlow.preDepart(pre);
     const invoices = await this.deps.fulfilmentFloor.prepareInvoices(
       pre.shipments.map((s) => s.shipmentId),
       caller.userId,
@@ -970,6 +1092,8 @@ export class DispatchService {
         throw new ConflictError('The pickup custody is not confirmed yet', {
           details: { reason: 'CUSTODY_NOT_ACCEPTED' },
         });
+      // D-75 (flowVersion 1): checklist confirmed for this assignment + scan-out (no-app drivers).
+      await this.deps.dispatchFlow.departGatesInTx(tx, t, driver?.appUserId != null);
       const actor = {
         type: 'STAFF' as const,
         id: caller.userId,
@@ -977,7 +1101,12 @@ export class DispatchService {
         access: caller.access,
       };
       const dispatched = [];
-      for (const s of t.shipments)
+      for (const s of t.shipments) {
+        const status = facts.find((f) => f.id === s.shipmentId)?.status;
+        // D-75: a re-delivery leg (stock issued on leg 1) or the other half of a shipment split
+        // over two trucks that already left: nothing to dispatch again.
+        if (t.flowVersion >= 1 && (s.leg > 1 || (status !== undefined && LEFT.includes(status))))
+          continue;
         dispatched.push({
           ...(await this.deps.fulfilmentFloor.dispatchInTx(
             tx,
@@ -988,6 +1117,7 @@ export class DispatchService {
           )),
           invoiceNo: invoices.get(s.shipmentId)?.invoice?.docNo ?? null,
         });
+      }
       await this.repo.updateTrip(tx, id, {
         status: 'DEPARTED',
         departedAt: new Date(),
@@ -1015,17 +1145,44 @@ export class DispatchService {
     };
   }
 
-  async complete(caller: Caller, id: string) {
+  /**
+   * W18.09 close: loaded ≠ delivered + returned (boxes or shipments) needs `closureNote` (422
+   * CLOSURE_NOTE_REQUIRED with the counts). The driver app's "Back at depot" completes without it.
+   */
+  async complete(caller: Caller, id: string, input: { closureNote?: string | null } = {}) {
+    const note = input.closureNote ?? null;
     await this.deps.runInTransaction(async (tx) => {
       const t = await this.lockTrip(tx, caller, id);
       if (t.status !== 'DEPARTED')
         throw new ConflictError('Only a departed trip can be completed', {
           details: { reason: 'INVALID_STATE' },
         });
-      await this.repo.updateTrip(tx, id, { status: 'COMPLETED', completedAt: new Date() });
+      const c = await this.deps.dispatchFleet.closureOf(t);
+      if (!c.balanced && note === null)
+        throw new AppError(
+          ErrorCode.VALIDATION_ERROR,
+          'Explain the difference before closing the trip',
+          422,
+          {
+            details: {
+              reason: 'CLOSURE_NOTE_REQUIRED',
+              packages: c.packages,
+              shipments: c.shipments,
+            },
+          },
+        );
+      await this.repo.updateTrip(tx, id, {
+        status: 'COMPLETED',
+        completedAt: new Date(),
+        ...(note === null ? {} : { closureNote: note }),
+      });
       // 3PL links stay usable 12 h after completion (late POD), then expire.
       await this.repo.expireLinks(tx, id, new Date(Date.now() + 12 * 3_600_000));
-      await this.audit(tx, caller, 'dispatch.trip_completed', id, {});
+      await this.audit(tx, caller, 'dispatch.trip_completed', id, {
+        packages: c.packages,
+        shipments: c.shipments,
+        closureNote: note,
+      });
       await this.emitTrip(tx, id, ['STATUS'], caller);
     });
     return this.trip(caller, id);
@@ -1050,6 +1207,8 @@ export class DispatchService {
         await this.deps.assetsService.unissueForTrip(tx, id, caller.userId);
       // D-67 Phase 7: its transfers wait for another truck.
       if (t.transfers.length > 0) await this.deps.restockService.detachTrip(tx, id);
+      // D-75: boxes scanned onto this truck are unloaded (scanned out again on the next trip).
+      await this.deps.fulfilmentHandover.resetLoadsInTx(tx, { loadedTripId: id });
       await this.audit(tx, caller, 'dispatch.trip_cancelled', id, {}, reason);
       await this.emitTrip(tx, id, ['STATUS'], caller);
     });
@@ -1154,6 +1313,7 @@ export class DispatchService {
       remainingKm?: number | null;
       network?: string | null;
       at?: string | null;
+      batteryPct?: number | null;
     },
     source = 'STAFF',
   ) {
@@ -1185,6 +1345,7 @@ export class DispatchService {
           remainingKm: p.remainingKm ?? null,
           network: p.network ?? null,
           source,
+          batteryPct: p.batteryPct ?? null,
         });
       // D-67: a late (older) ping is stored but never moves the last position back.
       if (t.lastPingAt === null || at > t.lastPingAt)
@@ -1195,6 +1356,7 @@ export class DispatchService {
           lastSpeedKmh: p.speedKmh == null ? null : p.speedKmh.toFixed(1),
           remainingKm: p.remainingKm == null ? null : p.remainingKm.toFixed(1),
           network: p.network ?? null,
+          ...(p.batteryPct == null ? {} : { lastBatteryPct: p.batteryPct }),
         });
       return { stored, at };
     });
@@ -1207,12 +1369,19 @@ export class DispatchService {
       (t.routeStops as unknown as Stop[]).length > 0
         ? (t.routeStops as unknown as Stop[])
         : ((r?.stops ?? []) as unknown as Stop[]);
-    const pings = await this.repo.pings(id, new Date(Date.now() - 24 * 3_600_000), 500);
+    const [pings, outcomes] = await Promise.all([
+      this.repo.pings(id, new Date(Date.now() - 24 * 3_600_000), 500),
+      this.deps.dispatchFleet.stopOutcomes(t),
+    ]);
     return {
       tripId: t.id,
       route:
         r === null ? null : { id: r.id, code: r.code, name: r.name, corridorName: r.corridorName },
-      stops: this.progress(stops, { lat: num(t.lastLat), lng: num(t.lastLng) }),
+      /** D-75 W18.08: `outcome` DELIVERED · FAILED · PENDING per shipment stop (null for waypoints). */
+      stops: this.progress(stops, { lat: num(t.lastLat), lng: num(t.lastLng) }).map((s) => ({
+        ...s,
+        outcome: s.shipmentId === null ? null : (outcomes.get(s.shipmentId)?.outcome ?? null),
+      })),
       breadcrumb: pings.reverse().map((x) => ({
         at: x.at,
         lat: Number(x.lat),
@@ -1243,6 +1412,7 @@ export class DispatchService {
       pingAgeSec:
         t.lastPingAt === null ? null : Math.round((Date.now() - t.lastPingAt.getTime()) / 1000),
       network: t.network,
+      batteryPct: t.lastBatteryPct,
       nextMilestone:
         next === null ? null : { name: next.name, distanceKm: next.distanceKm, etaAt: t.etaAt },
       etaAt: t.etaAt,
@@ -1760,13 +1930,15 @@ export class DispatchService {
   }
 
   private async tripViews(rows: readonly TripRow[]) {
-    const [vehicles, drivers, carriers, routes] = await Promise.all([
+    const [vehicles, drivers, carriers, routes, warehouses] = await Promise.all([
       this.repo.vehiclesByIds(rows.flatMap((t) => (t.vehicleId === null ? [] : [t.vehicleId]))),
       this.repo.driversByIds(rows.flatMap((t) => (t.driverId === null ? [] : [t.driverId]))),
       this.repo.carriersByIds(rows.flatMap((t) => (t.carrierId === null ? [] : [t.carrierId]))),
       this.repo.routesByIds(rows.flatMap((t) => (t.routeId === null ? [] : [t.routeId]))),
+      this.deps.warehousesService.findMany([...new Set(rows.map((t) => t.warehouseId))]),
     ]);
     return rows.map((t) => {
+      const stops = t.routeStops as unknown as Stop[];
       const v = vehicles.find((x) => x.id === t.vehicleId);
       const d = drivers.find((x) => x.id === t.driverId);
       const c = carriers.find((x) => x.id === t.carrierId);
@@ -1804,17 +1976,31 @@ export class DispatchService {
         driverResponse: t.driverResponse,
         driverResponseAt: t.driverResponseAt,
         driverResponseReason: t.driverResponseReason,
+        /** D-75: 1 = checklist + scan-out gates at depart (trips made after the D-75 deploy). */
+        flowVersion: t.flowVersion,
+        windowStart: t.windowStart,
+        windowEnd: t.windowEnd,
+        from: warehouses.find((w) => w.id === t.warehouseId)?.name ?? null,
+        to: stops.at(-1)?.name ?? null,
+        lastBatteryPct: t.lastBatteryPct,
         version: t.version,
       };
     });
   }
 
   private routeView(r: RouteRow) {
-    return { ...r, stops: r.stops as unknown as Stop[] };
+    return { ...r, stops: r.stops as unknown as Stop[], distanceKm: num(r.distanceKm) };
   }
 
   private vehicleView(v: VehicleRow) {
-    return { ...v, capacityKg: num(v.capacityKg) };
+    return {
+      ...v,
+      capacityKg: num(v.capacityKg),
+      capacityM3: num(v.capacityM3),
+      coldCapacityKg: num(v.coldCapacityKg),
+      coldMinC: num(v.coldMinC),
+      coldMaxC: num(v.coldMaxC),
+    };
   }
 
   private driverView(d: DriverRow) {
@@ -1824,7 +2010,13 @@ export class DispatchService {
   private checkShipments(
     warehouseId: string,
     ids: readonly string[],
-    facts: readonly { id: string; warehouseId: string; status: string; holdActive: boolean }[],
+    facts: readonly {
+      id: string;
+      warehouseId: string;
+      status: string;
+      holdActive: boolean;
+      rescheduledFor?: Date | null;
+    }[],
     allowed: readonly string[],
   ) {
     const issues: { path: string; message: string }[] = [];
@@ -1833,10 +2025,72 @@ export class DispatchService {
       if (f === undefined) issues.push({ path: 'body.shipmentIds', message: `${id} not found` });
       else if (f.warehouseId !== warehouseId)
         issues.push({ path: 'body.shipmentIds', message: `${id} is at another warehouse` });
+      else if (f.status === 'DELIVERY_FAILED' && f.rescheduledFor == null)
+        issues.push({
+          path: 'body.shipmentIds',
+          message: `${id} needs a re-delivery slot (REATTEMPT) first`,
+        });
       else if (!allowed.includes(f.status))
         issues.push({ path: 'body.shipmentIds', message: `${id} is ${f.status}` });
     }
     if (issues.length > 0) throw new ValidationError(issues);
+  }
+
+  /**
+   * D-75 re-delivery legs: a DELIVERY_FAILED shipment with a REATTEMPT slot joins as leg = last
+   * leg + 1, under its row lock (a failure clears the slot in the same lock), refused while an open
+   * trip holds it. Its boxes are scanned out again. Other shipments are leg 1.
+   */
+  private async legsFor(tx: Tx, facts: readonly { id: string; status: string }[]) {
+    const ids = facts.map((f) => f.id);
+    // W11.11: a shipment booked with a courier never goes on a trip (courier booking takes the same locks).
+    await this.deps.fulfilmentHandover.lockShipmentsInTx(tx, ids);
+    const booked = await this.repo.couriered(tx, ids);
+    if (booked.length > 0)
+      throw new ConflictError(
+        `Booked with a courier (AWB ${booked.map((b) => b.awbNo).join(', ')}); cancel the booking first`,
+        { details: { reason: 'ON_COURIER', shipmentIds: booked.map((b) => b.shipmentId) } },
+      );
+    const legs = new Map<string, number>();
+    const again = facts
+      .filter((f) => f.status === 'DELIVERY_FAILED')
+      .map((f) => f.id)
+      .sort();
+    for (const id of again) {
+      const s = await this.deps.fulfilmentHandover.lockForLeg(tx, id);
+      if (s === null) throw new NotFoundError('Shipment');
+      if (s.status !== 'DELIVERY_FAILED' || s.rescheduledFor === null)
+        throw new ConflictError(`${s.shipmentNo} has no re-delivery slot`, {
+          details: { reason: 'NO_REDELIVERY_SLOT', shipmentId: id },
+        });
+      const mine = await this.repo.legsOf([id], tx);
+      const open = mine.find((l) => ACTIVE_TRIP.includes(l.trip.status));
+      if (open !== undefined)
+        throw new ConflictError(`${s.shipmentNo} is on trip ${open.trip.tripNo}`, {
+          details: { reason: 'ON_ANOTHER_TRIP', tripNo: open.trip.tripNo },
+        });
+      legs.set(id, Math.max(1, ...mine.map((l) => l.leg)) + 1);
+      await this.deps.fulfilmentHandover.resetLoadsInTx(tx, { shipmentId: id });
+    }
+    return legs;
+  }
+
+  /**
+   * D-75 W11.12 gate: the trip of a DISPATCH_TRIP gate entry; the truck's outward pass and exit
+   * wait for the trip to depart.
+   */
+  async tripLeftForGate(tx: Tx, gateEntryId: string): Promise<{ tripId: string; tripNo: string }> {
+    const link = await this.repo.gateLinkOfEntry(tx, gateEntryId);
+    if (link === null)
+      throw new ConflictError('Link this gate entry to its dispatch trip first', {
+        details: { reason: 'TRIP_NOT_LINKED' },
+      });
+    const t = await this.repo.trip(link.tripId, tx);
+    if (t === null || (t.status !== 'DEPARTED' && t.status !== 'COMPLETED'))
+      throw new ConflictError(`Trip ${t?.tripNo ?? ''} has not departed yet`, {
+        details: { reason: 'TRIP_NOT_DEPARTED' },
+      });
+    return { tripId: t.id, tripNo: t.tripNo };
   }
 
   /** D-67: new trip version + `dispatch.trip_changed.v1` snapshot (logistics projection). */
@@ -1868,7 +2122,14 @@ export class DispatchService {
   ) {
     const driver = o.driverId === null ? null : await this.repo.driver(o.driverId, tx);
     if (o.driverId !== null && driver === null) throw new NotFoundError('Driver');
-    const vehicle = o.vehicleId === null ? null : await this.repo.vehicle(o.vehicleId, tx);
+    // A new vehicle is read under FOR SHARE: a service start (FOR UPDATE) waits for this trip, and
+    // this trip waits for a starting service and then sees MAINTENANCE (W18.11 race).
+    const vehicle =
+      o.vehicleId === null
+        ? null
+        : o.newVehicle
+          ? await this.repo.lockVehicle(tx, o.vehicleId, 'SHARE')
+          : await this.repo.vehicle(o.vehicleId, tx);
     if (o.vehicleId !== null && vehicle === null) throw new NotFoundError('Vehicle');
     if (o.newDriver && driver !== null) {
       if (driver.warehouseId !== null && driver.warehouseId !== warehouseId)
@@ -1979,5 +2240,12 @@ export class DispatchService {
       { userId: caller.userId, ip: caller.ip, requestId: caller.requestId },
       { action, targetType: 'trip', targetId: id, after: after as Record<string, unknown>, reason },
     );
+  }
+
+  /** D-76 #44: running costs (fuel, toll, upkeep) of trips, per trip with its shipments. */
+  async costsByTrip(
+    range: { gte: Date; lt: Date },
+  ): Promise<Awaited<ReturnType<Cradle['dispatchRepository']['costsByTrip']>>> {
+    return this.deps.dispatchRepository.costsByTrip(range.gte, range.lt);
   }
 }

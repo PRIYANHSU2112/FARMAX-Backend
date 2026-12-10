@@ -20,6 +20,13 @@ const REQUEST = {
   decidedAt: true,
   decidedBy: true,
   decisionNote: true,
+  poNo: true,
+  poIssuedAt: true,
+  subtotal: true,
+  taxTotal: true,
+  total: true,
+  closedAt: true,
+  closeReason: true,
   version: true,
   createdAt: true,
   updatedAt: true,
@@ -79,13 +86,53 @@ export class RestockRepository {
           ...(q.vendorId === undefined ? {} : { vendorId: q.vendorId }),
           ...(q.q === undefined || q.q === ''
             ? {}
-            : { requestNo: { contains: q.q.toUpperCase() } }),
+            : {
+                OR: [
+                  { requestNo: { contains: q.q.toUpperCase() } },
+                  { poNo: { contains: q.q.toUpperCase() } },
+                ],
+              }),
         },
         select: REQUEST,
         orderBy: { createdAt: 'desc' },
         take: q.limit,
       }),
     );
+  }
+
+  /**
+   * D-74 §10 prefill: last PO price per SKU from this vendor.
+   * shortcut: scans the vendor's priced PO lines (no vendor index); add (vendorId, poIssuedAt) if POs grow past ~50k.
+   */
+  /** D-74 dashboards: requests waiting for an approver. */
+  pendingApproval(scope: 'ALL' | readonly string[], warehouseId?: string) {
+    return this.db.wmsRestockRequest.count({
+      where: { status: 'PENDING_APPROVAL', ...(warehouseId !== undefined ? { destWarehouseId: warehouseId } : scope === 'ALL' ? {} : { destWarehouseId: { in: [...scope] } }) },
+    });
+  }
+
+  async lastPrices(vendorId: string, variantIds: readonly string[]) {
+    const rows = await this.db.$queryRaw<
+      { variantId: string; unitPrice: Prisma.Decimal; poNo: string; poIssuedAt: Date | null }[]
+    >(Prisma.sql`
+      SELECT DISTINCT ON (l."variantId") l."variantId", l."unitPrice", r."poNo", r."poIssuedAt"
+      FROM "warehouse_restock_lines" l JOIN "warehouse_restock_requests" r ON r."id" = l."requestId"
+      WHERE r."vendorId" = ${vendorId}::uuid AND r."poNo" IS NOT NULL AND l."unitPrice" IS NOT NULL
+        AND l."variantId" = ANY(${[...variantIds]}::uuid[])
+      ORDER BY l."variantId", r."poIssuedAt" DESC NULLS LAST`);
+    return new Map(rows.map((r) => [r.variantId, r]));
+  }
+
+  /** D-74: PO numbers of requests (gate lists). */
+  async poNumbers(ids: readonly string[]): Promise<Map<string, string>> {
+    if (ids.length === 0) return new Map();
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsRestockRequest.findMany({
+        where: { id: { in: [...new Set(ids)] }, poNo: { not: null } },
+        select: { id: true, poNo: true },
+      }),
+    );
+    return new Map(rows.map((r) => [r.id, r.poNo ?? '']));
   }
 
   async lockRequest(tx: Tx, id: string): Promise<RequestRow | null> {

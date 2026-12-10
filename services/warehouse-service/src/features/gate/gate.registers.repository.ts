@@ -15,6 +15,13 @@ const ASN = {
   expectedUnits: true,
   declaredNetKg: true,
   dockBookingId: true,
+  transportType: true,
+  carrierName: true,
+  is3pl: true,
+  driverName: true,
+  driverMobile: true,
+  sourceLocation: true,
+  awaitingDocuments: true,
   status: true,
   matchIssues: true,
   source: true,
@@ -221,6 +228,15 @@ export class GateRegistersRepository {
         take: limit,
       }),
     );
+  }
+
+  /** D-74: ASN driver name / mobile follow the driver retention (ETA older than the cut-off). */
+  async redactAsnDrivers(before: Date): Promise<number> {
+    const r = await this.db.wmsAsn.updateMany({
+      where: { etaAt: { lt: before }, OR: [{ driverMobile: { not: null } }, { driverName: { not: null } }] },
+      data: { driverMobile: null, driverName: null },
+    });
+    return r.count;
   }
 
   async anonymizeVisitor(tx: Tx, id: string, name: string): Promise<void> {

@@ -6,6 +6,7 @@ import {
 } from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
+import { renderDocPdf } from '../../adapters/doc-pdf.js';
 import { uuidv7 } from '../../adapters/uuid.js';
 import type { Caller } from '../../middleware/guards.js';
 import { type Paging, decodeCursor, offsetOf, toPageResult } from '../../middleware/paging.js';
@@ -15,6 +16,10 @@ import type { RequestRow, TransferRow } from './restock.repository.js';
 const actorOf = (c: Caller) => ({ userId: c.userId, ip: c.ip, requestId: c.requestId });
 const ymd = (d: Date | null) => (d === null ? null : d.toISOString().slice(0, 10));
 const monthStart = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
+/** Money in integer paise (Decimal(14,2) columns) so totals never drift. */
+const paise = (v: { toString(): string } | number | null | undefined): number | null =>
+  v === null || v === undefined ? null : Math.round(Number(v.toString()) * 100);
+const rupees = (p: number | null) => (p === null ? null : (p / 100).toFixed(2));
 
 export interface RequestInput {
   type: 'PROCUREMENT' | 'TRANSFER';
@@ -24,7 +29,8 @@ export interface RequestInput {
   requiredBy: string;
   periodMonth?: string;
   notes?: string | null;
-  lines: { variantId: string; requestedQty: number }[];
+  /** D-74: `unitPrice` (₹ excl. GST) on PROCUREMENT lines only. */
+  lines: { variantId: string; requestedQty: number; unitPrice?: number | null }[];
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -36,6 +42,7 @@ const STATUS_LABEL: Record<string, string> = {
   IN_TRANSIT: 'In transit',
   PARTIALLY_RECEIVED: 'Partially received',
   RECEIVED: 'Received',
+  CLOSED: 'Closed',
 };
 
 /**
@@ -56,6 +63,7 @@ export class RestockService {
       | 'runInTransaction'
       | 'auditService'
       | 'assetsService'
+      | 'approvalsService'
     >,
   ) {}
 
@@ -65,12 +73,30 @@ export class RestockService {
 
   // ── requests ──
 
-  async prefill(caller: Caller, warehouseId: string, variantIds: readonly string[]) {
+  /** D-74 dashboards: restock requests / POs waiting for approval. */
+  async pendingApproval(scope: 'ALL' | readonly string[], warehouseId?: string): Promise<number> {
+    return this.repo.pendingApproval(scope, warehouseId);
+  }
+
+  async prefill(
+    caller: Caller,
+    warehouseId: string,
+    variantIds: readonly string[],
+    vendorId?: string,
+  ) {
     caller.access.require('inventory.view', warehouseId);
-    const levels = await this.deps.stockService.levelsFor(warehouseId, variantIds);
+    const [levels, last] = await Promise.all([
+      this.deps.stockService.levelsFor(warehouseId, variantIds),
+      vendorId === undefined ? new Map<string, never>() : this.repo.lastPrices(vendorId, variantIds),
+    ]);
     return variantIds.map((variantId) => {
       const l = levels.get(variantId);
+      const p = last.get(variantId);
       return {
+        lastPrice:
+          p === undefined
+            ? null
+            : { unitPrice: p.unitPrice.toFixed(2), poNo: p.poNo, at: p.poIssuedAt?.toISOString() ?? null },
         variantId,
         sku: l?.sku ?? null,
         name: l?.name ?? null,
@@ -121,6 +147,7 @@ export class RestockService {
           requestedQty: l.requestedQty,
           availableAtRequest: levels.get(l.variantId)?.available ?? 0,
           suggestedQty: levels.get(l.variantId)?.suggested ?? 0,
+          unitPrice: l.unitPrice ?? null,
         })),
       );
       await this.deps.auditService.record(tx, actorOf(caller), {
@@ -153,7 +180,11 @@ export class RestockService {
         requiredBy: input.requiredBy ?? ymd(r.requiredBy) ?? '',
         lines:
           input.lines ??
-          r.lines.map((l) => ({ variantId: l.variantId, requestedQty: l.requestedQty })),
+          r.lines.map((l) => ({
+            variantId: l.variantId,
+            requestedQty: l.requestedQty,
+            unitPrice: l.unitPrice === null ? null : Number(l.unitPrice),
+          })),
       };
       this.assertShape(merged);
       await this.repo.updateRequest(tx, id, {
@@ -176,6 +207,7 @@ export class RestockService {
             requestedQty: l.requestedQty,
             availableAtRequest: levels.get(l.variantId)?.available ?? 0,
             suggestedQty: levels.get(l.variantId)?.suggested ?? 0,
+            unitPrice: l.unitPrice ?? null,
           })),
         );
       }
@@ -217,40 +249,162 @@ export class RestockService {
     caller: Caller,
     id: string,
     approve: boolean,
-    input: { note?: string | null; lines?: { variantId: string; approvedQty: number }[] },
+    input: {
+      note?: string | null;
+      lines?: { variantId: string; approvedQty: number; unitPrice?: number | null }[];
+    },
   ) {
     await this.deps.runInTransaction(async (tx) => {
       const r = await this.repo.lockRequest(tx, id);
       if (r === null) throw new NotFoundError('Restock request');
-      if (!caller.access.isGlobal('inventory.restock_approve')) throw new ForbiddenError();
       if (r.status !== 'PENDING_APPROVAL')
         throw this.state(`The request is ${STATUS_LABEL[r.status] ?? r.status}`);
       if (r.createdBy === caller.userId || r.submittedBy === caller.userId)
         throw new ForbiddenError(
           'Another person must approve this request (segregation of duties)',
         );
-      if (approve)
-        for (const l of r.lines) {
-          const set = input.lines?.find((x) => x.variantId === l.variantId);
-          await this.repo.updateLine(tx, id, l.variantId, {
-            approvedQty: set?.approvedQty ?? l.requestedQty,
+      const procurement = r.type === 'PROCUREMENT';
+      if (!procurement && input.lines?.some((l) => l.unitPrice !== undefined && l.unitPrice !== null))
+        throw new ValidationError([{ path: 'body.lines.unitPrice', message: 'is for procurement requests only' }]);
+      const facts = new Map(
+        (await this.deps.stockService.projection(r.lines.map((l) => l.variantId))).map((v) => [v.variantId, v]),
+      );
+      // D-74 decision 3/4: tier from the matrix on the approved size; an approved PROCUREMENT request is the PO.
+      const lines = r.lines.map((l) => {
+        const set = input.lines?.find((x) => x.variantId === l.variantId);
+        const qty = set?.approvedQty ?? l.requestedQty;
+        const price = set?.unitPrice === undefined ? paise(l.unitPrice) : paise(set.unitPrice);
+        const f = facts.get(l.variantId);
+        const gst = f?.gstRate === null || f?.gstRate === undefined ? null : Number(f.gstRate);
+        const total = price === null ? null : price * qty;
+        return { l, qty, price, gst, hsn: f?.hsnCode ?? null, total, tax: total === null ? null : Math.round((total * (gst ?? 0)) / 100), valueP: price ?? paise(f?.sellingPrice ?? f?.mrp) };
+      });
+      const valued = lines.every((x) => x.valueP !== null);
+      const tier = await this.deps.approvalsService.evaluate(
+        'RESTOCK',
+        {
+          units: lines.reduce((s, x) => s + x.qty, 0),
+          pct: null,
+          value: valued ? lines.reduce((s, x) => s + (x.valueP ?? 0) * x.qty, 0) / 100 : null,
+        },
+        tx,
+      );
+      if (!caller.access.isGlobal(tier.permission))
+        throw new ForbiddenError(`Needs ${tier.label} (${tier.permission})`);
+      let po: { poNo: string; subtotal: number | null; tax: number | null } | null = null;
+      if (approve) {
+        for (const x of lines)
+          await this.repo.updateLine(tx, id, x.l.variantId, {
+            approvedQty: x.qty,
+            ...(procurement
+              ? { unitPrice: rupees(x.price), gstRate: x.gst, hsnCode: x.hsn, lineTotal: rupees(x.total) }
+              : {}),
           });
+        if (procurement) {
+          const priced = lines.every((x) => x.total !== null);
+          po = {
+            poNo: await this.deps.stockService.nextDocNo(tx, 'PO'),
+            subtotal: priced ? lines.reduce((s, x) => s + (x.total ?? 0), 0) : null,
+            tax: priced ? lines.reduce((s, x) => s + (x.tax ?? 0), 0) : null,
+          };
         }
+      }
       await this.repo.updateRequest(tx, id, {
         status: approve ? 'APPROVED' : 'REJECTED',
         decidedAt: new Date(),
         decidedBy: caller.userId,
         decisionNote: input.note ?? null,
+        ...(po === null
+          ? {}
+          : {
+              poNo: po.poNo,
+              poIssuedAt: new Date(),
+              subtotal: rupees(po.subtotal),
+              taxTotal: rupees(po.tax),
+              total: po.subtotal === null || po.tax === null ? null : rupees(po.subtotal + po.tax),
+            }),
       });
       await this.deps.auditService.record(tx, actorOf(caller), {
         action: approve ? 'restock.approved' : 'restock.rejected',
         targetType: 'restock_request',
         targetId: id,
-        after: input,
+        after: { ...input, tier: tier.tier, poNo: po?.poNo ?? null },
         reason: input.note ?? null,
       });
     });
     return this.view(caller, id);
+  }
+
+  /** D-74 §10: short-close an approved / partly received PO (gate stops matching it). */
+  async close(caller: Caller, id: string, reason: string) {
+    await this.deps.runInTransaction(async (tx) => {
+      const r = await this.repo.lockRequest(tx, id);
+      if (r === null) throw new NotFoundError('Restock request');
+      if (!caller.access.isGlobal('inventory.restock_approve')) throw new ForbiddenError();
+      if (r.type !== 'PROCUREMENT' || !['APPROVED', 'PARTIALLY_RECEIVED'].includes(r.status))
+        throw this.state(`Only an open PO can be closed (it is ${STATUS_LABEL[r.status] ?? r.status})`);
+      await this.repo.updateRequest(tx, id, {
+        status: 'CLOSED',
+        closedAt: new Date(),
+        closedBy: caller.userId,
+        closeReason: reason,
+      });
+      await this.deps.auditService.record(tx, actorOf(caller), {
+        action: 'restock.closed',
+        targetType: 'restock_request',
+        targetId: id,
+        before: { status: r.status },
+        after: { status: 'CLOSED' },
+        reason,
+      });
+    });
+    return this.view(caller, id);
+  }
+
+  /** D-74 §10: PO PDF (approved PROCUREMENT requests only). */
+  async poPdf(caller: Caller, id: string) {
+    const v = await this.view(caller, id);
+    const r = await this.repo.request(id);
+    if (r?.poNo === null || r?.poNo === undefined) throw this.state('No PO has been issued for this request');
+    return {
+      name: r.poNo,
+      file: await renderDocPdf({
+        kicker: 'Purchase order',
+        title: r.poNo,
+        subtitle: `${v.vendor?.name ?? 'Vendor'} → ${v.destination.name ?? 'Warehouse'}`,
+        facts: [
+          ['Request', r.requestNo],
+          ['Issued', r.poIssuedAt?.toISOString().slice(0, 10) ?? null],
+          ['Required by', ymd(r.requiredBy)],
+          ['Status', STATUS_LABEL[r.status] ?? r.status],
+        ],
+        columns: [
+          { label: 'SKU', width: 80 },
+          { label: 'Product', width: 150 },
+          { label: 'HSN', width: 50 },
+          { label: 'Qty', width: 40, align: 'right' },
+          { label: 'Rate ₹', width: 60, align: 'right' },
+          { label: 'GST %', width: 40, align: 'right' },
+          { label: 'Amount ₹', width: 70, align: 'right' },
+        ],
+        rows: v.lines.map((l) => [
+          l.sku ?? '—',
+          l.name ?? '—',
+          l.hsnCode ?? '—',
+          String(l.approvedQty ?? l.requestedQty),
+          l.unitPrice ?? '—',
+          l.gstRate ?? '—',
+          l.lineTotal ?? '—',
+        ]),
+        totals: [
+          ['Subtotal', r.subtotal?.toFixed(2) ?? '—'],
+          ['GST', r.taxTotal?.toFixed(2) ?? '—'],
+          ['Total', r.total?.toFixed(2) ?? '—'],
+        ],
+        footer: 'Prices exclude GST unless stated. Generated by FarmX WMS.',
+        at: new Date(),
+      }),
+    };
   }
 
   async list(
@@ -316,7 +470,23 @@ export class RestockService {
         approvedQty: l.approvedQty,
         dispatchedQty: l.dispatchedQty,
         receivedQty: l.receivedQty,
+        acceptedQty: l.acceptedQty,
+        unitPrice: l.unitPrice?.toFixed(2) ?? null,
+        gstRate: l.gstRate?.toFixed(2) ?? null,
+        hsnCode: l.hsnCode,
+        lineTotal: l.lineTotal?.toFixed(2) ?? null,
       })),
+      po:
+        r.poNo === null
+          ? null
+          : {
+              poNo: r.poNo,
+              issuedAt: r.poIssuedAt,
+              total: r.total?.toFixed(2) ?? null,
+              pdfPath: `stock/restock-requests/${r.id}/po.pdf`,
+            },
+      closedAt: r.closedAt,
+      closeReason: r.closeReason,
       approvalSummary: {
         products: r.lines.length,
         requestedPacks: r.lines.reduce((s, l) => s + l.requestedQty, 0),
@@ -672,6 +842,11 @@ export class RestockService {
   // ── D-62 gate: the approved procurement request is the gate's purchase order ──
 
   /** Approved / partly received PROCUREMENT requests of a warehouse (PO dropdown). */
+  /** D-74: request id → PO number (approved PROCUREMENT only). */
+  poNumbers(ids: readonly string[]) {
+    return this.repo.poNumbers(ids);
+  }
+
   openProcurement(q: { warehouseId: string; vendorId?: string; q?: string; limit: number }) {
     return this.repo.openProcurement(q);
   }
@@ -718,6 +893,40 @@ export class RestockService {
     await this.repo.updateRequest(tx, requestId, {
       status: open ? 'PARTIALLY_RECEIVED' : 'RECEIVED',
     });
+  }
+
+  /** D-74 GRN: PO lines get the accepted quantity (receivedQty stays the physical CN figure). */
+  async applyGrn(
+    tx: Tx,
+    requestId: string,
+    lines: readonly { variantId: string; qty: number }[],
+  ): Promise<void> {
+    const r = await this.repo.lockRequest(tx, requestId);
+    if (r === null) return;
+    for (const l of lines)
+      if (l.qty > 0 && r.lines.some((x) => x.variantId === l.variantId))
+        await this.repo.updateLine(tx, requestId, l.variantId, { acceptedQty: { increment: l.qty } });
+  }
+
+  /** D-74 CN void: the physical quantity goes back to open on the PO. */
+  async revertProcurementReceipt(
+    tx: Tx,
+    requestId: string,
+    lines: readonly { variantId: string; qty: number }[],
+  ): Promise<void> {
+    const r = await this.repo.lockRequest(tx, requestId);
+    if (r === null) return;
+    for (const l of lines) {
+      const x = r.lines.find((y) => y.variantId === l.variantId);
+      if (x !== undefined)
+        await this.repo.updateLine(tx, requestId, l.variantId, {
+          receivedQty: Math.max(0, x.receivedQty - l.qty),
+        });
+    }
+    const after = await this.repo.request(requestId, tx);
+    const got = (after?.lines ?? []).some((l) => l.receivedQty > 0);
+    if (r.status === 'PARTIALLY_RECEIVED' || r.status === 'RECEIVED')
+      await this.repo.updateRequest(tx, requestId, { status: got ? 'PARTIALLY_RECEIVED' : 'APPROVED' });
   }
 
   async transfers(
@@ -806,8 +1015,26 @@ export class RestockService {
       statusLabel: STATUS_LABEL[r.status] ?? r.status,
       products: r.lines.length,
       requestedPacks: r.lines.reduce((s, l) => s + l.requestedQty, 0),
+      poNo: r.poNo,
+      ...this.money(r),
       createdAt: r.createdAt,
     };
+  }
+
+  /** Stored PO totals once approved; before that the subtotal of the priced request (GST unknown). */
+  private money(r: RequestRow) {
+    if (r.poNo !== null)
+      return {
+        subtotal: r.subtotal?.toFixed(2) ?? null,
+        taxTotal: r.taxTotal?.toFixed(2) ?? null,
+        total: r.total?.toFixed(2) ?? null,
+      };
+    const ps = r.lines.map((l) => paise(l.unitPrice));
+    const sub =
+      r.type !== 'PROCUREMENT' || ps.some((p) => p === null)
+        ? null
+        : r.lines.reduce((s, l, i) => s + (ps[i] ?? 0) * (l.approvedQty ?? l.requestedQty), 0);
+    return { subtotal: rupees(sub), taxTotal: null, total: null };
   }
 
   private async names(ids: readonly (string | null)[]) {
@@ -822,8 +1049,10 @@ export class RestockService {
     sourceWarehouseId?: string | null;
     destWarehouseId: string;
     vendorId?: string | null;
-    lines: { variantId: string }[];
+    lines: { variantId: string; unitPrice?: number | null }[];
   }) {
+    if (r.type === 'TRANSFER' && r.lines.some((l) => (l.unitPrice ?? null) !== null))
+      throw new ValidationError([{ path: 'body.lines.unitPrice', message: 'is for procurement requests only' }]);
     if (r.type === 'TRANSFER' && (r.sourceWarehouseId ?? null) === null)
       throw new ValidationError([
         { path: 'body.sourceWarehouseId', message: 'choose the source warehouse' },

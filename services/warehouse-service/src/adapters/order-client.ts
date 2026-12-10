@@ -206,6 +206,36 @@ export class OrderClient {
     return r;
   }
 
+  /**
+   * D-74 header search: invoice number → order (exact). 150 ms budget; null when unknown, slow or
+   * unreachable, so search never waits on order-service.
+   */
+  async invoiceLookup(no: string): Promise<{
+    orderId: string;
+    orderNo: string;
+    invoiceNo: string;
+    shipmentId: string | null;
+  } | null> {
+    const r = await this.send(
+      'GET',
+      `/internal/invoices/lookup?no=${encodeURIComponent(no)}`,
+      undefined,
+      150,
+    );
+    return r.kind === 'ok'
+      ? (
+          r.body as {
+            data: {
+              orderId: string;
+              orderNo: string;
+              invoiceNo: string;
+              shipmentId: string | null;
+            };
+          }
+        ).data
+      : null;
+  }
+
   /** Raw call that keeps the status and body (callers that must read 409 details). */
   private async send(
     method: 'GET' | 'POST',

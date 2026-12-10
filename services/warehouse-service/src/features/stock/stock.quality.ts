@@ -38,6 +38,7 @@ export class StockQuality {
       | 'logger'
       | 'fulfilmentQueries'
       | 'warehousesService'
+      | 'stockInboundRepository'
     >,
   ) {}
 
@@ -55,6 +56,8 @@ export class StockQuality {
       'quality.batch_state_changed.v1': async (e, tx) => {
         const d = e.data as QualityBatchStateChangedV1;
         await this.repo.setCertificate(tx, d.batchId, d.certificateStatus, d.coaRef);
+        // D-74: batch state for GRN auto-release and the handheld release key (newest version wins).
+        await this.repo.setQualityState(tx, d.batchId, d.state, d.version);
       },
       'quality.decision_requested.v1': (e, tx) =>
         this.plan(tx, e.data as QualityDecisionRequestedV1, e.correlationId),
@@ -150,14 +153,21 @@ export class StockQuality {
     }
     const positions = await stockRepository.lockBatchPositions(tx, warehouseId, t.batchId);
     const release = t.kind === 'RELEASE';
+    // D-74 §9: QC_HOLD still waiting for its GRN stays held (the GRN post releases it later).
+    let releasable = release
+      ? positions.reduce((s, p) => s + p.qcHold, 0) -
+        (await this.deps.stockInboundRepository.pendingGrn(tx, warehouseId, t.batchId))
+      : 0;
     const moves: StockMove[] = [];
     for (const p of positions) {
-      if (p.qcHold > 0)
+      const n = release ? Math.min(p.qcHold, Math.max(0, releasable)) : p.qcHold;
+      if (release) releasable -= n;
+      if (n > 0)
         moves.push({
           type: release ? 'QC_RELEASE' : 'QUARANTINE',
           from: 'QC_HOLD',
           to: release ? 'AVAILABLE' : 'QUARANTINED',
-          qty: p.qcHold,
+          qty: n,
           source: { id: p.id },
         });
       if (!release && p.available > 0)

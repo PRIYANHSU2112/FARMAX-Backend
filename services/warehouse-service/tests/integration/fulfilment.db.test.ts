@@ -3,8 +3,10 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { FulfilmentFacts } from '../../src/adapters/order-client.js';
+import { invoiceLinesHash } from '../../src/features/fulfilment/fulfilment.rules.js';
 import {
   DB_URL,
+  TEMPLATE,
   buildTestApp,
   call,
   data,
@@ -12,6 +14,7 @@ import {
   errorOf,
   inventoryCutover,
   inventoryReservations,
+  members,
   orderService,
   outbox,
   productFacts,
@@ -114,7 +117,14 @@ const stockIn = async (
   warehouseId: string,
   lines: { variantId: string; batchNo: string; expiryDate: string; qty: number; binId: string }[],
 ) => {
-  const r = await call(app, 'POST', '/wms/stock/receipts', admin, { warehouseId, lines }, idem());
+  const r = await call(
+    app,
+    'POST',
+    '/admin/wms/stock/receipts',
+    admin,
+    { warehouseId, lines },
+    idem(),
+  );
   expect(r.statusCode, r.body).toBe(201);
   for (const l of data<{ lines: { batchId: string }[] }>(r).lines)
     await call(app, 'POST', '/wms/stock/quality/release', admin, {
@@ -726,5 +736,351 @@ describe.skipIf(DB_URL === undefined)('D-57b fulfilment core against Postgres', 
       `/admin/wms/fulfilment/shelf-life-rules/${data<{ id: string }>(rule).id}`,
       admin,
     );
+  });
+
+  // ── D-75 P1: fulfilment control + invoice at confirmation ──
+
+  const repo = () => app.diContainer.resolve('fulfilmentRepository');
+  const control = () => app.diContainer.resolve('fulfilmentControl');
+  const invoices = () => app.diContainer.resolve('fulfilmentInvoices');
+  const C = randomUUID();
+  const D = randomUUID();
+  const picker = randomUUID();
+
+  it('D-75 auto FEFO after release → invoice from planned lines → amendment re-issues → documents', async () => {
+    productFacts.set(
+      C,
+      facts(C, `VC-${C.slice(0, 4)}`, 'IB vaccine 1000 doses', { weightGrams: 100 }),
+    );
+    await stockIn(W.id, [
+      {
+        variantId: C,
+        batchNo: `C1-${TAG}`,
+        expiryDate: '2027-02-01',
+        qty: 10,
+        binId: W.bins[0] ?? '',
+      },
+      {
+        variantId: C,
+        batchNo: `C2-${TAG}`,
+        expiryDate: '2027-08-01',
+        qty: 20,
+        binId: W.bins[1] ?? '',
+      },
+    ]);
+    const o = await placeOrder([{ variantId: C, qty: 12, warehouseId: W.id }]);
+    const sid = o.shipments[0]?.id ?? '';
+    expect(o.shipments[0]?.status).toBe('RELEASED');
+    // The sweep sees it while the post-release job has not run.
+    const ctlRepo = app.diContainer.resolve('fulfilmentControlRepository');
+    expect(
+      (await ctlRepo.stuckReleased(new Date(Date.now() + 60_000), 500)).some((r) => r.id === sid),
+    ).toBe(true);
+
+    expect(await control().onReleased(sid)).toBe('ALLOCATED');
+    expect(await control().onReleased(sid)).toBe('SKIPPED');
+    let s = await repo().shipment(sid);
+    expect(s?.status).toBe('ALLOCATED');
+    expect(s?.invoiceDirtyAt).not.toBeNull();
+    const daily = await app.diContainer
+      .resolve('db')
+      .wmsFulfilmentDaily.findMany({
+        where: { warehouseId: W.id },
+        select: { autoAllocated: true },
+      });
+    expect(daily.reduce((n, d) => n + d.autoAllocated, 0)).toBeGreaterThanOrEqual(1);
+
+    const calls = orderService.invoiceCalls.length;
+    expect(await invoices().runOrder(o.orderId)).toEqual({ settled: 1, refused: 0 });
+    expect(orderService.invoiceCalls.slice(calls)).toEqual([
+      expect.objectContaining({ shipmentId: sid, lines: [{ lineNo: 1, qty: 12 }] }),
+    ]);
+    s = await repo().shipment(sid);
+    const first = s?.invoiceDocNo ?? '';
+    expect(first).toMatch(/^FX\/2627\//);
+    expect(s).toMatchObject({
+      invoiceHash: invoiceLinesHash([{ lineNo: 1, qty: 12 }]),
+      invoiceDirtyAt: null,
+    });
+    // Clean: a second run calls nothing.
+    await invoices().runOrder(o.orderId);
+    expect(orderService.invoiceCalls.length).toBe(calls + 1);
+
+    const docs = await call(app, 'GET', `/wms/fulfilment/shipments/${sid}/documents`, admin);
+    expect(docs.statusCode, docs.body).toBe(200);
+    expect(data<Record<string, Record<string, unknown>>>(docs)).toMatchObject({
+      payment: { type: 'PREPAID', verified: true, outstandingPaise: 0 },
+      invoice: { status: 'ISSUED', docNo: first, invoiceAt: 'CONFIRMATION' },
+      deliveryNote: { status: 'AVAILABLE', pdfPath: `/fulfilment/shipments/${sid}/manifest.pdf` },
+      ewayBill: { required: false, status: 'NOT_REQUIRED' },
+    });
+
+    // Amendment (2 units cancelled): flag set in the same tx, job voids + re-issues.
+    await deliver(app, 'inventory.reservation_released.v1', {
+      reservationId: o.reservationId,
+      orderRef: o.orderId,
+      scope: 'PARTIAL',
+      lines: [{ variantId: C, qty: 2, warehouseId: W.id }],
+    });
+    s = await repo().shipment(sid);
+    expect(s?.lines[0]).toMatchObject({ qty: 12, cancelledQty: 2, allocatedQty: 10 });
+    expect(s?.invoiceDirtyAt).not.toBeNull();
+    const mid = data<{ invoice: { status: string } }>(
+      await call(app, 'GET', `/admin/wms/fulfilment/shipments/${sid}/documents`, admin),
+    );
+    expect(mid.invoice.status).toBe('UPDATING');
+    await invoices().runOrder(o.orderId);
+    expect(orderService.invoiceCalls.at(-1)?.lines).toEqual([{ lineNo: 1, qty: 10 }]);
+    s = await repo().shipment(sid);
+    expect(s?.invoiceReplacedDocNo).toBe(first);
+    expect(s?.invoiceDocNo).not.toBe(first);
+    expect(s?.invoiceDirtyAt).toBeNull();
+    const notes = await app.diContainer
+      .resolve('db')
+      .wmsShipmentEvent.count({ where: { shipmentId: sid, action: 'INVOICE_ISSUED' } });
+    expect(notes).toBe(2);
+
+    const alloc = data<{ steps: { key: string; status: string }[]; nodes: { state: string }[] }>(
+      await call(app, 'GET', `/wms/fulfilment/orders/${o.orderId}/allocation`, admin),
+    );
+    expect(alloc.steps.map((x) => [x.key, x.status])).toEqual([
+      ['PREFERRED_NODE', 'SELECTED'],
+      ['MOTHER_WAREHOUSE', 'STANDBY'],
+      ['VENDOR', 'NOT_AVAILABLE'],
+    ]);
+    expect(alloc.nodes[0]?.state).toBe('ALLOCATED');
+    const detail = data<{ paymentVerified: boolean; deliveryType: string; dueAt: string | null }>(
+      await call(app, 'GET', `/wms/fulfilment/orders/${o.orderId}`, admin),
+    );
+    expect(detail).toMatchObject({ paymentVerified: true, deliveryType: 'STANDARD' });
+  });
+
+  it('D-75 pick plan → Confirm & assign ×10 (one task, picker notified) → summary + ops tabs', async () => {
+    members.set(W.id, new Map([[picker, { roleId: TEMPLATE.id, roleKey: 'picker' }]]));
+    const o = await placeOrder([{ variantId: C, qty: 3, warehouseId: W.id }]);
+    const sid = o.shipments[0]?.id ?? '';
+    await control().onReleased(sid);
+
+    const plan = data<{
+      suggestedPicker: { userId: string } | null;
+      lines: {
+        batchNo: string;
+        qty: number;
+        bin: { code: string } | null;
+        pallet: string | null;
+        quality: string | null;
+      }[];
+      actions: { assign: boolean };
+    }>(await call(app, 'GET', `/wms/fulfilment/shipments/${sid}/pick-plan`, admin));
+    expect(plan.suggestedPicker?.userId).toBe(picker);
+    expect(plan.actions.assign).toBe(true);
+    // C1 is held by the first order: FEFO takes the next lot.
+    expect(plan.lines[0]).toMatchObject({ batchNo: `C2-${TAG}`, qty: 3, pallet: null });
+    expect(plan.lines[0]?.bin?.code).toBeTruthy();
+
+    const stranger = await call(app, 'POST', `/wms/fulfilment/shipments/${sid}/assign`, admin, {
+      assigneeUserId: randomUUID(),
+    });
+    expect(stranger.statusCode).toBe(422);
+    expect(errorOf(stranger).details?.reason).toBe('NOT_A_MEMBER');
+
+    const runs = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        call(app, 'POST', `/wms/fulfilment/shipments/${sid}/assign`, admin, {}),
+      ),
+    );
+    expect(runs.map((r) => r.statusCode).sort()).toEqual([200, ...Array<number>(9).fill(409)]);
+    const won = runs.find((r) => r.statusCode === 200);
+    if (won === undefined) throw new Error('no assign succeeded');
+    const task = data<{ task: { taskNo: string; assigneeUserId: string } }>(won).task;
+    expect(task.assigneeUserId).toBe(picker);
+    expect(
+      await app.diContainer
+        .resolve('db')
+        .wmsTask.count({ where: { shipmentId: sid, status: { not: 'CANCELLED' } } }),
+    ).toBe(1);
+    const s = await repo().shipment(sid);
+    expect(s?.status).toBe('ASSIGNED');
+    expect(s?.warehouseConfirmedBy).toBe(admin);
+    const notices = await outbox(app, 'warehouse.user_notice.v1', W.id);
+    expect(notices.some((n) => n.userId === picker && n.refNo === task.taskNo)).toBe(true);
+
+    const sum = await call(
+      app,
+      'GET',
+      `/wms/fulfilment/control/summary?warehouseId=${W.id}`,
+      admin,
+    );
+    expect(sum.statusCode, sum.body).toBe(200);
+    const k = data<{ kpis: Record<string, number>; rules: { steps: { status: string }[] } }>(sum);
+    expect(k.kpis.autoAllocated).toBeGreaterThanOrEqual(2);
+    expect(k.kpis.prepaidOrders).toBeGreaterThanOrEqual(2);
+    expect(k.rules.steps[2]?.status).toBe('NOT_AVAILABLE');
+    expect(
+      (await call(app, 'GET', '/admin/wms/fulfilment/control/summary', admin)).statusCode,
+    ).toBe(200);
+
+    const page1 = await call(
+      app,
+      'GET',
+      `/wms/fulfilment/ops/orders?warehouseId=${W.id}&tab=all&limit=1`,
+      admin,
+    );
+    expect(page1.statusCode, page1.body).toBe(200);
+    const b1 = page1.json<{
+      data: { shipmentId: string }[];
+      meta: { nextCursor: string | null; counts: { all: number } };
+    }>();
+    expect(b1.meta.counts.all).toBeGreaterThanOrEqual(2);
+    expect(b1.meta.nextCursor).not.toBeNull();
+    const page2 = page1.json<{ meta: { nextCursor: string } }>().meta.nextCursor;
+    const b2 = (
+      await call(
+        app,
+        'GET',
+        `/wms/fulfilment/ops/orders?warehouseId=${W.id}&tab=all&limit=1&cursor=${page2}`,
+        admin,
+      )
+    ).json<{ data: { shipmentId: string }[]; meta: { counts: unknown } }>();
+    expect(b2.data[0]?.shipmentId).not.toBe(b1.data[0]?.shipmentId);
+    expect(b2.meta.counts).toBeNull();
+    const hv = (
+      await call(app, 'GET', `/wms/fulfilment/ops/orders?warehouseId=${W.id}&tab=high_value`, admin)
+    ).json<{ data: unknown[] }>();
+    expect(hv.data).toHaveLength(0);
+    const bad = await call(app, 'GET', `/wms/fulfilment/ops/orders?cursor=bm9wZQ`, admin);
+    expect(bad.statusCode).toBe(422);
+  });
+
+  it('D-75 two shipments: auto FEFO ×10 race, two-pass invoice, 3 tries → error + alert, retry', async () => {
+    productFacts.set(
+      D,
+      facts(D, `VD-${D.slice(0, 4)}`, 'ND vaccine 500 doses', { weightGrams: 100 }),
+    );
+    await stockIn(W2.id, [
+      {
+        variantId: D,
+        batchNo: `D1-${TAG}`,
+        expiryDate: '2027-04-01',
+        qty: 10,
+        binId: W2.bins[1] ?? '',
+      },
+    ]);
+    const o = await placeOrder([
+      { variantId: C, qty: 3, warehouseId: W.id },
+      { variantId: D, qty: 2, warehouseId: W2.id },
+    ]);
+    const [a, b] = [...o.shipments].sort((x, y) =>
+      x.warehouseId === W.id ? -1 : y.warehouseId === W.id ? 1 : 0,
+    );
+    const before = (await summary(W2.id, D))?.reserved ?? 0;
+    await Promise.all(
+      [a, b].flatMap((s) => Array.from({ length: 5 }, () => control().onReleased(s?.id ?? ''))),
+    );
+    expect((await repo().shipment(a?.id ?? ''))?.status).toBe('ALLOCATED');
+    expect((await repo().shipment(b?.id ?? ''))?.lines[0]?.allocatedQty).toBe(2);
+    expect((await summary(W2.id, D))?.reserved).toBe(before + 2);
+
+    // Pass 1 refuses B (quantity still held by A's old invoice), pass 2 issues it.
+    orderService.refuseOnce.add(b?.id ?? '');
+    const calls = orderService.invoiceCalls.length;
+    expect(await invoices().runOrder(o.orderId)).toEqual({ settled: 2, refused: 0 });
+    expect(orderService.invoiceCalls.length).toBe(calls + 3);
+    expect((await repo().shipment(b?.id ?? ''))?.invoiceDocNo).toBeTruthy();
+
+    // Every try refused: retried by the queue, then the error + INVOICE alert.
+    await deliver(app, 'inventory.reservation_released.v1', {
+      reservationId: o.reservationId,
+      orderRef: o.orderId,
+      scope: 'PARTIAL',
+      lines: [{ variantId: C, qty: 1, warehouseId: W.id }],
+    });
+    orderService.invoiceAnswer = {
+      ok: false,
+      conflict: { message: 'Buyer GSTIN is invalid', details: { reason: 'INVOICE_INVALID' } },
+    };
+    await expect(invoices().runOrder(o.orderId, 1)).rejects.toThrow(/retrying/);
+    expect(await invoices().runOrder(o.orderId, 3)).toEqual({ settled: 0, refused: 1 });
+    orderService.invoiceAnswer = null;
+    const failed = await repo().shipment(a?.id ?? '');
+    expect(failed).toMatchObject({ invoiceError: 'Buyer GSTIN is invalid' });
+    const ctlRepo = app.diContainer.resolve('fulfilmentControlRepository');
+    const soon = new Date(Date.now() + 60_000);
+    expect((await ctlRepo.dirtyOrders(soon, 500)).some((r) => r.orderId === o.orderId)).toBe(false);
+    const alerts = (
+      await Promise.all(
+        invoices()
+          .alertSources()
+          .map((src) => src.candidates()),
+      )
+    ).flat();
+    expect(alerts.some((x) => x.dedupeKey === `INVOICE:${a?.id ?? ''}`)).toBe(true);
+    const docs = data<{ invoice: { status: string; canRetry: boolean } }>(
+      await call(app, 'GET', `/wms/fulfilment/shipments/${a?.id ?? ''}/documents`, admin),
+    );
+    expect(docs.invoice).toMatchObject({ status: 'FAILED', canRetry: true });
+
+    const retry = await call(
+      app,
+      'POST',
+      `/wms/fulfilment/shipments/${a?.id ?? ''}/invoice`,
+      admin,
+    );
+    expect(retry.statusCode, retry.body).toBe(200);
+    expect(data<{ invoice: { status: string } }>(retry).invoice.status).toBe('UPDATING');
+    expect((await ctlRepo.dirtyOrders(soon, 500)).some((r) => r.orderId === o.orderId)).toBe(true);
+    // ×10 concurrent jobs: one active invoice, cache = order-service's answer.
+    await Promise.all(Array.from({ length: 10 }, () => invoices().runOrder(o.orderId)));
+    const done = await repo().shipment(a?.id ?? '');
+    expect(done).toMatchObject({ invoiceError: null, invoiceDirtyAt: null });
+    expect(done?.invoiceDocNo).toBe(orderService.invoices.get(a?.id ?? '')?.docNo);
+    expect(done?.invoiceHash).toBe(invoiceLinesHash([{ lineNo: 1, qty: 2 }]));
+  });
+
+  it('D-75 order-service down or enqueue lost → flag stays → sweep finds it → invoice after restart', async () => {
+    const E = randomUUID();
+    productFacts.set(
+      E,
+      facts(E, `VE-${E.slice(0, 4)}`, 'ND vaccine 500 doses', { weightGrams: 100 }),
+    );
+    await stockIn(W.id, [
+      {
+        variantId: E,
+        batchNo: `E1-${TAG}`,
+        expiryDate: '2027-06-01',
+        qty: 5,
+        binId: W.bins[0] ?? '',
+      },
+    ]);
+    const o = await placeOrder([{ variantId: E, qty: 3, warehouseId: W.id }]);
+    const sid = o.shipments[0]?.id ?? '';
+    expect(await control().onReleased(sid)).toBe('ALLOCATED');
+    // order-service down: the job fails (BullMQ retries it) and the flag stays set.
+    orderService.invoiceAnswer = 'UNAVAILABLE';
+    await expect(invoices().runOrder(o.orderId)).rejects.toThrow(/unavailable/i);
+    orderService.invoiceAnswer = null;
+    expect(await repo().shipment(sid)).toMatchObject({ invoiceDocNo: null, invoiceError: null });
+    // Job or enqueue lost: the sweep takes the order once its flag is 5 min old.
+    const ctlRepo = app.diContainer.resolve('fulfilmentControlRepository');
+    const swept = async () =>
+      (await ctlRepo.dirtyOrders(new Date(Date.now() - 300_000), 500)).some(
+        (r) => r.orderId === o.orderId,
+      );
+    expect(await swept()).toBe(false);
+    await app.diContainer
+      .resolve('db')
+      .wmsShipment.update({
+        where: { id: sid },
+        data: { invoiceDirtyAt: new Date(Date.now() - 600_000) },
+      });
+    expect(await swept()).toBe(true);
+    expect(await invoices().recover()).toBeGreaterThanOrEqual(1);
+    // order-service back: the swept job issues the invoice and clears the flag.
+    expect(await invoices().runOrder(o.orderId)).toEqual({ settled: 1, refused: 0 });
+    expect(await repo().shipment(sid)).toMatchObject({
+      invoiceDirtyAt: null,
+      invoiceError: null,
+      invoiceDocNo: orderService.invoices.get(sid)?.docNo,
+    });
   });
 });

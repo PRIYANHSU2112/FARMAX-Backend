@@ -43,6 +43,10 @@ export interface WarehouseConfig extends BaseConfig {
   GATE_PASS_QR_ACTIVE_KID?: string;
   /** Public base URL of 3PL driver trip links (e.g. https://app.farmx.in/driver). */
   DRIVER_LINK_BASE_URL?: string;
+  /** D-75: public base URL of customer tracking links (e.g. https://app.farmx.in/track). */
+  TRACKING_LINK_BASE_URL?: string;
+  /** D-75: notification-service (shipment message log, service token). */
+  NOTIFICATION_SERVICE_URL: string;
   RABBITMQ_URL: string;
   /** Outbox relay + order event consumer (off in tests). */
   EVENTS_ENABLED: boolean;
@@ -105,6 +109,10 @@ const schema = Joi.object<WarehouseConfig>({
   GATE_PASS_QR_KEYS: Joi.string().max(4000),
   GATE_PASS_QR_ACTIVE_KID: Joi.string().pattern(/^[A-Za-z0-9_-]{1,20}$/),
   DRIVER_LINK_BASE_URL: Joi.string().uri(),
+  TRACKING_LINK_BASE_URL: Joi.string().uri(),
+  NOTIFICATION_SERVICE_URL: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .default('http://localhost:3010'),
   RABBITMQ_URL: Joi.string()
     .uri({ scheme: ['amqp', 'amqps'] })
     .default('amqp://farmx:farmx@localhost:5672'),

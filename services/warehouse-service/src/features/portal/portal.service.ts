@@ -1,3 +1,4 @@
+import { NotFoundError } from '@farmx/common/errors';
 import type { Cradle } from '@fastify/awilix';
 
 import type { Caller } from '../../middleware/guards.js';
@@ -17,11 +18,13 @@ export const MODULES = {
   storageRules: true,
   stockStats: true,
   orders: true,
-  dashboard: false,
-  putaway: false,
+  dashboard: true,
+  putaway: true,
 } as const;
 
 const PIN = /^[1-9]\d{5}$/;
+/** GST invoice number, e.g. FX/2627/0000123 (order-service is asked only for this shape). */
+const INVOICE_NO = /^[A-Z0-9]{1,8}\/\d{4}\/\d{1,7}$/i;
 
 export interface SearchResult {
   type:
@@ -36,11 +39,50 @@ export interface SearchResult {
     | 'transfer'
     | 'gate_shipment'
     | 'gate_entry'
-    | 'gate_pass';
+    | 'gate_pass'
+    | 'grn'
+    | 'po'
+    | 'asn'
+    | 'receiving'
+    | 'order'
+    | 'vehicle'
+    | 'invoice';
   id: string;
   title: string;
   subtitle: string;
   /** null for a SKU (stocked in several warehouses). */
+  warehouseId: string | null;
+}
+
+/** Panel API path (under `/v1/wms`) a scan or search hit opens. */
+const ROUTES: Partial<Record<SearchResult['type'], (id: string) => string>> = {
+  bin: (id) => `/storage/bins/${id}`,
+  sku: (id) => `/stock/products/${id}`,
+  batch: (id) => `/stock/batches/${id}`,
+  unit: (id) => `/stock/units/${encodeURIComponent(id)}`,
+  receipt: (id) => `/stock/receipts/${id}`,
+  grn: (id) => `/stock/receipts/${id}`,
+  restock: (id) => `/stock/restock-requests/${id}`,
+  po: (id) => `/stock/restock-requests/${id}`,
+  transfer: (id) => `/stock/transfers/${id}`,
+  receiving: (id) => `/receiving/${id}`,
+  gate_shipment: (id) => `/gate/shipments/${id}`,
+  gate_entry: (id) => `/gate/entries/${id}`,
+  gate_pass: (id) => `/gate/entries/${id}`,
+  asn: (id) => `/gate/asns/${id}`,
+  order: (id) => `/fulfilment/shipments/${id}`,
+  invoice: (id) => `/fulfilment/shipments/${id}`,
+  vehicle: (id) => `/dispatch/vehicles/${id}`,
+};
+
+/** The document number a hit stands for: last word of the title, or the first part of the subtitle. */
+const codesOf = (h: SearchResult) =>
+  [h.title.split(' ').at(-1), h.subtitle.split(' · ')[0]].map((s) => s?.toUpperCase());
+
+export interface ScanResult {
+  kind: string;
+  id: string;
+  route: string;
   warehouseId: string | null;
 }
 
@@ -55,6 +97,11 @@ export class PortalService {
       | 'stockQueries'
       | 'storageService'
       | 'gateEntries'
+      | 'receivingService'
+      | 'fulfilmentQueries'
+      | 'dispatchService'
+      | 'labelsService'
+      | 'orderClient'
     >,
   ) {}
 
@@ -109,7 +156,8 @@ export class PortalService {
   /**
    * Header search ("Search SKU, batch or product"): warehouses by code, name or city; a 6-digit
    * query also lists who serves that PIN; bins by code; stock hits (SKU, batch, unit QR, CN / RT,
-   * restock RST, transfer TR). Orders, shipments, vehicles and trips join with D-57b.
+   * restock RST, transfer TR). D-74: GRN, PO, ASN, RCV, orders / shipments, dispatch vehicles and
+   * invoices (order-service, 150 ms, only for an invoice-shaped query; skipped on error).
    */
   async search(caller: Caller, q: string): Promise<SearchResult[]> {
     const { warehousesService, serviceAreasService, stockQueries, storageService } = this.deps;
@@ -119,8 +167,14 @@ export class PortalService {
       PIN.test(q) ? serviceAreasService.coverage(caller, q) : Promise.resolve([]),
       q.length >= 2 ? storageService.binsByCode(scope, q, 5) : Promise.resolve([]),
       q.length >= 2 ? stockQueries.search(caller, q) : Promise.resolve([]),
-      // D-62: inbound shipments, vehicles at the gate, gate passes.
+      // D-62: inbound shipments, vehicles at the gate, gate passes (+ D-74 ASNs).
       this.deps.gateEntries.search(caller, q),
+    ]);
+    const [receivings, orders, vehicles, invoices] = await Promise.all([
+      this.deps.receivingService.headerSearch(caller, q),
+      this.deps.fulfilmentQueries.searchShipments(caller, { q }),
+      this.vehicles(caller, q),
+      this.invoices(caller, q),
     ]);
     return [
       ...warehouses.map((w) => ({
@@ -146,6 +200,93 @@ export class PortalService {
       })),
       ...stock.map((h) => ({ ...h, type: h.type as SearchResult['type'] })),
       ...gate,
+      ...receivings,
+      ...orders.map((s) => ({
+        type: 'order' as const,
+        id: s.id,
+        title: s.shipmentNo,
+        subtitle: `${s.orderNo} · ${s.status}`,
+        warehouseId: s.warehouseId,
+      })),
+      ...vehicles,
+      ...invoices,
     ];
+  }
+
+  /**
+   * Scan button (D-74): a unit / label QR, vendor barcode or GTIN (label resolver), else an exact
+   * bin code or document number (CN, GRN, PO, RCV, RST, TR, INB, GE, gate pass, shipment, order,
+   * invoice) from the header search. 404 when nothing the caller may see matches.
+   */
+  async scan(caller: Caller, code: string): Promise<ScanResult> {
+    const c = code.trim();
+    const label = await this.deps.labelsService.resolve(caller, c).catch((e: unknown) => {
+      if (e instanceof NotFoundError) return null;
+      throw e;
+    });
+    if (label !== null) {
+      if (label.kind === 'UNIT')
+        return {
+          kind: 'unit',
+          id: label.code,
+          route: `/stock/units/${encodeURIComponent(label.code)}`,
+          warehouseId: label.warehouseId ?? null,
+        };
+      if (label.kind === 'PARENT_LABEL')
+        return {
+          kind: 'label',
+          id: label.code,
+          route: `/labels/${encodeURIComponent(label.code)}`,
+          warehouseId: label.warehouseId ?? null,
+        };
+      return {
+        kind: 'product',
+        id: label.variantId,
+        route: `/stock/products/${label.variantId}`,
+        warehouseId: null,
+      };
+    }
+    const up = c.toUpperCase();
+    const hit =
+      c.length < 2
+        ? undefined
+        : (await this.search(caller, c)).find((h) => h.type !== 'sku' && codesOf(h).includes(up));
+    const route = hit === undefined ? undefined : ROUTES[hit.type];
+    if (hit === undefined || route === undefined) throw new NotFoundError('Code');
+    return { kind: hit.type, id: hit.id, route: route(hit.id), warehouseId: hit.warehouseId };
+  }
+
+  private async vehicles(caller: Caller, q: string): Promise<SearchResult[]> {
+    const reg = q.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (reg.length < 4 || !caller.access.holdsAnywhere('fulfilment.view')) return [];
+    const rows = await this.deps.dispatchService.vehicles(caller, { q: reg });
+    return rows.slice(0, 5).map((v) => ({
+      type: 'vehicle' as const,
+      id: v.id,
+      title: `Vehicle ${v.regNo}`,
+      subtitle: `Fleet · ${v.status}`,
+      warehouseId: v.warehouseId,
+    }));
+  }
+
+  private async invoices(caller: Caller, q: string): Promise<SearchResult[]> {
+    if (!INVOICE_NO.test(q)) return [];
+    const inv = await this.deps.orderClient.invoiceLookup(q.toUpperCase());
+    if (inv === null) return [];
+    const ships = await this.deps.fulfilmentQueries.searchShipments(caller, {
+      orderId: inv.orderId,
+    });
+    const s = ships.find((x) => x.id === inv.shipmentId) ?? ships[0];
+    return s === undefined
+      ? []
+      : [
+          {
+            type: 'invoice',
+            id: s.id,
+            title: inv.invoiceNo,
+            subtitle: `${inv.orderNo} · ${s.shipmentNo}`,
+            warehouseId: s.warehouseId,
+          },
+        ];
   }
 }

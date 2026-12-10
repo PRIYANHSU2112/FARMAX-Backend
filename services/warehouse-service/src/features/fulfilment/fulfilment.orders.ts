@@ -28,6 +28,7 @@ const HOLD_REASONS = [
   'COMPLIANCE',
   'QUALITY',
   'OPERATIONS',
+  'WEATHER',
   'OTHER',
 ] as const;
 type HoldReason = (typeof HOLD_REASONS)[number];
@@ -37,6 +38,7 @@ const HOLD_LABEL: Record<HoldReason, string> = {
   COMPLIANCE: 'Compliance',
   QUALITY: 'Quality',
   OPERATIONS: 'Operations',
+  WEATHER: 'Weather',
   OTHER: 'Other',
 };
 
@@ -63,6 +65,9 @@ export class FulfilmentOrders {
       | 'logger'
       | 'fulfilmentExceptions'
       | 'routingService'
+      | 'fulfilmentControl'
+      | 'fulfilmentInvoices'
+      | 'fulfilmentPickingRepository'
     >,
   ) {}
 
@@ -185,6 +190,14 @@ export class FulfilmentOrders {
       confirmedAt: order.confirmedAt,
       orderStatus: order.orderStatus,
       paymentStatus: order.paymentStatus,
+      // D-75 05.03: prepaid only — verified = captured in full before release.
+      paymentVerified: order.paymentStatus === 'PAID' && order.paidAt !== null,
+      deliveryType: live[0]?.deliveryType ?? null,
+      dueAt:
+        live
+          .map((s) => s.slaDueAt)
+          .filter((d): d is Date => d !== null)
+          .sort((a, b) => a.getTime() - b.getTime())[0] ?? null,
       payment: {
         method: order.paymentMethod,
         instrument: order.paymentInstrument,
@@ -220,6 +233,7 @@ export class FulfilmentOrders {
         warehouse: whs.get(s.warehouseId) ?? { id: s.warehouseId, code: null, name: null },
         status: s.status,
         priority: s.priority,
+        deliveryType: s.deliveryType,
         slaDueAt: s.slaDueAt,
         units: s.lines.reduce((n, l) => n + l.qty - l.cancelledQty, 0),
         allocated: s.lines.reduce((n, l) => n + l.allocatedQty, 0),
@@ -453,6 +467,8 @@ export class FulfilmentOrders {
           else await this.repo.markSoft(tx, [s.id], true);
         }
       }
+      // D-75: a held order keeps its wave place; its cart / put-wall slot is skipped until release.
+      await this.deps.fulfilmentPickingRepository.holdSlots(tx, shipments.map((s) => s.id), true);
       await this.recordAudit(
         tx,
         caller,
@@ -511,7 +527,11 @@ export class FulfilmentOrders {
       for (const s of shipments.filter((x) => IN_WAREHOUSE.includes(x.status))) {
         await this.repo.updateShipment(tx, s.id, { holdActive: false });
         await this.deps.shipmentFlow.note(tx, s, 'HOLD_RELEASED', actor, input.note ?? null);
+        // D-75: held shipments waited for auto FEFO / the confirmation invoice.
+        if (s.status === 'RELEASED') this.deps.fulfilmentControl.queueReleased(tx, s.id, s.version + 1);
       }
+      await this.deps.fulfilmentPickingRepository.holdSlots(tx, shipments.map((s) => s.id), false);
+      this.deps.fulfilmentInvoices.queue(orderId, tx);
       if (caller !== null)
         await this.recordAudit(
           tx,
@@ -987,6 +1007,7 @@ export class FulfilmentOrders {
     }
     await this.repo.updateOrder(tx, r.orderId, { autoAllocated: false });
     await this.repo.updateReallocation(tx, id, { status: 'COMPLETED', lastError: null });
+    this.deps.fulfilmentInvoices.queue(r.orderId, tx);
   }
 
   private async fail(id: string, why: string) {

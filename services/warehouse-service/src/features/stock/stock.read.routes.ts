@@ -27,6 +27,11 @@ const filters = <T>(req: FastifyRequest): T => {
     if (v !== undefined && !['cursor', 'page', 'limit', 'fresh'].includes(k)) out[k] = v;
   return out as T;
 };
+/** "30,60,90" → [30, 60, 90] (unique, ascending, > 0). */
+const edges = (req: FastifyRequest) => {
+  const e = [...new Set(String(q(req).buckets).split(',').map(Number))].filter((n) => n > 0).sort((a, b) => a - b);
+  return e.length === 0 ? [30, 90] : e;
+};
 const csv = (reply: FastifyReply, name: string, rows: AsyncIterable<string>) =>
   reply
     .header('content-type', 'text/csv; charset=utf-8')
@@ -55,14 +60,35 @@ export const stockReadRoutes =
       ok(await svc(req).landingKpis(callerOf(req), wh(req), fresh(req))),
     );
     get('/stock/landing/by-category', V.byCategoryQuery, D.landingByCategory, async (req) =>
-      ok(await svc(req).landingByCategory(callerOf(req), wh(req), Number(q(req).top), fresh(req))),
+      ok(
+        await svc(req).landingByCategory(callerOf(req), wh(req), Number(q(req).top), fresh(req), q(req).groupBy as 'category' | 'brand'),
+      ),
     );
     get('/stock/landing/status-mix', V.whQuery, D.landingStatusMix, async (req) =>
       ok(await svc(req).landingStatusMix(callerOf(req), wh(req), fresh(req))),
     );
-    get('/stock/category-matrix', V.freshQuery, D.categoryMatrix, async (req) =>
-      ok(await svc(req).categoryMatrix(callerOf(req), fresh(req))),
+    get('/stock/category-matrix', V.matrixQuery, D.categoryMatrix, async (req) =>
+      ok(await svc(req).categoryMatrix(callerOf(req), fresh(req), q(req).groupBy as 'category' | 'brandCategory')),
     );
+    // D-74 03.49 product KPIs, slow movers, export; 03.01 ageing; lookups
+    get('/stock/products/kpis', V.whQuery, D.productsKpis, async (req) =>
+      ok(await svc(req).productsKpis(callerOf(req), wh(req), fresh(req))),
+    );
+    app.get(
+      '/stock/products/export.csv',
+      { schema: { ...V.productsQuery, ...routeDocs(D.productsCsv) }, preHandler: exportGuard },
+      async (req, reply) => csv(reply, 'stock-products', svc(req).productsCsv(callerOf(req), filters(req))),
+    );
+    get('/stock/slow-moving', V.slowMovingQuery, D.slowMoving, async (req) =>
+      ok(await svc(req).slowMoving(callerOf(req), wh(req), Number(q(req).days), q(req).limit)),
+    );
+    get('/stock/ageing', V.ageingQuery, D.ageing, async (req) =>
+      ok(await svc(req).ageing(callerOf(req), wh(req), edges(req), fresh(req))),
+    );
+    get('/stock/lookups', {}, D.lookups, async (req) => {
+      svc(req).scope(callerOf(req));
+      return ok(svc(req).lookups());
+    });
     get('/stock/products', V.productsQuery, D.products, async (req) =>
       pageBody(await svc(req).products(callerOf(req), filters(req), paging(req))),
     );
@@ -70,13 +96,25 @@ export const stockReadRoutes =
       pageBody(await svc(req).products(callerOf(req), filters(req), paging(req))),
     );
 
+    // D-74 §9 physical vs accounting stock
+    get('/stock/accounting/kpis', V.whQuery, D.accountingKpis, async (req) =>
+      ok(await svc(req).accountingKpis(callerOf(req), wh(req), fresh(req))),
+    );
+    get('/stock/accounting/reconciliation', V.reconciliationQuery, D.reconciliation, async (req) =>
+      ok(await svc(req).reconciliation(callerOf(req), wh(req), q(req).date as string | undefined, fresh(req))),
+    );
+    get('/stock/accounting/unposted', V.unpostedQuery, D.unposted, async (req) =>
+      pageBody(await svc(req).unposted(callerOf(req), wh(req), paging(req))),
+    );
+
     // W4.01 overview
     get('/stock/overview/kpis', V.whQuery, D.overviewKpis, async (req) =>
       ok(await svc(req).overviewKpis(callerOf(req), wh(req), fresh(req))),
     );
-    get('/stock/overview/warehouses', V.freshQuery, D.overviewWarehouses, async (req) =>
-      ok(await svc(req).overviewWarehouses(callerOf(req), fresh(req))),
-    );
+    get('/stock/overview/warehouses', V.freshQuery, D.overviewWarehouses, async (req) => {
+      const r = await svc(req).overviewWarehouses(callerOf(req), fresh(req));
+      return { success: true, data: r.items, meta: { totals: r.totals, asOf: r.asOf } };
+    });
     get('/stock/overview/status-mix', V.whQuery, D.overviewStatusMix, async (req) =>
       ok(await svc(req).overviewStatusMix(callerOf(req), wh(req), fresh(req))),
     );
@@ -191,6 +229,18 @@ export const stockReadRoutes =
     // W4.10 ownership
     get('/stock/ownership/kpis', V.whQuery, D.ownershipKpis, async (req) =>
       ok(await svc(req).ownershipKpis(callerOf(req), wh(req), fresh(req))),
+    );
+    get('/stock/ownership/ageing', V.ownershipAgeingQuery, D.ownershipAgeing, async (req) =>
+      ok(await svc(req).ageing(callerOf(req), wh(req), edges(req), fresh(req), String(q(req).owner))),
+    );
+    get('/stock/ownership/vendors', V.ownershipVendorsQuery, D.ownershipVendors, async (req) =>
+      pageBody(
+        await svc(req).ownershipVendors(
+          callerOf(req),
+          { owner: String(q(req).owner), ...(q(req).q === undefined ? {} : { q: String(q(req).q) }), ...(wh(req) === undefined ? {} : { warehouseId: wh(req) }) },
+          paging(req),
+        ),
+      ),
     );
     get('/stock/ownership', V.ownershipQuery, D.ownership, async (req) =>
       pageBody(await svc(req).ownership(callerOf(req), filters(req), paging(req))),

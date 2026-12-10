@@ -9,12 +9,14 @@ import { isOverlapViolation } from '../docks/index.js';
 import type { WarehouseRecord } from '../warehouses/index.js';
 import type { ShipmentRow } from './gate.repository.js';
 import {
+  DOC_GROUP,
   DOC_LABEL,
   type DocType,
   type Purpose,
   checklist,
   expectedLoad,
   normalizeRegNo,
+  STAGE_HINT,
 } from './gate.rules.js';
 import { conflict, isDuplicate } from './gate.support.js';
 import {
@@ -93,6 +95,8 @@ export class GateShipmentsService {
       | 'docksService'
       | 'mediaClient'
       | 'runInTransaction'
+      | 'gateEntries'
+      | 'warehousesService'
     >,
   ) {}
 
@@ -111,10 +115,14 @@ export class GateShipmentsService {
     return {
       vehicleTypes: Object.entries(VEHICLE_TYPE_LABEL).map(([value, label]) => ({ value, label })),
       purposes: Object.entries(PURPOSE_LABEL).map(([value, label]) => ({ value, label })),
-      docTypes: Object.entries(DOC_LABEL).map(([value, label]) => ({ value, label })),
+      docTypes: Object.entries(DOC_LABEL).map(([value, label]) => ({
+        value,
+        label,
+        group: DOC_GROUP[value as DocType],
+      })),
       requiredDocs: s['gate.requiredDocs'],
       blockReasons: [
-        { value: 'MISSING_DOCUMENT', label: 'Missing transport document' },
+        { value: 'MISSING_DOCUMENT', label: 'Missing or invalid transport document' },
         { value: 'INVALID_DOCUMENT', label: 'Missing or invalid transport document' },
         { value: 'EWAY_BILL_EXPIRED', label: 'E-way bill expired' },
         { value: 'VEHICLE_MISMATCH', label: 'Vehicle does not match the shipment' },
@@ -123,6 +131,12 @@ export class GateShipmentsService {
         { value: 'OTHER', label: 'Other' },
       ],
       holdLocations: ['Security holding area', 'Yard parking', 'Outside gate'],
+      overrideReasons: [
+        { value: 'SENSOR_UNAVAILABLE', label: 'Sensor unavailable' },
+        { value: 'SCALE_ERROR', label: 'Scale error' },
+        { value: 'CORRECTION', label: 'Correction' },
+        { value: 'OTHER', label: 'Other' },
+      ],
       holdResolutions: [
         { value: 'ACCEPT_VARIANCE', label: 'Accept variance' },
         { value: 'REWEIGH', label: 'Re-weigh' },
@@ -286,7 +300,12 @@ export class GateShipmentsService {
     return rows.map((r) => ({
       id: r.id,
       requestNo: r.requestNo,
+      poNo: r.poNo,
       status: r.status,
+      remainingQty: r.lines.reduce((s, l) => {
+        const approved = l.approvedQty ?? l.requestedQty;
+        return s + Math.max(approved - l.receivedQty - (open.get(r.id)?.get(l.variantId) ?? 0), 0);
+      }, 0),
       vendor:
         r.vendorId === null
           ? null
@@ -701,7 +720,26 @@ export class GateShipmentsService {
 
   async view(caller: Caller, id: string) {
     const s = await this.load(caller, id);
-    return { ...shipmentView(s, new Date()), ...manifestOf(s) };
+    const reg = s.vehicleRegNo ?? s.plannedVehicleRegNo;
+    const [whs, docs, tare, pos] = await Promise.all([
+      this.deps.warehousesService.findMany([s.warehouseId]),
+      this.deps.gateEntries.docsReady(s.id, s.warehouseId),
+      reg === null ? Promise.resolve(null) : this.repo.lastTare(reg),
+      this.deps.restockService.poNumbers(s.restockRequestId === null ? [] : [s.restockRequestId]),
+    ]);
+    return {
+      ...shipmentView(s, new Date()),
+      ...manifestOf(s),
+      // D-74 W5.04 review card
+      poNo: s.restockRequestId === null ? null : (pos.get(s.restockRequestId) ?? null),
+      warehouse: { id: s.warehouseId, name: whs[0]?.name ?? null },
+      tareOnRecord:
+        tare?.tareKg === null || tare === null
+          ? null
+          : { kg: Number(tare.tareKg), at: tare.tareAt?.toISOString() ?? null, entryNo: tare.entryNo },
+      docsReady: { verified: docs.verified, total: docs.total },
+      stageHint: STAGE_HINT[s.stage],
+    };
   }
 
   async lines(caller: Caller, id: string) {
@@ -954,6 +992,50 @@ export class GateShipmentsService {
     });
     await this.support.bump(s.warehouseId);
     return docView(doc, this.support.today(w).date);
+  }
+
+  /** D-74 W5.02: a document on an ASN (shipmentId = the ASN id until convert / link re-points it). */
+  async attachAsnDocument(
+    caller: Caller,
+    asn: { id: string; warehouseId: string },
+    input: DocumentInput,
+  ) {
+    const w = await this.support.warehouse(caller, asn.warehouseId, 'gate.operate');
+    const [d] = this.verifyDocs(caller, [input]);
+    const doc = await this.deps.runInTransaction(async (tx) => {
+      const created = await this.repo.createDocument(tx, {
+        shipmentId: asn.id,
+        asnId: asn.id,
+        warehouseId: asn.warehouseId,
+        gateEntryId: null,
+        docType: input.docType,
+        refNo: input.refNo ?? null,
+        validUntil:
+          input.validUntil === undefined || input.validUntil === null
+            ? null
+            : new Date(`${input.validUntil}T00:00:00.000Z`),
+        mediaKey: d?.file?.key ?? null,
+        fileName: d?.file?.fileName ?? null,
+        sizeBytes: d?.file?.size ?? null,
+        contentType: d?.file?.mime ?? null,
+        required: false,
+        note: input.note ?? null,
+        uploadedBy: caller.userId,
+      });
+      await this.support.audit(tx, caller, 'gate.document_attached', 'gate_document', created.id, {
+        asnId: asn.id,
+        docType: input.docType,
+        refNo: input.refNo ?? null,
+      });
+      return created;
+    });
+    await this.support.bump(asn.warehouseId);
+    return docView(doc, this.support.today(w).date);
+  }
+
+  async asnDocuments(asnId: string, w: WarehouseRecord) {
+    const today = this.support.today(w).date;
+    return (await this.repo.documentsOf(asnId)).map((d) => docView(d, today));
   }
 
   async removeDocument(caller: Caller, shipmentId: string, docId: string) {

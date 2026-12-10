@@ -93,7 +93,7 @@ const node = async (name: string, lat: number, lng: number, qty: number) => {
   const r = await call(
     app,
     'POST',
-    '/wms/stock/receipts',
+    '/admin/wms/stock/receipts',
     admin,
     {
       warehouseId: id,

@@ -222,11 +222,15 @@ export class DocksRepository {
     );
   }
 
-  /** D-62 gate: ACTIVE doors that take INBOUND (UNLOADING or BOTH), by code. */
-  inboundDoors(warehouseId: string): Promise<DoorRow[]> {
+  /** D-62 gate: ACTIVE doors that take INBOUND (UNLOADING or BOTH), by code; D-75 outbound = LOADING or BOTH. */
+  inboundDoors(warehouseId: string, outbound = false): Promise<DoorRow[]> {
     return withPrismaErrors(() =>
       this.db.wmsDockDoor.findMany({
-        where: { warehouseId, status: 'ACTIVE', type: { in: ['UNLOADING', 'BOTH'] } },
+        where: {
+          warehouseId,
+          status: 'ACTIVE',
+          type: { in: outbound ? ['LOADING', 'BOTH'] : ['UNLOADING', 'BOTH'] },
+        },
         select: DOOR,
         orderBy: { code: 'asc' },
       }),

@@ -166,7 +166,7 @@ export class FulfilmentAmendments {
       );
     });
     // Pull the new facts now (the event does it too; the screen wants them at once).
-    await this.deps.fulfilmentSync.loadFacts(orderId);
+    await this.deps.fulfilmentSync.loadFacts(orderId, { force: true });
     return {
       orderId,
       deliveryUpdated: input.delivery !== undefined,
@@ -200,29 +200,21 @@ export class FulfilmentAmendments {
 
   /** Shipment manifest: header, ship-to, lots per line, packages, vehicle / trip. */
   async manifest(caller: Caller, shipmentId: string) {
-    const [header, allocations, vehicle] = await Promise.all([
-      this.deps.fulfilmentFefo.header(caller, shipmentId),
-      this.deps.fulfilmentFefo.allocations(caller, shipmentId),
+    const [{ s, order, header, allocations }, vehicle, packages] = await Promise.all([
+      this.deps.fulfilmentFefo.withAllocations(caller, shipmentId),
       this.deps.dispatchService.shipmentVehicle(caller, shipmentId).catch(() => null),
-    ]);
-    const s = await this.deps.fulfilmentRepository.shipment(shipmentId);
-    const [packages, order] = await Promise.all([
       this.deps.fulfilmentRepository.packages(shipmentId),
-      s === null ? null : this.deps.fulfilmentRepository.order(s.orderId),
     ]);
     return {
       header,
-      shipTo:
-        order === null
-          ? null
-          : {
-              name: order.customerName,
-              farmName: order.farmName,
-              customerPoRef: order.customerPoRef,
-              address: order.shipTo,
-              pinCode: order.pinCode,
-              district: order.district,
-            },
+      shipTo: {
+        name: order.customerName,
+        farmName: order.farmName,
+        customerPoRef: order.customerPoRef,
+        address: order.shipTo,
+        pinCode: order.pinCode,
+        district: order.district,
+      },
       lines: allocations,
       packages: packages.map((p) => ({
         boxNo: p.boxNo,
@@ -230,10 +222,7 @@ export class FulfilmentAmendments {
         weightKg: p.weightKg === null ? null : Number(p.weightKg.toString()),
         sealed: p.sealed,
       })),
-      totals:
-        s === null
-          ? null
-          : { lines: s.lineCount, units: s.unitCount, weightKg: s.weightKg, value: s.value },
+      totals: { lines: s.lineCount, units: s.unitCount, weightKg: s.weightKg, value: s.value },
       vehicle,
       generatedAt: new Date(),
     };

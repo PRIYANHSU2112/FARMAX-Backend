@@ -64,6 +64,7 @@ export class FulfilmentFefo {
       | 'warehousesService'
       | 'fulfilmentExceptions'
       | 'fulfilmentSync'
+      | 'labelsService'
     >,
   ) {}
 
@@ -75,6 +76,20 @@ export class FulfilmentFefo {
 
   async header(caller: Caller, shipmentId: string) {
     const { s, order } = await this.visible(caller, shipmentId);
+    return this.headerOf(s, order);
+  }
+
+  /** Header + pick list on ONE shipment / order read (pick plan, pack order, delivery note, manifest). */
+  async withAllocations(caller: Caller, shipmentId: string) {
+    const { s, order } = await this.visible(caller, shipmentId);
+    const [header, allocations] = await Promise.all([
+      this.headerOf(s, order),
+      this.allocationsOf(s),
+    ]);
+    return { s, order, header, allocations };
+  }
+
+  private async headerOf(s: ShipmentRow, order: OrderRow) {
     const [wh] = await this.deps.warehousesService.findMany([s.warehouseId]);
     const active = s.lines.reduce((n, l) => n + l.qty - l.cancelledQty, 0);
     const allocated = s.lines.reduce((n, l) => n + l.allocatedQty, 0);
@@ -179,11 +194,13 @@ export class FulfilmentFefo {
     const view = await this.allocationViews(s, rows);
     const ordered = s.lines.reduce((n, l) => n + l.qty - l.cancelledQty, 0);
     const allocated = s.lines.reduce((n, l) => n + l.allocatedQty, 0);
+    const picked = s.lines.reduce((n, l) => n + l.pickedQty, 0);
     return {
       shipmentId: s.id,
       status: s.status,
       ordered,
       allocated,
+      picked,
       remaining: Math.max(0, ordered - allocated),
       complete: allocated >= ordered && ordered > 0,
       fefoCompliant: rows.every((a) => a.isFefo),
@@ -193,6 +210,10 @@ export class FulfilmentFefo {
         variantId: l.variantId,
         ordered: l.qty - l.cancelledQty,
         allocated: l.allocatedQty,
+        // D-75 06.05 / 06.29 picking complete: picked vs ordered.
+        picked: l.pickedQty,
+        difference: l.pickedQty - (l.qty - l.cancelledQty),
+        pickStatus: l.pickedQty >= l.qty - l.cancelledQty ? 'MATCHED' : 'SHORT',
         lots: view.filter((a) => a.lineNo === l.lineNo),
       })),
     };
@@ -201,6 +222,10 @@ export class FulfilmentFefo {
   /** W3.06 "Products & bin allocation (FEFO)": the pick list. */
   async allocations(caller: Caller, shipmentId: string) {
     const { s } = await this.visible(caller, shipmentId);
+    return this.allocationsOf(s);
+  }
+
+  private async allocationsOf(s: ShipmentRow) {
     const rows = (await this.repo.allocations(s.id)).filter((a) => a.status !== 'RELEASED');
     return this.allocationViews(s, rows);
   }
@@ -222,18 +247,48 @@ export class FulfilmentFefo {
       }[];
     },
   ) {
-    const actor: FlowActor = caller === null ? { type: 'SYSTEM', id: null } : actorOf(caller);
     // Shelf-life rules need the delivery state: pull the order facts first (outside the tx).
     const pre = await this.repo.shipment(shipmentId);
     if (pre !== null) {
       const o = await this.repo.order(pre.orderId);
       if (o !== null && !o.factsLoaded) await this.deps.fulfilmentSync.loadFacts(o.orderId);
     }
-    const result = await this.deps.runInTransaction(async (tx) => {
-      const s = await this.lockFor(tx, caller, shipmentId, 'fulfilment.manage');
+    const result = await this.deps.runInTransaction(async (tx) =>
+      this.reserveInTx(
+        tx,
+        caller,
+        await this.lockFor(tx, caller, shipmentId, 'fulfilment.manage'),
+        input,
+      ),
+    );
+    return { shipmentId, ...result };
+  }
+
+  /**
+   * `reserve` on a shipment the caller locked, in the caller's tx. `topUp` (D-75 short-pick
+   * reallocation): the named lines of a PICKING shipment get new lots too.
+   */
+  async reserveInTx(
+    tx: Tx,
+    caller: Caller | null,
+    s: ShipmentRow,
+    input: {
+      lines?: {
+        lineNo: number;
+        picks?: { positionId: string; qty: number; overrideReason?: string }[];
+      }[];
+    },
+    o: { topUp?: boolean } = {},
+  ) {
+    const actor: FlowActor = caller === null ? { type: 'SYSTEM', id: null } : actorOf(caller);
+    {
       const order = await this.repo.order(s.orderId, tx);
       if (order === null) throw new NotFoundError('Order');
-      if (!['RELEASED', 'ALLOCATED', 'ASSIGNED'].includes(s.status))
+      const states =
+        o.topUp === true
+          ? ['ALLOCATED', 'ASSIGNED', 'PICKING']
+          : ['RELEASED', 'ALLOCATED', 'ASSIGNED'];
+      if (!states.includes(s.status))
         throw new ConflictError(`A ${s.status} shipment cannot be allocated`, {
           details: { reason: 'INVALID_STATE', status: s.status },
         });
@@ -262,7 +317,7 @@ export class FulfilmentFefo {
           });
         let need = line.qty - line.cancelledQty - line.allocatedQty;
         if (need <= 0) continue;
-        const lots = await this.rank(s, order, line.variantId, need);
+        const lots = await this.rank(s, order, line.variantId, need, tx);
         const picks =
           w.picks !== undefined && w.picks.length > 0
             ? this.checkPicks(caller, s, lots, w.picks, need)
@@ -305,7 +360,7 @@ export class FulfilmentFefo {
           allocatedQty: line.allocatedQty + taken,
         });
         if (need > 0) {
-          const all = await this.deps.stockService.lotsFor(s.warehouseId, [line.variantId]);
+          const all = await this.deps.stockService.lotsFor(s.warehouseId, [line.variantId], tx);
           const unbinned = all.filter((l) => l.binId === null).reduce((n, l) => n + l.available, 0);
           short.push({
             lineNo: line.lineNo,
@@ -316,6 +371,16 @@ export class FulfilmentFefo {
         }
       }
       await this.deps.shipmentFlow.stock(tx, s, moves, 'ALLOCATE', actor);
+      // D-75: a bin blocked (short pick) after the ranking above. The position locks are held now,
+      // so a block committed before them is seen here and nothing is taken from that bin.
+      const blocked = await this.deps.fulfilmentExceptions.openBinIds(
+        rows.flatMap((r) => (typeof r.binId === 'string' ? [r.binId] : [])),
+        tx,
+      );
+      if (blocked.size > 0)
+        throw new ConflictError('A bin was blocked while allocating; try again', {
+          details: { reason: 'BIN_BLOCKED', binIds: [...blocked] },
+        });
       await this.repo.createAllocations(tx, rows);
       for (const sh of short)
         await this.deps.fulfilmentExceptions.raise(tx, {
@@ -356,8 +421,7 @@ export class FulfilmentFefo {
             .map((r) => ({ positionId: r.positionId, reason: r.overrideReason })),
         });
       return { allocatedLots: rows.length, complete, short };
-    });
-    return { shipmentId, ...result };
+    }
   }
 
   /** Replace one allocated (unpicked) lot by another lot of the same SKU (W3.05 Change batch). */
@@ -380,7 +444,7 @@ export class FulfilmentFefo {
       const qty = input.qty ?? a.qty;
       if (qty > a.qty)
         throw new ValidationError([{ path: 'body.qty', message: `at most ${String(a.qty)}` }]);
-      const lots = await this.rank(s, order, a.variantId, qty);
+      const lots = await this.rank(s, order, a.variantId, qty, tx);
       const [p] = this.checkPicks(
         caller,
         s,
@@ -635,15 +699,18 @@ export class FulfilmentFefo {
     order: OrderRow,
     variantId: string,
     need: number,
+    tx?: Tx,
+    exclude: ReadonlySet<string> = new Set(),
   ): Promise<LotView[]> {
-    const [lots, near, min] = await Promise.all([
-      this.deps.stockService.lotsFor(s.warehouseId, [variantId]),
-      this.deps.stockSettings.get('stock.nearExpiryDays', s.warehouseId),
-      this.minDays(order, variantId),
-    ]);
-    const bins = await this.deps.storageService.binLocations(
-      lots.flatMap((l) => (l.binId === null ? [] : [l.binId])),
-    );
+    // Inside reserve's tx every read uses that tx: a second pool connection while holding the
+    // shipment lock can starve the pool under concurrent reserves (D-75 auto FEFO).
+    const lots = await this.deps.stockService.lotsFor(s.warehouseId, [variantId], tx);
+    const near = await this.deps.stockSettings.get('stock.nearExpiryDays', s.warehouseId);
+    const min = await this.minDays(order, variantId, tx);
+    const binIds = lots.flatMap((l) => (l.binId === null ? [] : [l.binId]));
+    const bins = await this.deps.storageService.binLocations(binIds, tx);
+    // D-74 / D-75: a bin with an open bin exception (e.g. a short pick) gives no new allocations.
+    const blocked = await this.deps.fulfilmentExceptions.openBinIds(binIds, tx);
     const today = new Date(`${istDay(new Date())}T00:00:00.000Z`);
     let left = need;
     return lots
@@ -653,13 +720,15 @@ export class FulfilmentFefo {
         const reason =
           l.binId === null
             ? 'UNBINNED'
-            : dl !== null && dl < 0
-              ? 'EXPIRED'
-              : dl !== null && dl < min.days
-                ? 'BELOW_MIN_SHELF_LIFE'
-                : l.expiryDate === null && min.days > 0
-                  ? 'EXPIRY_UNKNOWN'
-                  : null;
+            : blocked.has(l.binId) || exclude.has(l.binId)
+              ? 'BIN_BLOCKED'
+              : dl !== null && dl < 0
+                ? 'EXPIRED'
+                : dl !== null && dl < min.days
+                  ? 'BELOW_MIN_SHELF_LIFE'
+                  : l.expiryDate === null && min.days > 0
+                    ? 'EXPIRY_UNKNOWN'
+                    : null;
         const eligible = reason === null;
         const proposed = eligible && left > 0 ? Math.min(left, l.available) : 0;
         left -= proposed;
@@ -798,12 +867,10 @@ export class FulfilmentFefo {
     return got;
   }
 
-  private async minDays(order: OrderRow, variantId: string) {
-    const [rules, v, def] = await Promise.all([
-      this.repo.shelfLifeRules(),
-      this.deps.stockService.variantRows([variantId]),
-      this.deps.fulfilmentSettings.get('fulfilment.minShelfLifeDays'),
-    ]);
+  private async minDays(order: OrderRow, variantId: string, tx?: Tx) {
+    const rules = await this.repo.shelfLifeRules(tx);
+    const v = await this.deps.stockService.variantRows([variantId], tx);
+    const def = await this.deps.fulfilmentSettings.get('fulfilment.minShelfLifeDays');
     const rule = pickShelfLifeRule(rules, {
       stateCode: order.stateCode,
       rootCategoryId: v[0]?.rootCategoryId ?? null,
@@ -818,17 +885,36 @@ export class FulfilmentFefo {
     };
   }
 
+  /** D-75 06.17 / short picks: the eligible lots for `need` more units, `excludeBinIds` skipped. */
+  async nextLots(
+    shipmentId: string,
+    variantId: string,
+    need: number,
+    excludeBinIds: readonly string[] = [],
+  ): Promise<LotView[]> {
+    const s = await this.repo.shipment(shipmentId);
+    const order = s === null ? null : await this.repo.order(s.orderId);
+    if (s === null || order === null) return [];
+    const lots = await this.rank(s, order, variantId, need, undefined, new Set(excludeBinIds));
+    return lots.filter((l) => l.eligible).slice(0, 5);
+  }
+
   private async allocationViews(
     s: ShipmentRow,
     rows: Awaited<ReturnType<Cradle['fulfilmentRepository']['allocations']>>,
   ) {
-    const [batches, bins, variants, near] = await Promise.all([
+    const [batches, bins, variants, near, pallets] = await Promise.all([
       this.deps.stockService.batchExpiries(rows.map((a) => a.batchId)),
       this.deps.storageService.binLocations(
         rows.flatMap((a) => (a.binId === null ? [] : [a.binId])),
       ),
       this.deps.stockService.variantRows(rows.map((a) => a.variantId)),
       this.deps.stockSettings.get('stock.nearExpiryDays', s.warehouseId),
+      // D-75 06.03 pick list: the pallet label holding the lot (null when not palletised).
+      this.deps.labelsService.palletsOf(
+        s.warehouseId,
+        rows.map((a) => ({ batchId: a.batchId, binId: a.binId })),
+      ),
     ]);
     const b = new Map(batches.map((x) => [x.id, x]));
     const v = new Map(variants.map((x) => [x.variantId, x]));
@@ -843,6 +929,10 @@ export class FulfilmentFefo {
         variantId: a.variantId,
         sku: v.get(a.variantId)?.sku ?? null,
         name: v.get(a.variantId)?.name ?? null,
+        packLabel: v.get(a.variantId)?.packLabel ?? null,
+        imageUrl: v.get(a.variantId)?.imageUrl ?? null,
+        pallet: pallets.get(`${a.batchId}|${a.binId ?? '-'}`) ?? null,
+        quality: bt?.qualityState ?? null,
         batchId: a.batchId,
         batchNo: bt?.batchNo ?? null,
         expiryDate: ymd(bt?.expiryDate ?? null),
@@ -859,6 +949,8 @@ export class FulfilmentFefo {
               },
         qty: a.qty,
         picked: a.pickedQty,
+        // D-75 06.34: picked units confirmed by a pack scan.
+        packScanned: a.packScannedQty,
         status: a.status,
         isFefo: a.isFefo,
         overrideReason: a.overrideReason,

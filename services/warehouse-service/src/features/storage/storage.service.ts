@@ -13,13 +13,17 @@ export interface BinLocation {
   isFoodGrade: boolean;
   /** Secure / vault zone (restricted SKUs). */
   isSecure: boolean;
+  /** D-75 pick path: zones walked in this order, then bin code. */
+  zoneSortOrder: number;
 }
 
 import type { Caller } from '../../middleware/guards.js';
 import { num } from '../../middleware/http.js';
 import type { Actor, AuditEntry } from '../audit/index.js';
+import { type BinUse, StockBins } from '../stock/index.js';
 import type { BinRow, RackRow, ZoneRow } from './storage.repository.js';
 import type {
+  BinFields,
   BinLimits,
   BinUpdate,
   BinView,
@@ -36,6 +40,11 @@ import type {
 /** At most this many bins in one request. */
 export const MAX_BINS_PER_CALL = 200;
 const EPS = 1e-6;
+
+const assertMinMax = (b: { minQty?: number | null; maxQty?: number | null }) => {
+  if (b.minQty != null && b.maxQty != null && b.minQty > b.maxQty)
+    throw new ValidationError([{ path: 'body.minQty', message: 'must not exceed maxQty' }]);
+};
 
 const actorOf = (c: Caller): Actor => ({ userId: c.userId, ip: c.ip, requestId: c.requestId });
 const fixed = (n: number, digits: number) => n.toFixed(digits);
@@ -90,6 +99,7 @@ const zoneView = (z: ZoneRow, counts?: { racks: number; bins: number }): ZoneVie
   productCategoryIds: z.productCategoryIds,
   status: z.status,
   sortOrder: z.sortOrder,
+  purpose: z.purpose,
   version: z.version,
   rackCount: counts?.racks ?? 0,
   binCount: counts?.bins ?? 0,
@@ -118,9 +128,10 @@ const rackView = (
   };
 };
 
-const binView = (b: BinRow): BinView => {
+/** D-74: used kg / m³ / units are computed from stock (decision 13), never stored. */
+const binView = (b: BinRow, use: BinUse = StockBins.EMPTY): BinView => {
   const volume = num(b.volumeM3);
-  const free = volume - num(b.usedVolumeM3);
+  const free = volume - use.m3;
   return {
     id: b.id,
     code: b.code,
@@ -131,11 +142,20 @@ const binView = (b: BinRow): BinView => {
     temperatureClass: b.rack.zone.temperatureClass,
     maxWeightKg: fixed(num(b.maxWeightKg), 2),
     volumeM3: fixed(volume, 3),
-    usedWeightKg: fixed(num(b.usedWeightKg), 2),
-    usedVolumeM3: fixed(num(b.usedVolumeM3), 3),
+    usedWeightKg: fixed(use.kg, 2),
+    usedVolumeM3: fixed(use.m3, 3),
     availableVolumeM3: fixed(free, 3),
     availablePct: pct(free, volume),
     status: b.status,
+    usedUnits: use.units,
+    maxUnits: b.maxUnits,
+    binType: b.binType,
+    fixedVariantId: b.fixedVariantId,
+    minQty: b.minQty,
+    maxQty: b.maxQty,
+    level: b.level,
+    position: b.position,
+    version: b.version,
   };
 };
 
@@ -147,12 +167,12 @@ export class StorageService {
   private readonly repo: Cradle['storageRepository'];
   private readonly runInTransaction: Cradle['runInTransaction'];
   private readonly auditService: Cradle['auditService'];
-  private readonly lazy: Pick<Cradle, 'warehousesService'>;
+  private readonly lazy: Pick<Cradle, 'warehousesService' | 'stockBins'>;
 
   constructor(
     deps: Pick<
       Cradle,
-      'storageRepository' | 'runInTransaction' | 'auditService' | 'warehousesService'
+      'storageRepository' | 'runInTransaction' | 'auditService' | 'warehousesService' | 'stockBins'
     >,
   ) {
     this.repo = deps.storageRepository;
@@ -191,7 +211,9 @@ export class StorageService {
   ): Promise<{ items: BinView[]; nextCursor: string | null; limit: number }> {
     await this.visible(caller, warehouseId, 'warehouse.view');
     const rows = await this.repo.bins(warehouseId, filter);
-    const items = rows.slice(0, filter.limit).map(binView);
+    const page = rows.slice(0, filter.limit);
+    const use = await this.lazy.stockBins.use(page.map((b) => b.id));
+    const items = page.map((b) => binView(b, use.get(b.id)));
     return {
       items,
       nextCursor: rows.length > filter.limit ? (items.at(-1)?.code ?? null) : null,
@@ -208,10 +230,49 @@ export class StorageService {
     return new Map((await this.repo.binFacts(ids, tx)).map((b) => [b.id, b]));
   }
 
+  /** D-74 W8: bins with their zone facts (compatibility checks, storage grid). `ids` null = all. */
+  /** D-74 dashboards: ACTIVE bins in scope (occupancy denominator). */
+  async activeBinCount(ids: 'ALL' | readonly string[]): Promise<number> {
+    return this.repo.activeBinCount(ids);
+  }
+
+  hasQuarantineBins(warehouseId: string, tx?: Tx) {
+    return this.repo.hasQuarantineBins(warehouseId, tx);
+  }
+
+  compatBins(warehouseId: string, ids: readonly string[] | null, tx?: Tx) {
+    return this.repo.compatBins(warehouseId, ids, tx);
+  }
+
+  /** D-74: one bin row of a warehouse (null when missing). */
+  binRow(warehouseId: string, binId: string, tx?: Tx) {
+    return this.repo.bin(warehouseId, binId, tx);
+  }
+
+  /** D-74 W8 02.96: capacity edit (same checks as a bin update). */
+  setCapacity(
+    caller: Caller,
+    warehouseId: string,
+    binId: string,
+    input: { maxUnits?: number | null; maxWeightKg?: number; volumeM3?: number; expectedVersion: number },
+  ): Promise<BinView> {
+    return this.updateBin(caller, warehouseId, binId, input);
+  }
+
+  /** D-74 W6: where damaged stock should go (null when the warehouse has no quarantine bin). */
+  quarantineBin(warehouseId: string) {
+    return this.repo.quarantineBin(warehouseId);
+  }
+
+  /** D-74: lock bin rows in id order (see the repository); returns the ids that exist. */
+  lockBins(tx: Tx, ids: readonly string[], mode: 'SHARE' | 'UPDATE'): Promise<string[]> {
+    return this.repo.lockBins(tx, ids, mode);
+  }
+
   /** Bin labels for stock screens: bin code, rack code, zone code / name / temperature class. */
-  async binLocations(ids: readonly string[]): Promise<Map<string, BinLocation>> {
+  async binLocations(ids: readonly string[], tx?: Tx): Promise<Map<string, BinLocation>> {
     if (ids.length === 0) return new Map();
-    const rows = await this.repo.binLocations(ids);
+    const rows = await this.repo.binLocations(ids, tx);
     return new Map(
       rows.map((b) => [
         b.id,
@@ -226,6 +287,7 @@ export class StorageService {
           temperatureClass: b.rack.zone.temperatureClass,
           isFoodGrade: b.rack.zone.isFoodGrade,
           isSecure: b.rack.zone.isSecure,
+          zoneSortOrder: b.rack.zone.sortOrder,
         },
       ]),
     );
@@ -274,6 +336,7 @@ export class StorageService {
         productCategoryIds: [...new Set(input.productCategoryIds ?? [])],
         status: input.status ?? 'ACTIVE',
         sortOrder: input.sortOrder ?? 0,
+        purpose: input.purpose ?? 'STORAGE',
         createdByUserId: caller.userId,
         updatedByUserId: caller.userId,
       });
@@ -467,7 +530,7 @@ export class StorageService {
     return this.runInTransaction(async (tx) => {
       const rack = await this.repo.lockRack(tx, warehouseId, rackId);
       if (rack === null) throw new NotFoundError('Rack');
-      let specs: ({ code: string } & BinLimits)[];
+      let specs: ({ code: string } & BinLimits & BinFields)[];
       if (input.bins !== undefined) {
         const used = await this.repo.codesWithPrefix(tx, warehouseId, `${rack.code}-`, 'bin');
         const auto = nextCodes(rack.code, used, input.bins.length);
@@ -478,6 +541,8 @@ export class StorageService {
           code,
           maxWeightKg: input.maxWeightKg ?? 0,
           volumeM3: input.volumeM3 ?? 0,
+          ...(input.maxUnits === undefined ? {} : { maxUnits: input.maxUnits }),
+          ...(input.binType === undefined ? {} : { binType: input.binType }),
         }));
       }
       const alloc = (await this.repo.allocated([rackId], tx)).get(rackId);
@@ -498,7 +563,7 @@ export class StorageService {
       });
       const page = await this.repo.bins(warehouseId, { rackId, limit: 1000 }, tx);
       const codes = new Set(specs.map((s) => s.code));
-      return page.filter((b) => codes.has(b.code)).map(binView);
+      return page.filter((b) => codes.has(b.code)).map((b) => binView(b));
     });
   }
 
@@ -510,9 +575,19 @@ export class StorageService {
   ): Promise<BinView> {
     await this.visible(caller, warehouseId, 'warehouse.configure');
     return this.runInTransaction(async (tx) => {
+      const { expectedVersion, ...change } = input;
+      const rackOf = await this.repo.bin(warehouseId, binId, tx);
+      if (rackOf === null) throw new NotFoundError('Bin');
+      // Lock order: rack, then bin (put-away locks the bin; capacity edit vs put-away serialize).
+      const rack = await this.repo.lockRack(tx, warehouseId, rackOf.rackId);
+      await this.repo.lockBins(tx, [binId], 'UPDATE');
       const before = await this.repo.bin(warehouseId, binId, tx);
       if (before === null) throw new NotFoundError('Bin');
-      const rack = await this.repo.lockRack(tx, warehouseId, before.rackId);
+      if (expectedVersion !== undefined && expectedVersion !== before.version)
+        throw new ConflictError('The bin changed meanwhile; reload it', {
+          details: { reason: 'VERSION_CONFLICT', version: before.version },
+        });
+      assertMinMax({ minQty: change.minQty ?? before.minQty, maxQty: change.maxQty ?? before.maxQty });
       if (rack === null) throw new NotFoundError('Rack');
       if (input.maxWeightKg !== undefined || input.volumeM3 !== undefined) {
         const alloc = (await this.repo.allocated([rack.id], tx)).get(rack.id);
@@ -528,23 +603,25 @@ export class StorageService {
             num(rack.maxWeightKg) - (alloc?.weight ?? 0) + num(before.maxWeightKg),
             num(rack.volumeM3) - (alloc?.volume ?? 0) + num(before.volumeM3),
           );
-        if (
-          (input.maxWeightKg ?? Infinity) < num(before.usedWeightKg) ||
-          (input.volumeM3 ?? Infinity) < num(before.usedVolumeM3)
-        )
-          throw new ConflictError('The bin already holds more than that', {
-            details: { reason: 'BIN_IN_USE' },
-          });
       }
-      const after = await this.repo.updateBin(tx, binId, input);
+      const use = (await this.lazy.stockBins.use([binId], tx)).get(binId) ?? StockBins.EMPTY;
+      if (
+        (input.maxWeightKg ?? Infinity) < use.kg - EPS ||
+        (input.volumeM3 ?? Infinity) < use.m3 - EPS ||
+        (input.maxUnits ?? Infinity) < use.units
+      )
+        throw new ConflictError('The bin already holds more than that', {
+          details: { reason: 'BELOW_CURRENT_USE', used: { units: use.units, kg: fixed(use.kg, 2), m3: fixed(use.m3, 3) } },
+        });
+      const after = await this.repo.updateBin(tx, binId, { ...change, version: { increment: 1 } });
       await this.audit(tx, caller, {
         action: 'bin.update',
         targetType: 'bin',
         targetId: binId,
         before,
-        after: input,
+        after: change,
       });
-      return binView(after);
+      return binView(after, use);
     });
   }
 
@@ -553,7 +630,7 @@ export class StorageService {
     await this.runInTransaction(async (tx) => {
       const b = await this.repo.bin(warehouseId, binId, tx);
       if (b === null) throw new NotFoundError('Bin');
-      if (num(b.usedWeightKg) > 0 || num(b.usedVolumeM3) > 0)
+      if (((await this.lazy.stockBins.use([binId], tx)).get(binId)?.units ?? 0) > 0)
         throw new ConflictError('The bin holds stock', { details: { reason: 'BIN_IN_USE' } });
       await this.repo.deleteBin(tx, binId);
       await this.audit(tx, caller, {
@@ -571,8 +648,9 @@ export class StorageService {
     tx: Tx,
     caller: Caller,
     rack: RackRow,
-    specs: readonly ({ code: string } & BinLimits)[],
+    specs: readonly ({ code: string } & BinLimits & BinFields)[],
   ): Promise<void> {
+    for (const sp of specs) assertMinMax(sp);
     const codes = specs.map((s) => s.code);
     if (new Set(codes).size !== codes.length)
       throw new ValidationError([{ path: 'body.bins', message: 'bin codes repeat' }]);
@@ -587,6 +665,13 @@ export class StorageService {
         code: s.code,
         maxWeightKg: s.maxWeightKg,
         volumeM3: s.volumeM3,
+        maxUnits: s.maxUnits ?? null,
+        binType: s.binType ?? 'STORAGE',
+        fixedVariantId: s.fixedVariantId ?? null,
+        minQty: s.minQty ?? null,
+        maxQty: s.maxQty ?? null,
+        level: s.level ?? null,
+        position: s.position ?? null,
         createdByUserId: caller.userId,
       })),
     );

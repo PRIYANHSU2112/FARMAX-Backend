@@ -17,6 +17,7 @@ const ZONE = {
   productCategoryIds: true,
   status: true,
   sortOrder: true,
+  purpose: true,
   version: true,
 } as const satisfies Prisma.WmsZoneSelect;
 
@@ -40,8 +41,14 @@ const BIN = {
   code: true,
   maxWeightKg: true,
   volumeM3: true,
-  usedWeightKg: true,
-  usedVolumeM3: true,
+  maxUnits: true,
+  binType: true,
+  fixedVariantId: true,
+  minQty: true,
+  maxQty: true,
+  level: true,
+  position: true,
+  version: true,
   status: true,
   rack: { select: { code: true, zone: { select: { code: true, temperatureClass: true } } } },
 } as const satisfies Prisma.WmsBinSelect;
@@ -236,9 +243,9 @@ export class StorageRepository {
   }
 
   /** Bin → rack → zone codes / names (stock screens: "A-01-01", "Racks B01–B08 Dry Zone"). */
-  binLocations(ids: readonly string[]) {
+  binLocations(ids: readonly string[], tx?: Tx) {
     return withPrismaErrors(() =>
-      this.db.wmsBin.findMany({
+      (tx ?? this.db).wmsBin.findMany({
         where: { id: { in: [...new Set(ids)] } },
         select: {
           id: true,
@@ -255,6 +262,7 @@ export class StorageRepository {
                   temperatureClass: true,
                   isFoodGrade: true,
                   isSecure: true,
+                  sortOrder: true,
                 },
               },
             },
@@ -284,6 +292,103 @@ export class StorageRepository {
       this.db.wmsBin.findUnique({
         where: { warehouseId_code: { warehouseId, code: code.toUpperCase() } },
         select: { id: true },
+      }),
+    );
+  }
+
+  /**
+   * D-74: bin row locks in id order. SHARE = the stock engine placing stock in a bin; UPDATE =
+   * put-away / bin transfer / count freeze / capacity edit (all serialize on the bin row).
+   */
+  /** D-74 W6: first ACTIVE quarantine bin (bin type QUARANTINE, or any bin of a QUARANTINE zone). */
+  async quarantineBin(warehouseId: string): Promise<{ id: string; code: string } | null> {
+    const zones = await this.db.wmsZone.findMany({
+      where: { warehouseId, purpose: 'QUARANTINE' },
+      select: { id: true },
+    });
+    return this.db.wmsBin.findFirst({
+      where: {
+        warehouseId,
+        status: 'ACTIVE',
+        OR: [{ binType: 'QUARANTINE' }, { zoneId: { in: zones.map((z) => z.id) } }],
+      },
+      select: { id: true, code: true },
+      orderBy: { code: 'asc' },
+    });
+  }
+
+  async lockBins(tx: Tx, ids: readonly string[], mode: 'SHARE' | 'UPDATE'): Promise<string[]> {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return [];
+    const rows =
+      mode === 'SHARE'
+        ? await tx.$queryRaw<{ id: string }[]>`
+            SELECT "id" FROM "warehouse_bins" WHERE "id" = ANY(${unique}::uuid[]) ORDER BY "id" FOR SHARE`
+        : await tx.$queryRaw<{ id: string }[]>`
+            SELECT "id" FROM "warehouse_bins" WHERE "id" = ANY(${unique}::uuid[]) ORDER BY "id" FOR UPDATE`;
+    return rows.map((r) => r.id);
+  }
+
+  /** D-74 W8: bins + zone facts for compatibility checks and the storage grid (`ids` null = all). */
+  /** D-74: does the warehouse have any quarantine bin (bin type or zone purpose)? */
+  activeBinCount(ids: 'ALL' | readonly string[]) {
+    return this.db.wmsBin.count({ where: { status: 'ACTIVE', ...(ids === 'ALL' ? {} : { warehouseId: { in: [...ids] } }) } });
+  }
+
+  async hasQuarantineBins(warehouseId: string, tx?: Tx): Promise<boolean> {
+    const hit = await (tx ?? this.db).wmsBin.findFirst({
+      where: {
+        warehouseId,
+        OR: [{ binType: 'QUARANTINE' }, { rack: { zone: { purpose: 'QUARANTINE' } } }],
+      },
+      select: { id: true },
+    });
+    return hit !== null;
+  }
+
+  compatBins(warehouseId: string, ids: readonly string[] | null, tx?: Tx) {
+    return withPrismaErrors(() =>
+      (tx ?? this.db).wmsBin.findMany({
+        where: { warehouseId, ...(ids === null ? {} : { id: { in: [...new Set(ids)] } }) },
+        select: {
+          id: true,
+          warehouseId: true,
+          code: true,
+          status: true,
+          binType: true,
+          fixedVariantId: true,
+          maxUnits: true,
+          maxWeightKg: true,
+          volumeM3: true,
+          minQty: true,
+          maxQty: true,
+          level: true,
+          position: true,
+          version: true,
+          zoneId: true,
+          rackId: true,
+          rack: {
+            select: {
+              code: true,
+              zone: {
+                select: {
+                  id: true,
+                  code: true,
+                  name: true,
+                  status: true,
+                  temperatureClass: true,
+                  isSecure: true,
+                  isFoodGrade: true,
+                  productCategoryIds: true,
+                  purpose: true,
+                  sortOrder: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: { code: 'asc' },
+        take: 5000,
       }),
     );
   }

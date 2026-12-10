@@ -4,6 +4,8 @@ import type { EventHandlerMap } from '../../adapters/events.js';
 import { createStockEventHandlers } from './stock.events.js';
 import { StockCutover } from './stock.cutover.js';
 import { StockEngine } from './stock.engine.js';
+import { StockInboundRepository } from './stock.inbound.repository.js';
+import { StockInbound } from './stock.inbound.js';
 import { StockJobs } from './stock.jobs.js';
 import { StockQualityRepository } from './stock.quality.repository.js';
 import { StockQuality } from './stock.quality.js';
@@ -18,7 +20,13 @@ import type { FastifyPluginAsync } from 'fastify';
 import { stockRoutes } from './stock.routes.js';
 import { StockService } from './stock.service.js';
 import { StockSettings } from './stock.settings.js';
+import { StockUnitsRepository } from './stock.units.repository.js';
+import { StockUnits } from './stock.units.js';
+import { StockBins } from './stock.bins.js';
+import { StockBinsRepository } from './stock.bins.repository.js';
 import { StockVendors } from './stock.vendors.js';
+import { StockRollups } from './stock.rollups.js';
+import { StockRollupsRepository } from './stock.rollups.repository.js';
 
 /** Commands + W4 reads for one audience. */
 const routesFor =
@@ -44,6 +52,17 @@ declare module '@fastify/awilix' {
     stockQuality: StockQuality;
     /** D-66 search-service hydration (`/internal/wms/stock/search-docs`). */
     stockSearchRepository: StockSearchRepository;
+    /** D-74 CN / inspection / GRN / disposal / void + accounting (receiving feature calls in its tx). */
+    stockInboundRepository: StockInboundRepository;
+    stockInbound: StockInbound;
+    /** D-74 W7 unit QR rows as labels (labels feature calls in its tx). */
+    stockUnitsRepository: StockUnitsRepository;
+    stockUnits: StockUnits;
+    stockBinsRepository: StockBinsRepository;
+    stockBins: StockBins;
+    /** D-74 W1 read models (movement-daily, snapshot, velocity / ABC). */
+    stockRollupsRepository: StockRollupsRepository;
+    stockRollups: StockRollups;
   }
 }
 
@@ -66,6 +85,14 @@ export const stockModule = defineModule({
       stockQualityRepository: asClass(StockQualityRepository).singleton(),
       stockQuality: asClass(StockQuality).singleton(),
       stockSearchRepository: asClass(StockSearchRepository).singleton(),
+      stockInboundRepository: asClass(StockInboundRepository).singleton(),
+      stockInbound: asClass(StockInbound).singleton(),
+      stockBinsRepository: asClass(StockBinsRepository).singleton(),
+      stockBins: asClass(StockBins).singleton(),
+      stockUnitsRepository: asClass(StockUnitsRepository).singleton(),
+      stockUnits: asClass(StockUnits).singleton(),
+      stockRollupsRepository: asClass(StockRollupsRepository).singleton(),
+      stockRollups: asClass(StockRollups).singleton(),
     });
   },
   routes: routesFor('panel'),

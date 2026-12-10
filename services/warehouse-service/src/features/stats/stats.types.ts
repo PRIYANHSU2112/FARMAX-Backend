@@ -36,6 +36,36 @@ export interface DailyRow {
   openOrders: number;
 }
 
+/** D-74: WMS custody / physical / accounting / value + the day's in / out (stats refresh). */
+export interface StockDailyRow {
+  warehouseId: string;
+  day: string;
+  qcHold: number;
+  quarantined: number;
+  damaged: number;
+  physical: number;
+  accounting: number;
+  inbound: number;
+  outbound: number;
+  stockValue: string;
+  stockValueBasis: string;
+  nearExpiryBatches: number;
+}
+
+/** D-74 dashboards: sums of the scope's daily rows for one day. */
+export interface DaySums {
+  day: string;
+  openOrders: number;
+  available: number;
+  qcHold: number;
+  physical: number;
+  accounting: number;
+  inbound: number;
+  outbound: number;
+  stockValue: string;
+  nearExpiryBatches: number;
+}
+
 /** Stock + weight figures of one warehouse for list rows, summary and the details header. */
 export interface StockFigures {
   onHand: number;

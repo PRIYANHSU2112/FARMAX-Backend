@@ -108,6 +108,36 @@ export class GateRepository {
     this.db = db;
   }
 
+  /** D-74 dashboards: entries inside the yard per status. */
+  async insideCounts(ids: 'ALL' | readonly string[]) {
+    const rows = await this.db.wmsGateEntry.groupBy({
+      by: ['status'],
+      where: {
+        status: { in: ['ARRIVED', 'WEIGHED_IN', 'APPROVED', 'UNLOADED', 'BLOCKED', 'HELD'] },
+        ...(ids === 'ALL' ? {} : { warehouseId: { in: [...ids] } }),
+      },
+      _count: { _all: true },
+    });
+    return new Map(rows.map((r) => [r.status as string, r._count._all]));
+  }
+
+  /** D-74 alerts: entries blocked at the gate. */
+  blockedEntries(limit: number) {
+    return this.db.wmsGateEntry.findMany({
+      where: { status: 'BLOCKED' },
+      select: {
+        id: true,
+        warehouseId: true,
+        entryNo: true,
+        vehicleRegNo: true,
+        blockReason: true,
+        blockedAt: true,
+      },
+      orderBy: { blockedAt: 'asc' },
+      take: limit,
+    });
+  }
+
   // ── shipments ──
 
   shipment(id: string, tx?: Tx): Promise<ShipmentRow | null> {
@@ -438,6 +468,40 @@ export class GateRepository {
     );
   }
 
+  /** D-74 W5.05a live register: entries in given statuses + per-status counts (index warehouseId, status). */
+  async liveEntries(warehouseId: string, statuses: readonly string[], limit: number) {
+    const [rows, counts] = await Promise.all([
+      withPrismaErrors(() =>
+        this.db.wmsGateEntry.findMany({
+          where: { warehouseId, status: { in: statuses as never } },
+          orderBy: { arrivedAt: 'desc' },
+          take: limit,
+        }),
+      ),
+      withPrismaErrors(() =>
+        this.db.wmsGateEntry.groupBy({
+          by: ['status'],
+          where: {
+            warehouseId,
+            status: { in: ['ARRIVED', 'WEIGHED_IN', 'APPROVED', 'UNLOADED', 'BLOCKED', 'HELD'] },
+          },
+          _count: { _all: true },
+        }),
+      ),
+    ]);
+    const heads = await withPrismaErrors(() =>
+      this.db.wmsInboundShipment.findMany({
+        where: { id: { in: [...new Set(rows.map((r) => r.shipmentId))] } },
+        select: { id: true, shipmentNo: true, vendorName: true, restockRequestNo: true },
+      }),
+    );
+    return {
+      rows,
+      heads: new Map(heads.map((h) => [h.id, h])),
+      counts: new Map(counts.map((c) => [c.status as string, c._count._all])),
+    };
+  }
+
   entriesByIds(ids: readonly string[]): Promise<EntryRow[]> {
     if (ids.length === 0) return Promise.resolve([]);
     return withPrismaErrors(() =>
@@ -463,6 +527,14 @@ export class GateRepository {
         orderBy: [{ uploadedAt: 'asc' }, { id: 'asc' }],
       }),
     );
+  }
+
+  /** D-74: ASN documents follow the shipment made from (or linked to) the ASN. */
+  async repointAsnDocuments(tx: Tx, asnId: string, shipmentId: string): Promise<void> {
+    await tx.wmsGateDocument.updateMany({
+      where: { asnId, shipmentId: asnId },
+      data: { shipmentId },
+    });
   }
 
   createDocument(tx: Tx, data: Prisma.WmsGateDocumentUncheckedCreateInput): Promise<DocumentRow> {
@@ -641,11 +713,11 @@ export class GateRepository {
 
   // ── header search ──
 
-  /** Shipments (INB / vehicle / vendor / PO), entries (GE / vehicle) and passes (GPI / GPO). */
+  /** Shipments (INB / vehicle / vendor / PO), entries (GE / vehicle), passes (GPI / GPO), ASNs (vendor ref). */
   async search(scope: 'ALL' | readonly string[], q: string, limit: number) {
     const wh = scope === 'ALL' ? {} : { warehouseId: { in: [...scope] } };
     const reg = q.toUpperCase().replace(/[^A-Z0-9]/g, '');
-    const [shipments, entries, passes] = await Promise.all([
+    const [shipments, entries, passes, asns] = await Promise.all([
       this.db.wmsInboundShipment.findMany({
         where: { ...wh, searchText: { contains: q.toLowerCase() } },
         select: {
@@ -683,8 +755,14 @@ export class GateRepository {
             take: limit,
           })
         : Promise.resolve([]),
+      this.db.wmsAsn.findMany({
+        where: { ...wh, vendorAsnRef: { startsWith: q, mode: 'insensitive' } },
+        select: { id: true, vendorAsnRef: true, vendorName: true, status: true, warehouseId: true },
+        orderBy: { etaAt: 'desc' },
+        take: limit,
+      }),
     ]);
-    return { shipments, entries, passes };
+    return { shipments, entries, passes, asns };
   }
 
   // ── dashboard aggregates (one SQL each) ──

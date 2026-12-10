@@ -12,7 +12,7 @@ declare module '@fastify/awilix' {
   }
 }
 
-/** Storage compatibility rules (W2.08, D-56; not enforced until put-away). */
+/** Storage compatibility rules (W2.08, D-56; enforced by the D-74 bin validator). */
 export const storageRulesModule = defineModule({
   name: 'storage-rules',
   prefix: '/admin/warehouses',

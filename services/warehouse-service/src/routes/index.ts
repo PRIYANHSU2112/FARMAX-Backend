@@ -37,10 +37,15 @@ import {
   DRIVER_TAG,
   SPLIT_AREA,
   AMEND_AREA,
+  METRICS_TAG,
+  TRACK_TAG,
   customerShipmentsModule,
   driverLinkModule,
   fulfilmentAdminModule,
+  fulfilmentMetricsModule,
+  fulfilmentInternalModule,
   fulfilmentModule,
+  trackModule,
 } from '../features/fulfilment/index.js';
 import {
   COMPLIANCE_AREA,
@@ -50,6 +55,8 @@ import {
 import {
   BULK_AREA,
   DISPATCH_AREA,
+  FLEET_AREA,
+  WIZARD_AREA,
   dispatchAdminModule,
   dispatchInternalModule,
   dispatchModule,
@@ -73,6 +80,25 @@ import {
   gateModule,
   gateSetupModule,
 } from '../features/gate/index.js';
+import { APPROVALS_AREA, approvalsModule } from '../features/approvals/index.js';
+import {
+  CLAIMS_AREA,
+  RECEIVING_AREA,
+  receivingAdminModule,
+  receivingModule,
+} from '../features/receiving/index.js';
+import { LABELS_AREA, labelsAdminModule, labelsModule } from '../features/labels/index.js';
+import {
+  ADMIN_STRATEGY_TAG,
+  MOVES_AREA,
+  PUTAWAY_AREA,
+  STORAGE_FLOOR_AREA,
+  floorAdminModule,
+  floorModule,
+  floorSetupModule,
+} from '../features/floor/index.js';
+import { COUNTS_AREA, countsAdminModule, countsModule } from '../features/counts/index.js';
+import { ALERTS_AREA, DASHBOARD_AREA, dashboardAdminModule, dashboardModule } from '../features/dashboard/index.js';
 import { wmsTag } from '../docs/shared.js';
 
 /**
@@ -102,6 +128,7 @@ export const features: readonly ServiceModule[] = [
   restockAdminModule,
   fulfilmentModule,
   fulfilmentAdminModule,
+  fulfilmentMetricsModule,
   complianceModule,
   complianceAdminModule,
   dispatchModule,
@@ -111,6 +138,8 @@ export const features: readonly ServiceModule[] = [
   assetsAdminModule,
   driverLinkModule,
   customerShipmentsModule,
+  trackModule,
+  fulfilmentInternalModule,
   routingModule,
   routingAdminModule,
   atpModule,
@@ -121,6 +150,18 @@ export const features: readonly ServiceModule[] = [
   gateAdminModule,
   gateSetupModule,
   gateInternalModule,
+  approvalsModule,
+  receivingModule,
+  receivingAdminModule,
+  labelsModule,
+  labelsAdminModule,
+  floorModule,
+  floorAdminModule,
+  floorSetupModule,
+  countsModule,
+  countsAdminModule,
+  dashboardModule,
+  dashboardAdminModule,
 ];
 
 /** Spec only (`/api-docs.json`); the gateway merges it into the single FarmX Swagger UI. */
@@ -140,6 +181,7 @@ export const createDocsOptions = (config: WarehouseConfig): DocsOptions => ({
       description: 'Districts and PIN codes each warehouse serves, by priority (W2.04).',
     },
     { name: ADMIN_STORAGE_TAG, description: 'Zones, racks and bins with capacity (W2.05).' },
+    { name: ADMIN_STRATEGY_TAG, description: 'D-74 W8 put-away strategy of a warehouse (02.98–02.102).' },
     {
       name: ADMIN_TEAM_TAG,
       description: 'Invite-only warehouse staff, work areas, documents (W2.06).',
@@ -150,13 +192,18 @@ export const createDocsOptions = (config: WarehouseConfig): DocsOptions => ({
     },
     {
       name: ADMIN_RULES_TAG,
-      description: 'Storage compatibility rules: saved now, enforced by put-away later (W2.08).',
+      description: 'Storage compatibility rules (W2.08), enforced by the D-74 bin validator (put-away, replenishment, bin transfer, stock moves).',
     },
     { name: ADMIN_CALENDAR_TAG, description: 'Working hours, shifts, holidays, cut-offs (W2.09).' },
     {
       name: ADMIN_GATE_TAG,
       description:
         'D-62 gate setup of a warehouse: weighbridge scales (calibration) and gate settings (tolerance, packaging allowance, required documents, slots, pass validity, retention).',
+    },
+    {
+      name: METRICS_TAG,
+      description:
+        'D-76 admin metrics (farmX-matrix.pdf): fulfilment (K6, OTIF, fill rate, perfect order, cycle time), delivery cost and node health. Aggregates only.',
     },
     {
       name: ADMIN_STATS_TAG,
@@ -168,6 +215,55 @@ export const createDocsOptions = (config: WarehouseConfig): DocsOptions => ({
       description: 'Orders a warehouse must fulfil (W2.03 Active Orders tab).',
     },
     { name: WMS_PORTAL_TAG, description: 'Portal shell: who am I, warehouse switcher, search.' },
+    ...(['panel', 'admin'] as const).flatMap((aud) => [
+      {
+        name: wmsTag(aud, RECEIVING_AREA),
+        description:
+          'D-74 W6: gate handover → challan → count (standard / blind) → CN per PO (custody) → inspection (QC-) → GRN per CN (accounting stock).',
+      },
+      {
+        name: wmsTag(aud, CLAIMS_AREA),
+        description:
+          'D-74 W6: receiving variances (VAR-), debit notes (DN-) and rejected-stock disposals (DSP-); approvals are admin only, tiered by the matrix.',
+      },
+      {
+        name: wmsTag(aud, LABELS_AREA),
+        description:
+          'D-74 W7: label queue per CN → hierarchy → label jobs (LBL-) → print jobs (PRJ-, PDF / ZPL) → scan verify → complete; vendor barcode maps; relabel.',
+      },
+      {
+        name: wmsTag(aud, PUTAWAY_AREA),
+        description:
+          'D-74 W8: put-away tasks (PA-) from the GRN / label completion: scan items (unit claims) → suggested bin (compatibility + strategy) → allocate / override approval (OVR-) → verify bin → confirm; my tasks / my stats.',
+      },
+      {
+        name: wmsTag(aud, MOVES_AREA),
+        description: 'D-74 W8: replenishment (RP-, min-max; auto-raised for PICK_FACE bins) and bin-to-bin transfers (BT-) of released stock.',
+      },
+      {
+        name: wmsTag(aud, DASHBOARD_AREA),
+        description:
+          'D-74 W1: KPI row (physical vs accounting, value, orders, pending tasks), category movement, trend, velocity / ABC, actions, top movers, ops cards, today, SLA + breaches + targets. Read models only, 60 s cache + ETag.',
+      },
+      {
+        name: wmsTag(aud, ALERTS_AREA),
+        description: 'D-74 W1 01.09: alerts raised / auto-resolved by the 5-minute sweep (stock, expiry, delays, exceptions, gate blocks, counts); acknowledge, tab counts, CSV.',
+      },
+      {
+        name: wmsTag(aud, COUNTS_AREA),
+        description:
+          'D-74 W13: cycle counts (CC-): create by bin / rack / zone / SKU / ABC → freeze (bins + positions locked, snapshot) → count (blind hides system qty) → variance → recount (RC-, another counter) → stock adjustment (matrix tier, admin) → COMPLETED; schedules.',
+      },
+      {
+        name: wmsTag(aud, STORAGE_FLOOR_AREA),
+        description: 'D-74 W8: storage grid, bin details / history / capacity (computed from stock), capacity edit and bin exceptions.',
+      },
+    ]),
+    {
+      name: wmsTag('admin', APPROVALS_AREA),
+      description:
+        'D-74 approval matrix: admin-only approvals tiered by size (stock adjustments, receiving variances, debit notes, restock / PO, write-offs).',
+    },
     {
       name: DRIVER_TAG,
       description:
@@ -177,6 +273,11 @@ export const createDocsOptions = (config: WarehouseConfig): DocsOptions => ({
       name: CUSTOMER_TAG,
       description:
         'Customer app: own shipments, ETA / tracking, delivery OTP while out for delivery.',
+    },
+    {
+      name: TRACK_TAG,
+      description:
+        'D-75 W11.13 public tracking link (SMS): status, ETA, re-delivery window, district; position only while out for delivery. The token is a bearer secret.',
     },
     ...(['panel', 'admin'] as const).flatMap((aud) => [
       {
@@ -245,6 +346,16 @@ export const createDocsOptions = (config: WarehouseConfig): DocsOptions => ({
         name: wmsTag(aud, BULK_AREA),
         description:
           'Bulk & direct-to-farm (W3.19): consignments ≥ bulkMinKg, trucks, heavy bays, corridors, manifest export.',
+      },
+      {
+        name: wmsTag(aud, WIZARD_AREA),
+        description:
+          'D-75 dispatch (07 + W11): board + KPIs, readiness, fit check, checklist, staff scan-out + driver signature, gate link, re-delivery legs, courier consignments (AWB, handover).',
+      },
+      {
+        name: wmsTag(aud, FLEET_AREA),
+        description:
+          'D-75 fleet (W18): fleet dashboard + board, load plan, stop order + ETA, trip closure, running cost (paise, void only), vehicle maintenance (SRV-, due reminder + alert).',
       },
       {
         name: wmsTag(aud, RESTOCK_AREA),

@@ -76,6 +76,7 @@ const gateIn = (shipmentId: string, reg: string, gross?: number) =>
     driverName: 'Surinder Singh',
     driverMobile: '9414088210',
     plateNote: 'Vehicle swapped by the transporter',
+    dockDoorId: doors[0],
     ...(gross === undefined ? {} : { gross: { weightKg: gross } }),
   });
 
@@ -301,6 +302,7 @@ describe.skipIf(DB_URL === undefined)('D-62 gate races (Promise.all × 10)', () 
       X10.map((i) =>
         call(app, 'POST', `/wms/gate/weighments/${w.tare.id}/override`, gate, {
           weightKg: 7_990 - i,
+          reasonCode: 'SCALE_ERROR',
           reason: 'Sensor drift, manual read',
         }),
       ),
@@ -319,6 +321,7 @@ describe.skipIf(DB_URL === undefined)('D-62 gate races (Promise.all × 10)', () 
     const [ov, ex] = await Promise.all([
       call(app, 'POST', `/wms/gate/weighments/${w.tare.id}/override`, gate, {
         weightKg: 7_950,
+        reasonCode: 'CORRECTION',
         reason: 'Late correction from slip',
       }),
       call(app, 'POST', `/wms/gate/entries/${t.e.id}/exit`, gate, {}),
@@ -337,7 +340,7 @@ describe.skipIf(DB_URL === undefined)('D-62 gate races (Promise.all × 10)', () 
         call(
           app,
           'POST',
-          '/wms/stock/receipts',
+          '/admin/wms/stock/receipts',
           gate,
           {
             warehouseId: W,
@@ -449,11 +452,13 @@ describe.skipIf(DB_URL === undefined)('D-62 gate races (Promise.all × 10)', () 
 
   it('the same dock slot booked ten times → one', async () => {
     const start = eta(48 * 60);
+    const linked = await shipment();
     const rs = await Promise.all(
       X10.map(() =>
         call(app, 'POST', '/wms/gate/appointments', gate, {
           warehouseId: W,
           vendorId,
+          inboundShipmentId: linked.id,
           slotStart: start,
           dockDoorId: doors[0],
         }),

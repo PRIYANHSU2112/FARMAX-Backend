@@ -187,7 +187,7 @@ describe.skipIf(DB_URL === undefined)('D-57b routing rules against Postgres', ()
     const r = await call(
       app,
       'POST',
-      '/wms/stock/receipts',
+      '/admin/wms/stock/receipts',
       admin,
       {
         warehouseId: FAR,

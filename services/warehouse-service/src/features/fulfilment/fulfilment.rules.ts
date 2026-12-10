@@ -49,6 +49,8 @@ export const ON_FLOOR: readonly ShipmentStatus[] = [
   'QC',
   'READY_TO_DISPATCH',
 ];
+/** D-75: planned lines are invoiced at confirmation in these statuses (allocated → ready). */
+export const INVOICEABLE: readonly ShipmentStatus[] = ['ALLOCATED', 'ASSIGNED', ...ON_FLOOR];
 export const OUT_OF_WAREHOUSE: readonly ShipmentStatus[] = [
   'DISPATCHED',
   'OUT_FOR_DELIVERY',
@@ -130,6 +132,8 @@ export const STAGES: Record<string, readonly ShipmentStatus[]> = {
   allocated: ['ALLOCATED', 'ASSIGNED'],
   picking: ['PICKING'],
   packing: ['PACKING'],
+  /** D-75 06.02 "picked" tab = picked, waiting to pack. */
+  picked: ['PACKING'],
   qc: ['QC'],
   ready: ['READY_TO_DISPATCH'],
 };
@@ -323,6 +327,16 @@ export interface FulfilmentSettingValues {
     allowPartial: boolean;
     maxDistanceKm: number | null;
   };
+  /** D-75: run FEFO automatically after release / hold release / compliance approval. */
+  'fulfilment.autoAllocate': boolean;
+  /** D-75: issue the GST invoice at order confirmation (planned lines) or only at gate-out. */
+  'fulfilment.invoiceAt': 'CONFIRMATION' | 'GATE_OUT';
+  /** D-75 05.20 "High value" tab: shipment value at or above this (paise). */
+  'fulfilment.highValuePaise': number;
+  /** D-75 06.31 dimensional weight = L × W × H (cm³) ÷ this (cm³/kg). */
+  'fulfilment.carrierDivisor': number;
+  /** D-75 W11.10: goods held for a re-delivery longer than this (days) raise an alert. */
+  'fulfilment.redeliveryHoldDays': number;
 }
 export type FulfilmentSettingKey = keyof FulfilmentSettingValues;
 
@@ -381,6 +395,11 @@ export const FULFILMENT_SETTINGS: FulfilmentSettingValues = {
     allowPartial: true,
     maxDistanceKm: null,
   },
+  'fulfilment.autoAllocate': true,
+  'fulfilment.invoiceAt': 'CONFIRMATION',
+  'fulfilment.highValuePaise': 2_500_000,
+  'fulfilment.carrierDivisor': 5000,
+  'fulfilment.redeliveryHoldDays': 3,
 };
 
 /**
@@ -447,11 +466,28 @@ export const invoiceLinesHash = (lines: readonly { lineNo: number; qty: number }
     .digest('hex')
     .slice(0, 16);
 
-/** What a shipment's invoice bills: order line + packed qty (lines without an order line → null). */
-export const invoiceLinesOf = (
-  lines: readonly { orderLineNo: number | null; packedQty: number }[],
+/**
+ * D-75: the ONE builder of a shipment's invoice lines — order line + qty, zero qty dropped, sorted
+ * by order line; null when a billed line has no order line. Gate-out bills the packed qty
+ * (`invoiceLinesOf`), invoice at confirmation the planned qty (`invoiceLinesPlanned`): a fully
+ * packed shipment gives the same lines, so the same hash, so gate-out replays the invoice.
+ */
+export const invoiceLinesFrom = <L extends { orderLineNo: number | null }>(
+  lines: readonly L[],
+  qtyOf: (l: L) => number,
 ): { lineNo: number; qty: number }[] | null => {
-  const packed = lines.filter((l) => l.packedQty > 0);
-  if (packed.some((l) => l.orderLineNo === null)) return null;
-  return packed.map((l) => ({ lineNo: l.orderLineNo ?? 0, qty: l.packedQty }));
+  const billed = lines.filter((l) => qtyOf(l) > 0);
+  if (billed.some((l) => l.orderLineNo === null)) return null;
+  return billed
+    .map((l) => ({ lineNo: l.orderLineNo ?? 0, qty: qtyOf(l) }))
+    .sort((a, b) => a.lineNo - b.lineNo);
 };
+
+/** What a shipment's invoice bills at gate-out: order line + packed qty. */
+export const invoiceLinesOf = (lines: readonly { orderLineNo: number | null; packedQty: number }[]) =>
+  invoiceLinesFrom(lines, (l) => l.packedQty);
+
+/** D-75 invoice at confirmation: order line + planned qty (ordered − cancelled). */
+export const invoiceLinesPlanned = (
+  lines: readonly { orderLineNo: number | null; qty: number; cancelledQty: number }[],
+) => invoiceLinesFrom(lines, (l) => l.qty - l.cancelledQty);

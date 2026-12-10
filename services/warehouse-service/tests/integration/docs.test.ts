@@ -47,7 +47,10 @@ describe('OpenAPI spec (merged by the gateway)', () => {
       expect(paths).toContain(p);
     // Every gate route is documented with a summary and a tag (D-62).
     const spec = res.json<{
-      paths: Record<string, Record<string, { summary?: string; tags?: string[] }>>;
+      paths: Record<
+        string,
+        Record<string, { summary?: string; tags?: string[]; responses?: Record<string, unknown> }>
+      >;
     }>();
     const gate = Object.entries(spec.paths).filter(
       ([p]) => p.includes('/gate/') || p.includes('weigh-scales') || p.includes('gate-settings'),
@@ -58,6 +61,34 @@ describe('OpenAPI spec (merged by the gateway)', () => {
         expect(op.summary, `${m} ${p}`).toBeTruthy();
         expect(op.tags?.length, `${m} ${p}`).toBe(1);
       }
+    // D-75 P6 Swagger review: every fulfilment / dispatch route (both audiences) has a summary,
+    // one tag and a documented 2xx response.
+    const flow = Object.entries(spec.paths).filter(([p]) =>
+      /^\/(admin\/)?wms\/(fulfilment|dispatch)\//.test(p),
+    );
+    expect(flow.length).toBeGreaterThan(300);
+    for (const [p, ops] of flow)
+      for (const [m, op] of Object.entries(ops)) {
+        expect(op.summary, `${m} ${p}`).toBeTruthy();
+        expect(op.tags?.length, `${m} ${p}`).toBe(1);
+        expect(
+          Object.keys(op.responses ?? {}).some((c) => c.startsWith('2')),
+          `${m} ${p}`,
+        ).toBe(true);
+      }
+    for (const p of [
+      '/wms/fulfilment/control/summary',
+      '/wms/fulfilment/shipments/{id}/pick/scan',
+      '/wms/fulfilment/waves/{id}/close',
+      '/wms/fulfilment/shipments/{id}/pack/complete',
+      '/wms/dispatch/trips/{id}/checklist/confirm',
+      '/wms/dispatch/trips/{id}/scan-out',
+      '/wms/dispatch/courier-consignments/{id}/handover',
+      '/wms/dispatch/fleet/board',
+      '/wms/dispatch/trips/{id}/closure',
+      '/admin/wms/dispatch/maintenance/{id}/complete',
+    ])
+      expect(paths).toContain(p);
     expect(Object.keys(spec.paths).some((p) => p.startsWith('/internal/'))).toBe(false);
   });
 });

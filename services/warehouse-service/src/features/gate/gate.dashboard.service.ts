@@ -9,7 +9,15 @@ import { type Paging, decodeCursor, toPageResult } from '../../middleware/paging
 import { dayBounds } from '../../middleware/time.js';
 import type { WarehouseRecord } from '../warehouses/index.js';
 import { TAB_STAGES, type Tab, etagOf, formatRegNo, minuteBucket } from './gate.rules.js';
-import { shipmentListItem } from './gate.views.js';
+import { ENTRY_STATUS_LABEL, VEHICLE_TYPE_LABEL, shipmentListItem } from './gate.views.js';
+
+/** D-74 W5.05a live register tabs → entry statuses. */
+export const LIVE_TABS = {
+  AT_GATE: ['ARRIVED', 'WEIGHED_IN', 'APPROVED'],
+  WEIGHBRIDGE: ['ARRIVED', 'UNLOADED'],
+  BLOCKED: ['BLOCKED', 'HELD'],
+} as const;
+export type LiveTab = keyof typeof LIVE_TABS;
 
 export interface ListQuery {
   warehouseId: string;
@@ -61,7 +69,10 @@ const pct = (n: number, d: number) => (d <= 0 ? 0 : Math.round((n / d) * 1000) /
  */
 export class GateDashboardService {
   constructor(
-    private readonly deps: Pick<Cradle, 'gateRepository' | 'gateSupport' | 'redis' | 'logger'>,
+    private readonly deps: Pick<
+      Cradle,
+      'gateRepository' | 'gateSupport' | 'redis' | 'logger' | 'restockService'
+    >,
   ) {}
 
   private get repo() {
@@ -103,6 +114,58 @@ export class GateDashboardService {
   }
 
   /** W5.01 KPI cards + W5.01a empty-state cards (one SQL + two counts). */
+  /** D-74 W1 ops card: vehicles queued at the gate, blocked, at the dock (scope-wide). */
+  async facts(ids: 'ALL' | readonly string[]) {
+    const m = await this.repo.insideCounts(ids);
+    const n = (...s: string[]) => s.reduce((t, k) => t + (m.get(k) ?? 0), 0);
+    return { inQueue: n('ARRIVED', 'WEIGHED_IN', 'HELD'), blocked: n('BLOCKED'), atDock: n('APPROVED', 'UNLOADED') };
+  }
+
+  /** D-74 W5.05a: vehicle-centric live register (ETag; invalidated by every gate write). */
+  async live(caller: Caller, warehouseId: string, tab: LiveTab, ifNoneMatch?: string) {
+    const w = await this.w(caller, warehouseId);
+    return this.cached(
+      w.id,
+      'live',
+      { tab },
+      async () => {
+        const { rows, heads, counts } = await this.repo.liveEntries(w.id, LIVE_TABS[tab], 50);
+        const n = (s: readonly string[]) => s.reduce((t, k) => t + (counts.get(k) ?? 0), 0);
+        const now = Date.now();
+        return {
+          tab,
+          counts: {
+            AT_GATE: n(LIVE_TABS.AT_GATE),
+            WEIGHBRIDGE: n(LIVE_TABS.WEIGHBRIDGE),
+            BLOCKED: n(LIVE_TABS.BLOCKED),
+          },
+          items: rows.map((e) => {
+            const h = heads.get(e.shipmentId);
+            return {
+              entryId: e.id,
+              entryNo: e.entryNo,
+              vehicleDisplay: formatRegNo(e.vehicleRegNo),
+              vehicleTypeLabel: VEHICLE_TYPE_LABEL[e.vehicleType] ?? e.vehicleType,
+              driverName: e.driverName,
+              shipmentNo: h?.shipmentNo ?? null,
+              vendorName: h?.vendorName ?? null,
+              poRef: h?.restockRequestNo ?? null,
+              bay: e.bayCode,
+              status: e.status,
+              statusLabel: ENTRY_STATUS_LABEL[e.status],
+              nextReading: e.status === 'ARRIVED' ? 'GROSS' : e.status === 'UNLOADED' ? 'TARE' : null,
+              grossKg: e.grossKg === null ? null : Number(e.grossKg),
+              reason: e.blockReason ?? e.holdReason ?? null,
+              arrivedAt: e.arrivedAt.toISOString(),
+              waitMins: Math.max(0, Math.round((now - e.arrivedAt.getTime()) / 60_000)),
+            };
+          }),
+        };
+      },
+      ifNoneMatch,
+    );
+  }
+
   async summary(caller: Caller, warehouseId: string, ifNoneMatch?: string) {
     const w = await this.w(caller, warehouseId);
     return this.cached(
@@ -164,7 +227,7 @@ export class GateDashboardService {
             totalExit: s.exitsToday,
             inProgress: s.inside,
             scheduledToday: scheduled,
-            empty: s.inside === 0 && scheduled === 0,
+            empty: s.inside === 0,
           },
           delayed,
           rejectedToday: s.rejectedToday,
@@ -287,7 +350,16 @@ export class GateDashboardService {
     const rows = await this.repo.listShipments({ ...f.base, stages }, after, p.limit);
     const now = new Date();
     const page = toPageResult(rows, p, (r) => [r.etaAt.toISOString(), r.id]);
-    return { ...page, items: page.items.map((r) => shipmentListItem(r, now)) };
+    const pos = await this.deps.restockService.poNumbers(
+      page.items.flatMap((r) => (r.restockRequestId === null ? [] : [r.restockRequestId])),
+    );
+    return {
+      ...page,
+      items: page.items.map((r) => ({
+        ...shipmentListItem(r, now),
+        poNo: r.restockRequestId === null ? null : (pos.get(r.restockRequestId) ?? null),
+      })),
+    };
   }
 
   /** W5.01 tab badges (same filters as the table, all tabs). */
@@ -311,7 +383,14 @@ export class GateDashboardService {
           blocked: sum(TAB_STAGES.blocked),
           completed: sum(TAB_STAGES.completed),
         };
-        return { all: Object.values(tabs).reduce((a, b) => a + b, 0), ...tabs };
+        return {
+          all: Object.values(tabs).reduce((a, b) => a + b, 0),
+          ...tabs,
+          IN_TRANSIT: sum(TAB_STAGES.IN_TRANSIT),
+          AT_DOCK: sum(TAB_STAGES.AT_DOCK),
+          RECEIVING: sum(TAB_STAGES.RECEIVING),
+          RECEIVED: sum(TAB_STAGES.RECEIVED),
+        };
       },
       ifNoneMatch,
     );

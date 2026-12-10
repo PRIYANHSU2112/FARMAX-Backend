@@ -25,13 +25,23 @@ export interface ReceiptInput {
   lines: ReceiptLineInput[];
 }
 
+export interface QualityReviewInput {
+  warehouseId: string;
+  batchId: string;
+  binId?: string;
+  reasonCode: string;
+  note: string;
+  raiseException?: boolean;
+}
+
 export interface QualityInput {
   warehouseId: string;
   batchId: string;
   binId?: string | null;
   /** Default: everything in the source status. */
   qty?: number;
-  from?: 'QC_HOLD' | 'QUARANTINED' | 'RETURNED';
+  /** hold: AVAILABLE (default) or QC_HOLD (→ QUARANTINED only); release: QC_HOLD, QUARANTINED, RETURNED. */
+  from?: 'AVAILABLE' | 'QC_HOLD' | 'QUARANTINED' | 'RETURNED';
   to?: 'QC_HOLD' | 'QUARANTINED';
   reason?: string;
 }
@@ -56,7 +66,30 @@ export interface AdjustmentInput {
   warehouseId: string;
   reasonCode: string;
   note?: string | null;
-  lines: { positionId: string; status: StockStatus; delta: number }[];
+  /** Manual lines, or (D-74 W13) a cycle count whose variance lines become the adjustment. */
+  lines?: { positionId: string; status: StockStatus; delta: number }[];
+  cycleCountId?: string;
+  countLineIds?: string[];
+}
+
+/** One stored adjustment line; positionId null = an unexpected count find (created from the dims). */
+export interface AdjustmentLine {
+  positionId: string | null;
+  status: StockStatus;
+  delta: number;
+  variantId: string;
+  batchId: string;
+  binId: string | null;
+  ownerType: OwnerType;
+  vendorId: string | null;
+}
+
+export interface AdjustmentPlan {
+  warehouseId: string;
+  units: number;
+  pct: number | null;
+  countLineIds: string[];
+  lines: AdjustmentLine[];
 }
 
 export interface OwnerFixInput {

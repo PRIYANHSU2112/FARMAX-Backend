@@ -36,7 +36,7 @@ export interface RuleView {
   notes: string | null;
   status: string;
   version: number;
-  enforcement: 'NOT_ENFORCED';
+  enforcement: 'ENFORCED';
   warnings: RuleWarning[];
 }
 
@@ -45,6 +45,6 @@ export interface RulesSummary {
   foodGradeZones: number;
   restrictedItems: number;
   itemsNeedingReview: number;
-  enforcement: 'NOT_ENFORCED';
-  modules: { putaway: false };
+  enforcement: 'ENFORCED';
+  modules: { putaway: true };
 }

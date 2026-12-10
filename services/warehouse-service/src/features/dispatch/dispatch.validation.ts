@@ -19,6 +19,38 @@ const FLEET_STATUS = Joi.string().valid('ACTIVE', 'INACTIVE', 'MAINTENANCE');
 /** D-67: EMPLOYEE (FarmX staff) · PARTNER (own-vehicle contractor) · THREE_PL (works for a carrier). */
 const DRIVER_TYPE = Joi.string().valid('EMPLOYEE', 'PARTNER', 'THREE_PL');
 
+/** D-75: OWN_FLEET · THREE_PL · COURIER (AWB consignments). */
+const CARRIER_TYPE = Joi.string().valid('OWN_FLEET', 'THREE_PL', 'COURIER');
+/** D-75 W11.03 fit check fields of a carrier. */
+const CARRIER_FIT = {
+  coldCapable: Joi.boolean(),
+  routeIds: Joi.array().items(ID).max(200).unique().description('Routes served; empty = any'),
+  slaHours: Joi.number().integer().min(1).max(720).allow(null),
+};
+const TRANSIT = Joi.number()
+  .integer()
+  .min(1)
+  .max(10_080)
+  .allow(null)
+  .description('Planned drive time (min)');
+const DISTANCE = Joi.number().min(0).max(5000).allow(null);
+const AWB = Joi.string()
+  .trim()
+  .uppercase()
+  .pattern(/^[A-Z0-9-]{6,40}$/);
+
+/** D-75 W18.02 vehicle master: volume, cold compartment, make / model / fuel (null clears). */
+const VEHICLE_FLEET = {
+  capacityM3: Joi.number().min(0.1).max(500).allow(null),
+  coldCapacityKg: Joi.number().min(1).max(100_000).allow(null),
+  coldMinC: Joi.number().min(-30).max(30).allow(null),
+  coldMaxC: Joi.number().min(-30).max(30).allow(null),
+  make: Joi.string().trim().max(40).allow(null),
+  model: Joi.string().trim().max(60).allow(null),
+  fuelType: Joi.string().valid('DIESEL', 'PETROL', 'CNG', 'ELECTRIC').allow(null),
+};
+const PAISE = Joi.number().integer().min(1).max(100_000_000);
+
 export const idParams = { params: Joi.object({ id: ID.required() }) };
 export const shipmentParams = { params: Joi.object({ shipmentId: ID.required() }) };
 
@@ -41,6 +73,8 @@ export const routeCreate = {
     pinCodes: Joi.array().items(PIN).max(2000).default([]),
     districts: Joi.array().items(Joi.string().trim().max(80)).max(100),
     stops: Joi.array().items(STOP).max(100),
+    transitMinutes: TRANSIT,
+    distanceKm: DISTANCE,
   }),
 };
 export const routePatch = {
@@ -52,13 +86,15 @@ export const routePatch = {
     districts: Joi.array().items(Joi.string().trim().max(80)).max(100),
     stops: Joi.array().items(STOP).max(100),
     isActive: Joi.boolean(),
+    transitMinutes: TRANSIT,
+    distanceKm: DISTANCE,
     expectedVersion: VERSION.required(),
   }).min(2),
 };
 
 export const carriersQuery = {
   querystring: Joi.object({
-    type: Joi.string().valid('OWN_FLEET', 'THREE_PL'),
+    type: CARRIER_TYPE,
     status: FLEET_STATUS,
     q: Joi.string().trim().max(60),
   }),
@@ -66,9 +102,10 @@ export const carriersQuery = {
 export const carrierCreate = {
   body: Joi.object({
     name: Joi.string().trim().min(2).max(120).required(),
-    type: Joi.string().valid('OWN_FLEET', 'THREE_PL').required(),
+    type: CARRIER_TYPE.required(),
     phone: PHONE.allow(null),
     gstin: Joi.string().trim().uppercase().length(15).allow(null),
+    ...CARRIER_FIT,
   }),
 };
 export const carrierPatch = {
@@ -78,6 +115,7 @@ export const carrierPatch = {
     phone: PHONE.allow(null),
     gstin: Joi.string().trim().uppercase().length(15).allow(null),
     status: FLEET_STATUS,
+    ...CARRIER_FIT,
     expectedVersion: VERSION.required(),
   }).min(2),
 };
@@ -100,6 +138,7 @@ export const vehicleCreate = {
     capacityKg: Joi.number().min(1).max(100_000).required(),
     refrigerated: Joi.boolean(),
     sensorsEnabled: Joi.boolean(),
+    ...VEHICLE_FLEET,
   }),
 };
 export const vehiclePatch = {
@@ -112,6 +151,7 @@ export const vehiclePatch = {
     refrigerated: Joi.boolean(),
     sensorsEnabled: Joi.boolean(),
     status: FLEET_STATUS,
+    ...VEHICLE_FLEET,
     expectedVersion: VERSION.required(),
   }).min(2),
 };
@@ -178,6 +218,8 @@ export const tripCreate = {
     routeStops: Joi.array().items(STOP).max(100),
     plannedDepartAt: Joi.date().iso().allow(null),
     etaAt: Joi.date().iso().allow(null),
+    windowStart: Joi.date().iso().allow(null).description('D-75 W11.04 delivery window start'),
+    windowEnd: Joi.date().iso().allow(null).description('After windowStart'),
     note: Joi.string().trim().max(500).allow(null),
   }),
 };
@@ -262,6 +304,7 @@ export const pingSchema = {
     remainingKm: Joi.number().min(0).max(5000).allow(null),
     network: Joi.string().trim().max(10).allow(null),
     at: Joi.date().iso().max('now').allow(null),
+    batteryPct: Joi.number().integer().min(0).max(100).allow(null),
   }),
 };
 export const weighRecentQuery = {
@@ -302,3 +345,207 @@ export const bulkOrdersQuery = {
   }),
 };
 export const whRequired = { querystring: Joi.object({ warehouseId: ID.required() }) };
+
+// ── D-75 W11 dispatch wizard + courier ──
+export const boardQuery = {
+  querystring: Joi.object({
+    tab: Joi.string().valid('ready', 'assigned', 'in_transit', 'completed').default('ready'),
+    warehouseId: ID,
+    q: Joi.string().trim().min(1).max(60),
+    ...PAGING,
+  }),
+};
+export const warehouseQuery = { querystring: Joi.object({ warehouseId: ID }) };
+export const activityQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    limit: Joi.number().integer().min(1).max(50).default(20),
+  }),
+};
+export const fitCheckSchema = {
+  body: Joi.object({
+    warehouseId: ID.required(),
+    shipmentIds: Joi.array().items(ID).min(1).max(100).unique().required(),
+    vehicleId: ID.allow(null),
+    driverId: ID.allow(null),
+    carrierId: ID.allow(null),
+    routeId: ID.allow(null),
+  }),
+};
+export const checklistConfirmSchema = {
+  ...idParams,
+  body: Joi.object({
+    assignmentVersion: Joi.number()
+      .integer()
+      .min(0)
+      .required()
+      .description('From the checklist read (shipments + vehicle + driver + carrier)'),
+  }),
+};
+export const scanOutSchema = {
+  ...idParams,
+  body: Joi.object({ code: Joi.string().trim().min(3).max(60).required() }),
+};
+export const acknowledgeSchema = {
+  ...idParams,
+  body: Joi.object({ name: Joi.string().trim().min(2).max(120).allow(null) })
+    .empty(null)
+    .default({}),
+};
+export const gateEntrySchema = { ...idParams, body: Joi.object({ gateEntryId: ID.required() }) };
+export const couriersQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    status: Joi.string().valid('BOOKED', 'HANDED_OVER', 'CANCELLED'),
+    shipmentId: ID,
+    q: Joi.string().trim().min(2).max(40),
+    limit: PAGING.limit,
+    cursor: ID,
+  }),
+};
+export const courierCreate = {
+  body: Joi.object({
+    shipmentId: ID.required(),
+    carrierId: ID.required(),
+    awbNo: AWB.required(),
+    boxAwbs: Joi.array()
+      .items(
+        Joi.object({
+          boxNo: Joi.number().integer().min(1).max(500).required(),
+          awbNo: AWB.required(),
+        }),
+      )
+      .max(200)
+      .unique('boxNo')
+      .unique('awbNo'),
+    receipt: Joi.string().trim().min(20).max(4000).allow(null),
+    note: Joi.string().trim().max(300).allow(null),
+  }),
+};
+export const courierHandover = {
+  ...idParams,
+  body: Joi.object({
+    codes: Joi.array().items(Joi.string().trim().min(3).max(60)).min(1).max(200).required(),
+  }),
+};
+
+// ── D-75 W18 fleet ──
+
+export const completeSchema = {
+  ...idParams,
+  body: Joi.object({
+    closureNote: Joi.string()
+      .trim()
+      .min(3)
+      .max(500)
+      .allow(null)
+      .description('Required (422 CLOSURE_NOTE_REQUIRED) when loaded ≠ delivered + returned'),
+  })
+    .empty(null)
+    .default({}),
+};
+export const fleetBoardQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    vehicleClass: VEHICLE_CLASS,
+    status: Joi.string().valid(
+      'AVAILABLE',
+      'ASSIGNED',
+      'LOADING',
+      'EN_ROUTE',
+      'DELAYED',
+      'IN_SERVICE',
+      'INACTIVE',
+    ),
+    q: Joi.string().trim().max(20).description('Reg no contains'),
+    limit: PAGING.limit,
+    cursor: PAGING.cursor,
+  }),
+};
+export const loadPlanConfirmSchema = {
+  ...idParams,
+  body: Joi.object({
+    assignmentVersion: Joi.number()
+      .integer()
+      .min(0)
+      .required()
+      .description('From the load-plan read'),
+  }),
+};
+export const routeUpdateSchema = {
+  ...idParams,
+  body: Joi.object({
+    sequence: Joi.array()
+      .items(Joi.number().integer().min(0).max(199))
+      .min(1)
+      .max(200)
+      .description('Current stop indexes (0-based) in the new order; every stop once'),
+    etaAt: Joi.date().iso().allow(null),
+    expectedVersion: VERSION.required(),
+  }).or('sequence', 'etaAt'),
+};
+export const costsAddSchema = {
+  ...idParams,
+  body: Joi.object({
+    items: Joi.array()
+      .items(
+        Joi.object({
+          type: Joi.string().valid('FUEL', 'TOLL', 'MAINTENANCE', 'OTHER').required(),
+          amountPaise: PAISE.required(),
+          note: Joi.string().trim().max(300).allow(null),
+        }),
+      )
+      .min(1)
+      .max(20)
+      .required(),
+  }),
+};
+export const costVoidSchema = {
+  params: Joi.object({ id: ID.required(), costId: ID.required() }),
+  body: Joi.object({ reason: REASON.required() }),
+};
+export const runningCostQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    vehicleId: ID,
+    from: DATE.description('IST day; default the 1st of this month'),
+    to: DATE.description('IST day, inclusive; default today'),
+  }),
+};
+export const maintenanceQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    status: Joi.string().valid('SCHEDULED', 'IN_PROGRESS', 'DONE', 'CANCELLED'),
+    vehicleId: ID,
+    dueBefore: DATE,
+    limit: PAGING.limit,
+    cursor: PAGING.cursor,
+  }),
+};
+export const serviceCreateSchema = {
+  ...idParams,
+  body: Joi.object({
+    type: Joi.string().valid('SERVICE', 'REPAIR', 'INSPECTION', 'OTHER').required(),
+    dueDate: DATE.required().description('IST day, today or later'),
+    note: Joi.string().trim().max(500).allow(null),
+  }),
+};
+export const serviceStartSchema = {
+  ...idParams,
+  body: Joi.object({
+    note: Joi.string().trim().max(500).allow(null),
+    expectedVersion: VERSION.required(),
+  }),
+};
+export const serviceCompleteSchema = {
+  ...idParams,
+  body: Joi.object({
+    costPaise: Joi.number().integer().min(0).max(100_000_000).allow(null),
+    note: Joi.string().trim().max(500).allow(null),
+    expectedVersion: VERSION.required(),
+  }),
+};
+export const serviceCancelSchema = {
+  ...idParams,
+  body: Joi.object({ reason: REASON.required(), expectedVersion: VERSION.required() }),
+};

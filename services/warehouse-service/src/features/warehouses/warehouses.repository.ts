@@ -254,4 +254,31 @@ export class WarehousesRepository {
     );
     return rows.map((r) => r.district).filter((d): d is string => d !== null);
   }
+
+  /**
+   * D-76 #45: every node with its status, the reason of its last change and the days it spent
+   * LIMITED inside [gte, lt) (from the append-only status history).
+   */
+  health(gte: Date, lt: Date, now: Date) {
+    return this.db.$queryRaw<
+      { warehouseId: string; code: string; name: string; status: string; reason: string | null; since: Date | null; limitedDays: number }[]
+    >`
+      WITH ev AS (
+        SELECT e."warehouseId", e."toStatus", e."reason", e."createdAt",
+          lead(e."createdAt") OVER (PARTITION BY e."warehouseId" ORDER BY e."createdAt", e."id") AS "until",
+          row_number() OVER (PARTITION BY e."warehouseId" ORDER BY e."createdAt" DESC, e."id" DESC) AS rn
+        FROM "warehouse_status_events" e
+      )
+      SELECT w."id" AS "warehouseId", w."code", w."name", w."status"::text AS status,
+        max(ev."reason") FILTER (WHERE ev.rn = 1) AS reason,
+        max(ev."createdAt") FILTER (WHERE ev.rn = 1) AS since,
+        round((COALESCE(sum(EXTRACT(EPOCH FROM (LEAST(COALESCE(ev."until", ${now}), ${lt}) - GREATEST(ev."createdAt", ${gte}))))
+          FILTER (WHERE ev."toStatus" = 'LIMITED' AND ev."createdAt" < ${lt} AND COALESCE(ev."until", ${now}) > ${gte}), 0)
+          / 86400)::numeric, 1)::float8 AS "limitedDays"
+      FROM "warehouse_warehouses" w
+      LEFT JOIN ev ON ev."warehouseId" = w."id"
+      WHERE w."status" <> 'SETUP' AND w."deletedAt" IS NULL
+      GROUP BY w."id"
+      ORDER BY w."code"`;
+  }
 }

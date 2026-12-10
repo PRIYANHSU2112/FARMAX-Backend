@@ -23,6 +23,19 @@ const zoneFields = {
   productCategoryIds: Joi.array().items(ID).max(50).unique(),
   status: STATUS,
   sortOrder: Joi.number().integer().min(0).max(10_000),
+  purpose: Joi.string().valid('STORAGE', 'QUARANTINE').description('D-74: QUARANTINE zones take rejected / damaged stock only'),
+};
+
+export const BIN_TYPES = ['STORAGE', 'PICK_FACE', 'STAGING', 'QUARANTINE'] as const;
+/** D-74 W8 bin fields (put-away, replenishment, storage grid). */
+const BIN_FIELDS = {
+  maxUnits: Joi.number().integer().min(1).max(10_000_000).allow(null).description('null = no unit limit (kg / m³ still apply)'),
+  binType: Joi.string().valid(...BIN_TYPES),
+  fixedVariantId: ID.allow(null).description('Fixed-bin SKU (strategy FIXED_BIN; replenishment target)'),
+  minQty: Joi.number().integer().min(0).max(10_000_000).allow(null).description('PICK_FACE: replenish below this'),
+  maxQty: Joi.number().integer().min(1).max(10_000_000).allow(null).description('PICK_FACE: replenish up to this'),
+  level: Joi.number().integer().min(0).max(99).allow(null).description('Shelf level (grid row)'),
+  position: Joi.number().integer().min(0).max(999).allow(null).description('Slot on the shelf (grid column)'),
 };
 
 export const layoutSchema = { params: Joi.object(wh) };
@@ -91,12 +104,14 @@ export const createBinsSchema = {
   params: Joi.object({ ...wh, rackId: ID.required() }),
   body: Joi.object({
     bins: Joi.array()
-      .items(Joi.object({ code: RES_CODE, ...LIMITS }))
+      .items(Joi.object({ code: RES_CODE, ...LIMITS, ...BIN_FIELDS }))
       .min(1)
       .max(MAX_BINS_PER_CALL),
     count: Joi.number().integer().min(1).max(MAX_BINS_PER_CALL),
     maxWeightKg: WEIGHT,
     volumeM3: VOLUME,
+    maxUnits: BIN_FIELDS.maxUnits,
+    binType: BIN_FIELDS.binType,
   })
     .xor('bins', 'count')
     .with('count', ['maxWeightKg', 'volumeM3'])
@@ -105,11 +120,9 @@ export const createBinsSchema = {
 
 export const updateBinSchema = {
   params: Joi.object({ ...wh, binId: ID.required() }),
-  body: Joi.object({ maxWeightKg: WEIGHT, volumeM3: VOLUME, status: STATUS }).or(
-    'maxWeightKg',
-    'volumeM3',
-    'status',
-  ),
+  body: Joi.object({ maxWeightKg: WEIGHT, volumeM3: VOLUME, status: STATUS, ...BIN_FIELDS, expectedVersion: VERSION })
+    .or('maxWeightKg', 'volumeM3', 'status', ...Object.keys(BIN_FIELDS))
+    .messages({ 'object.missing': 'change at least one field' }),
 };
 
 export const binParamsSchema = { params: Joi.object({ ...wh, binId: ID.required() }) };

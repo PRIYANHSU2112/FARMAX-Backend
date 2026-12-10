@@ -30,7 +30,12 @@ export interface RaiseInput {
   availableQty?: number;
   impactedQty?: number;
   reportedLocation?: string | null;
+  /** D-74: bin exceptions (BIN_*) block the bin for allocation while open. */
+  binId?: string | null;
   expectedRef?: string | null;
+  /** D-75 06.16: what was scanned instead of `expectedRef`, and evidence photos (media keys). */
+  scannedRef?: string | null;
+  evidenceKeys?: readonly string[];
   title: string;
   diagnostic?: Record<string, unknown>;
   proposal?: Record<string, unknown>;
@@ -48,6 +53,10 @@ const TYPE_LABEL: Record<ExType, string> = {
   STOCK_DRIFT: 'Stock drift',
   ALLOCATION_MISMATCH: 'Allocation mismatch',
   ISSUE_MISMATCH: 'Issue mismatch',
+  // D-74 W8: raised from a bin (storage bin details).
+  BIN_CAPACITY: 'Bin capacity',
+  BIN_TEMPERATURE: 'Bin temperature',
+  BIN_LOCATION: 'Bin location',
 };
 
 /** Resolve actions available now (SPLIT / BACKORDER / PARTIAL_SHIP arrive with Phase 5). */
@@ -61,8 +70,13 @@ export const RESOLVE_ACTIONS = [
   'PARTIAL_SHIP',
   'CANCEL_LINES',
   'NO_ACTION',
+  // D-75 W11.10: a failed delivery is re-attempted (slot) or returned to the warehouse.
+  'REATTEMPT',
+  'RETURN',
 ] as const;
 export type ResolveAction = (typeof RESOLVE_ACTIONS)[number];
+const DELIVERY_ACTIONS: readonly ResolveAction[] = ['REATTEMPT', 'RETURN', 'NO_ACTION'];
+const STOCK_ACTIONS = RESOLVE_ACTIONS.filter((a) => a !== 'REATTEMPT' && a !== 'RETURN');
 
 /** Rows per read of an export: every read is one round trip to the database. */
 const CSV_PAGE = 1000;
@@ -85,11 +99,20 @@ export class FulfilmentExceptions {
       | 'warehousesService'
       | 'fulfilmentOrders'
       | 'fulfilmentFefo'
+      | 'fulfilmentInvoices'
+      | 'fulfilmentControl'
+      | 'fulfilmentHandover'
+      | 'fulfilmentDelivery'
     >,
   ) {}
 
   private get repo() {
     return this.deps.fulfilmentRepository;
+  }
+
+  /** D-74: bins with an OPEN / IN_REVIEW exception (blocked for allocation). */
+  async openBinIds(binIds: readonly string[], tx?: Tx): Promise<Set<string>> {
+    return new Set(binIds.length === 0 ? [] : await this.repo.openBinIds(binIds, tx));
   }
 
   /** Inside the caller's tx; returns the open exception with the same dedupe key if any. */
@@ -124,7 +147,10 @@ export class FulfilmentExceptions {
       impactedQty: i.impactedQty ?? 0,
       impactedKg: kg.toFixed(3),
       reportedLocation: i.reportedLocation ?? null,
+      binId: i.binId ?? null,
       expectedRef: i.expectedRef ?? null,
+      scannedRef: i.scannedRef ?? null,
+      evidenceKeys: [...(i.evidenceKeys ?? [])],
       title: i.title.slice(0, 200),
       diagnostic: (i.diagnostic ?? {}) as JsonInput,
       proposal: (i.proposal ?? {}) as JsonInput,
@@ -186,6 +212,8 @@ export class FulfilmentExceptions {
       to?: string;
       warehouseId?: string;
       customerId?: string;
+      shipmentId?: string;
+      orderId?: string;
     },
     p: Paging,
   ) {
@@ -215,8 +243,15 @@ export class FulfilmentExceptions {
     if (e === null) throw new NotFoundError('Exception');
     caller.access.require('fulfilment.view', e.warehouseId);
     const [ctx] = await this.deps.fulfilmentReadRepository.exceptionContext([e.id]);
+    // D-75 06.17: the next FEFO lots a supervisor can move the line to (open stock exceptions).
+    const live = e.status === 'OPEN' || e.status === 'IN_REVIEW';
+    const nextFefo =
+      live && e.shipmentId !== null && e.variantId !== null && !e.type.startsWith('BIN_')
+        ? await this.deps.fulfilmentFefo.nextLots(e.shipmentId, e.variantId, Math.max(e.impactedQty, 1), e.binId === null ? [] : [e.binId])
+        : [];
     return {
       ...this.row({ ...e, ...ctx }),
+      nextFefo,
       diagnostic: e.diagnostic,
       proposal: e.proposal,
       resolution: e.resolution,
@@ -224,7 +259,7 @@ export class FulfilmentExceptions {
       resolvedBy: e.resolvedBy,
       resolvedAt: e.resolvedAt,
       version: e.version,
-      actions: RESOLVE_ACTIONS,
+      actions: e.type === 'DELIVERY' ? DELIVERY_ACTIONS : STOCK_ACTIONS,
     };
   }
 
@@ -296,8 +331,15 @@ export class FulfilmentExceptions {
   async resolve(
     caller: Caller,
     id: string,
-    input: { action: ResolveAction; params?: Record<string, unknown>; note?: string | null },
+    input: {
+      action: ResolveAction;
+      params?: Record<string, unknown>;
+      note?: string | null;
+      expectedVersion?: number;
+    },
   ) {
+    if (input.action === 'REATTEMPT' || input.action === 'RETURN')
+      return this.resolveDelivery(caller, id, { ...input, action: input.action });
     const e = await this.repo.exception(id);
     if (e === null) throw new NotFoundError('Exception');
     caller.access.require('fulfilment.manage', e.warehouseId);
@@ -380,6 +422,80 @@ export class FulfilmentExceptions {
         { action: input.action, outcome },
         input.note ?? null,
       );
+      // D-75: an open SHORTAGE held back auto FEFO and the confirmation invoice.
+      if (e.type === 'SHORTAGE' && e.orderId !== null) {
+        this.deps.fulfilmentInvoices.queue(e.orderId, tx);
+        const s = e.shipmentId === null ? null : await this.repo.shipment(e.shipmentId, tx);
+        if (s?.status === 'RELEASED') this.deps.fulfilmentControl.queueReleased(tx, s.id, s.version);
+      }
+    });
+    return this.get(caller, id);
+  }
+
+  /**
+   * D-75 W11.10 REATTEMPT / RETURN of a DELIVERY exception in ONE transaction: shipment lock first
+   * (the order delivery-failed takes), then the exception; version check; the resolver is not the
+   * person who reported the failure (maker ≠ checker).
+   */
+  private async resolveDelivery(
+    caller: Caller,
+    id: string,
+    input: {
+      action: 'REATTEMPT' | 'RETURN';
+      params?: Record<string, unknown>;
+      note?: string | null;
+      expectedVersion?: number;
+    },
+  ) {
+    const pre = await this.repo.exception(id);
+    if (pre === null) throw new NotFoundError('Exception');
+    caller.access.require('logistics.delivery_exception_manage', pre.warehouseId);
+    if (pre.type !== 'DELIVERY' || pre.shipmentId === null) throw this.needs('a failed delivery');
+    const shipmentId = pre.shipmentId;
+    await this.deps.runInTransaction(async (tx) => {
+      const s = await this.repo.lockShipment(tx, shipmentId);
+      if (s === null) throw new NotFoundError('Shipment');
+      const e = await this.repo.lockException(tx, id);
+      if (e === null) throw new NotFoundError('Exception');
+      if (e.status === 'RESOLVED' || e.status === 'CLOSED')
+        throw new ConflictError('The exception is closed', {
+          details: { reason: 'INVALID_STATE' },
+        });
+      if (input.expectedVersion !== undefined && e.version !== input.expectedVersion)
+        throw new ConflictError('The exception changed; reload it', {
+          details: { reason: 'VERSION_CONFLICT', version: e.version },
+        });
+      if (e.reportedBy !== null && e.reportedBy === caller.userId)
+        throw new ConflictError('Someone else decides on a failure you reported', {
+          details: { reason: 'SAME_USER' },
+        });
+      const note = input.note ?? null;
+      let outcome: Record<string, unknown>;
+      if (input.action === 'REATTEMPT')
+        outcome = await this.deps.fulfilmentHandover.reattemptInTx(
+          tx,
+          caller,
+          s,
+          input.params ?? {},
+          note,
+        );
+      else {
+        await this.deps.fulfilmentHandover.returnDecisionInTx(tx, caller, s);
+        await this.deps.fulfilmentDelivery.returnInTx(tx, caller, s, note ?? `Exception ${e.exNo}`);
+        outcome = { decision: 'RETURN' };
+      }
+      await this.repo.updateException(tx, id, {
+        status: 'RESOLVED',
+        resolvedAt: new Date(),
+        resolvedBy: caller.userId,
+        resolution: {
+          action: input.action,
+          params: input.params ?? {},
+          outcome,
+          note,
+        } as JsonInput,
+      });
+      await this.audit(tx, caller, 'exception.resolved', id, { action: input.action, outcome }, note);
     });
     return this.get(caller, id);
   }
@@ -515,6 +631,8 @@ export class FulfilmentExceptions {
       impactedKg: Number(r.impactedKg.toFixed(3)),
       reportedLocation: r.reportedLocation,
       expectedRef: r.expectedRef,
+      scannedRef: r.scannedRef,
+      evidenceKeys: r.evidenceKeys,
       slaDueAt: r.slaDueAt,
       overdue:
         r.slaDueAt !== null &&

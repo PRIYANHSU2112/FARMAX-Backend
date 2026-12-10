@@ -14,6 +14,7 @@ export interface ZoneView {
   productCategoryIds: string[];
   status: ResourceStatus;
   sortOrder: number;
+  purpose: string;
   version: number;
   rackCount: number;
   binCount: number;
@@ -51,6 +52,16 @@ export interface BinView {
   availableVolumeM3: string;
   availablePct: number;
   status: ResourceStatus;
+  /** D-74: units in the bin now (computed from stock) and the bin fields. */
+  usedUnits: number;
+  maxUnits: number | null;
+  binType: string;
+  fixedVariantId: string | null;
+  minQty: number | null;
+  maxQty: number | null;
+  level: number | null;
+  position: number | null;
+  version: number;
 }
 
 export interface LayoutView {
@@ -82,6 +93,7 @@ export interface ZoneInput {
   productCategoryIds?: string[];
   status?: ResourceStatus;
   sortOrder?: number;
+  purpose?: 'STORAGE' | 'QUARANTINE';
 }
 
 export interface ZoneUpdate extends Partial<Omit<ZoneInput, 'code'>> {
@@ -91,6 +103,17 @@ export interface ZoneUpdate extends Partial<Omit<ZoneInput, 'code'>> {
 export interface BinLimits {
   maxWeightKg: number;
   volumeM3: number;
+}
+
+/** D-74 W8 bin fields. */
+export interface BinFields {
+  maxUnits?: number | null;
+  binType?: 'STORAGE' | 'PICK_FACE' | 'STAGING' | 'QUARANTINE';
+  fixedVariantId?: string | null;
+  minQty?: number | null;
+  maxQty?: number | null;
+  level?: number | null;
+  position?: number | null;
 }
 
 export interface RackInput extends BinLimits {
@@ -108,12 +131,15 @@ export interface RackUpdate extends Partial<BinLimits> {
 
 export interface BinsInput {
   /** Explicit bins, or `count` bins with the same limits (auto-coded). */
-  bins?: ({ code?: string } & BinLimits)[];
+  bins?: ({ code?: string } & BinLimits & BinFields)[];
   count?: number;
   maxWeightKg?: number;
   volumeM3?: number;
+  maxUnits?: number | null;
+  binType?: BinFields['binType'];
 }
 
-export interface BinUpdate extends Partial<BinLimits> {
+export interface BinUpdate extends Partial<BinLimits>, BinFields {
   status?: ResourceStatus;
+  expectedVersion?: number;
 }

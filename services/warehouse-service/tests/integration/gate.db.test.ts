@@ -151,6 +151,7 @@ const gateIn = async (
       driverName: 'Rajesh Kumar',
       driverMobile: '+91 98765 43210',
       driverLicenceNo: 'AP0920230012345',
+      dockDoorId: doors[0],
       ...(gross === undefined ? {} : { gross: { weightKg: gross, scaleId } }),
     },
     idem(),
@@ -178,7 +179,7 @@ const cn = (entryId: string, qty: number, finalForGate: boolean) =>
   call(
     app,
     'POST',
-    '/wms/stock/receipts',
+    '/admin/wms/stock/receipts',
     gate,
     {
       warehouseId: W,
@@ -656,6 +657,7 @@ describe.skipIf(DB_URL === undefined)('D-62 Gate & Weighbridge against Postgres'
     );
     const ov = await call(app, 'POST', `/wms/gate/weighments/${w.tare.id}/override`, gate, {
       weightKg: 6_480,
+      reasonCode: 'SENSOR_UNAVAILABLE',
       reason: 'Automatic sensor unavailable',
     });
     expect(ov.statusCode, ov.body).toBe(201);
@@ -761,6 +763,7 @@ describe.skipIf(DB_URL === undefined)('D-62 Gate & Weighbridge against Postgres'
     const book = await call(app, 'POST', '/wms/gate/appointments', gate, {
       warehouseId: W,
       vendorId,
+      restockRequestId: poId,
       slotStart: eta(24 * 60),
       dockDoorId: doors[0],
     });
@@ -769,6 +772,7 @@ describe.skipIf(DB_URL === undefined)('D-62 Gate & Weighbridge against Postgres'
     const clash = await call(app, 'POST', '/wms/gate/appointments', gate, {
       warehouseId: W,
       vendorId,
+      restockRequestId: poId,
       slotStart: eta(24 * 60 + 30),
       dockDoorId: doors[0],
     });

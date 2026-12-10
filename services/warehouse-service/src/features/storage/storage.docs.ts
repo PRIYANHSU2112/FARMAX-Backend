@@ -47,11 +47,20 @@ const bin = Joi.object({
   temperatureClass: Joi.string(),
   maxWeightKg: Joi.string(),
   volumeM3: Joi.string(),
-  usedWeightKg: Joi.string().description('0 until put-away (W8)'),
-  usedVolumeM3: Joi.string(),
+  usedWeightKg: Joi.string().description('D-74: computed from the stock in the bin × unit weight (unknown weights left out)'),
+  usedVolumeM3: Joi.string().description('D-74: computed from stock × unit L×W×H'),
   availableVolumeM3: Joi.string(),
   availablePct: Joi.number(),
   status: Joi.string(),
+  usedUnits: Joi.number().integer().description('Units in custody in the bin now'),
+  maxUnits: Joi.number().integer().allow(null).description('null = no unit limit'),
+  binType: Joi.string().valid('STORAGE', 'PICK_FACE', 'STAGING', 'QUARANTINE'),
+  fixedVariantId: Joi.string().guid().allow(null),
+  minQty: Joi.number().integer().allow(null),
+  maxQty: Joi.number().integer().allow(null),
+  level: Joi.number().integer().allow(null),
+  position: Joi.number().integer().allow(null),
+  version: Joi.number().integer(),
 }).meta({ className: 'StorageBin' });
 
 const conf = 'warehouse.configure';
@@ -104,7 +113,7 @@ export const STORAGE_DOCS = {
     data: bin,
     paginated: true,
     description:
-      'Filter by rack or zone; cursor = last bin code. Used space stays 0 until put-away (W8).',
+      'Filter by rack or zone; cursor = last bin code. D-74: used units / kg / m³ are computed from the stock in each bin (never stored).',
   }),
   createBins: staffDoc(T, 'Add bins', conf, {
     status: 201,
@@ -113,7 +122,11 @@ export const STORAGE_DOCS = {
     description:
       'Explicit `bins`, or `count` auto-coded bins with the same limits (≤ 200). The sum of bin limits never exceeds the rack (409 RACK_CAPACITY_EXCEEDED).',
   }),
-  updateBin: staffDoc(T, 'Edit bin', conf, { data: bin, errors: [404, 409, 422] }),
+  updateBin: staffDoc(T, 'Edit bin', conf, {
+    data: bin,
+    errors: [404, 409, 422],
+    description: `D-74: also bin type (STORAGE / PICK_FACE / STAGING / QUARANTINE), unit limit, fixed SKU, replenishment min / max, shelf level / slot. Limits below what the bin holds → 409 BELOW_CURRENT_USE; bin limits must fit the rack (409 RACK_CAPACITY_EXCEEDED). ${IF_VERSION} (optional here)`,
+  }),
   deleteBin: staffDoc(T, 'Delete bin', conf, {
     status: 204,
     errors: [404, 409, 422],

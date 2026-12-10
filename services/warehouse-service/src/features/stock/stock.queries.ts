@@ -1,16 +1,28 @@
-import { NotFoundError } from '@farmx/common/errors';
+import { NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Cradle } from '@fastify/awilix';
 import type { Caller } from '../../middleware/guards.js';
+import { MAX_RANGE_DAYS, istRange, istToday } from '../../middleware/range.js';
+import type { UnpostedTotals } from './stock.inbound.repository.js';
 import {
   type PageResult,
   type Paging,
   csvCell,
   decodeCursor,
+  encodeCursor,
   offsetOf,
   toPageResult,
 } from '../../middleware/paging.js';
 import type { AlertRow, MovementRow, RecordFilter, Totals } from './stock.read.repository.js';
 import { OWNER_LABEL, type OwnerType, qualityStatus, zeroQty } from './stock.rules.js';
+import { istDayOf, type Snapshot } from './stock.rollups.js';
+import { ADJUSTMENT_REASONS, QUALITY_REVIEW_REASONS } from './stock.validation.js';
+import { RELABEL_REASONS } from '../labels/index.js';
+import { RESOLUTIONS } from '../receiving/index.js';
+
+/** SOR stock older than this is due back to the vendor (01.05, debit note on day 91). */
+const SOR_RETURN_DAYS = 90;
+const toLabel = (code: string) => code.charAt(0) + code.slice(1).toLowerCase().replaceAll('_', ' ');
+const codes = (list: readonly string[]) => list.map((code) => ({ code, label: toLabel(code) }));
 
 const KEY = 'inventory.view';
 const KPI_TTL_SECONDS = 20;
@@ -70,6 +82,13 @@ const CERT_LABEL: Record<string, string> = {
   EXPIRED: 'Expired',
   REJECTED: 'Rejected',
 };
+/** Value block: basis SELLING when every priced unit has a selling price, MRP when none, else MIXED. */
+const stockValue = (t: UnpostedTotals) => ({
+  amount: t.valueAmount,
+  basis:
+    t.sellingPricedUnits === 0 ? 'MRP' : t.sellingPricedUnits >= t.pricedUnits ? 'SELLING' : 'MIXED',
+  sellingPricedPct: pct(t.sellingPricedUnits, t.pricedUnits),
+});
 const ymd = (d: Date | null): string | null => (d === null ? null : d.toISOString().slice(0, 10));
 const pct = (part: number, whole: number): number =>
   whole <= 0 ? 0 : Math.round((part / whole) * 1000) / 10;
@@ -118,6 +137,11 @@ export class StockQueries {
       | 'redis'
       | 'logger'
       | 'fulfilmentQueries'
+      | 'stockInboundRepository'
+      | 'labelsService'
+      | 'stockRollups'
+      | 'statsService'
+      | 'receivingService'
     >,
   ) {}
 
@@ -193,24 +217,27 @@ export class StockQueries {
     });
   }
 
-  landingByCategory(caller: Caller, warehouseId: string | undefined, top: number, fresh: boolean) {
+  landingByCategory(
+    caller: Caller,
+    warehouseId: string | undefined,
+    top: number,
+    fresh: boolean,
+    groupBy: 'category' | 'brand' = 'category',
+  ) {
+    const brand = groupBy === 'brand';
     return this.cached(
-      `landing-cat:${this.scopeKey(caller, warehouseId)}:${String(top)}`,
+      `landing-cat:${this.scopeKey(caller, warehouseId)}:${String(top)}:${groupBy}`,
       fresh,
       async () => {
         const scope = this.scope(caller, warehouseId);
-        const [rows, binRows, names, mover] = await Promise.all([
-          this.read.byCategory(scope, warehouseId),
+        const [groups, binRows, names, mover] = await Promise.all([
+          this.read.groupTotals(scope, warehouseId, groupBy),
           this.read.categoryBins(scope, warehouseId),
           this.categoryNames(),
           this.read.topMover(scope, 7, warehouseId),
         ]);
-        const byCat = new Map<string, number>();
-        for (const r of rows)
-          byCat.set(
-            r.rootCategoryId ?? 'none',
-            (byCat.get(r.rootCategoryId ?? 'none') ?? 0) + r.physical,
-          );
+        const group = new Map(groups.map((g) => [g.key ?? 'none', g]));
+        const byCat = new Map(groups.map((g) => [g.key ?? 'none', g.physical]));
         const total = [...byCat.values()].reduce((s, n) => s + n, 0);
         const sorted = [...byCat].filter(([, q]) => q > 0).sort((a, b) => b[1] - a[1]);
         const locs = await this.binCodes(binRows.map((b) => b.binId));
@@ -233,11 +260,16 @@ export class StockQueries {
             .join('; ');
         };
         const seg = (cat: string, qty: number) => ({
-          rootCategoryId: cat === 'none' ? null : cat,
-          name: cat === 'none' ? 'Uncategorised' : (names.get(cat) ?? 'Category'),
+          ...(brand
+            ? { brandId: cat, name: group.get(cat)?.name ?? 'Brand' }
+            : {
+                rootCategoryId: cat === 'none' ? null : cat,
+                name: cat === 'none' ? 'Uncategorised' : (names.get(cat) ?? 'Category'),
+              }),
           qty,
+          skuCount: group.get(cat)?.skus ?? 0,
           sharePct: pct(qty, total),
-          locationSummary: locationOf(cat) || null,
+          locationSummary: brand ? null : locationOf(cat) || null,
         });
         const head = sorted.slice(0, top).map(([c, q]) => seg(c, q));
         const rest = sorted.slice(top);
@@ -293,7 +325,8 @@ export class StockQueries {
     });
   }
 
-  async categoryMatrix(caller: Caller, fresh: boolean) {
+  async categoryMatrix(caller: Caller, fresh: boolean, groupBy: 'category' | 'brandCategory' = 'category') {
+    if (groupBy === 'brandCategory') return this.brandCategoryMatrix(caller, fresh);
     return this.cached(`matrix:${this.scopeKey(caller)}`, fresh, async () => {
       const rows = await this.read.byCategory(this.scope(caller));
       const [names, whs] = await Promise.all([
@@ -320,6 +353,37 @@ export class StockQueries {
     });
   }
 
+  /** 03.01 brand × category explorer: one row per brand × root category, cells per warehouse. */
+  private brandCategoryMatrix(caller: Caller, fresh: boolean) {
+    return this.cached(`matrix-bc:${this.scopeKey(caller)}`, fresh, async () => {
+      const rows = await this.read.brandCategoryCells(this.scope(caller));
+      const [names, whs] = await Promise.all([
+        this.categoryNames(),
+        this.warehouseNames(rows.map((r) => r.warehouseId)),
+      ]);
+      interface Row { brand: { id: string; name: string | null }; rootCategoryId: string | null; name: string; cells: Record<string, number>; total: number }
+      const out = new Map<string, Row>();
+      for (const r of rows) {
+        const k = `${r.brandId}:${r.rootCategoryId ?? 'none'}`;
+        const row = out.get(k) ?? {
+          brand: { id: r.brandId, name: r.brandName },
+          rootCategoryId: r.rootCategoryId,
+          name: r.rootCategoryId === null ? 'Uncategorised' : (names.get(r.rootCategoryId) ?? 'Category'),
+          cells: {},
+          total: 0,
+        };
+        row.cells[r.warehouseId] = r.physical;
+        row.total += r.physical;
+        out.set(k, row);
+      }
+      return {
+        warehouses: [...whs.values()],
+        rows: [...out.values()].sort((a, b) => b.total - a.total),
+        asOf: new Date().toISOString(),
+      };
+    });
+  }
+
   async products(
     caller: Caller,
     f: {
@@ -328,18 +392,33 @@ export class StockQueries {
       brandId?: string;
       vendorId?: string;
       stockState?: string;
+      tab?: string;
       warehouseId?: string;
       sort?: string;
     },
     p: Paging,
   ) {
     const scope = this.scope(caller, f.warehouseId);
-    const rows = await this.read.products(scope, f, {
+    const stockState = f.tab === undefined ? f.stockState : f.tab === 'in' ? 'ok' : f.tab;
+    const rows = await this.read.products(scope, { ...f, ...(stockState === undefined ? {} : { stockState }) }, {
       limit: p.limit,
       offset: offsetOf(p),
       after: decodeCursor(p.cursor),
     });
-    const names = await this.categoryNames();
+    const [names, binRows] = await Promise.all([
+      this.categoryNames(),
+      this.read.productBins(rows.map((r) => r.variantId), scope, f.warehouseId),
+    ]);
+    const binsOf = new Map<string, { count: number; top: { binId: string; qty: number } }>();
+    for (const b of binRows) {
+      const cur = binsOf.get(b.variantId);
+      binsOf.set(b.variantId, {
+        count: (cur?.count ?? 0) + 1,
+        top: cur === undefined || b.qty > cur.top.qty ? b : cur.top,
+      });
+    }
+    const bins = await this.binCodes([...binsOf.values()].map((x) => x.top.binId));
+    const target = (r: (typeof rows)[number]) => (r.targetStock > 0 ? r.targetStock : r.reorderLevel);
     const sortVal = (r: (typeof rows)[number]) =>
       f.sort === 'available' ? r.available : f.sort === 'onHand' ? r.physical : r.name;
     return toPageResult(
@@ -350,28 +429,250 @@ export class StockQueries {
             ? null
             : { id: r.rootCategoryId, name: names.get(r.rootCategoryId) ?? null },
         stockState: r.available === 0 ? 'OUT' : r.available <= r.reorderLevel ? 'LOW' : 'OK',
+        /** On hand vs target (else minimum); null when neither is set. */
+        levelPct: target(r) > 0 ? pct(r.physical, target(r)) : null,
+        primaryBin: (() => {
+          const t = binsOf.get(r.variantId)?.top;
+          return t === undefined ? null : { id: t.binId, code: bins.get(t.binId)?.binCode ?? null, qty: t.qty };
+        })(),
+        binCount: binsOf.get(r.variantId)?.count ?? 0,
       })),
       p,
       (r) => [sortVal(r), r.variantId],
     );
   }
 
+  /** 03.49 export (same filters), streamed in pages of 1,000, at most 50,000 rows. */
+  async *productsCsv(caller: Caller, f: Parameters<StockQueries['products']>[1]) {
+    yield 'Product,SKU,Brand,On hand,Available,Reserved,QC hold,Blocked,Minimum,Target,Level %,Primary bin,Bins,Value,State\n';
+    let cursor: string | undefined;
+    for (let i = 0; i < 50; i += 1) {
+      const page = await this.products(caller, f, { limit: 1000, ...(cursor === undefined ? {} : { cursor }) });
+      for (const r of page.items)
+        yield `${[r.name, r.sku, r.brandName, r.physical, r.available, r.reserved, r.qcHold, r.blocked, r.reorderLevel, r.targetStock, r.levelPct, r.primaryBin?.code, r.binCount, r.value, r.stockState].map(csvCell).join(',')}\n`;
+      if (page.nextCursor === null) return;
+      cursor = page.nextCursor;
+    }
+  }
+
+  /** 03.49 product KPIs + health donut (shares of all SKUs; non-moving = no issue in 90 days). */
+  productsKpis(caller: Caller, warehouseId: string | undefined, fresh: boolean) {
+    return this.cached(`prod-kpis:${this.scopeKey(caller, warehouseId)}`, fresh, async () => {
+      const [h, t] = await Promise.all([
+        this.read.skuHealth(this.scope(caller, warehouseId), warehouseId),
+        this.deps.stockInboundRepository.totals(this.ids(caller, warehouseId)),
+      ]);
+      return {
+        totalSkus: h.total,
+        inStock: h.inStock,
+        lowStock: h.low,
+        outOfStock: h.out,
+        nonMoving: h.nonMoving,
+        stockValue: stockValue(t),
+        health: {
+          inStockPct: pct(h.inStock, h.total),
+          lowPct: pct(h.low, h.total),
+          outPct: pct(h.out, h.total),
+          nonMovingPct: pct(h.nonMoving, h.total),
+        },
+        asOf: new Date().toISOString(),
+      };
+    });
+  }
+
+  /** 03.49 slow moving: in stock, nothing issued for `days` (never issued first). */
+  async slowMoving(caller: Caller, warehouseId: string | undefined, days: number, limit: number) {
+    const rows = await this.deps.stockRollups.slowMoving(this.ids(caller, warehouseId), days, limit);
+    const now = Date.now();
+    return rows.map((r) => ({
+      variant: { variantId: r.variantId, sku: r.sku, name: r.name, imageUrl: r.imageUrl },
+      warehouseId: r.warehouseId,
+      onHand: r.onHand,
+      lastIssuedAt: r.lastIssuedAt,
+      daysSinceLastIssue: r.lastIssuedAt === null ? null : Math.floor((now - r.lastIssuedAt.getTime()) / 86_400_000),
+      velocityClass: r.velocityClass,
+    }));
+  }
+
+  /** 03.01 / 01.05 units per age bucket (position receipt date); SOR adds the return-due units. */
+  ageing(caller: Caller, warehouseId: string | undefined, edges: readonly number[], fresh: boolean, owner?: string) {
+    const key = `ageing:${this.scopeKey(caller, warehouseId)}:${edges.join(',')}:${owner ?? ''}`;
+    return this.cached(key, fresh, async () => {
+      const ids = this.ids(caller, warehouseId);
+      const [a, due] = await Promise.all([
+        this.deps.stockRollups.ageing(ids, edges, owner),
+        owner === 'SOR' ? this.deps.stockRollups.ageing(ids, [SOR_RETURN_DAYS], 'SOR') : null,
+      ]);
+      return {
+        ...a,
+        ownerType: owner ?? null,
+        returnDue: due === null ? null : { afterDays: SOR_RETURN_DAYS, units: due.buckets[1]?.units ?? 0 },
+        asOf: new Date().toISOString(),
+      };
+    });
+  }
+
+  /** Reason codes and status labels for pickers (codes stay enums; labels are display only). */
+  lookups() {
+    return {
+      adjustmentReasons: codes(ADJUSTMENT_REASONS),
+      qualityReviewReasons: codes(QUALITY_REVIEW_REASONS),
+      relabelReasons: codes(RELABEL_REASONS),
+      varianceResolutions: codes(RESOLUTIONS),
+      movementTypes: Object.entries(MOVEMENT_LABEL).map(([code, label]) => ({ code, label })),
+      qualityStatuses: Object.entries(QUALITY_LABEL).map(([code, label]) => ({ code, label })),
+      ownership: Object.entries(OWNER_LABEL).map(([code, label]) => ({ code, label })),
+    };
+  }
+
+  // ── D-74 §9 physical vs accounting stock ──
+
+  private ids(caller: Caller, warehouseId?: string): 'ALL' | readonly string[] {
+    const s = this.scope(caller, warehouseId);
+    return warehouseId === undefined ? s : [warehouseId];
+  }
+
+  /** Physical, book (accounting) and unposted units + stock value (selling price, else MRP). */
+  accountingKpis(caller: Caller, warehouseId: string | undefined, fresh: boolean) {
+    return this.cached(`acc-kpis:${this.scopeKey(caller, warehouseId)}`, fresh, async () => {
+      const ids = this.ids(caller, warehouseId);
+      const [t, pendingCountDelta] = await Promise.all([
+        this.deps.stockInboundRepository.totals(ids),
+        this.deps.stockInboundRepository.pendingAdjustmentUnits(ids),
+      ]);
+      return {
+        physical: t.physical,
+        accounting: t.physical - t.pendingGrn - t.rejected,
+        unposted: { pendingGrn: t.pendingGrn, rejected: t.rejected },
+        pendingCountDelta,
+        stockValue: stockValue(t),
+        asOf: new Date().toISOString(),
+      };
+    });
+  }
+
+  /**
+   * 01.01 end-of-day card. Today: live physical / book / unposted. Past days (≤ 92): ledger flows
+   * only; the closing snapshot comes from the daily stats job (null until it records one).
+   */
+  reconciliation(caller: Caller, warehouseId: string | undefined, date: string | undefined, fresh: boolean) {
+    const today = istToday();
+    const day = date === undefined ? today : (istRange(date, date, true) as { from: Date }).from;
+    if (day > today || today.getTime() - day.getTime() > MAX_RANGE_DAYS * 86_400_000)
+      throw new ValidationError([{ path: 'query.date', message: `must be today or within the last ${MAX_RANGE_DAYS} days` }]);
+    const isToday = day.getTime() === today.getTime();
+    const key = `acc-rec:${this.scopeKey(caller, warehouseId)}:${day.toISOString().slice(0, 10)}`;
+    return this.cached(key, fresh, async () => {
+      const ids = this.ids(caller, warehouseId);
+      const inb = this.deps.stockInboundRepository;
+      const dayStr = new Date(day.getTime() + 330 * 60_000).toISOString().slice(0, 10);
+      const [flows, t, pendingAdjustments, past] = await Promise.all([
+        inb.dayFlows(ids, day, new Date(day.getTime() + 86_400_000)),
+        isToday ? inb.totals(ids) : null,
+        isToday ? inb.pendingAdjustmentUnits(ids) : null,
+        isToday ? null : this.deps.statsService.daySums(ids, dayStr, dayStr),
+      ]);
+      // Past day: the last daily-stats snapshot of that day (rows from before D-74 hold zeros → not available).
+      const snap = past?.find((r) => r.physical > 0 || r.accounting > 0);
+      const unposted = t !== null ? t.pendingGrn + t.rejected : snap === undefined ? null : snap.physical - snap.accounting;
+      const closing = t?.physical ?? snap?.physical ?? null;
+      return {
+        date: new Date(day.getTime() + 330 * 60_000).toISOString().slice(0, 10),
+        opening: closing === null ? null : closing - flows.inbound + flows.outbound - flows.adjustments,
+        ...flows,
+        closing,
+        physical: closing,
+        accounting: closing === null || unposted === null ? null : closing - unposted,
+        variance: unposted,
+        unpostedReceivings: t === null ? null : { pendingGrn: t.pendingGrn, rejected: t.rejected },
+        pendingAdjustments,
+        status:
+          unposted === null ? 'NOT_AVAILABLE' : unposted === 0 && (pendingAdjustments ?? 0) === 0 ? 'MATCHED' : 'PENDING',
+        asOf: new Date().toISOString(),
+      };
+    });
+  }
+
+  /** CNs whose stock is still unposted (GRN pending or rejected awaiting disposal), oldest first. */
+  async unposted(caller: Caller, warehouseId: string | undefined, p: Paging) {
+    const after = decodeCursor(p.cursor) as [string, string] | null;
+    const rows = await this.deps.stockInboundRepository.unposted(this.ids(caller, warehouseId), {
+      ...(after === null ? {} : { after }),
+      limit: p.limit,
+    });
+    const page = rows.slice(0, p.limit);
+    const [vendors, warehouses] = await Promise.all([
+      this.vendorNames(page.map((r) => r.vendorId)),
+      this.warehouseNames(page.map((r) => r.warehouseId)),
+    ]);
+    const now = Date.now();
+    const last = page.at(-1);
+    return {
+      items: page.map((r) => ({
+        receiptId: r.id,
+        cnNo: r.cnNo,
+        receivingId: r.receivingId,
+        warehouse: warehouses.get(r.warehouseId) ?? { id: r.warehouseId, code: null, name: null, type: null },
+        vendor: r.vendorId === null ? null : (vendors.get(r.vendorId) ?? { id: r.vendorId, code: null, name: null }),
+        receivedAt: r.receivedAt.toISOString(),
+        ageHours: Math.floor((now - r.receivedAt.getTime()) / 3_600_000),
+        pendingGrnQty: r.pending,
+        rejectedUnpostedQty: r.rejected,
+      })),
+      nextCursor:
+        rows.length > p.limit && last !== undefined
+          ? encodeCursor([last.receivedAt.toISOString(), last.id])
+          : null,
+      limit: p.limit,
+    };
+  }
+
   // ── W4.01 overview ──
 
   overviewKpis(caller: Caller, warehouseId: string | undefined, fresh: boolean) {
-    return this.cached(`ov-kpis:${this.scopeKey(caller, warehouseId)}`, fresh, async () => ({
-      ...shape(await this.read.totals(this.scope(caller, warehouseId), { warehouseId })),
-      asOf: new Date().toISOString(),
-    }));
+    return this.cached(`ov-kpis:${this.scopeKey(caller, warehouseId)}`, fresh, async () => {
+      const scope = this.scope(caller, warehouseId);
+      const [t, own, issued30, nearExpiryBatches] = await Promise.all([
+        this.read.totals(scope, { warehouseId }),
+        this.read.ownershipTotals(scope, warehouseId),
+        this.read.issued30(scope, warehouseId),
+        this.deps.stockRollups.nearExpiryBatchCount(this.ids(caller, warehouseId)),
+      ]);
+      const s = shape(t);
+      const ownTotal = own.reduce((a, r) => a + r.physical, 0);
+      const of = (k: string) => own.find((r) => r.ownerType === k)?.physical ?? 0;
+      return {
+        ...s,
+        nearExpiryBatches,
+        /** On hand ÷ average daily issue of the last 30 days; null when nothing was issued. */
+        daysOnHand: issued30 > 0 ? Math.round(s.onHand / (issued30 / 30)) : null,
+        sorPct: pct(of('SOR'), ownTotal),
+        outrightPct: pct(of('FARMX') + of('JIT'), ownTotal),
+        asOf: new Date().toISOString(),
+      };
+    });
   }
 
   overviewWarehouses(caller: Caller, fresh: boolean) {
     return this.cached(`ov-wh:${this.scopeKey(caller)}`, fresh, async () => {
       const rows = await this.read.byWarehouse(this.scope(caller));
-      const names = await this.warehouseNames(rows.map((r) => r.warehouseId));
+      const ids = rows.map((r) => r.warehouseId);
+      const ru = this.deps.stockRollups;
+      const [names, snap, flows, util] = await Promise.all([
+        this.warehouseNames(ids),
+        ids.length === 0 ? new Map<string, Snapshot>() : ru.snapshot(ids),
+        ru.dayByWarehouse(ids, istDayOf().day),
+        Promise.all(
+          ids.map(async (id) => {
+            const [used, active] = await Promise.all([ru.occupiedBins([id]), this.deps.storageService.activeBinCount([id])]);
+            return [id, active === 0 ? null : pct(used, active)] as const;
+          }),
+        ),
+      ]);
+      const utilOf = new Map(util);
       const shaped = rows.map((r) => ({ warehouseId: r.warehouseId, ...shape(r) }));
       const total = shaped.reduce((s, r) => s + r.onHand, 0);
-      return shaped.map((r) => ({
+      const items = shaped.map((r) => ({
         warehouse: names.get(r.warehouseId) ?? {
           id: r.warehouseId,
           code: null,
@@ -382,15 +683,31 @@ export class StockQueries {
         available: r.available,
         reserved: r.reserved,
         sharePct: pct(r.onHand, total),
+        physical: r.onHand,
+        accounting: snap.get(r.warehouseId)?.accounting ?? null,
+        inToday: flows.get(r.warehouseId)?.inbound ?? 0,
+        outToday: flows.get(r.warehouseId)?.outbound ?? 0,
+        /** Bins holding stock ÷ active bins. */
+        utilizationPct: utilOf.get(r.warehouseId) ?? null,
       }));
+      const inflow = items.reduce((a, r) => a + r.inToday, 0);
+      const outflow = items.reduce((a, r) => a + r.outToday, 0);
+      return { items, totals: { inflow, outflow, net: inflow - outflow }, asOf: new Date().toISOString() };
     });
   }
 
   overviewStatusMix(caller: Caller, warehouseId: string | undefined, fresh: boolean) {
     return this.cached(`ov-mix:${this.scopeKey(caller, warehouseId)}`, fresh, async () => {
-      const t = shape(await this.read.totals(this.scope(caller, warehouseId), { warehouseId }));
+      const raw = await this.read.totals(this.scope(caller, warehouseId), { warehouseId });
+      const t = shape(raw);
+      const grp = (qty: number) => ({ qty, pct: pct(qty, t.onHand) });
       return {
         onHand: t.onHand,
+        locationGroups: {
+          racks: grp(raw.available + raw.reserved),
+          qcQuarantine: grp(raw.qcHold + raw.quarantined + raw.damaged),
+          pickPackDispatch: grp(raw.picked + raw.packed),
+        },
         segments: [
           { key: 'AVAILABLE', label: 'Available', qty: t.available },
           { key: 'RESERVED', label: 'Reserved', qty: t.reserved },
@@ -440,11 +757,18 @@ export class StockQueries {
   }
 
   private async recordViews(rows: Awaited<ReturnType<StockQueries['read']['records']>>) {
-    const [whs, vendors, bins] = await Promise.all([
+    const pairs = new Map(rows.map((r) => [`${r.warehouseId}:${r.variantId}`, { warehouseId: r.warehouseId, variantId: r.variantId }]));
+    const [whs, vendors, bins, levels] = await Promise.all([
       this.warehouseNames(rows.map((r) => r.warehouseId)),
       this.vendorNames(rows.flatMap((r) => [r.vendorId, r.batchVendorId])),
       this.binCodes(rows.map((r) => r.binId)),
+      this.read.levels([...pairs.values()]),
     ]);
+    const level = new Map(levels.map((l) => [`${l.warehouseId}:${l.variantId}`, l]));
+    const levelStatus = (w: string, v: string) => {
+      const l = level.get(`${w}:${v}`);
+      return l === undefined ? null : l.available === 0 ? 'OUT' : l.available <= l.reorderLevel ? 'LOW' : 'IN';
+    };
     return rows.map((r) => {
       const vendorId = r.vendorId ?? r.batchVendorId;
       return {
@@ -484,6 +808,8 @@ export class StockQueries {
         receivedAt: r.receivedAt,
         ownerType: r.ownerType,
         ownership: OWNER_LABEL[r.ownerType as OwnerType],
+        /** SKU level at this warehouse (available vs minimum). */
+        levelStatus: levelStatus(r.warehouseId, r.variantId),
         reviewFields: r.reviewFields,
       };
     });
@@ -594,10 +920,12 @@ export class StockQueries {
   }
 
   async productKpis(caller: Caller, variantId: string, warehouseId?: string) {
-    return {
-      ...shape(await this.read.totals(this.scope(caller, warehouseId), { warehouseId, variantId })),
-      asOf: new Date().toISOString(),
-    };
+    const scope = this.scope(caller, warehouseId);
+    const [t, fig] = await Promise.all([
+      this.read.totals(scope, { warehouseId, variantId }),
+      this.read.variantFigures(scope, variantId, warehouseId),
+    ]);
+    return { ...shape(t), unposted: fig.unposted, value: fig.value, asOf: new Date().toISOString() };
   }
 
   async productWarehouses(caller: Caller, variantId: string) {
@@ -647,9 +975,17 @@ export class StockQueries {
         r.binIds[0] === null || r.binIds[0] === undefined
           ? null
           : { id: r.binIds[0], code: bins.get(r.binIds[0])?.binCode ?? null },
-      bins: r.binIds.flatMap((b) =>
-        b === null ? [] : [{ id: b, code: bins.get(b)?.binCode ?? null }],
-      ),
+      bins: (() => {
+        const m = new Map<string, number>();
+        r.binIds.forEach((b, i) => {
+          if (b !== null) m.set(b, (m.get(b) ?? 0) + (r.binQtys[i] ?? 0));
+        });
+        return [...m].filter(([, q]) => q > 0).map(([id, qty]) => ({ id, code: bins.get(id)?.binCode ?? null, qty }));
+      })(),
+      quality: (() => {
+        const st = qualityStatus({ ...zeroQty(), qcHold: r.qcHold, quarantined: r.quarantined, available: r.physical - r.qcHold - r.quarantined });
+        return { status: st, label: QUALITY_LABEL[st] };
+      })(),
       onHand: r.physical,
       available: r.available,
       reserved: r.reserved,
@@ -718,10 +1054,13 @@ export class StockQueries {
     const u = await this.read.unit(qrCode);
     if (u === null) throw new NotFoundError('Unit');
     if (u.warehouseId !== null) caller.access.require(KEY, u.warehouseId);
-    const [batch, variants, bins] = await Promise.all([
+    const labelled = u.labelJobId !== null && u.warehouseId !== null;
+    const [batch, variants, bins, label, history] = await Promise.all([
       this.deps.stockRepository.batch(u.batchId),
       this.deps.stockRepository.variants([u.variantId]),
       this.binCodes([u.binId]),
+      labelled ? this.deps.labelsService.label(caller, qrCode) : null,
+      labelled ? this.deps.labelsService.history(caller, qrCode) : null,
     ]);
     return {
       qrCode: u.qrCode,
@@ -747,6 +1086,20 @@ export class StockQueries {
       shipmentId: u.shipmentId,
       generatedAt: u.generatedAt,
       lastEventAt: u.lastEventAt,
+      // D-74 W7 label facts (null on legacy units without a label job).
+      parentCode: u.parentCode,
+      printStatus: u.printStatus,
+      printCount: u.printCount,
+      scanStatus: u.scanStatus,
+      lastScannedAt: u.lastScannedAt,
+      label: label?.job ?? null,
+      receiptId: label?.job?.receiptId ?? null,
+      cnNo: label?.job?.cnNo ?? null,
+      grnNo: label?.job?.grnNo ?? null,
+      history: history === null ? [] : [
+        ...history.prints.map((p) => ({ kind: p.reprint ? 'REPRINT' : 'PRINT', at: p.at, by: p.by, ref: p.printNo, detail: p.reason })),
+        ...history.scans.map((x) => ({ kind: 'SCAN', at: x.at, by: x.by, ref: x.result, detail: x.reason })),
+      ].sort((a, b) => b.at.getTime() - a.at.getTime()),
     };
   }
 
@@ -827,7 +1180,12 @@ export class StockQueries {
       vendor: b.vendorId === null ? null : (vendors.get(b.vendorId) ?? null),
       qualityStatus: quality,
       qualityLabel: QUALITY_LABEL[quality],
+      quality: { status: quality, label: QUALITY_LABEL[quality] },
       unitOfMeasure: 'Packs',
+      uom: 'Packs',
+      grnNo: receipts.find((r) => r.grnNo !== null)?.grnNo ?? null,
+      /** Units not yet in book stock (GRN pending + rejected awaiting disposal). */
+      unposted: receipts.reduce((a, r) => a + r.unposted, 0),
       serialized: b.serialized,
       isOpening: b.isOpening,
     };
@@ -846,6 +1204,7 @@ export class StockQueries {
     const kpis = shape(
       await this.read.batchTotals(batchId, this.scope(caller, warehouseId), warehouseId),
     );
+    const scope = this.scope(caller, warehouseId);
     const [receipts, issues] = await Promise.all([
       this.read.receiptsOfBatch(batchId, warehouseId),
       this.read.movements(
@@ -876,6 +1235,7 @@ export class StockQueries {
         sourceType: r.sourceType,
       })),
       bins: header.bins,
+      chain: await this.chain(batchId, receipts, scope, warehouseId),
       outbound: issues.slice(0, 50).map((m) => ({
         type: m.type,
         label: MOVEMENT_LABEL[m.type] ?? m.type,
@@ -884,6 +1244,57 @@ export class StockQueries {
         at: m.createdAt,
       })),
     };
+  }
+
+  /** D-74 §9 document chain: gate → RCV → CN → QC → GRN → labels → put-away → release → allocation / issue. */
+  private async chain(
+    batchId: string,
+    receipts: Awaited<ReturnType<StockQueries['read']['receiptsOfBatch']>>,
+    scope: ReturnType<StockQueries['scope']>,
+    warehouseId?: string,
+  ) {
+    const [moves, rcvs, jobs] = await Promise.all([
+      this.read.movements(
+        scope,
+        { batchId, types: ['BIN_MOVE', 'QC_RELEASE', 'ALLOCATE', 'ISSUE'], ...(warehouseId === undefined ? {} : { warehouseId }) },
+        { limit: 200, offset: null, after: null },
+      ),
+      this.deps.receivingService.traceDocs(receipts.flatMap((r) => (r.receivingId === null ? [] : [r.receivingId]))),
+      this.deps.labelsService.jobsOfBatch(receipts.map((r) => r.receiptId), batchId),
+    ]);
+    interface Step { step: string; docNo: string | null; at: Date | null; actorId: string | null }
+    const steps: Step[] = [];
+    for (const r of rcvs) {
+      if (r.gateEntryNo !== null) steps.push({ step: 'GATE_ENTRY', docNo: r.gateEntryNo, at: r.createdAt, actorId: r.createdBy });
+      steps.push({ step: 'RECEIVING', docNo: r.rcvNo, at: r.createdAt, actorId: r.createdBy });
+      if (r.inspectionNo !== null) steps.push({ step: 'INSPECTION', docNo: r.inspectionNo, at: r.inspectedAt, actorId: r.inspectedBy });
+    }
+    const rcvOf = new Map(rcvs.map((r) => [r.id, r]));
+    for (const c of receipts) {
+      const r = c.receivingId === null ? undefined : rcvOf.get(c.receivingId);
+      steps.push({ step: 'CN', docNo: c.cnNo, at: c.receivedAt, actorId: r?.confirmedBy ?? null });
+      if (c.grnNo !== null) steps.push({ step: 'GRN', docNo: c.grnNo, at: c.grnPostedAt, actorId: r?.grnPostedBy ?? null });
+    }
+    for (const j of jobs) steps.push({ step: 'LABELS', docNo: j.jobNo, at: j.createdAt, actorId: j.createdBy });
+    const STEP: Record<string, string> = { BIN_MOVE: 'PUTAWAY', QC_RELEASE: 'RELEASE', ALLOCATE: 'ALLOCATION', ISSUE: 'ISSUE' };
+    const seen = new Set<string>();
+    for (const m of [...moves].reverse()) {
+      if (m.type === 'BIN_MOVE' && m.refType !== 'PUTAWAY') continue;
+      const step = STEP[m.type] ?? m.type;
+      const k = `${step}:${m.refNo ?? m.id}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      steps.push({ step, docNo: m.refNo, at: m.createdAt, actorId: m.actorUserId });
+    }
+    const people = await this.deps.authClient.contacts(steps.flatMap((x) => (x.actorId === null ? [] : [x.actorId])));
+    return steps
+      .sort((a, b) => (a.at?.getTime() ?? 0) - (b.at?.getTime() ?? 0))
+      .map((x) => ({
+        step: x.step,
+        docNo: x.docNo,
+        at: x.at,
+        actor: x.actorId === null ? null : { id: x.actorId, name: people.get(x.actorId)?.fullName ?? null },
+      }));
   }
 
   async batchQuality(caller: Caller, batchId: string, warehouseId?: string) {
@@ -919,6 +1330,7 @@ export class StockQueries {
       warehouseId?: string;
       variantId?: string;
       batchId?: string;
+      binId?: string;
       refNo?: string;
       from?: string;
       to?: string;
@@ -936,7 +1348,10 @@ export class StockQueries {
   }
 
   private async movementViews(rows: MovementRow[]) {
-    const whs = await this.warehouseNames(rows.map((r) => r.warehouseId));
+    const [whs, people] = await Promise.all([
+      this.warehouseNames(rows.map((r) => r.warehouseId)),
+      this.deps.authClient.contacts(rows.flatMap((r) => (r.actorUserId === null ? [] : [r.actorUserId]))),
+    ]);
     return rows.map((m) => {
       const signed =
         (m.toStatus !== null && IN_WAREHOUSE.has(m.toStatus) ? m.qty : 0) -
@@ -962,8 +1377,10 @@ export class StockQueries {
         fromStatus: m.fromStatus,
         toStatus: m.toStatus,
         reference: m.refNo,
+        refNo: m.refNo,
         refType: m.refType,
         refId: m.refId,
+        actorName: m.actorUserId === null ? 'System' : (people.get(m.actorUserId)?.fullName ?? null),
       };
     });
   }
@@ -1035,16 +1452,44 @@ export class StockQueries {
   ownershipKpis(caller: Caller, warehouseId: string | undefined, fresh: boolean) {
     return this.cached(`own:${this.scopeKey(caller, warehouseId)}`, fresh, async () => {
       const rows = await this.read.ownershipTotals(this.scope(caller, warehouseId), warehouseId);
-      const of = (k: string) => rows.find((r) => r.ownerType === k)?.physical ?? 0;
+      const total = rows.reduce((a, r) => a + r.physical, 0);
+      const block = (k: OwnerType) => {
+        const r = rows.find((x) => x.ownerType === k);
+        return { label: OWNER_LABEL[k], onHand: r?.physical ?? 0, pctOfTotal: pct(r?.physical ?? 0, total), value: r?.value ?? '0' };
+      };
       return {
-        SOR: { label: OWNER_LABEL.SOR, onHand: of('SOR') },
-        FARMX: { label: OWNER_LABEL.FARMX, onHand: of('FARMX') },
-        JIT: { label: OWNER_LABEL.JIT, onHand: of('JIT') },
+        SOR: { ...block('SOR'), vendorCount: rows.find((r) => r.ownerType === 'SOR')?.vendors ?? 0 },
+        FARMX: block('FARMX'),
+        JIT: block('JIT'),
+        valueBasis: 'Selling price, else MRP',
         unit: 'On-hand packs',
         note: 'Legal title and settlement triggers require client confirmation. Ownership is recorded per stock record.',
         asOf: new Date().toISOString(),
       };
     });
+  }
+
+  /** 01.05 ownership by vendor (keyset by vendor). */
+  async ownershipVendors(caller: Caller, f: { owner: string; q?: string; warehouseId?: string }, p: Paging) {
+    const after = decodeCursor(p.cursor) as [string] | null;
+    const rows = await this.read.ownershipVendors(this.scope(caller, f.warehouseId), f, {
+      limit: p.limit,
+      after: after?.[0] ?? null,
+    });
+    const page = rows.slice(0, p.limit);
+    const last = page.at(-1);
+    return {
+      items: page.map((r) => ({
+        vendor: { id: r.vendorId, code: r.code, name: r.name, gstin: r.gstin },
+        activeSkus: r.activeSkus,
+        units: r.units,
+        value: r.value,
+        ageingOver60: r.ageingOver60,
+        returnDue: f.owner === 'SOR' ? r.returnDue : null,
+      })),
+      nextCursor: rows.length > p.limit && last !== undefined ? encodeCursor([last.vendorId]) : null,
+      limit: p.limit,
+    };
   }
 
   async ownership(

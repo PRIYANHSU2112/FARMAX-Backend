@@ -49,6 +49,8 @@ export class FulfilmentSync {
       | 'fulfilmentExceptions'
       | 'dispatchService'
       | 'routingService'
+      | 'fulfilmentControl'
+      | 'fulfilmentInvoices'
     >,
   ) {}
 
@@ -343,6 +345,7 @@ export class FulfilmentSync {
       });
     else
       await this.deps.shipmentFlow.note(tx, s, 'LINE_REDUCED', actor, `${reason}: −${String(qty)}`);
+    this.deps.fulfilmentInvoices.queue(s.orderId, tx);
   }
 
   /** PENDING_RELEASE → RELEASED with its SLA due time (calendar, cut-off, priority). */
@@ -441,12 +444,20 @@ export class FulfilmentSync {
     status: 'NOT_REQUIRED' | 'PENDING' | 'FLAGGED' | 'APPROVED' | 'REJECTED' | 'ON_HOLD',
   ) {
     await this.repo.updateOrder(tx, orderId, { complianceStatus: status });
+    // D-75: cleared compliance unblocks auto FEFO of the released shipments.
+    if (status === 'APPROVED' || status === 'NOT_REQUIRED')
+      for (const s of await this.repo.shipmentsOfOrder(orderId, tx))
+        if (s.status === 'RELEASED') this.deps.fulfilmentControl.queueReleased(tx, s.id, s.version);
   }
 
   // ── order-service facts (outside the inbox transaction) ──
 
-  /** Pulls the full facts of one order; false when order-service is unavailable. */
-  async loadFacts(orderId: string): Promise<boolean> {
+  /**
+   * Pulls the full facts of one order; false when order-service is unavailable. Concurrent
+   * loaders of one order (auto FEFO of its shipments, screens) write once: the rest see
+   * `factsLoaded` under the order lock. `force` refreshes (amendments).
+   */
+  async loadFacts(orderId: string, o: { force?: boolean } = {}): Promise<boolean> {
     const f = await this.deps.orderClient.fulfilmentFacts(orderId);
     if (f === null) return false;
     await this.deps.stockService.ensureVariants(f.lines.map((l) => l.variantId));
@@ -474,6 +485,7 @@ export class FulfilmentSync {
               return null;
             });
     await this.deps.runInTransaction(async (tx) => {
+      if (o.force !== true && (await this.repo.lockOrder(tx, orderId))?.factsLoaded === true) return;
       const lines = f.lines.map((l) => ({
         lineNo: l.lineNo,
         variantId: l.variantId,
@@ -544,6 +556,7 @@ export class FulfilmentSync {
         }
         await this.repo.updateShipment(tx, s.id, { value: value.toFixed(2) });
       }
+      this.deps.fulfilmentInvoices.queue(orderId, tx);
     });
     return true;
   }

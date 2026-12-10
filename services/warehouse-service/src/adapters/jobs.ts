@@ -4,6 +4,12 @@ import { emitWarehouseEvent } from './events.js';
 import { uuidv7 } from './uuid.js';
 
 export const JOBS_QUEUE = 'warehouse-jobs';
+/**
+ * D-75: order-flow jobs on their own worker (concurrency 4), so a bulk confirm never waits behind a
+ * long label job: `shipment-released` (auto FEFO) and `invoice-order` (invoice at confirmation).
+ * 8 attempts, 30 s exponential backoff (~1 h): they outlive an order-service restart.
+ */
+export const FULFILMENT_QUEUE = 'warehouse-fulfilment-jobs';
 /** Dead-letter queue: jobs that failed every attempt (kept 14 days, replayable). */
 export const DLQ_QUEUE = 'warehouse-jobs-dlq';
 
@@ -56,11 +62,20 @@ const heartbeatKey = (job: string) => `warehouse:job:${job}:lastSuccess`;
  *   exports-run              every 30 s    queued exports (POD archive, delivered / fulfilled CSV)
  *   D-62 gate:
  *   gate-pii-retention       daily 02:30 IST  visitors / drivers anonymised; DL + RC scans deleted
+ *   D-74 W1:
+ *   stock-nightly            daily 01:00 IST  movement-daily (today + yesterday) + velocity / ABC
+ *   alerts-sweep             every 5 min   raise / auto-resolve WmsAlert rows; D-75 recovery of
+ *                                          lost post-release / invoice jobs
+ *   (one-off) movement-daily debounced per warehouse after stock moves
+ * A job is dead-lettered after ITS OWN attempt count (`job.opts.attempts`), with its data, so a
+ * replay runs it again in its own queue.
  */
 export class JobsRuntime {
   private queue: Queue | undefined;
+  private fq: Queue | undefined;
   private dlq: Queue | undefined;
   private worker: Worker | undefined;
+  private fworker: Worker | undefined;
   private readonly alerted = new Set<string>();
 
   constructor(private readonly cradle: Cradle) {}
@@ -90,6 +105,8 @@ export class JobsRuntime {
       'quality-tasks': { every: 30_000, staleAfterSec: 600 },
       // D-62: gate PII retention (visitors, drivers, DL / RC scans).
       'gate-pii-retention': { pattern: '0 21 * * *', staleAfterSec: 26 * 3600 },
+      'stock-nightly': { pattern: '30 19 * * *', staleAfterSec: 26 * 3600 },
+      'alerts-sweep': { every: 300_000, staleAfterSec: 1800 },
     };
   }
 
@@ -118,7 +135,7 @@ export class JobsRuntime {
         def.every !== undefined ? { every: def.every } : { pattern: def.pattern ?? '0 0 * * *' },
         { name },
       );
-    this.worker = new Worker(JOBS_QUEUE, (job) => this.run(job.name), {
+    this.worker = new Worker(JOBS_QUEUE, (job) => this.run(job.name, job.data as Record<string, unknown>), {
       connection,
       concurrency: 1,
     });
@@ -128,15 +145,82 @@ export class JobsRuntime {
         .catch(() => undefined);
       this.alerted.delete(job.name);
     });
-    this.worker.on('failed', (job, err) => {
-      logger.error({ err, job: job?.name, attempt: job?.attemptsMade }, 'warehouse job failed');
-      if (job !== undefined && job.attemptsMade >= ATTEMPTS) void this.deadLetter(job, err);
+    this.fq = new Queue(FULFILMENT_QUEUE, {
+      connection,
+      defaultJobOptions: {
+        attempts: 8,
+        backoff: { type: 'exponential', delay: 30_000 },
+        // Removed either way, so a later enqueue with the same jobId (sweep) is accepted.
+        removeOnComplete: true,
+        removeOnFail: true,
+      },
     });
+    this.fworker = new Worker(
+      FULFILMENT_QUEUE,
+      (job) => this.run(job.name, job.data as Record<string, unknown>, job.attemptsMade + 1),
+      { connection, concurrency: 4 },
+    );
+    for (const [w, queue] of [
+      [this.worker, JOBS_QUEUE],
+      [this.fworker, FULFILMENT_QUEUE],
+    ] as const)
+      w.on('failed', (job, err) => {
+        logger.error({ err, job: job?.name, attempt: job?.attemptsMade }, 'warehouse job failed');
+        if (job !== undefined && job.attemptsMade >= (job.opts.attempts ?? ATTEMPTS))
+          void this.deadLetter(job, err, queue);
+      });
   }
 
-  async run(name: string): Promise<unknown> {
+  /**
+   * D-75: one order-flow job (`shipment-released`, `invoice-order`) on the fulfilment queue. False
+   * when this process runs no queue (JOBS_ENABLED off, tests): nothing runs in the background then
+   * (like every other warehouse job) — the caller never waits for it, and tests call the runners.
+   */
+  async enqueueFulfilment(name: string, data: Record<string, unknown>, jobId: string): Promise<boolean> {
+    if (this.fq === undefined) return false;
+    await this.fq.add(name, data, { jobId });
+    return true;
+  }
+
+  /**
+   * D-74: one-off job with data (label jobs over 500 labels). Own retry policy (3 attempts, 5 s
+   * base backoff); false when this process runs no queue (JOBS_ENABLED off) so the caller runs it.
+   */
+  async enqueue(name: string, data: Record<string, unknown>, jobId: string, delayMs = 0): Promise<boolean> {
+    if (this.queue === undefined) return false;
+    await this.queue.add(name, data, {
+      jobId,
+      attempts: 3,
+      backoff: { type: 'exponential', delay: 5_000 },
+      ...(delayMs > 0 ? { delay: delayMs } : {}),
+    });
+    return true;
+  }
+
+  async run(name: string, data: Record<string, unknown> = {}, attempt = 1): Promise<unknown> {
     const c = this.cradle;
     switch (name) {
+      case 'shipment-released':
+        return c.fulfilmentControl.onReleased(String(data.shipmentId));
+      case 'invoice-order':
+        return c.fulfilmentInvoices.runOrder(String(data.orderId), attempt);
+      case 'label-job':
+        return c.labelsService.runJob(String(data.jobId));
+      case 'count-schedule':
+        return c.countsService.runSchedule(String(data.scheduleId));
+      case 'movement-daily':
+        return c.stockRollups.rebuildMovements(String(data.warehouseId));
+      case 'alerts-sweep': {
+        // D-75 recovery first: lost post-release / invoice jobs (no new poller).
+        const recovered = await Promise.allSettled([c.fulfilmentControl.recover(), c.fulfilmentInvoices.recover()]);
+        for (const r of recovered)
+          if (r.status === 'rejected') c.logger.warn({ err: r.reason as unknown }, 'fulfilment recovery failed');
+        return c.dashboardAlerts.sweep();
+      }
+      case 'stock-nightly':
+        return c.stockRollups.nightly();
+      case 'replenish-scan':
+        return c.floorService.replenishScan(String(data.warehouseId));
       case 'refresh-stats':
         return c.statsService.refresh();
       case 'cutover-watch':
@@ -164,7 +248,8 @@ export class JobsRuntime {
       case 'compliance-escalation':
         return c.complianceService.escalate();
       case 'ping-retention':
-        return c.dispatchRepository.maintainPingPartitions();
+        // D-75: the scan log keeps 6 months of monthly partitions, like the trip pings.
+        return Promise.all([c.dispatchRepository.maintainPingPartitions(), c.fulfilmentPickingRepository.maintainScanPartitions()]);
       case 'ping-downsample':
         return c.dispatchRepository.downsamplePings();
       case 'exports-run':
@@ -177,6 +262,8 @@ export class JobsRuntime {
         return c.stockQuality.runDue();
       case 'gate-pii-retention':
         return c.gateJobs.retention();
+      case 'maintenance-due':
+        return c.dispatchFleet.remindDue(String(data.serviceId), String(data.dueDay));
       default:
         c.logger.warn({ job: name }, 'unknown warehouse job');
         return undefined;
@@ -215,21 +302,26 @@ export class JobsRuntime {
     };
   }
 
-  /** Re-queue a dead-lettered job (it runs once more with the normal retry policy). */
+  /** Re-queue a dead-lettered job with its data, in its own queue (normal retry policy). */
   async replay(dlqId: string): Promise<boolean> {
     const j = this.dlq === undefined ? undefined : await this.dlq.getJob(dlqId);
-    if (j === undefined || this.queue === undefined) return false;
-    await this.queue.add(j.name, {}, { jobId: `replay-${dlqId}-${Date.now()}` });
+    if (j === undefined) return false;
+    const dead = j.data as { queue?: string; data?: Record<string, unknown> };
+    const target = dead.queue === FULFILMENT_QUEUE ? this.fq : this.queue;
+    if (target === undefined) return false;
+    await target.add(j.name, dead.data ?? {}, { jobId: `replay-${dlqId}-${String(Date.now())}` });
     await j.remove();
     return true;
   }
 
-  private async deadLetter(job: Job, err: Error): Promise<void> {
+  private async deadLetter(job: Job, err: Error, queue: string): Promise<void> {
     try {
       await this.dlq?.add(job.name, {
         error: err.message.slice(0, 500),
         attempts: job.attemptsMade,
         failedAt: new Date().toISOString(),
+        queue,
+        data: job.data as Record<string, unknown>,
       });
       await this.alert(job.name, 'DEAD_LETTER', err.message, job.attemptsMade);
     } catch (e) {
@@ -269,7 +361,9 @@ export class JobsRuntime {
 
   async stop(): Promise<void> {
     await this.worker?.close();
+    await this.fworker?.close();
     await this.queue?.close();
+    await this.fq?.close();
     await this.dlq?.close();
   }
 }

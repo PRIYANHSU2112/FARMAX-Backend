@@ -27,6 +27,8 @@ export interface EntryInput {
   driverName: string;
   driverMobile: string;
   driverLicenceNo?: string | null;
+  driverLicenceValidUntil?: string | null;
+  reeferTempC?: number | null;
   driverVerified?: boolean;
   arrivedAt?: string;
   dockDoorId?: string | null;
@@ -46,10 +48,14 @@ export interface EntryPatch {
   driverName?: string;
   driverMobile?: string;
   driverLicenceNo?: string | null;
+  driverLicenceValidUntil?: string | null;
+  reeferTempC?: number | null;
   driverVerified?: boolean;
   dockDoorId?: string | null;
   plateNote?: string | null;
 }
+const dateOf = (s: string | null | undefined) =>
+  s === undefined ? undefined : s === null ? null : new Date(`${s}T00:00:00.000Z`);
 
 const ymd = (d: Date | null) => (d === null ? null : d.toISOString().slice(0, 10));
 
@@ -70,8 +76,36 @@ export class GateEntriesService {
       | 'gatePasses'
       | 'docksService'
       | 'runInTransaction'
+      | 'receivingService'
     >,
   ) {}
+
+  /** D-74 W6 GRN prerequisite: the shipment's required documents (verified / total). */
+  async docsReady(shipmentId: string, warehouseId: string) {
+    const [s, docs, settings] = await Promise.all([
+      this.repo.shipment(shipmentId),
+      this.repo.documentsOf(shipmentId),
+      this.support.settings(warehouseId),
+    ]);
+    if (s === null)
+      return { verified: 0, total: 0, complete: true, pendingLabel: 'Nothing pending' };
+    const c = checklist(
+      settings['gate.requiredDocs'][s.purpose],
+      docs.map((d) => ({
+        docType: d.docType,
+        status: d.status,
+        required: d.required,
+        validUntil: ymd(d.validUntil),
+      })),
+      this.support.today({ timezone: 'Asia/Kolkata' }).date,
+    );
+    return {
+      verified: c.verified,
+      total: c.required,
+      complete: c.complete,
+      pendingLabel: c.pendingLabel,
+    };
+  }
 
   private get repo() {
     return this.deps.gateRepository;
@@ -88,6 +122,38 @@ export class GateEntriesService {
     return { e, w };
   }
 
+  /**
+   * D-75 W11.12: a gate entry as dispatch sees it (link a trip, trip weighbridge read). No caller:
+   * dispatch checked the trip's warehouse; the entry must be at the same one.
+   */
+  async forTrip(id: string, tx?: Tx) {
+    const e = await this.repo.entry(id, tx);
+    if (e === null) return null;
+    const [s, weighments] = await Promise.all([
+      this.repo.shipment(e.shipmentId, tx),
+      this.repo.weighmentsOf(e.id, tx),
+    ]);
+    return {
+      id: e.id,
+      entryNo: e.entryNo,
+      warehouseId: e.warehouseId,
+      status: e.status,
+      purpose: s?.purpose ?? null,
+      vehicleRegNo: e.vehicleRegNo,
+      arrivedAt: e.arrivedAt,
+      passOutAt: e.passOutAt,
+      exitedAt: e.exitedAt,
+      weighments: weighments
+        .filter((w) => w.status === 'ACTIVE')
+        .map((w) => ({
+          kind: w.kind,
+          weightKg: num(w.weightKg),
+          slipNo: w.slipNo,
+          capturedAt: w.capturedAt,
+        })),
+    };
+  }
+
   async out(id: string) {
     const e = await this.repo.entry(id);
     if (e === null) throw new NotFoundError('Gate entry');
@@ -95,7 +161,7 @@ export class GateEntriesService {
       this.repo.shipment(e.shipmentId),
       this.repo.lastTare(e.vehicleRegNo),
     ]);
-    return entryView(e, { shipmentNo: s?.shipmentNo ?? '', lastTare });
+    return entryView(e, { shipmentNo: s?.shipmentNo ?? '', lastTare, shipment: s });
   }
 
   async view(caller: Caller, id: string) {
@@ -180,12 +246,18 @@ export class GateEntriesService {
   }
 
   /** Inbound door of the warehouse or 422. */
-  private async door(warehouseId: string, doorId: string | null) {
+  /** D-75: a DISPATCH_TRIP truck (outbound) uses a loading bay; every other purpose an unloading one. */
+  private async door(warehouseId: string, doorId: string | null, outbound = false) {
     if (doorId === null) return null;
-    const d = (await this.deps.docksService.inboundDoors(warehouseId)).find((x) => x.id === doorId);
+    const d = (await this.deps.docksService.inboundDoors(warehouseId, outbound)).find(
+      (x) => x.id === doorId,
+    );
     if (d === undefined)
       throw new ValidationError([
-        { path: 'body.dockDoorId', message: 'is not an active unloading door' },
+        {
+          path: 'body.dockDoorId',
+          message: `is not an active ${outbound ? 'loading' : 'unloading'} door`,
+        },
       ]);
     return d;
   }
@@ -226,7 +298,11 @@ export class GateEntriesService {
       throw new ValidationError([
         { path: 'body.arrivedAt', message: 'must be within the last 24 hours' },
       ]);
-    const door = await this.door(w.id, input.dockDoorId ?? shipment.dockDoorId);
+    const door = await this.door(
+      w.id,
+      input.dockDoorId ?? shipment.dockDoorId,
+      shipment.purpose === 'DISPATCH_TRIP',
+    );
     const settings = await this.support.settings(w.id);
     try {
       const id = await this.deps.runInTransaction(async (tx) => {
@@ -254,6 +330,8 @@ export class GateEntriesService {
           driverName: input.driverName,
           driverMobile: input.driverMobile,
           driverLicenceNo: input.driverLicenceNo ?? null,
+          driverLicenceValidUntil: dateOf(input.driverLicenceValidUntil) ?? null,
+          reeferTempC: input.reeferTempC ?? null,
           driverVerified: input.driverVerified ?? false,
           plateMatched,
           plateNote: input.plateNote ?? null,
@@ -325,7 +403,13 @@ export class GateEntriesService {
     const { e, w } = await this.load(caller, id, 'gate.operate');
     const regNo = input.vehicleRegNo === undefined ? undefined : normalizeRegNo(input.vehicleRegNo);
     const door =
-      input.dockDoorId === undefined ? undefined : await this.door(w.id, input.dockDoorId);
+      input.dockDoorId === undefined
+        ? undefined
+        : await this.door(
+            w.id,
+            input.dockDoorId,
+            (await this.repo.shipment(e.shipmentId))?.purpose === 'DISPATCH_TRIP',
+          );
     try {
       await this.deps.runInTransaction(async (tx) => {
         const cur = await this.repo.lockEntry(tx, id);
@@ -353,6 +437,10 @@ export class GateEntriesService {
           ...(input.driverLicenceNo === undefined
             ? {}
             : { driverLicenceNo: input.driverLicenceNo }),
+          ...(input.driverLicenceValidUntil === undefined
+            ? {}
+            : { driverLicenceValidUntil: dateOf(input.driverLicenceValidUntil) ?? null }),
+          ...(input.reeferTempC === undefined ? {} : { reeferTempC: input.reeferTempC }),
           ...(input.driverVerified === undefined ? {} : { driverVerified: input.driverVerified }),
           ...(door === undefined
             ? {}
@@ -751,6 +839,21 @@ export class GateEntriesService {
       );
     const rcvNo = await this.support.nextNo(tx, 'RCV');
     await this.deps.gatePasses.useLiveInTx(tx, caller, cur, 'INWARD');
+    // D-74 W6: the receiving row is born with the handover (same tx, same RCV number).
+    await this.deps.receivingService.fromGate(tx, caller, {
+      gateEntryId: cur.id,
+      gateEntryNo: cur.entryNo,
+      vehicleRegNo: cur.vehicleRegNo,
+      rcvNo,
+      warehouseId: cur.warehouseId,
+      shipmentId: s.id,
+      asnId: s.asnId,
+      vendorId: s.vendorId,
+      vendorName: s.vendorName,
+      restockRequestId: s.restockRequestId,
+      dueAt: s.etaAt,
+      lines: s.lines.map((l) => ({ variantId: l.variantId, expectedQty: l.expectedQty })),
+    });
     return this.move(
       tx,
       caller,
@@ -974,6 +1077,13 @@ export class GateEntriesService {
         title: `Gate pass ${p.passNo}`,
         subtitle: p.status,
         warehouseId: p.warehouseId,
+      })),
+      ...r.asns.map((a) => ({
+        type: 'asn' as const,
+        id: a.id,
+        title: `ASN ${a.vendorAsnRef}`,
+        subtitle: [a.vendorName, a.status].filter((x) => x !== null).join(' · '),
+        warehouseId: a.warehouseId,
       })),
     ];
   }

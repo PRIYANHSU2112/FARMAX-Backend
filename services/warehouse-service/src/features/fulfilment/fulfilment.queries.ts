@@ -2,8 +2,14 @@ import { NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Cradle } from '@fastify/awilix';
 
 import type { Caller } from '../../middleware/guards.js';
-import { type Paging, decodeCursor, offsetOf, toPageResult } from '../../middleware/paging.js';
-import type { ProcessingFilter } from './fulfilment.read.repository.js';
+import {
+  type Paging,
+  csvCell,
+  decodeCursor,
+  offsetOf,
+  toPageResult,
+} from '../../middleware/paging.js';
+import type { ProcessingFilter, ShipmentHit } from './fulfilment.read.repository.js';
 import {
   FULFILMENT_SETTINGS,
   type FulfilmentSettingKey,
@@ -15,6 +21,20 @@ import {
   pct,
 } from './fulfilment.rules.js';
 import { FULFILMENT_KEYS } from './fulfilment.settings.js';
+
+/** D-74 01.07 order status donut buckets; null = every other status. */
+const MIX_BUCKETS: { key: string; label: string; statuses: readonly string[] | null }[] = [
+  { key: 'FULFILLED', label: 'Fulfilled', statuses: ['DELIVERED', 'FULFILLED'] },
+  {
+    key: 'PROCESSING',
+    label: 'Processing',
+    statuses: ['RELEASED', 'PICKING', 'PACKING', 'QC', 'READY_TO_DISPATCH'],
+  },
+  { key: 'ALLOCATED', label: 'Allocated', statuses: ['ALLOCATED', 'ASSIGNED'] },
+  { key: 'DISPATCHED', label: 'Dispatched', statuses: ['DISPATCHED', 'OUT_FOR_DELIVERY'] },
+  { key: 'OTHERS', label: 'Others', statuses: null },
+];
+const MIX_KNOWN = new Set(MIX_BUCKETS.flatMap((b) => b.statuses ?? []));
 
 const KPI_TTL = 20;
 const avg = (sum: number, n: number) => (n === 0 ? null : Math.round((sum / n) * 10) / 10);
@@ -86,8 +106,22 @@ export class FulfilmentQueries {
       | 'auditService'
       | 'atpService'
       | 'backordersRepository'
+      | 'dispatchService'
+      | 'fulfilmentPickingRepository'
+      | 'authClient'
     >,
   ) {}
+
+  /** D-74 header search / invoice hit: shipments by number or order (fulfilment.view scope). */
+  async searchShipments(
+    caller: Caller,
+    f: { q: string } | { orderId: string },
+  ): Promise<ShipmentHit[]> {
+    const scope = caller.access.scope('fulfilment.view');
+    if (scope !== 'ALL' && scope.length === 0) return [];
+    if ('q' in f && f.q.trim().length < 3) return [];
+    return this.read.searchShipments(scope, 'q' in f ? { q: f.q.trim() } : f, 5);
+  }
 
   private get read() {
     return this.deps.fulfilmentReadRepository;
@@ -98,7 +132,8 @@ export class FulfilmentQueries {
     return caller.access.scope('fulfilment.view');
   }
 
-  private async cached<T>(
+  /** 15 s KPI cache per scope (also D-75 pick & pack dashboard). */
+  async cached<T>(
     caller: Caller,
     key: string,
     warehouseId: string | undefined,
@@ -160,11 +195,56 @@ export class FulfilmentQueries {
     });
   }
 
-  async kpis(caller: Caller, warehouseId: string | undefined, fresh: boolean) {
-    return this.cached(caller, 'kpis', warehouseId, fresh, async () => {
+  async kpis(
+    caller: Caller,
+    warehouseId: string | undefined,
+    fresh: boolean,
+    from?: string,
+    to?: string,
+  ) {
+    const period = from === undefined && to === undefined ? null : this.range(from, to, 7);
+    const span =
+      period === null
+        ? 0
+        : Math.round(
+            (istStart(period.to).getTime() - istStart(period.from).getTime()) / 86_400_000,
+          ) + 1;
+    if (span > 92)
+      throw new ValidationError([{ path: 'querystring.from', message: 'at most 92 days' }]);
+    const key = period === null ? 'kpis' : `kpis:${period.from}:${period.to}`;
+    return this.cached(caller, key, warehouseId, fresh, async () => {
       const scope = this.scope(caller, warehouseId);
       const today = istDay(new Date());
       const rows = await this.read.daily(scope, warehouseId, addDays(today, -13), today);
+      const prows =
+        period === null
+          ? []
+          : await this.read.daily(scope, warehouseId, addDays(period.from, -span), period.to);
+      const psum = (a: string, b: string, f: (r: (typeof prows)[number]) => number) =>
+        prows
+          .filter((r) => {
+            const d = r.day.toISOString().slice(0, 10);
+            return d >= a && d <= b;
+          })
+          .reduce((n, r) => n + f(r), 0);
+      const block = (a: string, b: string) => {
+        const dispatched = psum(a, b, (r) => r.dispatched);
+        return {
+          received: psum(a, b, (r) => r.received),
+          dispatched,
+          onTimeDispatchPct: pct(
+            psum(a, b, (r) => r.onTimeDispatch),
+            dispatched,
+          ),
+          avgCycleMinutes: avg(
+            psum(a, b, (r) => r.cycleMinSum),
+            dispatched,
+          ),
+        };
+      };
+      const cur = period === null ? null : block(period.from, period.to);
+      const prev =
+        period === null ? null : block(addDays(period.from, -span), addDays(period.from, -1));
       const day = (d: string) => rows.find((r) => r.day.toISOString().slice(0, 10) === d);
       const sum = (from: string, to: string, f: (r: (typeof rows)[number]) => number) =>
         rows
@@ -211,6 +291,22 @@ export class FulfilmentQueries {
           openedToday: t?.exceptionsOpened ?? 0,
           openedYesterday: y?.exceptionsOpened ?? 0,
         },
+        /** D-74: totals of [from, to] vs the previous period of equal length (only with from / to). */
+        period:
+          period === null || cur === null || prev === null
+            ? null
+            : {
+                from: period.from,
+                to: period.to,
+                ...cur,
+                previous: prev,
+                change: {
+                  received: delta(cur.received, prev.received),
+                  dispatched: delta(cur.dispatched, prev.dispatched),
+                  onTimeDispatchPct: delta(cur.onTimeDispatchPct, prev.onTimeDispatchPct),
+                  avgCycleMinutes: delta(cur.avgCycleMinutes, prev.avgCycleMinutes),
+                },
+              },
         asOf: new Date().toISOString(),
       };
     });
@@ -313,6 +409,15 @@ export class FulfilmentQueries {
           };
         }),
       ],
+      /** D-74 01.07 donut: Fulfilled / Processing / Allocated / Dispatched / Others. */
+      buckets: MIX_BUCKETS.map((b) => {
+        const n = rows
+          .filter((x) =>
+            b.statuses === null ? !MIX_KNOWN.has(x.status) : b.statuses.includes(x.status),
+          )
+          .reduce((a, x) => a + x.n, 0);
+        return { key: b.key, label: b.label, count: n, pct: pct(n, total) };
+      }),
     };
   }
 
@@ -324,7 +429,12 @@ export class FulfilmentQueries {
         await this.deps.warehousesService.findMany([...new Set(rows.map((r) => r.warehouseId))])
       ).map((w) => [w.id, w]),
     );
-    const nav = await this.read.statusCounts(scope, warehouseId);
+    const [nav, routes] = await Promise.all([
+      this.read.statusCounts(scope, warehouseId),
+      this.deps.dispatchService.routeNames(
+        rows.flatMap((r) => (r.routeId === null ? [] : [r.routeId])),
+      ),
+    ]);
     return {
       activeCount: nav
         .filter((x) =>
@@ -348,7 +458,8 @@ export class FulfilmentQueries {
         warehouse: names.get(r.warehouseId)?.code ?? null,
         status: r.status,
         eta: r.slaDueAt,
-        route: null,
+        route: r.routeId === null ? null : { id: r.routeId, name: routes.get(r.routeId) ?? null },
+        routeName: r.routeId === null ? null : (routes.get(r.routeId) ?? null),
         itemsSummary: { skuCount: r.lineCount, weightKg: Number(r.weightKg.toFixed(3)) },
       })),
     };
@@ -379,6 +490,10 @@ export class FulfilmentQueries {
       fulfilled: x.fulfilled,
       onTimePct: pct(x.onTimeDispatch, x.dispatched),
       avgCycleMinutes: avg(x.cycleMinSum, x.dispatched),
+      /** D-74 01.08: on time and in full ÷ delivered. */
+      otifPct: x.delivered === 0 ? null : pct(x.onTimeInFull, x.delivered),
+      cycleHours: x.dispatched === 0 ? null : Math.round(x.cycleMinSum / x.dispatched / 6) / 10,
+      activeOrders: x.open,
       open: x.open,
       openExceptions: x.openExceptions,
     }));
@@ -403,18 +518,41 @@ export class FulfilmentQueries {
 
   async opsStatus(caller: Caller, warehouseId: string | undefined) {
     const scope = this.scope(caller, warehouseId);
-    const [floor, s] = await Promise.all([
-      this.deps.docksService.floorFacts(warehouseId === undefined ? scope : [warehouseId]),
+    const ids = warehouseId === undefined ? scope : [warehouseId];
+    const [floor, s, trucksInTransit] = await Promise.all([
+      this.deps.docksService.floorFacts(ids),
       this.deps.fulfilmentSettings.all(warehouseId),
+      this.deps.dispatchService.tripsDeparted(ids),
     ]);
     return {
       activeDocks: floor.docksInUse,
       dockDoors: floor.activeDoors,
+      trucksInTransit,
       vehicleChecksPending: null,
       refreshAfterSec: s['fulfilment.refreshAfterSec'],
       modules: { dispatch: false },
       asOf: new Date().toISOString(),
     };
+  }
+
+  /** D-74 dashboards: live shipment counts per status + active pick tasks + nav counts. */
+  async orderFacts(scope: 'ALL' | readonly string[], warehouseId?: string) {
+    const [rows, tasks, nav] = await Promise.all([
+      this.read.statusCounts(scope, warehouseId),
+      this.read.activePickTasks(scope, warehouseId),
+      this.read.navCounts(scope, warehouseId),
+    ]);
+    return { byStatus: new Map(rows.map((r) => [r.status, r.n])), activePickTasks: tasks, ...nav };
+  }
+
+  /** D-74 dashboards: fulfilment daily rows (SLA, dock-to-stock, activity). */
+  async dailyRows(
+    scope: 'ALL' | readonly string[],
+    warehouseId: string | undefined,
+    from: string,
+    to: string,
+  ) {
+    return await this.read.daily(scope, warehouseId, from, to);
   }
 
   async syncStatus() {
@@ -480,6 +618,25 @@ export class FulfilmentQueries {
         ])
       ).map((w) => [w.id, w]),
     );
+    const ids = page.items.map((r) => r.id);
+    const [routes, bins, names] = await Promise.all([
+      this.deps.dispatchService.routeNames(
+        page.items.flatMap((r) => (r.routeId === null ? [] : [r.routeId])),
+      ),
+      this.deps.fulfilmentPickingRepository.binsOfShipments(ids),
+      this.deps.authClient
+        .contacts(page.items.flatMap((r) => (r.assigneeUserId === null ? [] : [r.assigneeUserId])))
+        .catch(() => new Map<string, { fullName: string | null }>()),
+    ]);
+    // D-75 06.02: zones still to visit (open allocation bins).
+    const locs = await this.deps.storageService.binLocations(bins.map((b) => b.binId));
+    const zoneCodes = new Map<string, string[]>();
+    for (const b of bins) {
+      const code = locs.get(b.binId)?.zoneCode;
+      const list = zoneCodes.get(b.shipmentId) ?? [];
+      if (code !== undefined && !list.includes(code)) list.push(code);
+      zoneCodes.set(b.shipmentId, list);
+    }
     const now = Date.now();
     return {
       ...page,
@@ -488,6 +645,11 @@ export class FulfilmentQueries {
         shipmentNo: r.shipmentNo,
         orderId: r.orderId,
         orderNo: r.orderNo,
+        routeName: r.routeId === null ? null : (routes.get(r.routeId) ?? null),
+        skuCount: r.lineCount,
+        totalKg: Number(r.weightKg.toFixed(3)),
+        /** SLA due time (dispatch promise). */
+        eta: r.slaDueAt,
         customer: { name: r.farmName ?? r.customerName, segment: r.segment },
         warehouse: { id: r.warehouseId, code: whs.get(r.warehouseId)?.code ?? null },
         status: r.status,
@@ -505,11 +667,32 @@ export class FulfilmentQueries {
           packed: r.packed,
         },
         operator: r.assigneeUserId === null ? null : { userId: r.assigneeUserId },
+        assigneeName:
+          r.assigneeUserId === null ? null : (names.get(r.assigneeUserId)?.fullName ?? null),
+        coldRequired: r.coldRequired,
+        zoneCodes: (zoneCodes.get(r.id) ?? []).sort(),
+        packs: r.unitCount,
         taskId: r.taskId,
         pickBatchId: r.pickBatchId,
         stagingAreaId: r.stagingAreaId,
       })),
     };
+  }
+
+  /** 01.10 orders export (same filters as the processing list), streamed, ≤ 50,000 rows. */
+  async *ordersCsv(caller: Caller, f: ProcessingFilter) {
+    yield 'Shipment,Order,Customer,Warehouse,Status,Priority,Route,SKUs,Units,Kg,ETA,At risk\n';
+    let cursor: string | undefined;
+    for (let i = 0; i < 50; i += 1) {
+      const page = await this.processing(caller, f, {
+        limit: 1000,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      for (const r of page.items)
+        yield `${[r.shipmentNo, r.orderNo, r.customer.name, r.warehouse.code, r.status, r.priority, r.routeName, r.skuCount, r.units, r.totalKg, r.eta?.toISOString(), r.atRisk ? 'yes' : 'no'].map(csvCell).join(',')}\n`;
+      if (page.nextCursor === null) return;
+      cursor = page.nextCursor;
+    }
   }
 
   async processingKpis(
@@ -521,14 +704,19 @@ export class FulfilmentQueries {
     return this.cached(caller, `proc-kpis:${date ?? ''}`, warehouseId, fresh, async () => {
       const scope = this.scope(caller, warehouseId);
       const day = date ?? istDay(new Date());
-      const [rows, s, staged, floor, qcHolds] = await Promise.all([
+      const end = new Date(new Date(`${istDay(new Date())}T00:00:00+05:30`).getTime() + 86_400_000);
+      const [rows, s, staged, floor, qcHolds, queue] = await Promise.all([
         this.read.daily(scope, warehouseId, day, day),
         this.deps.fulfilmentSettings.all(warehouseId),
         this.read.stagedPallets(scope, warehouseId),
         this.deps.docksService.floorFacts(warehouseId === undefined ? scope : [warehouseId]),
         this.read.qcHolds(scope, warehouseId),
+        this.read.queueCounts(scope, warehouseId, end),
       ]);
       const d = rows[0];
+      const sum = (st: readonly string[], k: 'n' | 'cold' | 'dueToday' | 'priorityDueToday') =>
+        queue.filter((r) => st.includes(r.status)).reduce((n, r) => n + r[k], 0);
+      const PICK = ['ALLOCATED', 'ASSIGNED', 'PICKING'];
       const velocity = avg(d?.pickToPackMinSum ?? 0, d?.pickToPackCount ?? 0);
       return {
         date: day,
@@ -547,6 +735,19 @@ export class FulfilmentQueries {
           passed: d?.qcFirst ?? 0,
           checked: d?.qcTotal ?? 0,
           holds: qcHolds,
+        },
+        // D-75 06.02 pick queue / 06.38 pack queue cards (live).
+        queue: {
+          assigned: sum(['ASSIGNED'], 'n'),
+          priorityDueToday: sum(PICK, 'priorityDueToday'),
+          cold: sum(PICK, 'cold'),
+          ready: sum(['READY_TO_DISPATCH'], 'n'),
+        },
+        packing: {
+          awaiting: sum(['PACKING'], 'n'),
+          cold: sum(['PACKING'], 'cold'),
+          normal: sum(['PACKING'], 'n') - sum(['PACKING'], 'cold'),
+          dueToday: sum(['PACKING'], 'dueToday'),
         },
         asOf: new Date().toISOString(),
       };
@@ -592,9 +793,13 @@ export class FulfilmentQueries {
       after: decodeCursor(p.cursor),
     });
     const page = toPageResult(rows, p, (r) => [r.id]);
-    const bins = await this.deps.storageService.binLocations(
-      page.items.flatMap((r) => (r.binId === null ? [] : [r.binId])),
-    );
+    const [bins, whRows] = await Promise.all([
+      this.deps.storageService.binLocations(
+        page.items.flatMap((r) => (r.binId === null ? [] : [r.binId])),
+      ),
+      this.deps.warehousesService.findMany([...new Set(page.items.map((r) => r.warehouseId))]),
+    ]);
+    const whs = new Map(whRows.map((w) => [w.id, { id: w.id, name: w.name }]));
     const notAllocated =
       f.tab === 'active' && p.cursor === undefined && (p.page ?? 1) === 1
         ? await this.read.unallocatedDemand(scope, f, 50)
@@ -609,6 +814,7 @@ export class FulfilmentQueries {
         orderNo: r.orderNo,
         customer: r.customerName,
         warehouseId: r.warehouseId,
+        warehouse: whs.get(r.warehouseId) ?? { id: r.warehouseId, name: null },
         variantId: r.variantId,
         sku: r.sku,
         productName: r.productName,
@@ -784,9 +990,12 @@ export class FulfilmentQueries {
 
   async shipmentFacts(ids: readonly string[]) {
     const rows = await this.deps.fulfilmentRepository.shipmentsByIds(ids);
-    const orders = new Map<string, Awaited<ReturnType<Cradle['fulfilmentRepository']['order']>>>();
-    for (const o of new Set(rows.map((s) => s.orderId)))
-      orders.set(o, await this.deps.fulfilmentRepository.order(o));
+    const orders = new Map(
+      (await this.deps.fulfilmentRepository.ordersByIds(rows.map((s) => s.orderId))).map((o) => [
+        o.orderId,
+        o,
+      ]),
+    );
     return rows.map((s) => {
       const o = orders.get(s.orderId) ?? null;
       const ship = (o?.shipTo ?? {}) as Record<string, unknown>;
@@ -813,6 +1022,10 @@ export class FulfilmentQueries {
         stagingAreaId: s.stagingAreaId,
         routeId: s.routeId,
         dockBookingId: s.dockBookingId,
+        /** D-75 re-delivery slot (DELIVERY_FAILED + REATTEMPT decision). */
+        rescheduledFor: s.rescheduledFor,
+        rescheduledUntil: s.rescheduledUntil,
+        deliveryAttempts: s.deliveryAttempts,
         customer: {
           name: o?.customerName ?? null,
           farmName: o?.farmName ?? null,
@@ -840,6 +1053,9 @@ export class FulfilmentQueries {
       to?: string;
       bulk?: boolean;
       directToFarm?: boolean;
+      ids?: readonly string[];
+      excludeIds?: readonly string[];
+      redelivery?: boolean;
     },
     p: Paging,
   ) {

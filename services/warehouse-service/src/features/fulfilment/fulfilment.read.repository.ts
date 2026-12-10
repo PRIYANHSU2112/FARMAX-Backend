@@ -58,9 +58,19 @@ export interface ProcessingFilter {
   priority?: string;
   operatorId?: string;
   stagingAreaId?: string;
+  /** D-75: cold = needs the cold chain, normal = not. */
+  type?: string;
 }
 
 /** Read-side SQL of the fulfilment screens (lists, KPIs, dashboard). Index-backed, paged. */
+export interface ShipmentHit {
+  id: string;
+  shipmentNo: string;
+  orderNo: string;
+  status: string;
+  warehouseId: string;
+}
+
 export class FulfilmentReadRepository {
   private readonly db: Cradle['db'];
 
@@ -215,6 +225,24 @@ export class FulfilmentReadRepository {
     return r ?? { newOrders: 0, openExceptions: 0, compliancePending: 0, onHold: 0 };
   }
 
+  /**
+   * D-74 header search: shipments by shipment-no prefix or order no (orders trigram index), or every
+   * shipment of one order (invoice hit); scoped.
+   */
+  searchShipments(scope: WarehouseScope, f: { q: string } | { orderId: string }, limit: number) {
+    const cols = Prisma.sql`s."id", s."shipmentNo", o."orderNo", s."status"::text AS status, s."warehouseId", s."createdAt"`;
+    const from = Prisma.sql`FROM "warehouse_shipments" s JOIN "warehouse_orders" o ON o."orderId" = s."orderId"`;
+    if ('orderId' in f)
+      return this.db.$queryRaw<ShipmentHit[]>`SELECT ${cols} ${from}
+        WHERE s."orderId" = ${f.orderId}::uuid ${inScope('s."warehouseId"', scope)}
+        ORDER BY s."createdAt" DESC LIMIT ${limit}`;
+    return this.db.$queryRaw<ShipmentHit[]>`SELECT * FROM (
+        (SELECT ${cols} ${from} WHERE s."shipmentNo" LIKE ${`${f.q.toUpperCase()}%`} ${inScope('s."warehouseId"', scope)} LIMIT ${limit})
+        UNION
+        (SELECT ${cols} ${from} WHERE o."searchText" LIKE ${`%${f.q.toLowerCase()}%`} ${inScope('s."warehouseId"', scope)} LIMIT ${limit})
+      ) x ORDER BY x."createdAt" DESC LIMIT ${limit}`;
+  }
+
   // ── W3.07 processing ──
 
   private processingWhere(scope: WarehouseScope, f: ProcessingFilter, statuses: readonly string[]) {
@@ -224,7 +252,19 @@ export class FulfilmentReadRepository {
       ${f.customerId === undefined ? Prisma.empty : Prisma.sql`AND o."userId" = ${f.customerId}::uuid`}
       ${f.priority === undefined ? Prisma.empty : Prisma.sql`AND s."priority"::text = ${f.priority}`}
       ${f.stagingAreaId === undefined ? Prisma.empty : Prisma.sql`AND s."stagingAreaId" = ${f.stagingAreaId}::uuid`}
-      ${f.operatorId === undefined ? Prisma.empty : Prisma.sql`AND t."assigneeUserId" = ${f.operatorId}::uuid`}`;
+      ${f.operatorId === undefined ? Prisma.empty : Prisma.sql`AND t."assigneeUserId" = ${f.operatorId}::uuid`}
+      ${f.type === undefined ? Prisma.empty : Prisma.sql`AND s."coldRequired" = ${f.type === 'cold'}`}`;
+  }
+
+  /** D-75 06.02 / 06.38 queue KPIs per open status: cold, due before `end`, priority due before `end`. */
+  queueCounts(scope: WarehouseScope, warehouseId: string | undefined, end: Date) {
+    return this.db.$queryRaw<{ status: string; n: number; cold: number; dueToday: number; priorityDueToday: number }[]>`
+      SELECT s."status"::text AS status, count(*)::int AS n, count(*) FILTER (WHERE s."coldRequired")::int AS cold,
+        count(*) FILTER (WHERE s."slaDueAt" < ${end})::int AS "dueToday",
+        count(*) FILTER (WHERE s."priority" = 'PRIORITY' AND s."slaDueAt" < ${end})::int AS "priorityDueToday"
+      FROM "warehouse_shipments" s
+      WHERE s."status" IN ('ALLOCATED', 'ASSIGNED', 'PICKING', 'PACKING', 'QC', 'READY_TO_DISPATCH') ${inScope('s."warehouseId"', scope, warehouseId)}
+      GROUP BY s."status"`;
   }
 
   processing(
@@ -248,12 +288,14 @@ export class FulfilmentReadRepository {
         priority: string;
         holdActive: boolean;
         atRisk: boolean;
+        coldRequired: boolean;
         slaDueAt: Date | null;
         releasedAt: Date | null;
         lineCount: number;
         unitCount: number;
         weightKg: Prisma.Decimal;
         stagingAreaId: string | null;
+        routeId: string | null;
         customerName: string | null;
         farmName: string | null;
         segment: string | null;
@@ -267,8 +309,8 @@ export class FulfilmentReadRepository {
       }[]
     >`
       SELECT s."id", s."shipmentNo", s."orderId", o."orderNo", s."warehouseId", s."status"::text AS status,
-        s."priority"::text AS priority, s."holdActive", s."atRisk", s."slaDueAt", s."releasedAt", s."lineCount",
-        s."unitCount", s."weightKg", s."stagingAreaId", o."customerName", o."farmName", o."segment",
+        s."priority"::text AS priority, s."holdActive", s."atRisk", s."coldRequired", s."slaDueAt", s."releasedAt", s."lineCount",
+        s."unitCount", s."weightKg", s."stagingAreaId", s."routeId", o."customerName", o."farmName", o."segment",
         t."id" AS "taskId", t."assigneeUserId", t."pickBatchId",
         COALESCE(ln.allocated, 0)::int AS allocated, COALESCE(ln.picked, 0)::int AS picked,
         COALESCE(ln.packed, 0)::int AS packed, COALESCE(ln.ordered, 0)::int AS ordered
@@ -334,6 +376,13 @@ export class FulfilmentReadRepository {
         qcTotal: number;
         exceptionsOpened: number;
         valueFulfilled: string;
+        onTimeInFull: number;
+        dockToStockMinSum: number;
+        dockToStockCount: number;
+        itemsPicked: number;
+        itemsPacked: number;
+        scansOk: number;
+        scansBad: number;
       }[]
     >`
       SELECT d."day", sum(d."received")::int AS received, sum(d."released")::int AS released,
@@ -343,7 +392,10 @@ export class FulfilmentReadRepository {
         sum(d."cycleMinSum")::float8 AS "cycleMinSum", sum(d."pickToPackMinSum")::float8 AS "pickToPackMinSum",
         sum(d."pickToPackCount")::int AS "pickToPackCount", sum(d."qcFirst")::int AS "qcFirst",
         sum(d."qcTotal")::int AS "qcTotal", sum(d."exceptionsOpened")::int AS "exceptionsOpened",
-        sum(d."valueFulfilled")::text AS "valueFulfilled"
+        sum(d."valueFulfilled")::text AS "valueFulfilled", sum(d."onTimeInFull")::int AS "onTimeInFull",
+        sum(d."dockToStockMinSum")::float8 AS "dockToStockMinSum", sum(d."dockToStockCount")::int AS "dockToStockCount",
+        sum(d."itemsPicked")::int AS "itemsPicked", sum(d."itemsPacked")::int AS "itemsPacked",
+        sum(d."scansOk")::int AS "scansOk", sum(d."scansBad")::int AS "scansBad"
       FROM "warehouse_fulfilment_daily" d
       WHERE d."day" BETWEEN ${from}::date AND ${to}::date ${inScope('d."warehouseId"', scope, warehouseId)}
       GROUP BY d."day" ORDER BY d."day"`;
@@ -421,6 +473,8 @@ export class FulfilmentReadRepository {
         onTimeDispatch: number;
         fulfilled: number;
         cycleMinSum: number;
+        delivered: number;
+        onTimeInFull: number;
         open: number;
         openExceptions: number;
       }[]
@@ -429,13 +483,15 @@ export class FulfilmentReadRepository {
         COALESCE(d.received, 0)::int AS received, COALESCE(d.dispatched, 0)::int AS dispatched,
         COALESCE(d."onTimeDispatch", 0)::int AS "onTimeDispatch", COALESCE(d.fulfilled, 0)::int AS fulfilled,
         COALESCE(d."cycleMinSum", 0)::float8 AS "cycleMinSum",
+        COALESCE(d.delivered, 0)::int AS delivered, COALESCE(d."onTimeInFull", 0)::int AS "onTimeInFull",
         (SELECT count(*)::int FROM "warehouse_shipments" s WHERE s."warehouseId" = w."warehouseId"
           AND s."status" IN ('RELEASED','ALLOCATED','ASSIGNED','PICKING','PACKING','QC','READY_TO_DISPATCH')) AS open,
         (SELECT count(*)::int FROM "warehouse_exceptions" e WHERE e."warehouseId" = w."warehouseId" AND e."status" IN ('OPEN','IN_REVIEW')) AS "openExceptions"
       FROM (SELECT DISTINCT s."warehouseId" FROM "warehouse_shipments" s WHERE true ${inScope('s."warehouseId"', scope)}) w
       LEFT JOIN (
         SELECT "warehouseId", sum("received") AS received, sum("dispatched") AS dispatched,
-          sum("onTimeDispatch") AS "onTimeDispatch", sum("fulfilled") AS fulfilled, sum("cycleMinSum") AS "cycleMinSum"
+          sum("onTimeDispatch") AS "onTimeDispatch", sum("fulfilled") AS fulfilled, sum("cycleMinSum") AS "cycleMinSum",
+          sum("delivered") AS delivered, sum("onTimeInFull") AS "onTimeInFull"
         FROM "warehouse_fulfilment_daily" WHERE "day" BETWEEN ${from}::date AND ${to}::date GROUP BY 1
       ) d ON d."warehouseId" = w."warehouseId"
       ORDER BY received DESC LIMIT 200`;
@@ -469,9 +525,20 @@ export class FulfilmentReadRepository {
       to?: Date;
       bulk?: boolean;
       directToFarm?: boolean;
+      /** D-75 dispatch board: only these ids / not these ids (open trips; ≤ a few hundred). */
+      ids?: readonly string[];
+      excludeIds?: readonly string[];
+      /** D-75: also DELIVERY_FAILED shipments with a re-delivery slot. */
+      redelivery?: boolean;
     },
   ) {
-    return Prisma.sql`WHERE s."status"::text = ANY(${[...f.statuses]}) ${inScope('s."warehouseId"', scope, f.warehouseId)}
+    const status =
+      f.redelivery === true
+        ? Prisma.sql`(s."status"::text = ANY(${[...f.statuses]}) OR (s."status" = 'DELIVERY_FAILED' AND s."rescheduledFor" IS NOT NULL))`
+        : Prisma.sql`s."status"::text = ANY(${[...f.statuses]})`;
+    return Prisma.sql`WHERE ${status} ${inScope('s."warehouseId"', scope, f.warehouseId)}
+      ${f.ids === undefined ? Prisma.empty : Prisma.sql`AND s."id" = ANY(${[...f.ids]}::uuid[])`}
+      ${f.excludeIds === undefined || f.excludeIds.length === 0 ? Prisma.empty : Prisma.sql`AND NOT (s."id" = ANY(${[...f.excludeIds]}::uuid[]))`}
       ${f.bulk === true ? Prisma.sql`AND s."isBulk"` : Prisma.empty}
       ${f.directToFarm === true ? Prisma.sql`AND w."type" = 'MOTHER'` : Prisma.empty}
       ${f.q === undefined ? Prisma.empty : Prisma.sql`AND (o."searchText" ILIKE ${`%${f.q.toLowerCase()}%`} OR s."shipmentNo" ILIKE ${`%${f.q}%`})`}
@@ -515,12 +582,18 @@ export class FulfilmentReadRepository {
         farmName: string | null;
         district: string | null;
         pinCode: string | null;
+        coldRequired: boolean;
+        rescheduledFor: Date | null;
+        rescheduledUntil: Date | null;
+        qcPassedAt: Date | null;
+        invoiceDocNo: string | null;
       }[]
     >`
       SELECT s."id", s."shipmentNo", s."orderId", o."orderNo", s."warehouseId", w."type"::text AS "warehouseType",
         s."status"::text AS status, s."isBulk", s."holdActive", s."weightKg", s."value", s."lineCount", s."unitCount",
         s."palletCount", s."slaDueAt", s."stagedAt", s."dispatchedAt", s."deliveredAt", s."routeId", s."dockBookingId",
-        o."customerName", o."farmName", o."district", o."pinCode"
+        o."customerName", o."farmName", o."district", o."pinCode", s."coldRequired", s."rescheduledFor",
+        s."rescheduledUntil", s."qcPassedAt", s."invoiceDocNo"
       FROM "warehouse_shipments" s
       JOIN "warehouse_orders" o ON o."orderId" = s."orderId"
       JOIN "warehouse_warehouses" w ON w."id" = s."warehouseId"
@@ -777,6 +850,8 @@ export class FulfilmentReadRepository {
       q?: string;
       warehouseId?: string;
       customerId?: string;
+      shipmentId?: string;
+      orderId?: string;
       fromAt?: Date;
       toAt?: Date;
     },
@@ -787,6 +862,8 @@ export class FulfilmentReadRepository {
       ${f.severity === undefined ? Prisma.empty : Prisma.sql`AND e."severity"::text = ${f.severity}`}
       ${f.q === undefined ? Prisma.empty : Prisma.sql`AND (e."exNo" ILIKE ${`%${f.q}%`} OR e."title" ILIKE ${`%${f.q}%`} OR o."searchText" ILIKE ${`%${f.q.toLowerCase()}%`})`}
       ${f.customerId === undefined ? Prisma.empty : Prisma.sql`AND o."userId" = ${f.customerId}::uuid`}
+      ${f.shipmentId === undefined ? Prisma.empty : Prisma.sql`AND e."shipmentId" = ${f.shipmentId}::uuid`}
+      ${f.orderId === undefined ? Prisma.empty : Prisma.sql`AND e."orderId" = ${f.orderId}::uuid`}
       ${f.fromAt === undefined ? Prisma.empty : Prisma.sql`AND e."createdAt" >= ${f.fromAt}`}
       ${f.toAt === undefined ? Prisma.empty : Prisma.sql`AND e."createdAt" < ${f.toAt}`}`;
   }
@@ -1053,6 +1130,41 @@ export class FulfilmentReadRepository {
   }
 
   // ── jobs ──
+
+  /** D-74 alerts: open shipments at risk / past SLA. */
+  delayedShipments(limit: number) {
+    return this.db.$queryRaw<
+      {
+        id: string;
+        warehouseId: string;
+        shipmentNo: string;
+        slaDueAt: Date | null;
+        atRisk: boolean;
+      }[]
+    >`
+      SELECT s."id", s."warehouseId", s."shipmentNo", s."slaDueAt", s."atRisk" FROM "warehouse_shipments" s
+      WHERE s."status" IN ('RELEASED','ALLOCATED','ASSIGNED','PICKING','PACKING','QC','READY_TO_DISPATCH')
+        AND (s."atRisk" OR s."slaDueAt" < now())
+      ORDER BY s."slaDueAt" NULLS LAST LIMIT ${limit}`;
+  }
+
+  /** D-74 alerts: open exceptions (OPEN / IN_REVIEW). */
+  openExceptions(limit: number) {
+    return this.db.$queryRaw<
+      {
+        id: string;
+        warehouseId: string;
+        exNo: string;
+        type: string;
+        severity: string;
+        title: string;
+        binId: string | null;
+      }[]
+    >`
+      SELECT e."id", e."warehouseId", e."exNo", e."type"::text AS "type", e."severity"::text AS "severity", e."title", e."binId"
+      FROM "warehouse_exceptions" e WHERE e."status" IN ('OPEN','IN_REVIEW')
+      ORDER BY e."id" DESC LIMIT ${limit}`;
+  }
 
   /** Shipments near / past their SLA that are not flagged yet (sla-watch). */
   slaCandidates(limit: number) {

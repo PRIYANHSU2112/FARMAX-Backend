@@ -4,8 +4,19 @@ import { ok } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 
-import { type Audience, audRead, audWrite, callerOf, rateLimit } from '../../middleware/guards.js';
+import {
+  type Audience,
+  audRead,
+  audWrite,
+  audWriteAny,
+  callerOf,
+  rateLimit,
+} from '../../middleware/guards.js';
 import { type Paging, pageBody } from '../../middleware/paging.js';
+import { controlRoutes } from './fulfilment.control.routes.js';
+import { pickingRoutes } from './fulfilment.picking.routes.js';
+import { packingRoutes } from './fulfilment.packing.routes.js';
+import { handoverRoutes } from './fulfilment.handover.routes.js';
 import { deliveryRoutes } from './fulfilment.delivery.routes.js';
 import { splitRoutes } from './fulfilment.split.routes.js';
 import { fulfilmentDocs } from './fulfilment.docs.js';
@@ -74,6 +85,10 @@ export const fulfilmentRoutes =
     ) => app[method](path, { schema: { ...schema, ...routeDocs(docs) }, preHandler: w(key) }, h);
     await deliveryRoutes(aud)(app, {});
     await splitRoutes(aud)(app, {});
+    await controlRoutes(aud)(app, {});
+    await pickingRoutes(aud)(app, {});
+    await packingRoutes(aud)(app, {});
+    await handoverRoutes(aud)(app, {});
     const V_ = 'fulfilment.view';
     const M = 'fulfilment.manage';
 
@@ -81,8 +96,8 @@ export const fulfilmentRoutes =
     get('/fulfilment/dashboard/status-strip', V.whQuery, D.strip, V_, async (req) =>
       ok(await qs(req).statusStrip(callerOf(req), wh(req), fresh(req))),
     );
-    get('/fulfilment/dashboard/kpis', V.whQuery, D.kpis, V_, async (req) =>
-      ok(await qs(req).kpis(callerOf(req), wh(req), fresh(req))),
+    get('/fulfilment/dashboard/kpis', V.kpisQuery, D.kpis, V_, async (req) =>
+      ok(await qs(req).kpis(callerOf(req), wh(req), fresh(req), str(q(req).from), str(q(req).to))),
     );
     get('/fulfilment/dashboard/trend', V.rangeQuery, D.trend, V_, async (req) =>
       ok(await qs(req).trend(callerOf(req), wh(req), str(q(req).from), str(q(req).to))),
@@ -342,6 +357,14 @@ export const fulfilmentRoutes =
     get('/fulfilment/processing', V.processingQuery, D.processing, V_, async (req) =>
       pageBody(await qs(req).processing(callerOf(req), filters(req), paging(req))),
     );
+    app.get(
+      '/fulfilment/orders/export.csv',
+      {
+        schema: { ...V.processingQuery, ...routeDocs(D.ordersCsv) },
+        preHandler: [...r(V_), rateLimit('export', 5, 60)],
+      },
+      async (req, reply) => csv(reply, 'orders', qs(req).ordersCsv(callerOf(req), filters(req))),
+    );
     get('/fulfilment/processing/kpis', V.processingDayQuery, D.procKpis, V_, async (req) =>
       ok(await qs(req).processingKpis(callerOf(req), wh(req), str(q(req).date), fresh(req))),
     );
@@ -404,8 +427,14 @@ export const fulfilmentRoutes =
       async (req) => ok(await ex(req).patch(callerOf(req), p(req).id ?? '', b(req))),
       'patch',
     );
-    post('/fulfilment/exceptions/:id/resolve', V.resolveSchema, D.resolve, M, async (req) =>
-      ok(await ex(req).resolve(callerOf(req), p(req).id ?? '', b(req))),
+    // D-75: REATTEMPT / RETURN need logistics.delivery_exception_manage (checked in the service).
+    app.post(
+      '/fulfilment/exceptions/:id/resolve',
+      {
+        schema: { ...V.resolveSchema, ...routeDocs(D.resolve) },
+        preHandler: audWriteAny(aud, [M, 'logistics.delivery_exception_manage']),
+      },
+      async (req) => ok(await ex(req).resolve(callerOf(req), p(req).id ?? '', b(req))),
     );
     get('/settings/sop', {}, D.sop, V_, async (req) =>
       ok(await req.diScope.resolve('fulfilmentSettings').get('fulfilment.sop')),

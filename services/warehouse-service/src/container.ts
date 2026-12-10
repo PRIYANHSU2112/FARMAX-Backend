@@ -2,14 +2,16 @@ import type { Logger } from '@farmx/common/logger';
 import type { TokenVerifier } from '@farmx/common/middleware';
 import { type RunInTransaction, createTransactionRunner } from '@farmx/database';
 import { type Database, closeDatabase, getDatabase } from '@farmx/database/client';
-import { type Redis, createCacheClient } from '@farmx/infra/redis';
+import { type Cache, type Redis, createCache, createCacheClient } from '@farmx/infra/redis';
 import type { Cradle } from '@fastify/awilix';
 import { type AwilixContainer, asFunction, asValue, createContainer } from 'awilix';
 
+import { withAfterCommit } from './adapters/after-commit.js';
 import { AuthClient } from './adapters/auth-client.js';
 import { AccessClient, buildTokenVerifier } from './adapters/auth.js';
 import { CatalogClient } from './adapters/catalog-client.js';
 import { MediaClient } from './adapters/media-client.js';
+import { NotificationClient } from './adapters/notification-client.js';
 import { OrderClient } from './adapters/order-client.js';
 import { PaymentClient } from './adapters/payment-client.js';
 import { ProductClient } from './adapters/product-client.js';
@@ -27,6 +29,8 @@ declare module '@fastify/awilix' {
     runInTransaction: RunInTransaction;
     /** redis-cache: revocation flags + RBAC cache (auth), rate limits, contact cache. */
     redis: Redis;
+    /** Read-through cache on redis-cache: one loader per key, fail-open (D-76 metrics). */
+    cache: Cache;
     accessClient: AccessClient;
     authClient: AuthClient;
     catalogClient: CatalogClient;
@@ -35,6 +39,7 @@ declare module '@fastify/awilix' {
     productClient: ProductClient;
     orderClient: OrderClient;
     paymentClient: PaymentClient;
+    notificationClient: NotificationClient;
     tokenVerifier: TokenVerifier;
     /** Outbox relay + order event consumer (started by server.ts when EVENTS_ENABLED). */
     eventsRuntime: EventsRuntime;
@@ -58,7 +63,10 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     )
       .singleton()
       .disposer(() => closeDatabase()),
-    runInTransaction: asFunction(({ db }: Cradle) => createTransactionRunner(db)).singleton(),
+    // D-75: `afterCommit(tx, fn)` callbacks fire once the transaction has committed.
+    runInTransaction: asFunction(({ db }: Cradle) =>
+      withAfterCommit(createTransactionRunner(db)),
+    ).singleton(),
     redis: asFunction(({ config: cfg, logger: log }: Cradle) =>
       createCacheClient(cfg.REDIS_CACHE_URL, { logger: log, name: 'warehouse-service-cache' }),
     )
@@ -66,6 +74,7 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
       .disposer(async (client) => {
         await client.quit();
       }),
+    cache: asFunction(({ redis, logger: log }: Cradle) => createCache(redis, { logger: log })).singleton(),
     accessClient: asFunction(
       (cradle: Cradle) =>
         new AccessClient({
@@ -100,6 +109,9 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     ).singleton(),
     paymentClient: asFunction(
       (cradle: Cradle) => new PaymentClient({ config: cradle.config, logger: cradle.logger }),
+    ).singleton(),
+    notificationClient: asFunction(
+      (cradle: Cradle) => new NotificationClient({ config: cradle.config, logger: cradle.logger }),
     ).singleton(),
     tokenVerifier: asFunction((cradle: Cradle) =>
       buildTokenVerifier(cradle.config, cradle.logger, () => cradle.redis),

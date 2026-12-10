@@ -146,7 +146,30 @@ export type DocKind =
   | 'GPO'
   | 'RCV'
   | 'VIS'
-  | 'OM';
+  | 'OM'
+  // D-74: GRN, variance, debit note, QC inspection, label job, print job, put-away, replenishment,
+  // bin transfer, override, cycle count, recount, strategy rule audit, purchase order, disposal.
+  | 'GRN'
+  | 'VAR'
+  | 'DN'
+  | 'QC'
+  | 'LBL'
+  | 'PRJ'
+  | 'PA'
+  | 'RP'
+  | 'BT'
+  // D-75: short pick (SP-YYMM-####), wave (WV-YYMMDD-NN, nextDayDocNo), packing material restock (RQ-).
+  | 'SP'
+  | 'WV'
+  | 'RQ'
+  // D-75 W18.11 vehicle service (SRV-YYMM-####).
+  | 'SRV'
+  | 'OVR'
+  | 'CC'
+  | 'RC'
+  | 'RULE'
+  | 'PO'
+  | 'DSP';
 export const docNo = (kind: DocKind, period: number, n: number): string =>
   `${kind}-${String(period).padStart(4, '0')}-${String(n).padStart(4, '0')}`;
 
@@ -176,8 +199,6 @@ export interface StockSettingValues {
   /** Receipts land in QC hold (true) or straight in available (false). */
   'stock.qcOnReceipt': boolean;
   'stock.nearExpiryDays': number;
-  /** Adjustments above this many units wait for a second person. */
-  'stock.adjustApprovalUnits': number;
   /** W4.05 "Stock release: Controlled via OMS approval". */
   'stock.releasePolicy': 'CONTROLLED' | 'AUTO';
   /** Categories whose units always get a unit QR. */
@@ -194,7 +215,6 @@ export const STOCK_SETTINGS: StockSettingValues = {
   'stock.writesMode': 'INVENTORY',
   'stock.qcOnReceipt': true,
   'stock.nearExpiryDays': 90,
-  'stock.adjustApprovalUnits': 50,
   'stock.releasePolicy': 'CONTROLLED',
   'stock.serializedCategoryIds': [],
   'stock.freezeMaxMinutes': 120,

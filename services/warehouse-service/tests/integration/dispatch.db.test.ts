@@ -210,6 +210,11 @@ const readyShipment = async (qty: number) => {
   return r;
 };
 
+/** These tests cover the pre-D-75 depart rules: mark the trip as an old one (flowVersion 0). */
+const legacyTrip = async (id: string) => {
+  await app.diContainer.resolve('db').wmsTrip.update({ where: { id }, data: { flowVersion: 0 } });
+};
+
 describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
   beforeAll(async () => {
     app = await buildTestApp();
@@ -267,7 +272,7 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
     const r = await call(
       app,
       'POST',
-      '/wms/stock/receipts',
+      '/admin/wms/stock/receipts',
       admin,
       {
         warehouseId: W,
@@ -352,6 +357,7 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
     });
     expect(trip.statusCode, trip.body).toBe(201);
     const t = data<{ id: string; tripNo: string; status: string; plannedKg: number }>(trip);
+    await legacyTrip(t.id);
     expect(t).toMatchObject({ status: 'PLANNED', plannedKg: 200 });
     const s2 = await readyShipment(2);
     const busy = await call(app, 'POST', '/wms/dispatch/trips', admin, {
@@ -464,7 +470,16 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
     const csv = await call(app, 'GET', `/wms/bulk/orders/export.csv?warehouseId=${W}`, admin);
     expect(csv.headers['content-type']).toContain('text/csv');
 
-    const done = await call(app, 'POST', `/wms/dispatch/trips/${t.id}/complete`, admin);
+    // W18.09: the shipment is still out (pending) → closing needs a note.
+    const unexplained = await call(app, 'POST', `/wms/dispatch/trips/${t.id}/complete`, admin);
+    expect(unexplained.statusCode, unexplained.body).toBe(422);
+    expect(errorOf(unexplained).details).toMatchObject({
+      reason: 'CLOSURE_NOTE_REQUIRED',
+      shipments: { loaded: 1, delivered: 0, pending: 1, difference: 1 },
+    });
+    const done = await call(app, 'POST', `/wms/dispatch/trips/${t.id}/complete`, admin, {
+      closureNote: 'Shipment still with the 3PL; POD expected tomorrow',
+    });
     expect(data<{ status: string }>(done).status).toBe('COMPLETED');
     const cancelLate = await call(app, 'POST', `/wms/dispatch/trips/${t.id}/cancel`, admin, {
       reason: 'Too late to cancel',
@@ -525,6 +540,7 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
         driverId: driver.id,
       }),
     );
+    await legacyTrip(trip.id);
     const shipmentStatus = async () =>
       (await app.diContainer.resolve('fulfilmentRepository').shipment(s1.shipmentId))?.status;
 
@@ -623,7 +639,7 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
     const r = await call(
       app,
       'POST',
-      '/wms/stock/receipts',
+      '/admin/wms/stock/receipts',
       admin,
       {
         warehouseId: W,
@@ -751,7 +767,7 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
     const r = await call(
       app,
       'POST',
-      '/wms/stock/receipts',
+      '/admin/wms/stock/receipts',
       admin,
       {
         warehouseId: W,
@@ -1005,7 +1021,7 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
     const r = await call(
       app,
       'POST',
-      '/wms/stock/receipts',
+      '/admin/wms/stock/receipts',
       admin,
       {
         warehouseId: W,
@@ -1129,6 +1145,7 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
     });
     expect(created.statusCode, created.body).toBe(201);
     const trip = data<{ id: string }>(created);
+    await legacyTrip(trip.id);
     const noCustody = await call(app, 'POST', `/wms/dispatch/trips/${trip.id}/depart`, admin, {});
     expect(errorOf(noCustody).details?.reason).toBe('CUSTODY_NOT_ACCEPTED');
 
@@ -1195,7 +1212,7 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
     const r = await call(
       app,
       'POST',
-      '/wms/stock/receipts',
+      '/admin/wms/stock/receipts',
       admin,
       {
         warehouseId: W,
@@ -1260,6 +1277,7 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
     });
     expect(created.statusCode, created.body).toBe(201);
     const trip = data<{ id: string }>(created);
+    await legacyTrip(trip.id);
     const t0 = await db.wmsTrip.findUniqueOrThrow({ where: { id: trip.id } });
     await deliver(app, 'logistics.custody_changed.v1', {
       custodyId: randomUUID(),
@@ -1420,7 +1438,7 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
     const r = await call(
       app,
       'POST',
-      '/wms/stock/receipts',
+      '/admin/wms/stock/receipts',
       admin,
       {
         warehouseId: W,
@@ -1503,6 +1521,7 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
         vehicleId: v,
       }),
     );
+    await legacyTrip(trip.id);
     const confirm = () =>
       call(app, 'POST', `/wms/dispatch/trips/${trip.id}/asset-returns/confirm`, admin, {
         reason: 'Logger not brought back by the driver',
@@ -1569,5 +1588,1183 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
     expect(ev.find((e) => e.tripId === trip.id)?.lostAssetIds).toEqual([loggerId]);
     // A second confirm finds nothing left to mark (no double deduction downstream).
     expect(data<{ lostAssetIds: string[] }>(await confirm()).lostAssetIds).toEqual([]);
+  });
+
+  describe('D-75 P4: dispatch wizard, re-delivery legs, courier, gate, tracking link', () => {
+    const OPS = [
+      ...ALL,
+      'logistics.delivery_confirm',
+      'logistics.delivery_exception_manage',
+      'gate.view',
+      'gate.operate',
+    ];
+    const boss = staff(OPS);
+    const second = staff(OPS);
+    const idem = () => ({ 'idempotency-key': randomUUID() });
+    const reason = (r: { statusCode: number; body: string }) =>
+      r.statusCode >= 400 ? (errorOf(r as never).details?.reason ?? String(r.statusCode)) : 'OK';
+    const db = () => app.diContainer.resolve('db');
+    const row = (sid: string) => app.diContainer.resolve('fulfilmentRepository').shipment(sid);
+    const status = async (sid: string) => (await row(sid))?.status;
+    const created = (rs: { statusCode: number; body: string }[]) => {
+      const r = rs.find((x) => x.statusCode === 201);
+      if (r === undefined) throw new Error(rs.map((x) => x.body).join('\n'));
+      return data<{ id: string }>(r as never).id;
+    };
+    let n = 0;
+
+    beforeAll(async () => {
+      // Own stock: the D-57b tests above use most of the first receipt.
+      const r = await call(
+        app,
+        'POST',
+        '/admin/wms/stock/receipts',
+        admin,
+        {
+          warehouseId: W,
+          lines: [
+            {
+              variantId: A,
+              batchNo: `D2-${TAG}`,
+              expiryDate: '2027-09-01',
+              qty: 60,
+              binId: bins[1],
+            },
+          ],
+        },
+        idem(),
+      );
+      expect(r.statusCode, r.body).toBe(201);
+      for (const l of data<{ lines: { batchId: string }[] }>(r).lines)
+        await call(app, 'POST', '/wms/stock/quality/release', admin, {
+          warehouseId: W,
+          batchId: l.batchId,
+        });
+    });
+
+    /** A free truck + a staff driver (no app login): one pair per trip. */
+    const fleet = async () => {
+      n += 1;
+      const regNo = `AP${String(20 + n)}FX${TAG}`;
+      const v = await call(app, 'POST', '/wms/dispatch/vehicles', boss, {
+        regNo,
+        warehouseId: W,
+        vehicleClass: 'TRUCK',
+        capacityKg: 5000,
+      });
+      expect(v.statusCode, v.body).toBe(201);
+      const d = await call(app, 'POST', '/wms/dispatch/drivers', boss, {
+        name: `Driver ${String(n)}`,
+        phone: `+91${String(9_100_000_000 + Math.floor(Math.random() * 800_000_000))}`,
+        warehouseId: W,
+      });
+      expect(d.statusCode, d.body).toBe(201);
+      return { vehicleId: data<{ id: string }>(v).id, driverId: data<{ id: string }>(d).id, regNo };
+    };
+    const newTrip = async (shipmentIds: string[], f?: { vehicleId: string; driverId: string }) => {
+      const t = f ?? (await fleet());
+      return call(app, 'POST', '/wms/dispatch/trips', boss, {
+        warehouseId: W,
+        shipmentIds,
+        vehicleId: t.vehicleId,
+        driverId: t.driverId,
+      });
+    };
+    const trip = (id: string, rest = '') => `/wms/dispatch/trips/${id}${rest}`;
+    const shipment = (id: string, rest = '') => `/wms/fulfilment/shipments/${id}${rest}`;
+    const checklist = async (id: string) =>
+      data<{
+        assignmentVersion: number;
+        canConfirm: boolean;
+        confirmation: { current: boolean } | null;
+        items: { key: string; ok: boolean; state: string; failing: string[] }[];
+      }>(await call(app, 'GET', trip(id, '/checklist'), boss));
+    const confirm = (id: string, assignmentVersion: number) =>
+      call(app, 'POST', trip(id, '/checklist/confirm'), boss, { assignmentVersion });
+    const scanOut = async (id: string) =>
+      data<{
+        mode: string;
+        complete: boolean;
+        total: number;
+        packages: { code: string; loaded: boolean }[];
+      }>(await call(app, 'GET', trip(id, '/scan-out'), boss));
+    const scan = (id: string, code: string) =>
+      call(app, 'POST', trip(id, '/scan-out'), boss, { code });
+    const depart = (id: string) => call(app, 'POST', trip(id, '/depart'), boss, {});
+
+    /** W11.05 → W11.07 for a staff-driver trip: checklist, scan every box, driver ack, depart. */
+    const wizard = async (id: string) => {
+      const cl = await checklist(id);
+      expect(cl.canConfirm, JSON.stringify(cl.items)).toBe(true);
+      const c = await confirm(id, cl.assignmentVersion);
+      expect(c.statusCode, c.body).toBe(200);
+      for (const p of (await scanOut(id)).packages.filter((x) => !x.loaded)) {
+        const r = await scan(id, p.code);
+        expect(r.statusCode, r.body).toBe(200);
+      }
+      const ack = await call(app, 'POST', trip(id, '/acknowledge'), boss, { name: 'Ramu' });
+      expect(ack.statusCode, ack.body).toBe(200);
+      const dep = await depart(id);
+      expect(dep.statusCode, dep.body).toBe(200);
+    };
+
+    it('new trip: checklist → confirm vs a change (stale) → scan-out x10 one box → driver ack → depart; board reads', async () => {
+      const s1 = await readyShipment(2);
+      const s2 = await readyShipment(1);
+      const res = await newTrip([s1.shipmentId]);
+      expect(res.statusCode, res.body).toBe(201);
+      const t = data<{ id: string; flowVersion: number }>(res);
+      expect(t.flowVersion).toBe(1);
+      expect(reason(await depart(t.id))).toBe('CHECKLIST_NOT_CONFIRMED');
+
+      const cl = await checklist(t.id);
+      expect(cl).toMatchObject({ canConfirm: true, confirmation: null });
+      expect(cl.items.map((i) => `${i.key}:${String(i.ok)}`)).toEqual([
+        'PAYMENT:true',
+        'QA_RELEASE:true',
+        'PACKING_QC:true',
+        'INVOICE:true',
+        'EWAY_BILL:true',
+        'FIT:true',
+      ]);
+      expect(reason(await confirm(t.id, cl.assignmentVersion + 1))).toBe('ASSIGNMENT_CHANGED');
+      // Confirm while a shipment is added: whichever wins, no confirmation is current for the new load.
+      const [c1, add] = await Promise.all([
+        confirm(t.id, cl.assignmentVersion),
+        call(app, 'POST', trip(t.id, '/shipments'), boss, { shipmentIds: [s2.shipmentId] }),
+      ]);
+      expect(add.statusCode, add.body).toBe(200);
+      expect(['OK', 'ASSIGNMENT_CHANGED']).toContain(reason(c1));
+      const after = await checklist(t.id);
+      expect(after.assignmentVersion).not.toBe(cl.assignmentVersion);
+      expect(after.confirmation?.current ?? false).toBe(false);
+      expect(reason(await depart(t.id))).toBe('CHECKLIST_NOT_CONFIRMED');
+      expect((await confirm(t.id, after.assignmentVersion)).statusCode).toBe(200);
+
+      expect(reason(await depart(t.id))).toBe('SCAN_OUT_INCOMPLETE');
+      const so = await scanOut(t.id);
+      expect(so).toMatchObject({ mode: 'STAFF_SCAN', complete: false, total: 3 });
+      expect(reason(await call(app, 'POST', trip(t.id, '/acknowledge'), boss, {}))).toBe(
+        'SCAN_OUT_INCOMPLETE',
+      );
+      const box1 = so.packages[0]?.code ?? '';
+      expect(reason(await scan(t.id, 'SHP-NOPE-01'))).toBe('NOT_ON_TRIP');
+      expect(reason(await scan(t.id, box1.replace(/-\d+$/, '-99')))).toBe('UNKNOWN_PACKAGE');
+      const race = await Promise.all(Array.from({ length: 10 }, () => scan(t.id, box1)));
+      expect(race.map(reason).sort()).toEqual([...Array<string>(9).fill('ALREADY_LOADED'), 'OK']);
+      for (const p of so.packages.slice(1)) expect((await scan(t.id, p.code)).statusCode).toBe(200);
+      const logs = await db().$queryRaw<{ result: string; n: number }[]>`
+        SELECT "result", count(*)::int AS n FROM "warehouse_scan_logs"
+        WHERE "tripId" = ${t.id}::uuid AND "stage" = 'LOAD' GROUP BY "result"`;
+      expect(Object.fromEntries(logs.map((l) => [l.result, l.n]))).toEqual({
+        OK: 3,
+        ALREADY_LOADED: 9,
+        NOT_ON_TRIP: 1,
+        UNKNOWN_PACKAGE: 1,
+      });
+      expect(reason(await depart(t.id))).toBe('DRIVER_ACK_MISSING');
+      expect(
+        (await call(app, 'POST', trip(t.id, '/acknowledge'), boss, { name: 'Ramu' })).statusCode,
+      ).toBe(200);
+      const detail = data<{ steps: { key: string; done: boolean }[]; blockers: string[] }>(
+        await call(app, 'GET', trip(t.id), boss),
+      );
+      expect(detail.blockers).toEqual([]);
+      // No planned departure was given: SCHEDULE is shown open but never blocks.
+      expect(detail.steps.filter((x) => !x.done).map((x) => x.key)).toEqual([
+        'SCHEDULE',
+        'CONFIRM',
+      ]);
+      const board = async (tab: string) =>
+        data<{ shipmentId: string }[]>(
+          await call(app, 'GET', `/wms/dispatch/board?tab=${tab}&warehouseId=${W}`, boss),
+        ).map((x) => x.shipmentId);
+      expect(await board('assigned')).toEqual(
+        expect.arrayContaining([s1.shipmentId, s2.shipmentId]),
+      );
+      expect(await board('ready')).not.toContain(s1.shipmentId);
+
+      const dep = await depart(t.id);
+      expect(dep.statusCode, dep.body).toBe(200);
+      expect(await status(s1.shipmentId)).toBe('DISPATCHED');
+      expect(await board('in_transit')).toEqual(
+        expect.arrayContaining([s1.shipmentId, s2.shipmentId]),
+      );
+      const kpis = data<{ tripsInTransit: number; shipmentsInTransit: number }>(
+        await call(app, 'GET', `/wms/dispatch/board/kpis?warehouseId=${W}`, boss),
+      );
+      expect(kpis.tripsInTransit).toBeGreaterThanOrEqual(1);
+      expect(kpis.shipmentsInTransit).toBeGreaterThanOrEqual(2);
+      const feed = data<{ shipmentId: string; toStatus: string }[]>(
+        await call(app, 'GET', `/wms/dispatch/activity?warehouseId=${W}`, boss),
+      );
+      expect(feed.some((x) => x.shipmentId === s1.shipmentId && x.toStatus === 'DISPATCHED')).toBe(
+        true,
+      );
+      const ready = data<{ trip: { id: string; leg: number } | null }>(
+        await call(app, 'GET', `/wms/dispatch/shipments/${s1.shipmentId}/readiness`, boss),
+      );
+      expect(ready.trip).toMatchObject({ id: t.id, leg: 1 });
+      const link = await call(app, 'GET', shipment(s1.shipmentId, '/tracking-link'), boss);
+      expect(data(link)).toMatchObject({ status: 'ACTIVE' });
+      const token = (
+        await db().wmsTrackingLink.findUniqueOrThrow({ where: { shipmentId: s1.shipmentId } })
+      ).token;
+      expect(link.body).not.toContain(token);
+    });
+
+    it('courier: one consignment per shipment under x10, AWB unique per carrier, handover x2 dispatches once', async () => {
+      const courier = data<{ id: string }>(
+        await call(app, 'POST', '/wms/dispatch/carriers', boss, {
+          name: `Swift ${TAG}`,
+          type: 'COURIER',
+        }),
+      );
+      const s = await readyShipment(2);
+      const no = (await row(s.shipmentId))?.shipmentNo ?? '';
+      const book = (awbNo: string, shipmentId = s.shipmentId) =>
+        call(
+          app,
+          'POST',
+          '/wms/dispatch/courier-consignments',
+          boss,
+          { shipmentId, carrierId: courier.id, awbNo },
+          idem(),
+        );
+      const runs = await Promise.all(
+        Array.from({ length: 10 }, (_, i) => book(`AWB${TAG}${String(i).padStart(4, '0')}`)),
+      );
+      expect(runs.map(reason).sort()).toEqual([
+        ...Array<string>(9).fill('CONSIGNMENT_EXISTS'),
+        'OK',
+      ]);
+      const id = created(runs);
+      const c = data<{ awbNo: string }>(
+        await call(app, 'GET', `/wms/dispatch/courier-consignments/${id}`, boss),
+      );
+      const other = await readyShipment(1);
+      expect(reason(await book(c.awbNo, other.shipmentId))).toBe('DUPLICATE_AWB');
+      // A courier shipment cannot also go on a trip.
+      expect(reason(await newTrip([s.shipmentId]))).toBe('ON_COURIER');
+
+      const hand = (codes: string[]) =>
+        call(app, 'POST', `/wms/dispatch/courier-consignments/${id}/handover`, boss, { codes });
+      expect(reason(await hand([`${no}-01`]))).toBe('HANDOVER_INCOMPLETE');
+      const calls = orderService.invoiceCalls.length;
+      const both = await Promise.all([0, 1].map(() => hand([`${no}-01`, `${no}-02`])));
+      expect(both.map(reason).sort()).toEqual(['INVALID_STATE', 'OK']);
+      expect(await status(s.shipmentId)).toBe('DISPATCHED');
+      const mine = orderService.invoiceCalls
+        .slice(calls)
+        .filter((x) => x.shipmentId === s.shipmentId);
+      expect(new Set(mine.map((x) => x.linesHash)).size).toBe(1);
+      expect((await row(s.shipmentId))?.invoiceDocNo).toBe(
+        orderService.invoices.get(s.shipmentId)?.docNo,
+      );
+      expect(
+        data<{ status: string }>(
+          await call(app, 'GET', `/wms/dispatch/courier-consignments/${id}`, boss),
+        ).status,
+      ).toBe('HANDED_OVER');
+      expect(
+        reason(
+          await call(app, 'POST', `/wms/dispatch/courier-consignments/${id}/cancel`, boss, {
+            reason: 'Booked by mistake',
+          }),
+        ),
+      ).toBe('INVALID_STATE');
+    });
+
+    it('gate: link x2 is one link, another truck refused, pass-out before depart refused, after depart pass-out + exit', async () => {
+      const s = await readyShipment(1);
+      const f = await fleet();
+      const t = created([await newTrip([s.shipmentId], f)]);
+      const gs = await call(
+        app,
+        'POST',
+        '/wms/gate/shipments',
+        boss,
+        {
+          warehouseId: W,
+          purpose: 'DISPATCH_TRIP',
+          transportType: 'TRUCK',
+          etaAt: new Date(Date.now() + 600_000).toISOString(),
+          plannedVehicleRegNo: f.regNo,
+        },
+        idem(),
+      );
+      expect(gs.statusCode, gs.body).toBe(201);
+      const ge = await call(
+        app,
+        'POST',
+        '/wms/gate/entries',
+        boss,
+        {
+          shipmentId: data<{ id: string }>(gs).id,
+          vehicleRegNo: f.regNo,
+          vehicleType: 'TRUCK',
+          driverName: 'Driver Ramu',
+          driverMobile: '9876543210',
+          dockDoorId: doorId,
+        },
+        idem(),
+      );
+      expect(ge.statusCode, ge.body).toBe(201);
+      const entryId = data<{ entry: { id: string } }>(ge).entry.id;
+      const link = (tripId: string) =>
+        call(app, 'POST', trip(tripId, '/gate-entry'), boss, { gateEntryId: entryId });
+      const both = await Promise.all([link(t), link(t)]);
+      expect(both.map((r) => r.statusCode)).toEqual([200, 200]);
+      expect(await db().wmsTripGateEntry.count({ where: { gateEntryId: entryId } })).toBe(1);
+      const s2 = await readyShipment(1);
+      expect(reason(await link(created([await newTrip([s2.shipmentId])])))).toBe(
+        'VEHICLE_MISMATCH',
+      );
+
+      const out = () =>
+        call(app, 'POST', `/wms/gate/entries/${entryId}/outward-pass`, boss, {}, idem());
+      expect(reason(await out())).toBe('TRIP_NOT_DEPARTED');
+      await wizard(t);
+      const o = await out();
+      expect(o.statusCode, o.body).toBe(200);
+      const ex = await call(app, 'POST', `/wms/gate/entries/${entryId}/exit`, boss, {}, idem());
+      expect(ex.statusCode, ex.body).toBe(200);
+      const wb = data<{ gateEntry: { id: string } | null }>(
+        await call(app, 'GET', trip(t, '/weighbridge'), boss),
+      );
+      expect(wb.gateEntry?.id).toBe(entryId);
+    });
+
+    it('failed delivery → REATTEMPT (not the reporter, x2 once) → leg 2 on a new trip (two trips at once: one) → fails again → no third trip → RETURN', async () => {
+      const s = await readyShipment(2);
+      const t1 = created([await newTrip([s.shipmentId])]);
+      await wizard(t1);
+      const token = (
+        await db().wmsTrackingLink.findUniqueOrThrow({ where: { shipmentId: s.shipmentId } })
+      ).token;
+      expect(
+        (await call(app, 'POST', shipment(s.shipmentId, '/out-for-delivery'), boss)).statusCode,
+      ).toBe(200);
+      const failed = await call(app, 'POST', shipment(s.shipmentId, '/delivery-failed'), boss, {
+        reason: 'Farm gate locked',
+      });
+      expect(failed.statusCode, failed.body).toBe(200);
+      const openEx = async () => {
+        const rows = data<{ id: string; version: number }[]>(
+          await call(
+            app,
+            'GET',
+            `/wms/fulfilment/exceptions?shipmentId=${s.shipmentId}&type=DELIVERY&status=OPEN`,
+            boss,
+          ),
+        );
+        expect(rows).toHaveLength(1);
+        // The version (needed for REATTEMPT / RETURN) comes with the detail.
+        return data<{ id: string; version: number }>(
+          await call(app, 'GET', `/wms/fulfilment/exceptions/${rows[0]?.id ?? ''}`, boss),
+        );
+      };
+      const slot = {
+        slotStart: new Date(Date.now() + 86_400_000).toISOString(),
+        slotEnd: new Date(Date.now() + 86_400_000 + 4 * 3_600_000).toISOString(),
+      };
+      const resolve = (
+        who: string,
+        e: { id: string; version: number },
+        action: 'REATTEMPT' | 'RETURN',
+      ) =>
+        call(app, 'POST', `/wms/fulfilment/exceptions/${e.id}/resolve`, who, {
+          action,
+          params: action === 'REATTEMPT' ? slot : {},
+          expectedVersion: e.version,
+        });
+      const e1 = await openEx();
+      const self = await resolve(boss, e1, 'REATTEMPT');
+      expect(reason(self), self.body).toBe('SAME_USER');
+      const two = await Promise.all([
+        resolve(second, e1, 'REATTEMPT'),
+        resolve(second, e1, 'REATTEMPT'),
+      ]);
+      expect(two.filter((r) => r.statusCode === 200)).toHaveLength(1);
+      expect(['INVALID_STATE', 'VERSION_CONFLICT']).toContain(
+        two.map(reason).find((x) => x !== 'OK'),
+      );
+      expect((await row(s.shipmentId))?.rescheduledFor).not.toBeNull();
+
+      // Leg 1 is still on the road: refused until that trip closes.
+      expect(reason(await newTrip([s.shipmentId]))).toBe('ON_ANOTHER_TRIP');
+      expect((await call(app, 'POST', trip(t1, '/complete'), boss)).statusCode).toBe(200);
+      const [fa, fb] = await Promise.all([fleet(), fleet()]);
+      const legs = await Promise.all([newTrip([s.shipmentId], fa), newTrip([s.shipmentId], fb)]);
+      expect(legs.map(reason).sort()).toEqual(['OK', 'ON_ANOTHER_TRIP']);
+      const t2 = created(legs);
+      expect(
+        (
+          await db().wmsTripShipment.findFirstOrThrow({
+            where: { tripId: t2, shipmentId: s.shipmentId },
+          })
+        ).leg,
+      ).toBe(2);
+      // The boxes are scanned out again on the new truck (the leg-1 load was reset).
+      expect((await scanOut(t2)).packages.every((p) => !p.loaded)).toBe(true);
+      expect((await checklist(t2)).items.find((i) => i.key === 'INVOICE')?.state).toBe('ISSUED');
+      const calls = orderService.invoiceCalls.length;
+      await wizard(t2);
+      // Leg 2: no invoice saga, no stock move; the stop starts from DELIVERY_FAILED.
+      expect(orderService.invoiceCalls.length).toBe(calls);
+      expect(await status(s.shipmentId)).toBe('DELIVERY_FAILED');
+      // The customer's link survives the re-attempt (no rotate).
+      expect(
+        (await db().wmsTrackingLink.findUniqueOrThrow({ where: { shipmentId: s.shipmentId } }))
+          .token,
+      ).toBe(token);
+      expect((await call(app, 'GET', `/public/track/${token}`)).statusCode).toBe(200);
+
+      expect(
+        (await call(app, 'POST', shipment(s.shipmentId, '/out-for-delivery'), boss)).statusCode,
+      ).toBe(200);
+      expect(
+        (
+          await call(app, 'POST', shipment(s.shipmentId, '/delivery-failed'), boss, {
+            reason: 'Nobody at the farm',
+          })
+        ).statusCode,
+      ).toBe(200);
+      expect((await row(s.shipmentId))?.rescheduledFor).toBeNull();
+      // W18.09: leg 1 counts as returned (a later leg); leg 2 failed with no decision yet → a note.
+      const c1 = data<{ packages: { loaded: number; returned: number; difference: number } }>(
+        await call(app, 'GET', trip(t1, '/closure'), boss),
+      );
+      expect(c1.packages.difference).toBe(0);
+      expect(c1.packages.returned).toBe(c1.packages.loaded);
+      expect(reason(await call(app, 'POST', trip(t2, '/complete'), boss))).toBe(
+        'CLOSURE_NOTE_REQUIRED',
+      );
+      expect(
+        (
+          await call(app, 'POST', trip(t2, '/complete'), boss, {
+            closureNote: 'Failed again; decision pending',
+          })
+        ).statusCode,
+      ).toBe(200);
+      const third = await newTrip([s.shipmentId]);
+      expect(third.statusCode, third.body).toBe(422);
+      expect(third.body).toContain('re-delivery slot');
+      const att = data<{
+        deliveryAttempts: number;
+        items: { attemptNo: number; decision: string | null }[];
+      }>(await call(app, 'GET', shipment(s.shipmentId, '/delivery-attempts'), boss));
+      expect(att.items.map((a) => a.attemptNo).sort()).toEqual([1, 2]);
+      expect(att.items.find((a) => a.attemptNo === 1)?.decision).toBe('REATTEMPT');
+
+      const back = await resolve(second, await openEx(), 'RETURN');
+      expect(back.statusCode, back.body).toBe(200);
+      expect(await status(s.shipmentId)).toBe('RETURNED_TO_WAREHOUSE');
+      expect((await call(app, 'GET', `/public/track/${token}`)).statusCode).toBe(410);
+    });
+
+    it('tracking link: public page, rotate x2 leaves one live token (old 410); notify at most 3 an hour, ids only', async () => {
+      const s = await readyShipment(1);
+      const t = created([await newTrip([s.shipmentId])]);
+      await wizard(t);
+      const token0 = (
+        await db().wmsTrackingLink.findUniqueOrThrow({ where: { shipmentId: s.shipmentId } })
+      ).token;
+      const pub = await call(app, 'GET', `/public/track/${token0}`);
+      expect(pub.statusCode, pub.body).toBe(200);
+      expect(data(pub)).toMatchObject({ status: 'DISPATCHED', position: null, district: 'Eluru' });
+      expect(pub.body).not.toContain('+9199999');
+      expect((await call(app, 'GET', '/public/track/not-a-real-token-123')).statusCode).toBe(410);
+
+      const rot = await Promise.all(
+        [0, 1].map(() => call(app, 'POST', shipment(s.shipmentId, '/tracking-link'), boss)),
+      );
+      expect(rot.map((r) => r.statusCode)).toEqual([200, 200]);
+      const links = await db().wmsTrackingLink.findMany({ where: { shipmentId: s.shipmentId } });
+      expect(links).toHaveLength(1);
+      const token1 = links[0]?.token ?? '';
+      expect(token1).not.toBe(token0);
+      expect(rot.map((r) => r.body).join('')).not.toContain(token1);
+      expect((await call(app, 'GET', `/public/track/${token0}`)).statusCode).toBe(410);
+      expect((await call(app, 'GET', `/public/track/${token1}`)).statusCode).toBe(200);
+
+      const notify = (template: string) =>
+        call(app, 'POST', shipment(s.shipmentId, '/notify'), boss, { template, channel: 'SMS' });
+      expect(reason(await notify('shipment.slot_confirmed'))).toBe('NO_SLOT');
+      const runs = await Promise.all(
+        Array.from({ length: 5 }, () => notify('shipment.dispatched')),
+      );
+      expect(runs.map(reason).sort()).toEqual(['NOTIFY_LIMIT', 'NOTIFY_LIMIT', 'OK', 'OK', 'OK']);
+      const events = (
+        await db().outboxEvent.findMany({
+          where: { type: 'shipment.notify_requested.v1' },
+          select: { payload: true },
+        })
+      )
+        .map((r) => (r.payload as { data: Record<string, unknown> }).data)
+        .filter((d) => d.shipmentId === s.shipmentId);
+      expect(events).toHaveLength(3);
+      expect(JSON.stringify(events)).not.toContain(token1);
+      expect(
+        data(await call(app, 'GET', shipment(s.shipmentId, '/notifications'), boss)),
+      ).toMatchObject({
+        available: false,
+        items: [],
+      });
+    });
+
+    it('e-way bill: required over the threshold, valid until departure, replaced under x2, cancelled', async () => {
+      const s = await readyShipment(1);
+      await db().wmsShipment.update({ where: { id: s.shipmentId }, data: { value: '60000.00' } });
+      const t = created([await newTrip([s.shipmentId])]);
+      const eway = async () => (await checklist(t)).items.find((i) => i.key === 'EWAY_BILL');
+      expect(await eway()).toMatchObject({ ok: false, state: 'MISSING_OR_EXPIRING' });
+      expect((await checklist(t)).canConfirm).toBe(false);
+      const add = (days: number) =>
+        call(
+          app,
+          'POST',
+          shipment(s.shipmentId, '/documents'),
+          boss,
+          {
+            docType: 'EWAY_BILL',
+            refNo: '123456789012',
+            validUntil: new Date(Date.now() + days * 86_400_000).toISOString(),
+          },
+          idem(),
+        );
+      expect((await add(1)).statusCode).toBe(201);
+      expect(await eway()).toMatchObject({ ok: true, state: 'ENTERED' });
+      // Departure moved past the validity → expiring again.
+      await db().wmsTrip.update({
+        where: { id: t },
+        data: { plannedDepartAt: new Date(Date.now() + 2 * 86_400_000) },
+      });
+      expect(await eway()).toMatchObject({ ok: false, state: 'MISSING_OR_EXPIRING' });
+      const two = await Promise.all([add(3), add(3)]);
+      expect(two.map((r) => r.statusCode)).toEqual([201, 201]);
+      expect(
+        await db().wmsShipmentDocument.count({
+          where: { shipmentId: s.shipmentId, status: 'ACTIVE' },
+        }),
+      ).toBe(1);
+      expect(await eway()).toMatchObject({ ok: true, state: 'ENTERED' });
+      const docs = data<{ ewayBill: { docId: string | null; status: string } }>(
+        await call(app, 'GET', shipment(s.shipmentId, '/documents'), boss),
+      );
+      expect(docs.ewayBill.status).toBe('ENTERED');
+      const cancel = await call(
+        app,
+        'POST',
+        shipment(s.shipmentId, `/documents/${docs.ewayBill.docId ?? ''}/cancel`),
+        boss,
+        { reason: 'Wrong vehicle number on the bill' },
+      );
+      expect(cancel.statusCode, cancel.body).toBe(200);
+      expect(await eway()).toMatchObject({ ok: false });
+      expect(
+        reason(
+          await call(
+            app,
+            'POST',
+            shipment(s.shipmentId, '/documents'),
+            boss,
+            {
+              docType: 'EWAY_BILL',
+              refNo: '12345',
+              validUntil: new Date(Date.now() + 86_400_000).toISOString(),
+            },
+            idem(),
+          ),
+        ),
+      ).toBe('422');
+    });
+    describe('D-75 P5: fleet (W18)', () => {
+      /** Delivers without an OTP (deliver-override) for the closure test. */
+      const ops = staff([...OPS, 'logistics.delivery_override']);
+      const vehicleRow = (id: string) => db().wmsVehicle.findUniqueOrThrow({ where: { id } });
+      const tripVersion = async (id: string) =>
+        (await db().wmsTrip.findUniqueOrThrow({ where: { id } })).version;
+      /** IST calendar day, `d` days from today. */
+      const istDay = (d = 0) =>
+        new Date(Date.now() + 330 * 60_000 + d * 86_400_000).toISOString().slice(0, 10);
+      const patchVehicle = async (id: string, body: object) =>
+        call(app, 'PATCH', `/wms/dispatch/vehicles/${id}`, boss, {
+          ...body,
+          expectedVersion: (await vehicleRow(id)).version,
+        });
+      /** A trip with explicit stops: one per shipment, in the order given. */
+      const stopsTrip = async (shipmentIds: string[]) => {
+        const f = await fleet();
+        return created([
+          await call(app, 'POST', '/wms/dispatch/trips', boss, {
+            warehouseId: W,
+            shipmentIds,
+            vehicleId: f.vehicleId,
+            driverId: f.driverId,
+            routeStops: shipmentIds.map((shipmentId, i) => ({
+              name: `Farm ${String(i + 1)}`,
+              lat: 16.8 + i / 100,
+              lng: 81.2,
+              shipmentId,
+            })),
+          }),
+        ]);
+      };
+      const board = async (regNo: string, rest = '') =>
+        data<
+          {
+            vehicleId: string;
+            status: string;
+            driver: { id: string } | null;
+            trip: { id: string } | null;
+          }[]
+        >(
+          await call(
+            app,
+            'GET',
+            `/wms/dispatch/fleet/board?warehouseId=${W}&q=${regNo}${rest}`,
+            boss,
+          ),
+        );
+      const availability = async (vehicleId: string) =>
+        data<{ id: string; availability: string }[]>(
+          await call(app, 'GET', `/wms/dispatch/vehicles?warehouseId=${W}`, boss),
+        ).find((v) => v.id === vehicleId)?.availability;
+
+      it('vehicle fleet fields (cold range checked); vehicle / driver availability; fleet board + summary (delayed)', async () => {
+        const f = await fleet();
+        expect(reason(await patchVehicle(f.vehicleId, { coldMinC: 8, coldMaxC: 2 }))).toBe('422');
+        const set = await patchVehicle(f.vehicleId, {
+          capacityM3: 18.5,
+          coldCapacityKg: 800,
+          coldMinC: 2,
+          coldMaxC: 8,
+          make: 'Tata',
+          model: 'Ultra 1918',
+          fuelType: 'DIESEL',
+        });
+        expect(set.statusCode, set.body).toBe(200);
+        expect(data(set)).toMatchObject({
+          capacityM3: 18.5,
+          coldCapacityKg: 800,
+          coldMinC: 2,
+          coldMaxC: 8,
+          make: 'Tata',
+          model: 'Ultra 1918',
+          fuelType: 'DIESEL',
+        });
+        // One side only: checked against the stored other side.
+        expect(reason(await patchVehicle(f.vehicleId, { coldMaxC: 1 }))).toBe('422');
+
+        const driver = async () =>
+          data<{ id: string; availability: string; performanceScore: number | null }[]>(
+            await call(app, 'GET', `/wms/dispatch/drivers?warehouseId=${W}`, boss),
+          ).find((d) => d.id === f.driverId);
+        expect(await availability(f.vehicleId)).toBe('AVAILABLE');
+        expect(await driver()).toMatchObject({ availability: 'AVAILABLE', performanceScore: null });
+
+        const s = await readyShipment(1);
+        const t = created([await newTrip([s.shipmentId], f)]);
+        expect(await availability(f.vehicleId)).toBe('ON_TRIP');
+        expect((await driver())?.availability).toBe('ON_TRIP');
+        expect(await board(f.regNo)).toEqual([
+          expect.objectContaining({
+            vehicleId: f.vehicleId,
+            status: 'ASSIGNED',
+            driver: expect.objectContaining({ id: f.driverId }) as unknown,
+            trip: expect.objectContaining({ id: t }) as unknown,
+          }),
+        ]);
+        expect(await board(f.regNo, '&status=AVAILABLE')).toEqual([]);
+        // Departure time passed, still in the yard → DELAYED (board + summary).
+        await db().wmsTrip.update({
+          where: { id: t },
+          data: { plannedDepartAt: new Date(Date.now() - 3_600_000) },
+        });
+        expect((await board(f.regNo))[0]?.status).toBe('DELAYED');
+        const sum = data<{
+          vehicles: number;
+          vehiclesOnTrip: number;
+          activeTrips: number;
+          delayedTrips: number;
+          utilisationPct: number | null;
+        }>(await call(app, 'GET', `/wms/dispatch/fleet/summary?warehouseId=${W}`, boss));
+        expect(sum.vehiclesOnTrip).toBeGreaterThanOrEqual(1);
+        expect(sum.vehicles).toBeGreaterThanOrEqual(sum.vehiclesOnTrip);
+        expect(sum.activeTrips).toBeGreaterThanOrEqual(1);
+        expect(sum.delayedTrips).toBeGreaterThanOrEqual(1);
+        expect(sum.utilisationPct).toBeGreaterThan(0);
+        await db().wmsTrip.update({ where: { id: t }, data: { plannedDepartAt: null } });
+      });
+
+      it('load plan: over the van volume → OVER_VOLUME, confirm 409; fixed; confirm vs add-shipment race; stale → ASSIGNMENT_CHANGED', async () => {
+        const s1 = await readyShipment(2);
+        const s2 = await readyShipment(1);
+        const s3 = await readyShipment(1);
+        const f = await fleet();
+        const t = created([await newTrip([s1.shipmentId], f)]);
+        // Two bags of 100 × 50 × 40 cm = 0.4 m³ in a 0.3 m³ van.
+        await db().wmsPackage.updateMany({
+          where: { shipmentId: s1.shipmentId },
+          data: { lengthCm: 100, widthCm: 50, heightCm: 40 },
+        });
+        expect((await patchVehicle(f.vehicleId, { capacityM3: 0.3 })).statusCode).toBe(200);
+        interface Plan {
+          volume: { m3: number | null; capacityM3: number | null; unsizedPackages: number };
+          packages: { total: number; cold: number; ambient: number };
+          issues: { code: string }[];
+          canConfirm: boolean;
+          assignmentVersion: number;
+          confirmation: { current: boolean } | null;
+        }
+        const plan = async () => data<Plan>(await call(app, 'GET', trip(t, '/load-plan'), boss));
+        const confirmPlan = (assignmentVersion: number) =>
+          call(app, 'POST', trip(t, '/load-plan/confirm'), boss, { assignmentVersion });
+        const p1 = await plan();
+        expect(p1.volume).toMatchObject({ m3: 0.4, capacityM3: 0.3, unsizedPackages: 0 });
+        expect(p1.packages).toEqual({ total: 2, cold: 0, ambient: 2 });
+        expect(p1.issues.map((i) => i.code)).toEqual(['OVER_VOLUME']);
+        expect(p1).toMatchObject({ canConfirm: false, confirmation: null });
+        expect(reason(await confirmPlan(p1.assignmentVersion))).toBe('LOAD_PLAN_ISSUES');
+
+        expect((await patchVehicle(f.vehicleId, { capacityM3: 10 })).statusCode).toBe(200);
+        const p2 = await plan();
+        expect(p2).toMatchObject({ issues: [], canConfirm: true });
+        // Confirm while a shipment is added: whichever wins, no confirmation is current for the new load.
+        const [c1, add] = await Promise.all([
+          confirmPlan(p2.assignmentVersion),
+          call(app, 'POST', trip(t, '/shipments'), boss, { shipmentIds: [s2.shipmentId] }),
+        ]);
+        expect(add.statusCode, add.body).toBe(200);
+        expect(['OK', 'ASSIGNMENT_CHANGED']).toContain(reason(c1));
+        const p3 = await plan();
+        expect(p3.assignmentVersion).not.toBe(p2.assignmentVersion);
+        expect(p3.confirmation?.current ?? false).toBe(false);
+        // s2's bag has no size: counted apart, the volume stays from the sized ones.
+        expect(p3.volume).toMatchObject({ m3: 0.4, unsizedPackages: 1 });
+        expect(reason(await confirmPlan(p2.assignmentVersion))).toBe('ASSIGNMENT_CHANGED');
+        const ok = await confirmPlan(p3.assignmentVersion);
+        expect(ok.statusCode, ok.body).toBe(200);
+        expect(data<Plan>(ok).confirmation?.current).toBe(true);
+        expect(
+          (await call(app, 'POST', trip(t, '/shipments'), boss, { shipmentIds: [s3.shipmentId] }))
+            .statusCode,
+        ).toBe(200);
+        expect((await plan()).confirmation?.current).toBe(false);
+      });
+
+      it('stop order: reorder before departure (seq + event), bad / stale / x2 refused, fixed after departure; ETA still moves', async () => {
+        const a = await readyShipment(1);
+        const b = await readyShipment(1);
+        const t = await stopsTrip([a.shipmentId, b.shipmentId]);
+        const patchRoute = async (body: object, v?: number) =>
+          call(app, 'PATCH', trip(t, '/route'), boss, {
+            ...body,
+            expectedVersion: v ?? (await tripVersion(t)),
+          });
+        const v0 = await tripVersion(t);
+        const r = await patchRoute({ sequence: [1, 0] }, v0);
+        expect(r.statusCode, r.body).toBe(200);
+        expect(
+          data<{ stops: { shipmentId: string | null }[] }>(r).stops.map((s) => s.shipmentId),
+        ).toEqual([b.shipmentId, a.shipmentId]);
+        const seq = await db().wmsTripShipment.findMany({
+          where: { tripId: t },
+          orderBy: { seq: 'asc' },
+          select: { shipmentId: true },
+        });
+        expect(seq.map((x) => x.shipmentId)).toEqual([b.shipmentId, a.shipmentId]);
+        const ev = (await outbox(app, 'dispatch.trip_changed.v1', W))
+          .filter((e) => e.tripId === t)
+          .at(-1);
+        expect(ev).toMatchObject({
+          changes: ['SHIPMENTS'],
+          shipmentIds: [b.shipmentId, a.shipmentId],
+        });
+        expect(reason(await patchRoute({ sequence: [0, 0] }))).toBe('422');
+        expect(reason(await patchRoute({ sequence: [0] }))).toBe('422');
+        expect(reason(await patchRoute({ sequence: [0, 1] }, v0))).toBe('VERSION_CONFLICT');
+        const v1 = await tripVersion(t);
+        const two = await Promise.all([
+          patchRoute({ sequence: [1, 0] }, v1),
+          patchRoute({ sequence: [1, 0] }, v1),
+        ]);
+        expect(two.map(reason).sort()).toEqual(['OK', 'VERSION_CONFLICT']);
+
+        await wizard(t);
+        expect(reason(await patchRoute({ sequence: [1, 0] }))).toBe('TRIP_LOCKED');
+        const eta = new Date(Date.now() + 2 * 3_600_000).toISOString();
+        const e = await patchRoute({ etaAt: eta });
+        expect(e.statusCode, e.body).toBe(200);
+        expect(
+          (await db().wmsTrip.findUniqueOrThrow({ where: { id: t } })).etaAt?.toISOString(),
+        ).toBe(eta);
+      });
+
+      it('closure: outcome per stop; complete needs a note until the failed one has a decision; complete x2 → one', async () => {
+        const good = await readyShipment(1);
+        const bad = await readyShipment(1);
+        const t = await stopsTrip([good.shipmentId, bad.shipmentId]);
+        await wizard(t);
+        const outcomes = async (): Promise<Record<string, string | null>> =>
+          Object.fromEntries(
+            data<{ stops: { shipmentId: string | null; outcome: string | null }[] }>(
+              await call(app, 'GET', trip(t, '/route'), boss),
+            ).stops.map((s) => [s.shipmentId ?? '', s.outcome] as const),
+          );
+        expect(await outcomes()).toEqual({
+          [good.shipmentId]: 'PENDING',
+          [bad.shipmentId]: 'PENDING',
+        });
+        const d = await call(app, 'POST', shipment(good.shipmentId, '/deliver-override'), ops, {
+          reason: 'Customer phone switched off',
+          receiverName: 'Farm manager',
+        });
+        expect(d.statusCode, d.body).toBe(200);
+        expect(
+          (await call(app, 'POST', shipment(bad.shipmentId, '/out-for-delivery'), ops)).statusCode,
+        ).toBe(200);
+        const fail = await call(app, 'POST', shipment(bad.shipmentId, '/delivery-failed'), ops, {
+          reason: 'Farm gate locked',
+        });
+        expect(fail.statusCode, fail.body).toBe(200);
+        expect(await outcomes()).toEqual({
+          [good.shipmentId]: 'DELIVERED',
+          [bad.shipmentId]: 'FAILED',
+        });
+
+        interface Closure {
+          status: string;
+          packages: Record<string, number>;
+          shipments: Record<string, number>;
+          balanced: boolean;
+          needsNote: boolean;
+          canClose: boolean;
+          closureNote: string | null;
+        }
+        const closure = async () =>
+          data<Closure>(await call(app, 'GET', trip(t, '/closure'), boss));
+        const c1 = await closure();
+        expect(c1.shipments).toEqual({
+          loaded: 2,
+          delivered: 1,
+          failed: 1,
+          returned: 0,
+          pending: 0,
+          difference: 1,
+        });
+        expect(c1.packages).toMatchObject({ loaded: 2, delivered: 1, failed: 1, difference: 1 });
+        expect(c1).toMatchObject({ balanced: false, needsNote: true, canClose: true });
+        const refused = await call(app, 'POST', trip(t, '/complete'), boss);
+        expect(reason(refused)).toBe('CLOSURE_NOTE_REQUIRED');
+        expect(errorOf(refused).details).toMatchObject({ shipments: { difference: 1 } });
+
+        // A REATTEMPT decision (not by the reporter) → the failed one counts as returned → balanced.
+        const [open] = data<{ id: string }[]>(
+          await call(
+            app,
+            'GET',
+            `/wms/fulfilment/exceptions?shipmentId=${bad.shipmentId}&type=DELIVERY&status=OPEN`,
+            boss,
+          ),
+        );
+        const ex = data<{ id: string; version: number }>(
+          await call(app, 'GET', `/wms/fulfilment/exceptions/${open?.id ?? ''}`, boss),
+        );
+        const res = await call(app, 'POST', `/wms/fulfilment/exceptions/${ex.id}/resolve`, second, {
+          action: 'REATTEMPT',
+          params: {
+            slotStart: new Date(Date.now() + 86_400_000).toISOString(),
+            slotEnd: new Date(Date.now() + 86_400_000 + 4 * 3_600_000).toISOString(),
+          },
+          expectedVersion: ex.version,
+        });
+        expect(res.statusCode, res.body).toBe(200);
+        const c2 = await closure();
+        expect(c2.shipments).toMatchObject({ failed: 1, returned: 1, difference: 0 });
+        expect(c2.balanced).toBe(true);
+        const two = await Promise.all(
+          [0, 1].map(() => call(app, 'POST', trip(t, '/complete'), boss, {})),
+        );
+        expect(two.map(reason).sort()).toEqual(['INVALID_STATE', 'OK']);
+        expect(await closure()).toMatchObject({
+          status: 'COMPLETED',
+          canClose: false,
+          closureNote: null,
+        });
+      });
+
+      it('running costs: add (idempotent replay, key reuse 422), void x10 → one, DB refuses edits, running-cost totals', async () => {
+        const s = await readyShipment(1);
+        const f = await fleet();
+        const t = created([await newTrip([s.shipmentId], f)]);
+        const body = {
+          items: [
+            { type: 'FUEL', amountPaise: 450_000, note: 'Diesel 50 L' },
+            { type: 'TOLL', amountPaise: 12_500 },
+            { type: 'OTHER', amountPaise: 5_000, note: 'Parking' },
+          ],
+        };
+        const key = idem();
+        const r1 = await call(app, 'POST', trip(t, '/costs'), boss, body, key);
+        expect(r1.statusCode, r1.body).toBe(201);
+        const r2 = await call(app, 'POST', trip(t, '/costs'), boss, body, key);
+        expect(r2.statusCode).toBe(201);
+        expect(r2.headers['idempotent-replayed']).toBe('true');
+        expect(
+          reason(
+            await call(
+              app,
+              'POST',
+              trip(t, '/costs'),
+              boss,
+              { items: [{ type: 'FUEL', amountPaise: 1 }] },
+              key,
+            ),
+          ),
+        ).toBe('IDEMPOTENCY_KEY_REUSED');
+        for (const amountPaise of [0, 1.5])
+          expect(
+            reason(
+              await call(
+                app,
+                'POST',
+                trip(t, '/costs'),
+                boss,
+                { items: [{ type: 'TOLL', amountPaise }] },
+                idem(),
+              ),
+            ),
+          ).toBe('422');
+        const view = data<{
+          totals: Record<string, number>;
+          items: { id: string; type: string; status: string }[];
+          stops: number;
+        }>(r1);
+        expect(view.totals).toEqual({
+          FUEL: 450_000,
+          TOLL: 12_500,
+          MAINTENANCE: 0,
+          OTHER: 5_000,
+          totalPaise: 467_500,
+        });
+        expect(view.stops).toBe(1);
+        expect(await db().wmsTripCost.count({ where: { tripId: t } })).toBe(3);
+
+        const fuel = view.items.find((i) => i.type === 'FUEL')?.id ?? '';
+        const toll = view.items.find((i) => i.type === 'TOLL')?.id ?? '';
+        const voids = await Promise.all(
+          Array.from({ length: 10 }, () =>
+            call(app, 'POST', trip(t, `/costs/${fuel}/void`), boss, {
+              reason: 'Entered twice by mistake',
+            }),
+          ),
+        );
+        expect(voids.map(reason).sort()).toEqual([...Array<string>(9).fill('ALREADY_VOID'), 'OK']);
+        const after = data<{ totals: Record<string, number> }>(
+          await call(app, 'GET', trip(t, '/costs'), boss),
+        );
+        expect(after.totals).toMatchObject({ FUEL: 0, totalPaise: 17_500 });
+        // Immutable rows: no edit, no delete (the void is the only change).
+        await expect(
+          db().wmsTripCost.update({ where: { id: toll }, data: { amountPaise: 1n } }),
+        ).rejects.toThrow();
+        await expect(
+          db().wmsTripCost.update({ where: { id: fuel }, data: { voidReason: 'Changed' } }),
+        ).rejects.toThrow();
+        await expect(db().wmsTripCost.delete({ where: { id: toll } })).rejects.toThrow();
+
+        const rc = data<{
+          totals: Record<string, number>;
+          trips: number;
+          byVehicle: { vehicleId: string | null; totalPaise: number; trips: number }[];
+        }>(
+          await call(
+            app,
+            'GET',
+            `/wms/dispatch/fleet/running-cost?warehouseId=${W}&vehicleId=${f.vehicleId}`,
+            boss,
+          ),
+        );
+        expect(rc.totals).toEqual({
+          FUEL: 0,
+          TOLL: 12_500,
+          MAINTENANCE: 0,
+          OTHER: 5_000,
+          totalPaise: 17_500,
+        });
+        expect(rc.trips).toBe(1);
+        expect(rc.byVehicle).toEqual([
+          expect.objectContaining({ vehicleId: f.vehicleId, totalPaise: 17_500, trips: 1 }),
+        ]);
+        const range = (q: string) =>
+          call(app, 'GET', `/wms/dispatch/fleet/running-cost?warehouseId=${W}&${q}`, boss);
+        expect(reason(await range('from=2026-12-10&to=2026-12-01'))).toBe('BAD_RANGE');
+        expect(reason(await range('from=2025-01-01&to=2026-12-01'))).toBe('RANGE_TOO_LONG');
+      });
+
+      it('maintenance: schedule (past 422), refused on a trip, start x10 → one, parked vehicle, one at a time, complete → ACTIVE; alert, reminder, cancel', async () => {
+        const f = await fleet();
+        interface Svc {
+          id: string;
+          serviceNo: string;
+          status: string;
+          version: number;
+          dueDate: string;
+          overdue: boolean;
+          costPaise: number | null;
+        }
+        const schedule = (dueDate: string, type = 'SERVICE') =>
+          call(
+            app,
+            'POST',
+            `/wms/dispatch/vehicles/${f.vehicleId}/maintenance`,
+            boss,
+            { type, dueDate, note: '20,000 km service' },
+            idem(),
+          );
+        const act = (id: string, verb: 'start' | 'complete' | 'cancel', body: object) =>
+          call(app, 'POST', `/wms/dispatch/maintenance/${id}/${verb}`, boss, body);
+        expect(reason(await schedule(istDay(-1)))).toBe('422');
+        const r1 = await schedule(istDay(2));
+        expect(r1.statusCode, r1.body).toBe(201);
+        const s1 = data<Svc>(r1);
+        expect(s1).toMatchObject({ status: 'SCHEDULED', dueDate: istDay(2), overdue: false });
+        expect(s1.serviceNo).toMatch(/^SRV-\d{4}-\d+$/);
+
+        // On a trip: refused. The trip is cancelled → the start goes through once (x10).
+        const sh = await readyShipment(1);
+        const t = created([await newTrip([sh.shipmentId], f)]);
+        expect(reason(await act(s1.id, 'start', { expectedVersion: s1.version }))).toBe(
+          'VEHICLE_ON_TRIP',
+        );
+        expect(
+          (await call(app, 'POST', trip(t, '/cancel'), boss, { reason: 'Vehicle due for service' }))
+            .statusCode,
+        ).toBe(200);
+        const starts = await Promise.all(
+          Array.from({ length: 10 }, () => act(s1.id, 'start', { expectedVersion: s1.version })),
+        );
+        expect(starts.map(reason).sort()).toEqual([
+          'OK',
+          ...Array<string>(9).fill('VERSION_CONFLICT'),
+        ]);
+        const started = data<Svc>(starts.find((x) => x.statusCode === 200) as never);
+        expect(started.status).toBe('IN_PROGRESS');
+        expect((await vehicleRow(f.vehicleId)).status).toBe('MAINTENANCE');
+        expect(reason(await newTrip([sh.shipmentId], f))).toBe('VEHICLE_NOT_ACTIVE');
+        expect(await availability(f.vehicleId)).toBe('IN_SERVICE');
+        expect((await board(f.regNo))[0]?.status).toBe('IN_SERVICE');
+        // One service at a time per vehicle.
+        const s2 = data<Svc>(await schedule(istDay(1), 'INSPECTION'));
+        expect(reason(await act(s2.id, 'start', { expectedVersion: s2.version }))).toBe(
+          'ALREADY_IN_SERVICE',
+        );
+        const done = await act(started.id, 'complete', {
+          expectedVersion: started.version,
+          costPaise: 1_250_000,
+          note: 'Oil and filters',
+        });
+        expect(done.statusCode, done.body).toBe(200);
+        expect(data<Svc>(done)).toMatchObject({ status: 'DONE', costPaise: 1_250_000 });
+        expect((await vehicleRow(f.vehicleId)).status).toBe('ACTIVE');
+        expect(
+          reason(
+            await act(started.id, 'cancel', {
+              reason: 'Plan changed',
+              expectedVersion: started.version + 1,
+            }),
+          ),
+        ).toBe('INVALID_STATE');
+
+        // MAINTENANCE_DUE: due tomorrow → MEDIUM; moved into the past → HIGH (the SOON one resolves).
+        const dash = app.diContainer.resolve('dashboardAlerts');
+        const alerts = async () =>
+          (
+            await db().wmsAlert.findMany({
+              where: { dedupeKey: { startsWith: `MAINTENANCE_DUE:${s2.id}` } },
+              orderBy: { raisedAt: 'asc' },
+            })
+          ).map((a) => `${a.severity}:${a.status}`);
+        await dash.sweep();
+        expect(await alerts()).toEqual(['MEDIUM:OPEN']);
+        await db().wmsVehicleService.update({
+          where: { id: s2.id },
+          data: { dueDate: new Date(`${istDay(-1)}T00:00:00.000Z`) },
+        });
+        await dash.sweep();
+        expect(await alerts()).toEqual(['MEDIUM:RESOLVED', 'HIGH:OPEN']);
+
+        const page = (cursor = '') =>
+          call(
+            app,
+            'GET',
+            `/wms/dispatch/maintenance?warehouseId=${W}&vehicleId=${f.vehicleId}&limit=1${cursor}`,
+            boss,
+          );
+        const p1 = await page();
+        const next = p1.json<{ meta: { nextCursor: string | null } }>().meta.nextCursor;
+        expect(next).not.toBeNull();
+        const p2 = data<Svc[]>(await page(`&cursor=${next ?? ''}`));
+        expect([...data<Svc[]>(p1), ...p2].map((x) => x.id).sort()).toEqual([s1.id, s2.id].sort());
+        const vm = data<{
+          nextServiceDue: string | null;
+          inServiceNo: string | null;
+          onTripNo: string | null;
+          services: Svc[];
+        }>(await call(app, 'GET', `/wms/dispatch/vehicles/${f.vehicleId}/maintenance`, boss));
+        expect(vm).toMatchObject({ nextServiceDue: istDay(-1), inServiceNo: null, onTripNo: null });
+        expect(vm.services.find((x) => x.id === s2.id)).toMatchObject({
+          status: 'SCHEDULED',
+          overdue: true,
+        });
+
+        const fleetSvc = app.diContainer.resolve('dispatchFleet');
+        expect(await fleetSvc.remindDue(s2.id, istDay(5))).toBe('SKIPPED');
+        expect(await fleetSvc.remindDue(s2.id, istDay(-1))).toBe('SENT');
+        const notices = (await outbox(app, 'warehouse.user_notice.v1', W)).filter(
+          (n) => n.kind === 'MAINTENANCE_DUE' && n.refNo === s2.serviceNo,
+        );
+        expect(notices).toHaveLength(1);
+        const cancel = await act(s2.id, 'cancel', {
+          reason: 'Inspection moved to next month',
+          expectedVersion: s2.version,
+        });
+        expect(cancel.statusCode, cancel.body).toBe(200);
+        expect(await fleetSvc.remindDue(s2.id, istDay(-1))).toBe('SKIPPED');
+        await dash.sweep();
+        expect((await alerts()).every((a) => a.endsWith(':RESOLVED'))).toBe(true);
+      });
+
+      it('race: service start vs a new trip on the same vehicle → exactly one wins', async () => {
+        const f = await fleet();
+        const svc = data<{ id: string; version: number }>(
+          await call(
+            app,
+            'POST',
+            `/wms/dispatch/vehicles/${f.vehicleId}/maintenance`,
+            boss,
+            { type: 'REPAIR', dueDate: istDay(0) },
+            idem(),
+          ),
+        );
+        const sh = await readyShipment(1);
+        const [st, tr] = await Promise.all([
+          call(app, 'POST', `/wms/dispatch/maintenance/${svc.id}/start`, boss, {
+            expectedVersion: svc.version,
+          }),
+          newTrip([sh.shipmentId], f),
+        ]);
+        const outcome = [reason(st), reason(tr)];
+        expect([
+          ['OK', 'VEHICLE_NOT_ACTIVE'],
+          ['VEHICLE_ON_TRIP', 'OK'],
+        ]).toContainEqual(outcome);
+        expect((await vehicleRow(f.vehicleId)).status).toBe(
+          outcome[0] === 'OK' ? 'MAINTENANCE' : 'ACTIVE',
+        );
+      });
+    });
   });
 });

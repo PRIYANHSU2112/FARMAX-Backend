@@ -36,8 +36,10 @@ export const restockRoutes =
       '/stock/restock-requests/prefill',
       { schema: { ...V.prefillQuery, ...routeDocs(D.prefill) }, preHandler: r('inventory.view') },
       async (req) => {
-        const q = req.query as { warehouseId: string; variantIds: string };
-        return ok(await svc(req).prefill(callerOf(req), q.warehouseId, q.variantIds.split(',')));
+        const q = req.query as { warehouseId: string; variantIds: string; vendorId?: string };
+        return ok(
+          await svc(req).prefill(callerOf(req), q.warehouseId, q.variantIds.split(','), q.vendorId),
+        );
       },
     );
     app.post<{ Body: RequestInput }>(
@@ -146,9 +148,33 @@ export const restockRoutes =
       async (req) => ok(await svc(req).receive(callerOf(req), id(req), req.body)),
     );
 
+    app.get(
+      '/stock/restock-requests/:id/po.pdf',
+      { schema: { ...V.idParam, ...routeDocs(D.poPdf) }, preHandler: r('inventory.view') },
+      async (req, reply) => {
+        const p = await svc(req).poPdf(callerOf(req), id(req));
+        return reply
+          .header('content-type', 'application/pdf')
+          .header('content-disposition', `inline; filename="${p.name}.pdf"`)
+          .header('cache-control', 'private, max-age=60')
+          .send(p.file);
+      },
+    );
+
     if (aud === 'admin') {
+      app.post<{ Body: { reason: string } }>(
+        '/stock/restock-requests/:id/close',
+        {
+          schema: { ...V.closeSchema, ...routeDocs(D.close) },
+          preHandler: w('inventory.restock_approve'),
+        },
+        async (req) => ok(await svc(req).close(callerOf(req), id(req), req.body.reason)),
+      );
       app.post<{
-        Body: { note?: string | null; lines?: { variantId: string; approvedQty: number }[] };
+        Body: {
+          note?: string | null;
+          lines?: { variantId: string; approvedQty: number; unitPrice?: number | null }[];
+        };
       }>(
         '/stock/restock-requests/:id/approve',
         {

@@ -15,6 +15,21 @@ export interface PositionDims {
   vendorId: string | null;
 }
 
+/** Units moved by one statement + the parent labels (CASE / CARTON / PALLET) they sit in. */
+export interface MovedUnits {
+  n: number;
+  parents: string[];
+}
+
+const movedUnits = async (tx: Tx, update: Prisma.Sql): Promise<MovedUnits> => {
+  const r = await tx.$queryRaw<MovedUnits[]>`
+    WITH m AS (${update} RETURNING "parentCode")
+    SELECT count(*)::int AS "n",
+      coalesce(array_agg(DISTINCT "parentCode") FILTER (WHERE "parentCode" IS NOT NULL), '{}') AS "parents"
+    FROM m`;
+  return r[0] ?? { n: 0, parents: [] };
+};
+
 export interface PositionRow extends PositionDims, Quantities {
   id: string;
   expiryDate: Date | null;
@@ -58,6 +73,7 @@ export const BATCH = {
   serialized: true,
   qualityBlocked: true,
   qualityVersion: true,
+  qualityState: true,
   createdAt: true,
 } as const satisfies Prisma.WmsBatchSelect;
 export type BatchRow = Prisma.WmsBatchGetPayload<{ select: typeof BATCH }>;
@@ -84,6 +100,15 @@ export const VARIANT = {
   hazardClass: true,
   isActive: true,
   version: true,
+  barcode: true,
+  hsnCode: true,
+  gstRate: true,
+  mrp: true,
+  sellingPrice: true,
+  manufacturerName: true,
+  lengthMm: true,
+  widthMm: true,
+  heightMm: true,
 } as const satisfies Prisma.WmsVariantProjectionSelect;
 export type VariantRow = Prisma.WmsVariantProjectionGetPayload<{ select: typeof VARIANT }>;
 
@@ -160,6 +185,14 @@ export class StockRepository {
     });
   }
 
+  /** D-74: newest selling price only (sequence-guarded); unknown variants are skipped. */
+  async setSellingPrice(tx: Tx, variantId: string, price: string, sequence: number): Promise<void> {
+    await tx.wmsVariantProjection.updateMany({
+      where: { variantId, priceSequence: { lt: BigInt(sequence) } },
+      data: { sellingPrice: price, priceSequence: BigInt(sequence) },
+    });
+  }
+
   async deactivateVariant(tx: Tx, variantId: string, version: number): Promise<void> {
     await tx.wmsVariantProjection.updateMany({
       where: { variantId, version: { lt: BigInt(version) } },
@@ -174,6 +207,16 @@ export class StockRepository {
         select: VARIANT,
         orderBy: { sku: 'asc' },
         take: limit,
+      }),
+    );
+  }
+
+  /** D-74 scan resolution: exact barcode (any GTIN form) or SKU. */
+  variantByCode(barcodes: readonly string[], sku: string): Promise<VariantRow | null> {
+    return withPrismaErrors(() =>
+      this.db.wmsVariantProjection.findFirst({
+        where: { OR: [{ barcode: { in: [...barcodes] } }, { sku }] },
+        select: VARIANT,
       }),
     );
   }
@@ -194,6 +237,12 @@ export class StockRepository {
         select: BATCH,
       }),
     );
+  }
+
+  /** D-74: batch ids by number (any SKU; numbers are stored upper-cased). */
+  async batchIdsByNo(batchNo: string): Promise<string[]> {
+    const rows = await this.db.wmsBatch.findMany({ where: { batchNo }, select: { id: true }, take: 50 });
+    return rows.map((r) => r.id);
   }
 
   batchByNo(variantId: string, batchNo: string, tx?: Tx): Promise<BatchRow | null> {
@@ -255,6 +304,15 @@ export class StockRepository {
         (tx ?? this.db).wmsStockPosition.findUnique({
           where: { id },
         }) as Promise<PositionRow | null>,
+    );
+  }
+
+  /** D-74: positions of a batch at a warehouse in one bin (null = unbinned), unlocked. */
+  positionsAt(warehouseId: string, batchId: string, binId?: string | null): Promise<PositionRow[]> {
+    return this.db.$queryRaw<PositionRow[]>(
+      Prisma.sql`SELECT ${Prisma.raw(POSITION_COLS)} FROM "warehouse_stock_positions"
+        WHERE "warehouseId" = ${warehouseId}::uuid AND "batchId" = ${batchId}::uuid
+          ${binId === undefined ? Prisma.empty : Prisma.sql`AND "binId" IS NOT DISTINCT FROM ${binId}::uuid`} ORDER BY "id"`,
     );
   }
 
@@ -364,6 +422,49 @@ export class StockRepository {
       FROM generate_series(${u.from}::int, ${u.from + u.qty - 1}::int) AS g`;
   }
 
+  /** D-74: open count freezes on these bins (partial unique index on binId WHERE releasedAt IS NULL). */
+  openFreezes(
+    tx: Tx,
+    binIds: readonly string[],
+  ): Promise<{ binId: string; countTaskId: string }[]> {
+    if (binIds.length === 0) return Promise.resolve([]);
+    return tx.$queryRaw<{ binId: string; countTaskId: string }[]>`
+      SELECT "binId", "countTaskId" FROM "warehouse_bin_freezes"
+      WHERE "binId" = ANY(${[...new Set(binIds)]}::uuid[]) AND "releasedAt" IS NULL`;
+  }
+
+  /**
+   * D-74: move exactly these unit codes (scanned units) when they sit in the source position with
+   * the source status; returns how many moved (the caller checks it equals the count).
+   */
+  moveUnitsExact(
+    tx: Tx,
+    u: {
+      codes: readonly string[];
+      batchId: string;
+      warehouseId: string | null;
+      binId: string | null;
+      ownerType: OwnerType;
+      from: StockStatus;
+      to: StockStatus;
+      toWarehouseId: string | null;
+      toBinId: string | null;
+      toOwnerType: OwnerType;
+      shipmentId?: string | null;
+    },
+  ): Promise<MovedUnits> {
+    return movedUnits(tx, Prisma.sql`
+      UPDATE "warehouse_stock_units" SET "status" = ${u.to}::"WmsStockStatus",
+        "warehouseId" = ${u.toWarehouseId}::uuid, "binId" = ${u.toBinId}::uuid,
+        "ownerType" = ${u.toOwnerType}::"WmsOwnerType",
+        "shipmentId" = COALESCE(${u.shipmentId ?? null}::uuid, "shipmentId"), "lastEventAt" = now()
+      WHERE "qrCode" = ANY(${[...new Set(u.codes)]}::text[])
+        AND "batchId" = ${u.batchId}::uuid
+        AND "warehouseId" IS NOT DISTINCT FROM ${u.warehouseId}::uuid
+        AND "binId" IS NOT DISTINCT FROM ${u.binId}::uuid
+        AND "ownerType" = ${u.ownerType}::"WmsOwnerType" AND "status" = ${u.from}::"WmsStockStatus"`);
+  }
+
   /** Move `qty` units (lowest seq first) of one position + status; returns how many moved. */
   moveUnits(
     tx: Tx,
@@ -380,8 +481,8 @@ export class StockRepository {
       toOwnerType: OwnerType;
       shipmentId?: string | null;
     },
-  ): Promise<number> {
-    return tx.$executeRaw`
+  ): Promise<MovedUnits> {
+    return movedUnits(tx, Prisma.sql`
       UPDATE "warehouse_stock_units" SET "status" = ${u.to}::"WmsStockStatus",
         "warehouseId" = ${u.toWarehouseId}::uuid, "binId" = ${u.toBinId}::uuid,
         "ownerType" = ${u.toOwnerType}::"WmsOwnerType",
@@ -392,7 +493,7 @@ export class StockRepository {
           AND "warehouseId" IS NOT DISTINCT FROM ${u.warehouseId}::uuid
           AND "binId" IS NOT DISTINCT FROM ${u.binId}::uuid
           AND "ownerType" = ${u.ownerType}::"WmsOwnerType" AND "status" = ${u.from}::"WmsStockStatus"
-        ORDER BY "seq" LIMIT ${u.qty} FOR UPDATE)`;
+        ORDER BY "seq" LIMIT ${u.qty} FOR UPDATE)`);
   }
 
   positionsByIds(ids: readonly string[]): Promise<PositionRow[]> {
@@ -407,18 +508,38 @@ export class StockRepository {
 
   /** Positions of a SKU with AVAILABLE stock at a warehouse, locked in id order (no deadlocks). D-60: quality-blocked batches are never allocated. */
   lockAvailable(tx: Tx, warehouseId: string, variantId: string): Promise<PositionRow[]> {
+    // D-74 §11: FEFO allocation skips bins frozen for a cycle count.
+    return tx.$queryRaw<PositionRow[]>(
+      Prisma.sql`SELECT ${Prisma.raw(POSITION_COLS)} FROM "warehouse_stock_positions" p
+        WHERE p."warehouseId" = ${warehouseId}::uuid AND p."variantId" = ${variantId}::uuid AND p."available" > 0
+          AND p."batchId" NOT IN (SELECT "id" FROM "warehouse_batches" WHERE "qualityBlocked")
+          AND (p."binId" IS NULL OR NOT EXISTS (SELECT 1 FROM "warehouse_bin_freezes" f
+                WHERE f."binId" = p."binId" AND f."releasedAt" IS NULL))
+        ORDER BY p."id" FOR UPDATE`,
+    );
+  }
+
+  positionsInBins(binIds: readonly string[]): Promise<PositionRow[]> {
+    if (binIds.length === 0) return Promise.resolve([]);
+    return this.db.$queryRaw<PositionRow[]>(
+      Prisma.sql`SELECT ${Prisma.raw(POSITION_COLS)} FROM "warehouse_stock_positions"
+        WHERE "binId" = ANY(${[...new Set(binIds)]}::uuid[]) ORDER BY "id"`,
+    );
+  }
+
+  /** D-74 count freeze: every position in these bins, locked in id order (after the bin locks). */
+  lockInBins(tx: Tx, binIds: readonly string[]): Promise<PositionRow[]> {
+    if (binIds.length === 0) return Promise.resolve([]);
     return tx.$queryRaw<PositionRow[]>(
       Prisma.sql`SELECT ${Prisma.raw(POSITION_COLS)} FROM "warehouse_stock_positions"
-        WHERE "warehouseId" = ${warehouseId}::uuid AND "variantId" = ${variantId}::uuid AND "available" > 0
-          AND "batchId" NOT IN (SELECT "id" FROM "warehouse_batches" WHERE "qualityBlocked")
-        ORDER BY "id" FOR UPDATE`,
+        WHERE "binId" = ANY(${[...new Set(binIds)]}::uuid[]) ORDER BY "id" FOR UPDATE`,
     );
   }
 
   /** Lots with AVAILABLE stock of some SKUs at a warehouse, FEFO order (W3.05 lot table). */
-  lots(warehouseId: string, variantIds: readonly string[]) {
+  lots(warehouseId: string, variantIds: readonly string[], tx?: Tx) {
     if (variantIds.length === 0) return Promise.resolve([]);
-    return this.db.$queryRaw<
+    return (tx ?? this.db).$queryRaw<
       {
         positionId: string;
         variantId: string;

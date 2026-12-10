@@ -1,7 +1,15 @@
+import { ValidationError } from '@farmx/common/errors';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
-import { type Audience, audRead, audWrite, callerOf } from '../../middleware/guards.js';
+import {
+  type Audience,
+  audRead,
+  audWrite,
+  callerOf,
+  staffWriteAny,
+} from '../../middleware/guards.js';
+import type { ApprovalSubject } from '../approvals/index.js';
 import { stockDocs } from './stock.docs.js';
 import type {
   AdjustmentInput,
@@ -10,6 +18,7 @@ import type {
   ProposalDecision,
   ProposalInput,
   QualityInput,
+  QualityReviewInput,
   ReceiptInput,
   RelabelInput,
   StatusChangeInput,
@@ -46,8 +55,17 @@ export const stockRoutes =
         schema: { ...V.receiptSchema, ...routeDocs(D.receive) },
         preHandler: w('inventory.receive'),
       },
-      async (req, reply) =>
-        reply.code(201).send(ok(await svc(req).receive(callerOf(req), req.body, idem(req)))),
+      async (req, reply) => {
+        // D-74: vendor inbound runs through /receiving (CN at unload, GRN later); admin keeps it for corrections.
+        if (aud === 'panel' && req.body.sourceType !== 'RETURN')
+          throw new ValidationError([
+            {
+              path: 'body.sourceType',
+              message: 'vendor inbound goes through /receiving (gate handover or POST /receiving)',
+            },
+          ]);
+        return reply.code(201).send(ok(await svc(req).receive(callerOf(req), req.body, idem(req))));
+      },
     );
     app.get<{ Querystring: Page & { warehouseId?: string } }>(
       '/stock/receipts',
@@ -85,9 +103,26 @@ export const stockRoutes =
       '/stock/quality/release',
       {
         schema: { ...V.releaseSchema, ...routeDocs(D.release) },
-        preHandler: w('quality.hold_release'),
+        // D-74: the handheld key quality.release_local also opens it (conditions in the service).
+        preHandler:
+          aud === 'admin'
+            ? w('quality.hold_release')
+            : staffWriteAny(['quality.hold_release', 'quality.release_local']),
       },
       async (req) => ok(await svc(req).release(callerOf(req), req.body)),
+    );
+    app.get<{ Querystring: { warehouseId: string; batchId: string; binId?: string } }>(
+      '/stock/quality/release-check',
+      { schema: { ...V.releaseCheckSchema, ...routeDocs(D.releaseCheck) }, preHandler: r('inventory.view') },
+      async (req) => ok(await svc(req).releaseCheck(callerOf(req), req.query)),
+    );
+    app.post<{ Body: QualityReviewInput }>(
+      '/stock/quality/review',
+      {
+        schema: { ...V.qualityReviewSchema, ...routeDocs(D.qualityReview) },
+        preHandler: w('quality.hold_create'),
+      },
+      async (req) => ok(await svc(req).review(callerOf(req), req.body)),
     );
     app.post<{ Body: QualityInput }>(
       '/stock/quality/hold',
@@ -115,6 +150,11 @@ export const stockRoutes =
       },
       async (req, reply) =>
         reply.code(201).send(ok(await svc(req).adjust(callerOf(req), req.body, idem(req)))),
+    );
+    app.get<{ Querystring: { subject: ApprovalSubject; units: number; pct?: number; value?: number } }>(
+      '/stock/adjustments/approval-preview',
+      { schema: { ...V.approvalPreviewQuery, ...routeDocs(D.approvalPreview) }, preHandler: r('inventory.view') },
+      async (req) => ok(await svc(req).approvalPreview(req.query)),
     );
     app.get<{ Querystring: Page & { warehouseId?: string; status?: string } }>(
       '/stock/adjustments',

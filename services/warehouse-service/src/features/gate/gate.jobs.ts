@@ -1,5 +1,6 @@
 import type { Cradle } from '@fastify/awilix';
 
+import type { AlertCandidate, AlertSource } from '../dashboard/index.js';
 import { initials, maskMobile } from './gate.rules.js';
 
 const BATCH = 1_000;
@@ -25,6 +26,27 @@ export class GateJobs {
     >,
   ) {}
 
+  /** D-74 01.09 alert source: entries blocked at the gate (GATE_BLOCKED). */
+  alertSources(): AlertSource[] {
+    return [
+      {
+        types: ['GATE_BLOCKED'],
+        candidates: async () =>
+          (await this.deps.gateRepository.blockedEntries(500)).map(
+            (e): AlertCandidate => ({
+              warehouseId: e.warehouseId,
+              type: 'GATE_BLOCKED',
+              severity: 'HIGH',
+              dedupeKey: `GATE_BLOCKED:${e.id}`,
+              subject: { kind: 'GATE_ENTRY', id: e.id, label: `${e.entryNo} · ${e.vehicleRegNo}` },
+              detail: `Blocked at the gate: ${(e.blockReason ?? 'OTHER').replaceAll('_', ' ').toLowerCase()}`,
+              action: { label: 'View documents', kind: 'GATE_DOCUMENTS', refId: e.id },
+            }),
+          ),
+      },
+    ];
+  }
+
   async retention(
     now = new Date(),
   ): Promise<{ visitors: number; drivers: number; documents: number }> {
@@ -48,6 +70,8 @@ export class GateJobs {
             driverMobile: maskMobile(d.driverMobile) ?? '',
           });
       });
+
+    await this.deps.gateRegistersRepository.redactAsnDrivers(driversBefore);
 
     const docs = await this.deps.gateRepository.piiDocumentsDue(driversBefore, BATCH);
     let purged = 0;

@@ -9,11 +9,53 @@ const Q = Joi.string().trim().min(1).max(80);
 
 export const whQuery = { querystring: Joi.object({ warehouseId: ID, fresh: FRESH }) };
 
+export const reconciliationQuery = {
+  querystring: Joi.object({ warehouseId: ID, date: DATE, fresh: FRESH }),
+};
+export const unpostedQuery = {
+  querystring: Joi.object({ warehouseId: ID, cursor: PAGING.cursor, limit: PAGING.limit }),
+};
+
 export const byCategoryQuery = {
   querystring: Joi.object({
     warehouseId: ID,
     top: Joi.number().integer().min(1).max(12).default(4),
+    groupBy: Joi.string().valid('category', 'brand').default('category'),
     fresh: FRESH,
+  }),
+};
+
+export const matrixQuery = {
+  querystring: Joi.object({ groupBy: Joi.string().valid('category', 'brandCategory').default('category'), fresh: FRESH }),
+};
+
+/** Bucket edges in days, ascending, e.g. "30,60,90" (≤ 6 edges). */
+const BUCKETS = Joi.string().pattern(/^\d{1,3}(,\d{1,3}){0,5}$/);
+export const ageingQuery = {
+  querystring: Joi.object({ warehouseId: ID, buckets: BUCKETS.default('30,90'), fresh: FRESH }),
+};
+export const ownershipAgeingQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    owner: Joi.string().valid(...OWNER_TYPES).default('SOR'),
+    buckets: BUCKETS.default('30,60,90'),
+    fresh: FRESH,
+  }),
+};
+export const ownershipVendorsQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    owner: Joi.string().valid(...OWNER_TYPES).default('SOR'),
+    q: Q,
+    cursor: PAGING.cursor,
+    limit: PAGING.limit,
+  }),
+};
+export const slowMovingQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    days: Joi.number().integer().min(7).max(365).default(60),
+    limit: Joi.number().integer().min(1).max(100).default(10),
   }),
 };
 
@@ -27,6 +69,7 @@ export const productsQuery = {
     vendorId: ID,
     warehouseId: ID,
     stockState: Joi.string().valid('ok', 'low', 'out'),
+    tab: Joi.string().valid('in', 'low', 'out').description('03.49 tabs; wins over stockState'),
     sort: Joi.string().valid('name', 'available', 'onHand').default('name'),
     ...PAGING,
   }),
@@ -126,6 +169,7 @@ export const movementsQuery = {
     warehouseId: ID,
     variantId: ID,
     batchId: ID,
+    binId: ID,
     refNo: Joi.string().trim().max(40),
     from: DATE,
     to: DATE,

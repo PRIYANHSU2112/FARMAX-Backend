@@ -1,5 +1,6 @@
 import type { Cradle } from '@fastify/awilix';
 
+import type { AlertCandidate, AlertSeverity, AlertSource } from '../dashboard/index.js';
 import { SYSTEM_ACTOR } from './fulfilment.flow.js';
 import { PRE_PICK, addDays, istDay } from './fulfilment.rules.js';
 
@@ -32,10 +33,49 @@ export class FulfilmentJobs {
       | 'stockSettings'
       | 'inventoryClient'
       | 'fulfilmentFloor'
+      | 'fulfilmentMetrics'
       | 'runInTransaction'
       | 'logger'
     >,
   ) {}
+
+  /** D-74 01.09 alert sources: delayed shipments (DELAYED) and open exceptions (EXCEPTION / BIN / QUALITY). */
+  alertSources(): AlertSource[] {
+    const read = this.deps.fulfilmentReadRepository;
+    return [
+      {
+        types: ['DELAYED'],
+        candidates: async () =>
+          (await read.delayedShipments(2_000)).map(
+            (s): AlertCandidate => ({
+              warehouseId: s.warehouseId,
+              type: 'DELAYED',
+              severity: s.slaDueAt !== null && s.slaDueAt.getTime() < Date.now() ? 'HIGH' : 'MEDIUM',
+              dedupeKey: `DELAYED:${s.id}`,
+              subject: { kind: 'SHIPMENT', id: s.id, label: s.shipmentNo },
+              detail: s.slaDueAt === null ? 'At risk of missing its SLA' : `SLA due ${s.slaDueAt.toISOString()}`,
+              action: { label: 'Raise priority', kind: 'TASK_PRIORITY', refId: s.id },
+            }),
+          ),
+      },
+      {
+        types: ['EXCEPTION', 'BIN', 'QUALITY'],
+        candidates: async () =>
+          (await read.openExceptions(2_000)).map((e): AlertCandidate => {
+            const type = e.type.startsWith('BIN_') ? 'BIN' : e.type === 'QUALITY' ? 'QUALITY' : 'EXCEPTION';
+            return {
+              warehouseId: e.warehouseId,
+              type,
+              severity: e.severity as AlertSeverity,
+              dedupeKey: `${type}:${e.id}`,
+              subject: { kind: type === 'BIN' ? 'BIN' : 'EXCEPTION', id: type === 'BIN' ? e.binId : e.id, label: e.exNo },
+              detail: e.title,
+              action: { label: type === 'QUALITY' ? 'Resolve QA' : 'Resolve', kind: 'EXCEPTION', refId: e.id },
+            };
+          }),
+      },
+    ];
+  }
 
   /** At-risk flag ≤ 60 min before the SLA; a CRITICAL exception once past SLA + grace. */
   async slaWatch() {
@@ -265,6 +305,8 @@ export class FulfilmentJobs {
   async rollup() {
     const day = addDays(istDay(new Date()), -1);
     await this.deps.fulfilmentReadRepository.rebuildDay(day);
-    return { day };
+    // D-76: completed-order facts of the last 35 days (late cancellations, PODs entered later).
+    const facts = await this.deps.fulfilmentMetrics.rollup();
+    return { day, facts };
   }
 }

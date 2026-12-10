@@ -1,5 +1,6 @@
 import Joi from 'joi';
 import { ID, PAGE, REASON, VERSION } from '../../middleware/http.js';
+import { APPROVAL_SUBJECTS } from '../approvals/index.js';
 import { OWNER_TYPES, STOCK_STATUSES } from './stock.rules.js';
 
 const DATE = Joi.string()
@@ -95,8 +96,40 @@ export const holdSchema = {
     batchId: ID.required(),
     binId: ID.allow(null),
     qty: QTY,
-    to: Joi.string().valid('QC_HOLD', 'QUARANTINED').default('QC_HOLD'),
+    from: Joi.string().valid('AVAILABLE', 'QC_HOLD').default('AVAILABLE'),
+    to: Joi.when('from', {
+      is: 'QC_HOLD',
+      then: Joi.string().valid('QUARANTINED').default('QUARANTINED'),
+      otherwise: Joi.string().valid('QC_HOLD', 'QUARANTINED').default('QC_HOLD'),
+    }),
     reason: REASON.required(),
+  }),
+};
+
+export const QUALITY_REVIEW_REASONS = [
+  'AWAITING_COA',
+  'SAMPLE_PENDING',
+  'TEMPERATURE_EXCURSION',
+  'PACKAGING_DAMAGE',
+  'LABEL_MISMATCH',
+  'EXPIRY_CONCERN',
+  'OTHER',
+] as const;
+
+export const releaseCheckSchema = {
+  querystring: Joi.object({ warehouseId: ID.required(), batchId: ID.required(), binId: ID }),
+};
+
+export const qualityReviewSchema = {
+  body: Joi.object({
+    warehouseId: ID.required(),
+    batchId: ID.required(),
+    binId: ID,
+    reasonCode: Joi.string()
+      .valid(...QUALITY_REVIEW_REASONS)
+      .required(),
+    note: REASON.required(),
+    raiseException: Joi.boolean().default(false),
   }),
 };
 
@@ -120,12 +153,24 @@ export const moveSchema = {
   }),
 };
 
+/** D-74 W13 adds COUNT_DISCREPANCY / PHYSICAL_VARIANCE. */
+export const ADJUSTMENT_REASONS = [
+  'CYCLE_COUNT',
+  'COUNT_DISCREPANCY',
+  'PHYSICAL_VARIANCE',
+  'DAMAGE_FOUND',
+  'SYSTEM_ERROR',
+  'FOUND_STOCK',
+  'LOST',
+  'OTHER',
+] as const;
+
 export const adjustmentSchema = {
   headers: IDEMPOTENCY,
   body: Joi.object({
     warehouseId: ID.required(),
     reasonCode: Joi.string()
-      .valid('CYCLE_COUNT', 'DAMAGE_FOUND', 'SYSTEM_ERROR', 'FOUND_STOCK', 'LOST', 'OTHER')
+      .valid(...ADJUSTMENT_REASONS)
       .required(),
     note: Joi.string().trim().max(500).allow(null),
     lines: Joi.array()
@@ -137,8 +182,22 @@ export const adjustmentSchema = {
         }),
       )
       .min(1)
-      .max(100)
-      .required(),
+      .max(100),
+    cycleCountId: ID.description('D-74: a count in VARIANCE (its variance lines become the adjustment)'),
+    countLineIds: Joi.array().items(ID).min(1).max(1000).unique().description('Only these count lines (default: every variance line)'),
+  })
+    .xor('lines', 'cycleCountId')
+    .with('countLineIds', 'cycleCountId'),
+};
+
+export const approvalPreviewQuery = {
+  querystring: Joi.object({
+    subject: Joi.string()
+      .valid(...APPROVAL_SUBJECTS)
+      .default('STOCK_ADJUSTMENT'),
+    units: Joi.number().integer().min(0).max(100_000_000).required(),
+    pct: Joi.number().min(0).max(100_000),
+    value: Joi.number().min(0).max(1_000_000_000_000),
   }),
 };
 
@@ -246,7 +305,6 @@ export const settingsSchema = {
   body: Joi.object({
     'stock.qcOnReceipt': Joi.boolean(),
     'stock.nearExpiryDays': Joi.number().integer().min(1).max(730),
-    'stock.adjustApprovalUnits': Joi.number().integer().min(0).max(100_000),
     'stock.releasePolicy': Joi.string().valid('CONTROLLED', 'AUTO'),
     'stock.serializedCategoryIds': Joi.array().items(ID).max(200),
     'stock.freezeMaxMinutes': Joi.number().integer().min(15).max(240),

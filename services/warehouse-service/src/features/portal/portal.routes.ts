@@ -23,4 +23,16 @@ export const portalRoutes: FastifyPluginAsync = async (app) => {
     async (req) =>
       ok(await req.diScope.resolve('portalService').search(callerOf(req), req.query.q)),
   );
+  app.get<{ Querystring: { code: string } }>(
+    '/scan',
+    {
+      schema: {
+        querystring: Joi.object({ code: Joi.string().trim().min(1).max(200).required() }),
+        ...routeDocs(PORTAL_DOCS.scan),
+      },
+      preHandler: [...staffRead('warehouse.view'), rateLimit('scan', 600, 60)],
+    },
+    async (req) =>
+      ok(await req.diScope.resolve('portalService').scan(callerOf(req), req.query.code)),
+  );
 };

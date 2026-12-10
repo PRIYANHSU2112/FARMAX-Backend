@@ -2,7 +2,7 @@ import { type Tx, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
-import type { ShipmentStatus } from './fulfilment.rules.js';
+import { INVOICEABLE, type ShipmentStatus } from './fulfilment.rules.js';
 
 const SHIPMENT = {
   lines: { orderBy: { lineNo: 'asc' } },
@@ -34,7 +34,14 @@ export type DailyField =
   | 'qcFirst'
   | 'qcTotal'
   | 'exceptionsOpened'
-  | 'pickToPackCount';
+  | 'pickToPackCount'
+  | 'onTimeInFull'
+  | 'dockToStockCount'
+  | 'autoAllocated'
+  | 'itemsPicked'
+  | 'itemsPacked'
+  | 'scansOk'
+  | 'scansBad';
 
 /** Only place that writes the fulfilment tables (orders read model, shipments, floor, saga). */
 export class FulfilmentRepository {
@@ -56,6 +63,17 @@ export class FulfilmentRepository {
   }
 
   /** Headers of many orders (lists); no lines. */
+  /** Full order rows (with lines) for many orders in one read. */
+  ordersByIds(orderIds: readonly string[]): Promise<OrderRow[]> {
+    if (orderIds.length === 0) return Promise.resolve([]);
+    return withPrismaErrors(() =>
+      this.db.wmsFulfilmentOrder.findMany({
+        where: { orderId: { in: [...new Set(orderIds)] } },
+        include: { lines: { orderBy: { lineNo: 'asc' } } },
+      }),
+    );
+  }
+
   orderHeaders(orderIds: readonly string[]) {
     if (orderIds.length === 0) return Promise.resolve([]);
     return withPrismaErrors(() =>
@@ -168,6 +186,12 @@ export class FulfilmentRepository {
     return this.shipment(id, tx);
   }
 
+  /** Locks these shipment rows (id order: no deadlocks). */
+  async lockShipmentIds(tx: Tx, ids: readonly string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await tx.$queryRaw`SELECT 1 FROM "warehouse_shipments" WHERE "id" = ANY(${[...ids]}::uuid[]) ORDER BY "id" FOR UPDATE`;
+  }
+
   /** Locks every shipment of an order (id order: no deadlocks). */
   async lockOrderShipments(tx: Tx, orderId: string): Promise<ShipmentRow[]> {
     await tx.$queryRaw`SELECT 1 FROM "warehouse_shipments" WHERE "orderId" = ${orderId}::uuid ORDER BY "id" FOR UPDATE`;
@@ -201,6 +225,8 @@ export class FulfilmentRepository {
     lineNo: number,
     data: Prisma.WmsShipmentLineUncheckedUpdateInput,
   ) {
+    if ('qty' in data || 'cancelledQty' in data || 'orderLineNo' in data)
+      await this.markInvoiceDirty(tx, shipmentId);
     await tx.wmsShipmentLine.update({
       where: { shipmentId_lineNo: { shipmentId, lineNo } },
       data,
@@ -209,7 +235,19 @@ export class FulfilmentRepository {
   }
 
   async addLine(tx: Tx, data: Prisma.WmsShipmentLineUncheckedCreateInput) {
+    await this.markInvoiceDirty(tx, data.shipmentId);
     await tx.wmsShipmentLine.create({ data, select: { shipmentId: true } });
+  }
+
+  /**
+   * D-75: the planned lines changed, so the confirmation invoice is re-checked (sweep / job key on
+   * the flag; the first dirty time is kept). Shipment row before its line rows (lock order).
+   * The time is a JS Date, not now(): the column is timestamp without zone, stored as UTC like Prisma.
+   */
+  async markInvoiceDirty(tx: Tx, shipmentId: string): Promise<void> {
+    await tx.$executeRaw`UPDATE "warehouse_shipments"
+      SET "invoiceDirtyAt" = coalesce("invoiceDirtyAt", ${new Date()}), "invoiceError" = NULL, "invoiceErrorAt" = NULL
+      WHERE "id" = ${shipmentId}::uuid AND "status"::text = ANY(${[...INVOICEABLE]}::text[])`;
   }
 
   /** Every shipment of the order, small (event snapshot). */
@@ -331,6 +369,15 @@ export class FulfilmentRepository {
       where: { shipmentId, status: { in: ['OPEN', 'IN_PROGRESS'] } },
       data: { status: 'CANCELLED', version: { increment: 1 } },
     });
+    // D-75: the order leaves its wave slot: RELEASED, or BLOCKED (UNLOAD) when goods were picked
+    // into it (a supervisor confirms it was emptied before another order can use it).
+    await tx.$executeRaw`UPDATE "warehouse_pick_container_slots" SET
+        "status" = CASE WHEN p.picked THEN 'BLOCKED'::"WmsContainerSlotStatus" ELSE 'RELEASED'::"WmsContainerSlotStatus" END,
+        "blockReason" = CASE WHEN p.picked THEN 'UNLOAD'::"WmsSlotBlockReason" END,
+        "releasedAt" = CASE WHEN p.picked THEN NULL::timestamp ELSE ${new Date()} END
+      FROM (SELECT EXISTS (SELECT 1 FROM "warehouse_lot_allocations"
+        WHERE "shipmentId" = ${shipmentId}::uuid AND "pickedQty" > 0) AS picked) p
+      WHERE "shipmentId" = ${shipmentId}::uuid AND "status" IN ('OPEN', 'BLOCKED')`;
   }
 
   tasks(q: {
@@ -359,6 +406,48 @@ export class FulfilmentRepository {
   }
 
   /** Open task count per assignee at a warehouse (operator load). */
+  /** D-74 W8 my tasks: the caller's open pick tasks + those finished since `since`. */
+  async binActivity(
+    warehouseId: string,
+    binIds: readonly string[],
+  ): Promise<{ activePicks: number; openAllocations: number }> {
+    if (binIds.length === 0) return { activePicks: 0, openAllocations: 0 };
+    const rows = await this.db.wmsLotAllocation.findMany({
+      where: { warehouseId, status: 'ALLOCATED', binId: { in: [...new Set(binIds)] } },
+      select: { pickedQty: true },
+      take: 5000,
+    });
+    return {
+      activePicks: rows.filter((r) => r.pickedQty > 0).length,
+      openAllocations: rows.length,
+    };
+  }
+
+  myTasks(userId: string, warehouseIds: 'ALL' | readonly string[], since: Date) {
+    return this.db.wmsTask.findMany({
+      where: {
+        assigneeUserId: userId,
+        ...(warehouseIds === 'ALL' ? {} : { warehouseId: { in: [...warehouseIds] } }),
+        OR: [{ status: { in: ['OPEN', 'IN_PROGRESS'] } }, { completedAt: { gte: since } }],
+      },
+      select: {
+        id: true,
+        taskNo: true,
+        shipmentId: true,
+        warehouseId: true,
+        type: true,
+        priority: true,
+        status: true,
+        deadlineAt: true,
+        startedAt: true,
+        completedAt: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: 'asc' },
+      take: 200,
+    });
+  }
+
   async openTaskLoad(warehouseId: string): Promise<Map<string, number>> {
     const rows = await withPrismaErrors(() =>
       this.db.wmsTask.groupBy({
@@ -396,11 +485,11 @@ export class FulfilmentRepository {
     const open = await tx.wmsTask.count({
       where: { pickBatchId: batchId, status: { in: ['OPEN', 'IN_PROGRESS'] } },
     });
+    // D-75 waves (method set) close by their own rule (FulfilmentWaves), not here.
     if (open === 0)
-      await tx.wmsPickBatch.update({
-        where: { id: batchId },
+      await tx.wmsPickBatch.updateMany({
+        where: { id: batchId, method: null, status: 'OPEN' },
         data: { status: 'CLOSED', closedAt: new Date() },
-        select: { id: true },
       });
   }
 
@@ -513,6 +602,15 @@ export class FulfilmentRepository {
     return this.exception(id, tx);
   }
 
+  async openBinIds(binIds: readonly string[], tx?: Tx): Promise<string[]> {
+    const rows = await (tx ?? this.db).wmsException.findMany({
+      where: { binId: { in: [...new Set(binIds)] }, status: { in: ['OPEN', 'IN_REVIEW'] } },
+      select: { binId: true },
+      distinct: ['binId'],
+    });
+    return rows.flatMap((r) => (r.binId === null ? [] : [r.binId]));
+  }
+
   openByDedupe(tx: Tx, dedupeKey: string) {
     return tx.wmsException.findFirst({
       where: { dedupeKey, status: { in: ['OPEN', 'IN_REVIEW'] } },
@@ -583,6 +681,7 @@ export class FulfilmentRepository {
     inc: Partial<Record<DailyField, number>> & {
       cycleMin?: number;
       pickToPackMin?: number;
+      dockToStockMin?: number;
       value?: string;
     },
   ): Promise<void> {
@@ -591,7 +690,14 @@ export class FulfilmentRepository {
       VALUES (${warehouseId}::uuid, ${d}::date, now()) ON CONFLICT DO NOTHING`;
     const sets: Prisma.Sql[] = [];
     for (const [k, v] of Object.entries(inc)) {
-      if (v === 0 || k === 'cycleMin' || k === 'pickToPackMin' || k === 'value') continue;
+      if (
+        v === 0 ||
+        k === 'cycleMin' ||
+        k === 'pickToPackMin' ||
+        k === 'dockToStockMin' ||
+        k === 'value'
+      )
+        continue;
       sets.push(Prisma.sql`${Prisma.raw(`"${k}"`)} = ${Prisma.raw(`"${k}"`)} + ${v}`);
     }
     if (inc.cycleMin !== undefined)
@@ -599,6 +705,10 @@ export class FulfilmentRepository {
     if (inc.pickToPackMin !== undefined)
       sets.push(
         Prisma.sql`"pickToPackMinSum" = "pickToPackMinSum" + ${Math.round(inc.pickToPackMin)}`,
+      );
+    if (inc.dockToStockMin !== undefined)
+      sets.push(
+        Prisma.sql`"dockToStockMinSum" = "dockToStockMinSum" + ${Math.round(inc.dockToStockMin)}`,
       );
     if (inc.value !== undefined)
       sets.push(Prisma.sql`"valueFulfilled" = "valueFulfilled" + ${inc.value}::numeric`);
@@ -712,9 +822,11 @@ export class FulfilmentRepository {
 
   // ── shelf-life rules ──
 
-  shelfLifeRules(): Promise<ShelfLifeRuleRow[]> {
+  shelfLifeRules(tx?: Tx): Promise<ShelfLifeRuleRow[]> {
     return withPrismaErrors(() =>
-      this.db.wmsShelfLifeRule.findMany({ orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }] }),
+      (tx ?? this.db).wmsShelfLifeRule.findMany({
+        orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }],
+      }),
     );
   }
 

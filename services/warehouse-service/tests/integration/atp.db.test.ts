@@ -114,7 +114,7 @@ describe.skipIf(DB_URL === undefined)('D-57b ATP against Postgres', () => {
     const r = await call(
       app,
       'POST',
-      '/wms/stock/receipts',
+      '/admin/wms/stock/receipts',
       admin,
       {
         warehouseId: W,

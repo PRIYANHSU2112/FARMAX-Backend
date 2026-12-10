@@ -1,4 +1,4 @@
-import type { VariantDeactivatedV1, VariantFactsV1 } from '@farmx/infra/events';
+import type { PriceChangedV1, VariantDeactivatedV1, VariantFactsV1 } from '@farmx/infra/events';
 import type { Cradle } from '@fastify/awilix';
 import type { EventHandlerMap } from '../../adapters/events.js';
 
@@ -27,6 +27,15 @@ export const projectionRow = (v: VariantFactsV1) => ({
   drugSchedule: v.drugSchedule ?? null,
   isAntimicrobial: v.isAntimicrobial ?? false,
   hazardClass: v.hazardClass ?? null,
+  // D-74: GS1 barcode, GST, maker, MRP (stock value fallback) and dimensions (bin volume).
+  barcode: v.barcode?.slice(0, 64) ?? null,
+  hsnCode: v.hsnCode?.slice(0, 10) ?? null,
+  gstRate: v.gstRate,
+  manufacturerName: v.manufacturerName?.slice(0, 200) ?? null,
+  ...(v.mrp === undefined ? {} : { mrp: v.mrp }),
+  ...(v.lengthMm === undefined ? {} : { lengthMm: v.lengthMm }),
+  ...(v.widthMm === undefined ? {} : { widthMm: v.widthMm }),
+  ...(v.heightMm === undefined ? {} : { heightMm: v.heightMm }),
   isActive: v.isActive,
   version: BigInt(v.version),
   searchText: [v.sku, v.productName, v.variantName, v.brandName ?? '']
@@ -52,6 +61,11 @@ export const createStockEventHandlers = ({
     'product.variant_deactivated.v1': async (e, tx) => {
       const v = e.data as VariantDeactivatedV1;
       await repo.deactivateVariant(tx, v.variantId, v.version);
+    },
+    // D-74: base selling price (stock value); MRP is the fallback while this has no producer.
+    'pricing.price_changed.v1': async (e, tx) => {
+      const p = e.data as PriceChangedV1;
+      await repo.setSellingPrice(tx, p.variantId, p.sellingPrice, p.sequence);
     },
   };
 };

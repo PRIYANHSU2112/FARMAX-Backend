@@ -1,0 +1,311 @@
+import { ConflictError, NotFoundError } from '@farmx/common/errors';
+import type { Tx } from '@farmx/database';
+import type { Cradle } from '@fastify/awilix';
+
+import { afterCommit } from '../../adapters/after-commit.js';
+import type { Caller } from '../../middleware/guards.js';
+import type { AlertCandidate, AlertSource } from '../dashboard/index.js';
+import type { InvoiceCandidate } from './fulfilment.control.repository.js';
+import { SYSTEM_ACTOR } from './fulfilment.flow.js';
+import { INVOICEABLE, invoiceLinesHash, invoiceLinesPlanned } from './fulfilment.rules.js';
+
+/** Job tries with a 409 refusal before the shipment records `invoiceError` (review point 15). */
+const TRIES = 3;
+/** Rounds inside one job while the planned lines keep changing (then the sweep takes over). */
+const ROUNDS = 3;
+const SWEEP_AGE_MS = 5 * 60_000;
+const NO_ORDER_LINE = 'A shipment line has no order line yet';
+
+interface Refusal {
+  hash: string;
+  message: string;
+}
+type Outcome = 'DONE' | 'CHANGED' | Refusal;
+
+const plannedHash = (lines: Parameters<typeof invoiceLinesPlanned>[0]): string => {
+  const l = invoiceLinesPlanned(lines);
+  return l === null ? 'NO_ORDER_LINE' : invoiceLinesHash(l);
+};
+
+/**
+ * D-75 invoice at confirmation. The GST invoice of a shipment is issued from its PLANNED lines
+ * (order line + qty − cancelled) once it is allocated, through the D-61 order-service route
+ * (idempotent per shipment + lines hash; a different hash voids the old invoice with a full
+ * credit note). The trigger is `invoiceDirtyAt`, set in the same tx as every change to the planned
+ * lines; one `invoice-order` job per order (jobId) clears it. Gate-out (`prepareInvoices`) is
+ * unchanged: it replays the same number, or re-issues when the packed lines differ.
+ */
+export class FulfilmentInvoices {
+  constructor(
+    private readonly deps: Pick<
+      Cradle,
+      | 'fulfilmentControlRepository'
+      | 'fulfilmentRepository'
+      | 'fulfilmentSettings'
+      | 'shipmentFlow'
+      | 'orderClient'
+      | 'jobsRuntime'
+      | 'runInTransaction'
+      | 'auditService'
+      | 'config'
+      | 'logger'
+      | 'fulfilmentHandover'
+    >,
+  ) {}
+
+  private get repo() {
+    return this.deps.fulfilmentControlRepository;
+  }
+
+  /**
+   * Queue the order's invoice job — after commit when `tx` is given. One job per order (jobId):
+   * a change while it runs is picked up by its next round; one lost in between, by the sweep.
+   */
+  queue(orderId: string, tx?: Tx): void {
+    const go = () => {
+      this.deps.jobsRuntime
+        .enqueueFulfilment('invoice-order', { orderId }, `invoice-${orderId}`)
+        .catch((err: unknown) => {
+          this.deps.logger.warn({ err, orderId }, 'invoice job not queued (sweep recovers)');
+        });
+    };
+    if (tx === undefined) go();
+    else afterCommit(tx, go);
+  }
+
+  /**
+   * The `invoice-order` job. Pass 1 issues every dirty shipment (no hold, no open SHORTAGE);
+   * pass 2 retries the refused ones, after pass 1 freed quantity on the others (order-service
+   * checks the cumulative quantity per order line). Still refused: throw (BullMQ retries) until
+   * the 3rd try, then `invoiceError` + INVOICE alert. 503 propagates (8 tries, then the sweep).
+   */
+  async runOrder(orderId: string, attempt = 1): Promise<{ settled: number; refused: number }> {
+    const refused = new Map<string, Refusal>();
+    let settled = 0;
+    for (let round = 0; round < ROUNDS; round += 1) {
+      const [all, shortages] = await Promise.all([
+        this.repo.invoiceCandidates(orderId),
+        this.repo.openShortages(orderId),
+      ]);
+      const work = all.filter(
+        (s) => !s.holdActive && !shortages.has(s.id) && refused.get(s.id)?.hash !== plannedHash(s.lines),
+      );
+      if (work.length === 0) break;
+      let changed = false;
+      const again: InvoiceCandidate[] = [];
+      for (const pass of [1, 2]) {
+        for (const s of pass === 1 ? work : again.splice(0)) {
+          const r = await this.one(s);
+          if (r === 'CHANGED') changed = true;
+          else if (r === 'DONE') {
+            refused.delete(s.id);
+            settled += 1;
+          } else if (pass === 1) again.push(s);
+          else refused.set(s.id, r);
+        }
+      }
+      if (!changed) break;
+    }
+    if (refused.size > 0 && attempt < TRIES)
+      throw new ConflictError(`${String(refused.size)} invoice(s) refused; retrying`, {
+        details: { reason: 'INVOICE_RETRY', orderId, attempt },
+      });
+    for (const [id, f] of refused) await this.fail(id, f);
+    return { settled, refused: refused.size };
+  }
+
+  /** One shipment: issue (or confirm) its planned-lines invoice and settle the flag. */
+  private async one(s: InvoiceCandidate): Promise<Outcome> {
+    if ((await this.deps.fulfilmentSettings.get('fulfilment.invoiceAt', s.warehouseId)) === 'GATE_OUT')
+      return this.settle(s.id, null);
+    const lines = invoiceLinesPlanned(s.lines);
+    if (lines === null) return { hash: 'NO_ORDER_LINE', message: NO_ORDER_LINE };
+    const hash = invoiceLinesHash(lines);
+    // Nothing billable, or the cached invoice already bills these lines.
+    if (lines.length === 0 || (hash === s.invoiceHash && s.invoiceDocNo !== null)) return this.settle(s.id, hash);
+    const r = await this.deps.orderClient.issueShipmentInvoice(s.orderId, s.id, { lines, linesHash: hash, by: null });
+    if (!r.ok) {
+      const reason = (r.conflict.details as { reason?: string } | null)?.reason;
+      // The goods left meanwhile: gate-out owns that invoice.
+      if (reason === 'ALREADY_DISPATCHED') return this.settle(s.id, null);
+      return { hash, message: r.conflict.message.slice(0, 300) };
+    }
+    const inv = r.invoice;
+    return this.deps.runInTransaction(async (tx) => {
+      const cur = await this.deps.fulfilmentRepository.lockShipment(tx, s.id);
+      if (cur === null || !INVOICEABLE.includes(cur.status)) return 'DONE';
+      // The cache always mirrors the active invoice; the flag clears only if nothing changed since.
+      const same = plannedHash(cur.lines) === hash;
+      await this.repo.setInvoice(tx, s.id, {
+        invoiceDocNo: inv.docNo,
+        invoiceHash: hash,
+        invoiceIssuedAt: new Date(inv.issuedAt),
+        ...(inv.voidedDocNo === null ? {} : { invoiceReplacedDocNo: inv.voidedDocNo }),
+        ...(same ? { invoiceDirtyAt: null, invoiceError: null, invoiceErrorAt: null } : {}),
+      });
+      if (!inv.replayed)
+        await this.deps.shipmentFlow.note(
+          tx,
+          cur,
+          'INVOICE_ISSUED',
+          SYSTEM_ACTOR,
+          inv.voidedDocNo === null ? inv.docNo : `${inv.docNo} (replaces ${inv.voidedDocNo}, credit note issued)`,
+        );
+      return same ? 'DONE' : 'CHANGED';
+    });
+  }
+
+  /** Clears the flag under the shipment lock if the planned lines still hash to `hash` (null = always). */
+  private settle(id: string, hash: string | null): Promise<'DONE' | 'CHANGED'> {
+    return this.deps.runInTransaction(async (tx) => {
+      const cur = await this.deps.fulfilmentRepository.lockShipment(tx, id);
+      if (!cur?.invoiceDirtyAt) return 'DONE';
+      if (hash !== null && INVOICEABLE.includes(cur.status) && plannedHash(cur.lines) !== hash) return 'CHANGED';
+      await this.repo.setInvoice(tx, id, { invoiceDirtyAt: null, invoiceError: null, invoiceErrorAt: null });
+      return 'DONE';
+    });
+  }
+
+  /** Records the refusal, only if the planned lines are still the ones refused (else the sweep re-runs it). */
+  private async fail(id: string, f: Refusal): Promise<void> {
+    await this.deps.runInTransaction(async (tx) => {
+      const cur = await this.deps.fulfilmentRepository.lockShipment(tx, id);
+      if (!cur?.invoiceDirtyAt || !INVOICEABLE.includes(cur.status)) return;
+      if (plannedHash(cur.lines) !== f.hash) return;
+      await this.repo.setInvoice(tx, id, { invoiceError: f.message, invoiceErrorAt: new Date() });
+      await this.deps.shipmentFlow.note(tx, cur, 'INVOICE_FAILED', SYSTEM_ACTOR, f.message);
+    });
+  }
+
+  // ── 05.04 ──
+
+  /** Issue now / retry: clears the error and queues the order's job (202; idempotent). */
+  async retry(caller: Caller, shipmentId: string) {
+    await this.deps.runInTransaction(async (tx) => {
+      const s = await this.deps.fulfilmentRepository.lockShipment(tx, shipmentId);
+      if (s === null) throw new NotFoundError('Shipment');
+      caller.access.require('fulfilment.manage', s.warehouseId);
+      if (!INVOICEABLE.includes(s.status))
+        throw new ConflictError(`A ${s.status} shipment is not invoiced at confirmation`, {
+          details: { reason: 'INVALID_STATE', status: s.status },
+        });
+      if ((await this.deps.fulfilmentSettings.get('fulfilment.invoiceAt', s.warehouseId)) === 'GATE_OUT')
+        throw new ConflictError('This warehouse invoices at gate-out', {
+          details: { reason: 'INVOICE_AT_GATE_OUT' },
+        });
+      await this.repo.setInvoice(tx, s.id, {
+        invoiceDirtyAt: s.invoiceDirtyAt ?? new Date(),
+        invoiceError: null,
+        invoiceErrorAt: null,
+      });
+      await this.deps.auditService.record(
+        tx,
+        { userId: caller.userId, ip: caller.ip, requestId: caller.requestId },
+        {
+          action: 'fulfilment.invoice_retry',
+          targetType: 'shipment',
+          targetId: s.id,
+          after: { invoiceDocNo: s.invoiceDocNo, invoiceError: s.invoiceError },
+          reason: null,
+        },
+      );
+      this.queue(s.orderId, tx);
+    });
+    return this.documents(caller, shipmentId);
+  }
+
+  /**
+   * 05.04 payment & documents: payment block, invoice (cache — no call to order-service),
+   * delivery note (P3), e-way bill + LR copy entered by hand (P4).
+   */
+  async documents(caller: Caller, shipmentId: string) {
+    const fr = this.deps.fulfilmentRepository;
+    const s = await fr.shipment(shipmentId);
+    if (s === null) throw new NotFoundError('Shipment');
+    caller.access.require('fulfilment.view', s.warehouseId);
+    const [order, at, docs] = await Promise.all([
+      fr.order(s.orderId),
+      this.deps.fulfilmentSettings.get('fulfilment.invoiceAt', s.warehouseId),
+      this.deps.fulfilmentHandover.documentsSection(s),
+    ]);
+    if (order === null) throw new NotFoundError('Order');
+    const open = INVOICEABLE.includes(s.status);
+    const status =
+      s.invoiceError !== null
+        ? 'FAILED'
+        : s.invoiceDocNo === null
+          ? open && at === 'CONFIRMATION'
+            ? 'PENDING'
+            : 'NOT_ISSUED'
+          : s.invoiceDirtyAt !== null && open
+            ? 'UPDATING'
+            : 'ISSUED';
+    const verified = order.paymentStatus === 'PAID' && order.paidAt !== null;
+    return {
+      shipmentId: s.id,
+      shipmentNo: s.shipmentNo,
+      orderId: s.orderId,
+      orderNo: order.orderNo,
+      status: s.status,
+      payment: {
+        type: 'PREPAID',
+        label: verified ? 'Prepaid · Paid in full' : 'Prepaid · Awaiting payment',
+        status: order.paymentStatus,
+        verified,
+        paidAt: order.paidAt,
+        method: order.paymentMethod,
+        instrument: order.paymentInstrument,
+        refMasked: order.paymentRefMasked,
+        outstandingPaise: 0,
+        // Future: payment-service receipt link.
+        receiptUrl: null,
+      },
+      invoice: {
+        status,
+        invoiceAt: at,
+        docNo: s.invoiceDocNo,
+        issuedAt: s.invoiceIssuedAt,
+        replacedDocNo: s.invoiceReplacedDocNo,
+        error: s.invoiceError,
+        errorAt: s.invoiceErrorAt,
+        pdfPath: s.invoiceDocNo === null ? null : `/fulfilment/shipments/${s.id}/invoice.pdf`,
+        canRetry: open && at === 'CONFIRMATION' && status !== 'ISSUED',
+      },
+      // The delivery note (delivery challan) carries batch + expiry per line.
+      deliveryNote: {
+        status: 'AVAILABLE',
+        pdfPath: `/fulfilment/shipments/${s.id}/manifest.pdf`,
+      },
+      ...docs,
+    };
+  }
+
+  // ── recovery + alerts ──
+
+  /** Sweep (b): orders dirty for over 5 min (no error, no open SHORTAGE) → queue again. */
+  async recover(): Promise<number> {
+    const rows = await this.repo.dirtyOrders(new Date(Date.now() - SWEEP_AGE_MS), 200);
+    for (const r of rows) this.queue(r.orderId);
+    return rows.length;
+  }
+
+  alertSources(): AlertSource[] {
+    return [
+      {
+        types: ['INVOICE'],
+        candidates: async () =>
+          (await this.repo.invoiceErrors(2_000)).map(
+            (s): AlertCandidate => ({
+              warehouseId: s.warehouseId,
+              type: 'INVOICE',
+              severity: 'HIGH',
+              dedupeKey: `INVOICE:${s.id}`,
+              subject: { kind: 'SHIPMENT', id: s.id, label: s.shipmentNo },
+              detail: s.invoiceError ?? 'Invoice refused',
+              action: { label: 'Retry invoice', kind: 'INVOICE', refId: s.id },
+            }),
+          ),
+      },
+    ];
+  }
+}

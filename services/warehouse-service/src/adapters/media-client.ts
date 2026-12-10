@@ -48,11 +48,12 @@ export function verifyReceipt(receipt: string, secret: string): ReceiptPayload |
 }
 
 /** Private upload purposes warehouse-service accepts: staff ID documents (D-56); COA, POD, compliance and weigh-slip files (D-57). */
-export type MediaPurpose = 'staff_document' | 'wms_document' | 'gate_document';
+export type MediaPurpose = 'staff_document' | 'wms_document' | 'wms_evidence' | 'gate_document';
 
 const PURPOSE_LABEL: Record<MediaPurpose, string> = {
   staff_document: 'staff document',
   wms_document: 'warehouse document',
+  wms_evidence: 'warehouse evidence photo',
   gate_document: 'gate document',
 };
 

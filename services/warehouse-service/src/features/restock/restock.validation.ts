@@ -10,8 +10,10 @@ const MONTH = Joi.string()
   .messages({ 'string.pattern.base': 'must be a month YYYY-MM' });
 const QTY = Joi.number().integer().min(1).max(1_000_000);
 const NOTE = Joi.string().trim().max(500).allow(null, '');
+/** ₹ excl. GST, 2 decimals (D-74 PO prices; PROCUREMENT only). */
+const PRICE = Joi.number().min(0).max(100_000_000).precision(2).allow(null);
 const LINES = Joi.array()
-  .items(Joi.object({ variantId: ID.required(), requestedQty: QTY.required() }))
+  .items(Joi.object({ variantId: ID.required(), requestedQty: QTY.required(), unitPrice: PRICE }))
   .min(1)
   .max(200);
 const TYPE = Joi.string().valid('PROCUREMENT', 'TRANSFER');
@@ -24,9 +26,12 @@ export const REQUEST_STATUSES = [
   'IN_TRANSIT',
   'PARTIALLY_RECEIVED',
   'RECEIVED',
+  'CLOSED',
 ] as const;
 
+
 export const idParam = { params: Joi.object({ id: ID.required() }) };
+export const closeSchema = { ...idParam, body: Joi.object({ reason: REASON.required() }) };
 
 export const prefillQuery = {
   querystring: Joi.object({
@@ -35,6 +40,7 @@ export const prefillQuery = {
       .pattern(/^[0-9a-fA-F-]{36}(,[0-9a-fA-F-]{36}){0,99}$/)
       .required()
       .messages({ 'string.pattern.base': 'comma-separated SKU ids (max 100)' }),
+    vendorId: ID.description('D-74: adds lastPrice (last PO rate of this vendor per SKU)'),
   }),
 };
 
@@ -93,6 +99,7 @@ export const approveSchema = {
         Joi.object({
           variantId: ID.required(),
           approvedQty: Joi.number().integer().min(0).max(1_000_000).required(),
+          unitPrice: PRICE,
         }),
       )
       .max(200),

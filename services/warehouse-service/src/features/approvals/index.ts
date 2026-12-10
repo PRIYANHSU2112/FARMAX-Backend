@@ -1,0 +1,5 @@
+// Public API of the approvals feature. Other features import ONLY from here.
+export { approvalsModule } from './approvals.module.js';
+export { APPROVALS_AREA } from './approvals.docs.js';
+export type { ApprovalsService, TierDecision } from './approvals.service.js';
+export { APPROVAL_SUBJECTS, type ApprovalSubject, type Measure } from './approvals.rules.js';

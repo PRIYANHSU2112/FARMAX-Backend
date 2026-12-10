@@ -53,6 +53,12 @@ type Checklist = (ChecklistItem & {
  * transaction; a QC fail sends it back to packing and raises a QUALITY exception.
  */
 export class FulfilmentFloor {
+  /** D-74 01.08 dock-to-stock: CN unload → put-away done, counted on the put-away day. */
+  async noteDockToStock(tx: Tx, warehouseId: string, from: Date, at: Date): Promise<void> {
+    const min = Math.max(0, (at.getTime() - from.getTime()) / 60_000);
+    await this.repo.bumpDaily(tx, warehouseId, istDay(at), { dockToStockCount: 1, dockToStockMin: min });
+  }
+
   constructor(
     private readonly deps: Pick<
       Cradle,
@@ -68,6 +74,8 @@ export class FulfilmentFloor {
       | 'orderClient'
       | 'config'
       | 'logger'
+      | 'floorService'
+      | 'fulfilmentPickingRepository'
     >,
   ) {}
 
@@ -77,12 +85,13 @@ export class FulfilmentFloor {
 
   // ── W3.06 assign ──
 
-  /** Operators of a warehouse (work area filter) with their open task load. */
+  /** Operators of a warehouse (work area filter) with their open task load (D-74: pick + floor + count, per kind). */
   async operators(caller: Caller, warehouseId: string, q: { workArea?: string; q?: string }) {
     caller.access.require('fulfilment.view', warehouseId);
-    const [members, load] = await Promise.all([
+    const [members, load, floor] = await Promise.all([
       this.deps.teamService.list(caller, warehouseId),
       this.repo.openTaskLoad(warehouseId),
+      this.deps.floorService.load(warehouseId),
     ]);
     const needle = q.q?.toLowerCase();
     return members
@@ -100,9 +109,22 @@ export class FulfilmentFloor {
         roleLabel: m.jobTitle ?? m.roles[0]?.roleName ?? null,
         jobTitle: m.jobTitle,
         workAreas: m.workAreas,
-        openTasks: load.get(m.userId) ?? 0,
+        ...((pick: number, f: { PUTAWAY: number; REPLENISH: number; BIN_TRANSFER: number; COUNT: number }) => ({
+          openTasks: pick + f.PUTAWAY + f.REPLENISH + f.BIN_TRANSFER + f.COUNT,
+          load: { pick, putaway: f.PUTAWAY, replenish: f.REPLENISH, binTransfer: f.BIN_TRANSFER, count: f.COUNT },
+        }))(load.get(m.userId) ?? 0, floor.get(m.userId) ?? { PUTAWAY: 0, REPLENISH: 0, BIN_TRANSFER: 0, COUNT: 0 }),
       }))
       .sort((a, b) => a.openTasks - b.openTasks || (a.name ?? '').localeCompare(b.name ?? ''));
+  }
+
+  /** D-74 W13 freeze preview: open lot allocations in these bins, and those already being picked. */
+  binActivity(warehouseId: string, binIds: readonly string[]) {
+    return this.repo.binActivity(warehouseId, binIds);
+  }
+
+  /** D-74 W8: pick tasks of a user (my tasks / my stats). */
+  async myTasks(userId: string, warehouseIds: 'ALL' | readonly string[], since: Date) {
+    return await this.repo.myTasks(userId, warehouseIds, since);
   }
 
   async template(warehouseId?: string) {
@@ -134,6 +156,11 @@ export class FulfilmentFloor {
             : 'Allocate stock (FEFO) first',
           { details: { reason: s.status === 'ASSIGNED' ? 'ALREADY_ASSIGNED' : 'NOT_ALLOCATED' } },
         );
+      // D-75: an order planned into a wave gets its task when the wave is released.
+      if ((await this.repo.openTaskOf(tx, s.id)) !== null)
+        throw new ConflictError('The order is in a wave; release or close the wave instead', {
+          details: { reason: 'IN_WAVE' },
+        });
       const tpl = await this.deps.fulfilmentSettings.get(
         'fulfilment.checklistTemplate',
         s.warehouseId,
@@ -334,17 +361,43 @@ export class FulfilmentFloor {
   ) {
     await this.deps.runInTransaction(async (tx) => {
       const s = await this.lock(tx, caller, shipmentId, 'inventory.pick');
+      const allocs = (await this.repo.allocations(s.id, tx)).filter(
+        (a) => a.status === 'ALLOCATED',
+      );
+      await this.pickInTx(
+        tx,
+        caller,
+        s,
+        input.lines ?? allocs.map((a) => ({ allocationId: a.id, qty: a.qty - a.pickedQty })),
+      );
+    });
+    return this.state(shipmentId);
+  }
+
+  /**
+   * Picks units of open allocations of a locked shipment (RESERVED → PICKED, `unitCodes` = the
+   * exact scanned units). Shared by the quantity pick and the D-75 pick scan.
+   */
+  async pickInTx(
+    tx: Tx,
+    caller: Caller,
+    s: ShipmentRow,
+    want: readonly { allocationId: string; qty: number; unitCodes?: readonly string[] }[],
+  ): Promise<void> {
+    {
       if (!['ALLOCATED', 'ASSIGNED', 'PICKING'].includes(s.status))
         throw new ConflictError(`A ${s.status} shipment cannot be picked`, {
           details: { reason: 'INVALID_STATE' },
         });
       if (s.holdActive)
         throw new ConflictError('The order is on hold', { details: { reason: 'ON_HOLD' } });
+      // D-75: a wave's orders are picked after the wave is released.
+      const open = await this.repo.openTaskOf(tx, s.id);
+      if (open !== null && open.pickBatchId !== null && (await this.deps.fulfilmentPickingRepository.waveStatus(tx, open.pickBatchId)) === 'OPEN')
+        throw new ConflictError('The wave is not released yet', { details: { reason: 'WAVE_NOT_RELEASED' } });
       const allocs = (await this.repo.allocations(s.id, tx)).filter(
         (a) => a.status === 'ALLOCATED',
       );
-      const want =
-        input.lines ?? allocs.map((a) => ({ allocationId: a.id, qty: a.qty - a.pickedQty }));
       const moves: StockMove[] = [];
       const perLine = new Map<number, number>();
       for (const w of want) {
@@ -365,6 +418,7 @@ export class FulfilmentFloor {
           qty: w.qty,
           source: { id: a.positionId },
           shipmentId: s.id,
+          ...(w.unitCodes === undefined ? {} : { unitCodes: w.unitCodes }),
         });
         const picked = a.pickedQty + w.qty;
         await this.repo.updateAllocation(tx, a.id, {
@@ -386,14 +440,25 @@ export class FulfilmentFloor {
         if (t !== null && t.status === 'OPEN')
           await this.repo.updateTask(tx, t.id, { status: 'IN_PROGRESS', startedAt: new Date() });
       }
-    });
-    return this.state(shipmentId);
+      const units = moves.reduce((n, m) => n + m.qty, 0);
+      if (units > 0) await this.repo.bumpDaily(tx, s.warehouseId, istDay(new Date()), { itemsPicked: units });
+    }
   }
 
   /** Every allocated unit picked → PACKING. */
   async pickComplete(caller: Caller, shipmentId: string) {
-    await this.deps.runInTransaction(async (tx) => {
-      const s = await this.lock(tx, caller, shipmentId, 'inventory.pick');
+    await this.deps.runInTransaction(async (tx) =>
+      this.pickCompleteInTx(tx, caller, await this.lock(tx, caller, shipmentId, 'inventory.pick')),
+    );
+    return this.state(shipmentId);
+  }
+
+  /**
+   * PICKING → PACKING on a locked shipment. D-75: refused while a short pick is OPEN or a
+   * SHORTAGE exception is open on the shipment (a supervisor decides first).
+   */
+  async pickCompleteInTx(tx: Tx, caller: Caller, s: ShipmentRow): Promise<void> {
+    {
       if (s.status !== 'PICKING')
         throw new ConflictError('Picking has not started', {
           details: { reason: 'INVALID_STATE' },
@@ -403,9 +468,13 @@ export class FulfilmentFloor {
         throw new ConflictError(`${String(open.length)} lots are not fully picked`, {
           details: { reason: 'PICK_INCOMPLETE', allocationIds: open.map((a) => a.id) },
         });
+      const pr = this.deps.fulfilmentPickingRepository;
+      if (await pr.openShortPickOf(tx, s.id))
+        throw new ConflictError('A short pick is waiting for a supervisor', { details: { reason: 'SHORT_PICK_OPEN' } });
+      if (await pr.openShortageOf(tx, s.id))
+        throw new ConflictError('A shortage exception is open on this shipment', { details: { reason: 'SHORTAGE_OPEN' } });
       await this.deps.shipmentFlow.move(tx, s, 'PACKING', actorOf(caller), 'PICK_COMPLETED');
-    });
-    return this.state(shipmentId);
+    }
   }
 
   /** Packs every picked lot (PICKED → PACKED) into the listed packages → QC. */
@@ -428,53 +497,12 @@ export class FulfilmentFloor {
       const s = await this.lock(tx, caller, shipmentId, 'fulfilment.manage');
       if (s.status !== 'PACKING')
         throw new ConflictError('Finish picking first', { details: { reason: 'INVALID_STATE' } });
-      const picked = (await this.repo.allocations(s.id, tx)).filter((a) => a.status === 'PICKED');
-      const moves: StockMove[] = picked.map((a) => ({
-        type: 'PACK' as const,
-        from: 'PICKED' as const,
-        to: 'PACKED' as const,
-        qty: a.qty,
-        source: { id: a.positionId },
-        shipmentId: s.id,
-      }));
       const actor = actorOf(caller);
-      await this.deps.shipmentFlow.stock(tx, s, moves, 'PACK', actor);
-      for (const a of picked) await this.repo.updateAllocation(tx, a.id, { status: 'PACKED' });
-      for (const l of s.lines)
-        await this.repo.updateLine(tx, s.id, l.lineNo, { packedQty: l.pickedQty });
-      // D-67: the box range is the intersection of the lines' temperature classes; HAZ never
-      // travels with cold-chain or feed lines; cold boxes may need a shipper + logger each.
-      const set = await this.deps.fulfilmentSettings.all(s.warehouseId);
-      const variants = await this.deps.stockService.variantRows(
-        s.lines.map((l) => l.variantId),
-        tx,
-      );
-      const range = boxRange(
-        variants.map((v) => v.temperatureClass),
-        set['fulfilment.temperatureRanges'],
-      );
-      if (range === null)
-        throw new AppError(
-          ErrorCode.VALIDATION_ERROR,
-          'These items cannot share a box (temperature ranges do not overlap); split the shipment',
-          422,
-          {
-            details: {
-              reason: 'INCOMPATIBLE_TEMPERATURE_CLASSES',
-              classes: [...new Set(variants.map((v) => v.temperatureClass))],
-            },
-          },
-        );
-      if (hazConflict(variants, set['fulfilment.feedRootCategoryIds']))
-        throw new AppError(
-          ErrorCode.VALIDATION_ERROR,
-          'Hazardous items cannot travel with cold-chain or feed items; split the shipment',
-          422,
-          { details: { reason: 'HAZ_SEGREGATION' } },
-        );
+      await this.packStockInTx(tx, caller, s);
+      const { range, requireColdAssets } = await this.packRange(tx, s);
       if (
         s.coldRequired &&
-        set['fulfilment.requireColdAssets'] &&
+        requireColdAssets &&
         input.packages.some((p) => p.shipperTag === undefined || p.loggerSerial === undefined)
       )
         throw new AppError(
@@ -518,6 +546,61 @@ export class FulfilmentFloor {
       });
     });
     return this.state(shipmentId);
+  }
+
+  /** Picked lots PICKED → PACKED (stock + allocations), lines packedQty = pickedQty (old + D-75 pack). */
+  async packStockInTx(tx: Tx, caller: Caller, s: ShipmentRow): Promise<void> {
+    const picked = (await this.repo.allocations(s.id, tx)).filter((a) => a.status === 'PICKED');
+    const moves: StockMove[] = picked.map((a) => ({
+      type: 'PACK' as const,
+      from: 'PICKED' as const,
+      to: 'PACKED' as const,
+      qty: a.qty,
+      source: { id: a.positionId },
+      shipmentId: s.id,
+    }));
+    await this.deps.shipmentFlow.stock(tx, s, moves, 'PACK', actorOf(caller));
+    for (const a of picked) await this.repo.updateAllocation(tx, a.id, { status: 'PACKED' });
+    for (const l of s.lines)
+      await this.repo.updateLine(tx, s.id, l.lineNo, { packedQty: l.pickedQty });
+    const units = picked.reduce((n, a) => n + a.qty, 0);
+    if (units > 0) await this.repo.bumpDaily(tx, s.warehouseId, istDay(new Date()), { itemsPacked: units });
+  }
+
+  /**
+   * D-67: the box range is the intersection of the lines' temperature classes; HAZ never travels
+   * with cold-chain or feed lines (422). Also says whether cold boxes need a shipper + logger.
+   */
+  async packRange(tx: Tx, s: ShipmentRow) {
+    const set = await this.deps.fulfilmentSettings.all(s.warehouseId);
+    const variants = await this.deps.stockService.variantRows(
+      s.lines.map((l) => l.variantId),
+      tx,
+    );
+    const range = boxRange(
+      variants.map((v) => v.temperatureClass),
+      set['fulfilment.temperatureRanges'],
+    );
+    if (range === null)
+      throw new AppError(
+        ErrorCode.VALIDATION_ERROR,
+        'These items cannot share a box (temperature ranges do not overlap); split the shipment',
+        422,
+        {
+          details: {
+            reason: 'INCOMPATIBLE_TEMPERATURE_CLASSES',
+            classes: [...new Set(variants.map((v) => v.temperatureClass))],
+          },
+        },
+      );
+    if (hazConflict(variants, set['fulfilment.feedRootCategoryIds']))
+      throw new AppError(
+        ErrorCode.VALIDATION_ERROR,
+        'Hazardous items cannot travel with cold-chain or feed items; split the shipment',
+        422,
+        { details: { reason: 'HAZ_SEGREGATION' } },
+      );
+    return { range, requireColdAssets: set['fulfilment.requireColdAssets'] };
   }
 
   /** QC result: pass keeps it in QC with `qcPassedAt` (ready to stage); fail → back to packing. */
@@ -821,9 +904,21 @@ export class FulfilmentFloor {
     for (const l of s.lines)
       await this.repo.updateLine(tx, s.id, l.lineNo, { dispatchedQty: l.packedQty });
     const dispatchId = uuidv7();
+    const inv = invoice?.invoice ?? null;
     await this.deps.shipmentFlow.move(tx, s, 'DISPATCHED', actor, 'DISPATCHED', {
       note,
-      data: { dispatchId },
+      // D-75: the documents view reads the invoice that left with the goods from this cache.
+      data: {
+        dispatchId,
+        ...(inv === null
+          ? {}
+          : {
+              invoiceDocNo: inv.docNo,
+              invoiceHash: inv.linesHash,
+              invoiceIssuedAt: new Date(inv.issuedAt),
+              ...(inv.voidedDocNo === null ? {} : { invoiceReplacedDocNo: inv.voidedDocNo }),
+            }),
+      },
     });
     await this.publishDispatch(
       tx,

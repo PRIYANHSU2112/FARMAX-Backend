@@ -52,6 +52,8 @@ export class GateWeighbridgeService {
       | 'docksService'
       | 'mediaClient'
       | 'runInTransaction'
+      | 'receivingClaims'
+      | 'dispatchService'
     >,
   ) {}
 
@@ -395,7 +397,16 @@ export class GateWeighbridgeService {
       entryId,
       entryNo: e.entryNo,
       vehicleDisplay: formatRegNo(e.vehicleRegNo),
-      driver: { name: e.driverName, verified: e.driverVerified },
+      driver: {
+        name: e.driverName,
+        verified: e.driverVerified,
+        licenceValidUntil: e.driverLicenceValidUntil?.toISOString().slice(0, 10) ?? null,
+        licenceValid:
+          e.driverLicenceValidUntil === null ? null : e.driverLicenceValidUntil.toISOString().slice(0, 10) >= today,
+      },
+      // D-74 W5.09: "Weighment phase" radio: still at the gate vs both readings done.
+      phaseChip: e.tareKg !== null && e.grossKg !== null ? 'COMPLETED' : 'ACTIVE_GATE',
+      nextReading: e.status === 'ARRIVED' ? 'GROSS' : e.status === 'UNLOADED' ? 'TARE' : null,
       kpis: {
         liveScale: scale === null ? null : this.scaleView(scale, today),
         grossKg: e.grossKg === null ? null : num(e.grossKg),
@@ -444,6 +455,10 @@ export class GateWeighbridgeService {
         expected?.declaredNetKg ?? (s.declaredNetKg === null ? null : num(s.declaredNetKg)),
       invoiceNetKg: s.invoiceNetKg === null ? null : num(s.invoiceNetKg),
       invoiceGrossKg: s.invoiceGrossKg === null ? null : num(s.invoiceGrossKg),
+      varianceVsInvoiceKg:
+        r === null || s.invoiceNetKg === null
+          ? null
+          : Math.round((r.measuredNetKg - num(s.invoiceNetKg)) * 100) / 100,
       packagingAllowanceKg: expected?.packagingAllowanceKg ?? null,
       expectedLoadKg: expected?.expectedLoadKg ?? null,
       basis: expected?.basis ?? null,
@@ -469,18 +484,30 @@ export class GateWeighbridgeService {
 
   // ── holds ──
 
-  async hold(caller: Caller, entryId: string, note: string) {
+  async hold(
+    caller: Caller,
+    entryId: string,
+    input: { reasonCode?: 'MANUAL' | 'WEIGHT_VARIANCE'; note?: string | null },
+  ) {
     const { e } = await this.deps.gateEntries.load(caller, entryId, 'gate.operate');
     await this.deps.runInTransaction(async (tx) => {
       const cur = await this.repo.lockEntry(tx, entryId);
       if (cur === null) throw new NotFoundError('Gate entry');
+      const weight = input.reasonCode === 'WEIGHT_VARIANCE';
+      // D-74 W5.10b: a weight-variance hold may skip the note (server default names the variance).
+      const note =
+        input.note !== undefined && input.note !== null && input.note !== ''
+          ? input.note
+          : `Weight variance ${cur.varianceKg === null ? '' : num(cur.varianceKg) > 0 ? '+' : ''}${cur.varianceKg === null ? '?' : num(cur.varianceKg)} kg`;
+      if (!weight && (input.note ?? '') === '')
+        throw new ValidationError([{ path: 'body.note', message: 'is required' }]);
       await this.deps.gateEntries.move(
         tx,
         caller,
         cur,
         'HOLD',
         {
-          holdReason: 'MANUAL',
+          holdReason: weight ? 'BREACH' : 'MANUAL',
           holdNote: note,
           heldAt: new Date(),
           heldBy: caller.userId,
@@ -488,7 +515,7 @@ export class GateWeighbridgeService {
           holdResolvedAt: null,
           holdResolvedBy: null,
         },
-        { type: 'HELD', data: { reason: 'MANUAL' } },
+        { type: 'HELD', data: { reason: weight ? 'WEIGHT_VARIANCE' : 'MANUAL' } },
         { action: 'gate.weight_held', reason: note },
       );
     });
@@ -540,6 +567,15 @@ export class GateWeighbridgeService {
       if (input.resolution !== 'REWEIGH' && maker === caller.userId) throw sameUser();
       const entries = this.deps.gateEntries;
       if (input.resolution !== 'REWEIGH') {
+        const debitNoteId =
+          input.resolution === 'ACCEPT_WITH_DEBIT_NOTE'
+            ? await this.deps.receivingClaims.gateWeightDn(tx, caller, {
+                gateEntryId: cur.id,
+                gateEntryNo: cur.entryNo,
+                varianceKg: cur.varianceKg === null ? null : num(cur.varianceKg),
+                note: input.note,
+              })
+            : null;
         await entries.move(
           tx,
           caller,
@@ -561,7 +597,7 @@ export class GateWeighbridgeService {
           {
             action: 'gate.hold_resolved',
             reason: input.note,
-            after: { resolution: input.resolution },
+            after: { resolution: input.resolution, debitNoteId },
           },
         );
         return;
@@ -663,7 +699,7 @@ export class GateWeighbridgeService {
   async override(
     caller: Caller,
     weighmentId: string,
-    input: { weightKg: number; reason: string; scaleId?: string | null },
+    input: { weightKg: number; reasonCode: string; reason: string; scaleId?: string | null },
   ) {
     const target = await this.repo.weighment(weighmentId);
     if (target === null) throw new NotFoundError('Weighment');
@@ -697,7 +733,7 @@ export class GateWeighbridgeService {
         weightKg: input.weightKg,
         method: 'OVERRIDE',
         status: 'PENDING_APPROVAL',
-        reason: input.reason,
+        reason: `${input.reasonCode}: ${input.reason}`.slice(0, 500),
         capturedBy: caller.userId,
         supersedesId: t.id,
       });
@@ -722,7 +758,11 @@ export class GateWeighbridgeService {
       return p;
     });
     await this.support.bump(w.id);
-    return weighmentView(pending, null);
+    return {
+      ...weighmentView(pending, null),
+      reasonCode: input.reasonCode,
+      approval: { permission: 'gate.approve', label: 'Gate supervisor (not the requester)' },
+    };
   }
 
   async review(
@@ -908,7 +948,15 @@ export class GateWeighbridgeService {
       if (cur === null) throw new NotFoundError('Gate entry');
       await this.assertCanLeave(tx, cur);
       const rejected = cur.status === 'REJECTED';
-      if (!rejected && input.emptyTruckVerified !== true)
+      const inbound = await this.repo.shipment(cur.shipmentId, tx);
+      // D-75 W11.12: an outbound trip truck leaves loaded, only after the trip departed.
+      const trip =
+        inbound?.purpose === 'DISPATCH_TRIP'
+          ? await this.deps.dispatchService.tripLeftForGate(tx, cur.id)
+          : null;
+      if (trip === null && !['WEIGHED_OUT', 'REJECTED'].includes(cur.status))
+        throw stale(cur.status);
+      if (trip === null && !rejected && input.emptyTruckVerified !== true)
         throw new ValidationError([
           { path: 'body.emptyTruckVerified', message: 'confirm the truck was checked empty' },
         ]);
@@ -919,7 +967,7 @@ export class GateWeighbridgeService {
         cur.exitCheckResult !== 'WITHIN'
       )
         throw conflict('EXIT_CHECK_REQUIRED', 'Weigh the returning truck before its outward pass');
-      const s = await this.repo.shipment(cur.shipmentId, tx);
+      const s = inbound;
       if (s === null) throw new NotFoundError('Inbound shipment');
       const moved = await this.deps.gateEntries.move(
         tx,
@@ -931,9 +979,12 @@ export class GateWeighbridgeService {
         { action: 'gate.outward_pass', reason: input.remarks ?? null },
       );
       await this.deps.gatePasses.issueInTx(tx, caller, moved, s, 'OUTWARD', w, settings, {
-        exitClearance: rejected
-          ? 'Rejected · loaded truck returned'
-          : 'Approved · Empty truck verified',
+        exitClearance:
+          trip !== null
+            ? `Dispatched · trip ${trip.tripNo}`
+            : rejected
+              ? 'Rejected · loaded truck returned'
+              : 'Approved · Empty truck verified',
         remarks: input.remarks ?? null,
       });
     });
@@ -951,6 +1002,7 @@ export class GateWeighbridgeService {
     await this.deps.gatePasses.useLiveInTx(tx, caller, cur, 'OUTWARD');
     const s = await this.repo.lockShipment(tx, cur.shipmentId);
     if (s === null) throw new NotFoundError('Inbound shipment');
+    if (s.purpose === 'DISPATCH_TRIP') await this.deps.dispatchService.tripLeftForGate(tx, cur.id);
     if (s.dockBookingId !== null)
       await this.deps.docksService.gateMove(
         tx,

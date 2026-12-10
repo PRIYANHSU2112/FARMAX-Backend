@@ -53,9 +53,20 @@ const adjustment = Joi.object({
   adjNo: Joi.string().example('ADJ-2611-0007'),
   warehouseId: Joi.string().guid(),
   lines: Joi.array().items(
-    Joi.object({ positionId: Joi.string(), status: Joi.string(), delta: Joi.number() }),
+    Joi.object({
+      positionId: Joi.string().allow(null).description('null = unexpected count find (position created on apply)'),
+      status: Joi.string(),
+      delta: Joi.number(),
+      variantId: Joi.string(),
+      batchId: Joi.string(),
+      binId: Joi.string().allow(null),
+    }),
   ),
   totalUnits: Joi.number().integer(),
+  cycleCountId: Joi.string().guid().allow(null),
+  countLineIds: Joi.array().items(Joi.string().guid()),
+  approvalTier: Joi.number().integer().allow(null).example(2),
+  requiredPermission: Joi.string().allow(null).example('inventory.adjust_major'),
   reasonCode: Joi.string(),
   note: Joi.string().allow(null),
   status: Joi.string().valid('PENDING_APPROVAL', 'APPLIED', 'REJECTED'),
@@ -105,7 +116,7 @@ export const stockDocs = (aud: 'panel' | 'admin') => {
       status: 201,
       data: receipt,
       errors: [404, 409, 422],
-      description: `Interim goods receipt until the Gate / Receiving screens (W5/W6): creates the CN number and any new batches; lines land in QC hold (setting \`stock.qcOnReceipt\`). Ownership defaults to the vendor ↔ SKU model, else FarmX-owned. \`sourceType: RETURN\` books a customer return: number \`RT-YYMM-####\`, stock lands in RETURNED (then inspection → available / quarantine). \`restockRequestId\` links a procurement receipt to an approved W4.08 request (received quantities and status update in the same transaction). Units of serialized SKUs get unit QR labels. 409 \`BATCH_MISMATCH\` when a batch already exists with another expiry. ${IDEM} ${ENGINE}`,
+      description: `**D-74: on the warehouse panel only \`sourceType: RETURN\` is accepted (422 otherwise); vendor inbound runs through \`/receiving\`.** The admin audience keeps VENDOR receipts for corrections. Creates the CN number and any new batches; lines land in QC hold (setting \`stock.qcOnReceipt\`). Ownership defaults to the vendor ↔ SKU model, else FarmX-owned. \`sourceType: RETURN\` books a customer return: number \`RT-YYMM-####\`, stock lands in RETURNED (then inspection → available / quarantine). \`restockRequestId\` links a procurement receipt to an approved W4.08 request (received quantities and status update in the same transaction). Units of serialized SKUs get unit QR labels. 409 \`BATCH_MISMATCH\` when a batch already exists with another expiry. ${IDEM} ${ENGINE}`,
     }),
     receipts: d(STOCK_AREA, 'Receipts (CN list)', 'inventory.view', {
       paginated: true,
@@ -131,13 +142,64 @@ export const stockDocs = (aud: 'panel' | 'admin') => {
       {
         data: moveResult,
         errors: [404, 409, 422],
-        description: `Releases all or \`qty\` units of a batch at a warehouse (optionally one bin). The W4.11 transition permission is checked at that warehouse. ${ENGINE}`,
+        description: `Releases all or \`qty\` units of a batch at a warehouse (optionally one bin). The W4.11 transition permission is checked at that warehouse. D-74: QC_HOLD stock whose CN has no GRN yet is never released → 409 \`GRN_PENDING\` (releasable = QC hold − pending GRN of the batch here; rejected stock is quarantined and never counted). Panel callers may use the W-scoped \`quality.release_local\` instead of the GLOBAL \`quality.hold_release\` only when the GRN is posted, the batch is not quality-blocked and its quality state is RELEASED or its certificate VALID; otherwise 403 \`NEEDS_GLOBAL_RELEASE\` with \`blockers[]\`. ${ENGINE}`,
       },
     ),
     hold: d(STOCK_AREA, 'Quality hold / quarantine', 'quality.hold_create', {
       data: moveResult,
       errors: [404, 409, 422],
-      description: `Available → QC hold or quarantined, with a reason. ${ENGINE}`,
+      description: `Available → QC hold or quarantined, with a reason. D-74: \`from: QC_HOLD\` moves QC hold → quarantined (02.87 reject), but only GRN-posted QC hold; stock still waiting for its GRN is held at inspection → 409 \`GRN_PENDING\`. ${ENGINE}`,
+    }),
+    releaseCheck: d(STOCK_AREA, 'Release check (02.86 / 02.18)', 'inventory.view', {
+      data: Joi.object({
+        batch: Joi.object({
+          id: Joi.string(),
+          batchNo: Joi.string(),
+          expiryDate: Joi.string().allow(null),
+          qualityState: Joi.string().allow(null).example('RELEASED'),
+          certificateStatus: Joi.string().example('VALID'),
+          qualityBlocked: Joi.boolean(),
+        }),
+        inspection: Joi.object({
+          receivingId: Joi.string(),
+          rcvNo: Joi.string(),
+          qcNo: Joi.string().allow(null).example('QC-2612-0004'),
+          result: Joi.string().allow(null).example('PARTIAL'),
+          at: Joi.string().allow(null),
+          grnPosted: Joi.boolean(),
+          tempC: Joi.number().allow(null).description('Future (W10)'),
+        }).allow(null),
+        coa: Joi.object({ status: Joi.string() }),
+        decision: Joi.string().allow(null),
+        binId: Joi.string().allow(null),
+        qcHold: Joi.number().integer().example(100),
+        pendingGrnQty: Joi.number().integer().example(0),
+        releasableQty: Joi.number().integer().example(90),
+        canRelease: Joi.boolean(),
+        needsGlobalRelease: Joi.boolean(),
+        blockers: Joi.array()
+          .items(Joi.string())
+          .example(['GRN_PENDING'])
+          .description(
+            'RELEASE_VIA_QUALITY, GRN_PENDING, NOTHING_TO_RELEASE, NO_RELEASE_PERMISSION, GRN_NOT_POSTED, QUALITY_BLOCKED, NEEDS_GLOBAL_RELEASE',
+          ),
+      }),
+      errors: [404],
+      description:
+        'Read-only (no locks). releasable = QC hold here − pending GRN of the batch at this warehouse. Callers without the GLOBAL `quality.hold_release` get the `quality.release_local` conditions as blockers (decision 8).',
+    }),
+    qualityReview: d(STOCK_AREA, 'Keep on quality hold (02.86)', 'quality.hold_create', {
+      data: Joi.object({
+        batchId: Joi.string(),
+        warehouseId: Joi.string(),
+        binId: Joi.string().allow(null),
+        decision: Joi.string().example('KEEP_ON_HOLD'),
+        reasonCode: Joi.string().example('AWAITING_COA'),
+        exception: Joi.object({ id: Joi.string(), exNo: Joi.string().example('EX-2612-0007') }).allow(null),
+      }),
+      errors: [404, 422],
+      description:
+        'Records a review decision; no stock moves. `raiseException: true` also opens a QUALITY exception (deduplicated per batch × bin while open).',
     }),
     statusChange: d(STOCK_AREA, 'Change stock status (lifecycle move)', 'per transition (W4.11)', {
       data: moveResult,
@@ -152,7 +214,7 @@ export const stockDocs = (aud: 'panel' | 'admin') => {
       status: 201,
       data: adjustment,
       errors: [404, 409, 422],
-      description: `Above \`stock.adjustApprovalUnits\` the adjustment waits for a second person (PENDING_APPROVAL); otherwise it applies at once. ${IDEM}`,
+      description: `D-74: every adjustment waits for a second person (PENDING_APPROVAL, never auto-applied). The approval matrix (subject STOCK_ADJUSTMENT: units, % of the position, ₹ value at selling price else MRP) picks \`requiredPermission\` (a GLOBAL admin key). Send manual \`lines\`, or \`cycleCountId\` (+ optional \`countLineIds\`) to turn a count in VARIANCE into the adjustment (count → PENDING_APPROVAL); a count applies deltas (counted − snapshot) to the current position on approval. ${IDEM}`,
     }),
     adjustments: d(STOCK_AREA, 'Adjustments', 'inventory.view', {
       paginated: true,
@@ -161,11 +223,20 @@ export const stockDocs = (aud: 'panel' | 'admin') => {
     approveAdjustment: d(STOCK_AREA, 'Approve adjustment', 'inventory.adjust', {
       data: adjustment,
       errors: [404, 409, 422],
-      description: `The approver must not be the requester. ${IF_VERSION}`,
+      description: `The approver must not be the requester and needs the tier's \`requiredPermission\` (re-checked now: a raised matrix needs the higher admin). A count adjustment that would take a position below zero → 409 \`COUNT_STALE\` (recount); approving completes the count and unfreezes its bins. ${IF_VERSION}`,
+    }),
+    approvalPreview: d(STOCK_AREA, 'Approval tier preview (03.30 "Approval: Super Admin")', 'inventory.view', {
+      data: Joi.object({
+        subject: Joi.string().example('STOCK_ADJUSTMENT'),
+        tier: Joi.number().integer().example(2),
+        approverLabel: Joi.string().example('Super Admin'),
+        permission: Joi.string().example('inventory.adjust_major'),
+      }),
+      description: 'The tier the approval matrix gives a request of this size (highest matching tier wins).',
     }),
     rejectAdjustment: d(STOCK_AREA, 'Reject adjustment', 'inventory.adjust', {
       data: adjustment,
-      description: IF_VERSION,
+      description: `A rejected count adjustment sends the count back to VARIANCE. ${IF_VERSION}`,
     }),
     owner: d(STOCK_AREA, 'Fix the owner of a stock position', 'inventory.adjust', {
       data: Joi.object().unknown(true),

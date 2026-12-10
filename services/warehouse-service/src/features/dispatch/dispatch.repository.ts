@@ -13,7 +13,14 @@ export type RouteRow = Prisma.WmsDispatchRouteGetPayload<object>;
 export type VehicleRow = Prisma.WmsVehicleGetPayload<object>;
 export type DriverRow = Prisma.WmsDriverGetPayload<object>;
 export type CarrierRow = Prisma.WmsCarrierGetPayload<object>;
+export type TripCostRow = Prisma.WmsTripCostGetPayload<object>;
+export type VehicleServiceRow = Prisma.WmsVehicleServiceGetPayload<object>;
 export type JsonInput = Prisma.InputJsonValue;
+const CONSIGNMENT = { pieces: true } as const satisfies Prisma.WmsCourierConsignmentInclude;
+export type ConsignmentRow = Prisma.WmsCourierConsignmentGetPayload<{
+  include: typeof CONSIGNMENT;
+}>;
+const OPEN: TripRow['status'][] = ['PLANNED', 'LOADING', 'DEPARTED'];
 
 const scoped = (scope: WarehouseScope, warehouseId?: string) =>
   warehouseId !== undefined
@@ -28,6 +35,22 @@ export class DispatchRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  async routeNames(ids: readonly string[]): Promise<Map<string, string>> {
+    if (ids.length === 0) return new Map();
+    const rows = await this.db.wmsDispatchRoute.findMany({
+      where: { id: { in: [...new Set(ids)] } },
+      select: { id: true, name: true },
+    });
+    return new Map(rows.map((r) => [r.id, r.name]));
+  }
+
+  /** Trips on the road (DEPARTED). */
+  tripsDeparted(ids: 'ALL' | readonly string[]): Promise<number> {
+    return this.db.wmsTrip.count({
+      where: { status: 'DEPARTED', ...(ids === 'ALL' ? {} : { warehouseId: { in: [...ids] } }) },
+    });
   }
 
   // ── routes ──
@@ -226,7 +249,7 @@ export class DispatchRepository {
   async createTrip(
     tx: Tx,
     data: Prisma.WmsTripUncheckedCreateInput,
-    shipments: { shipmentId: string; seq: number; plannedKg: string | null }[],
+    shipments: { shipmentId: string; seq: number; plannedKg: string | null; leg?: number }[],
   ): Promise<TripRow> {
     const t = await tx.wmsTrip.create({ data, select: { id: true } });
     if (shipments.length > 0)
@@ -246,7 +269,7 @@ export class DispatchRepository {
   async addTripShipments(
     tx: Tx,
     tripId: string,
-    shipments: { shipmentId: string; seq: number; plannedKg: string | null }[],
+    shipments: { shipmentId: string; seq: number; plannedKg: string | null; leg?: number }[],
   ) {
     if (shipments.length > 0)
       await tx.wmsTripShipment.createMany({
@@ -448,6 +471,185 @@ export class DispatchRepository {
       WHERE "departedAt" >= ${since} AND COALESCE("gateInAt", "loadingStartedAt") IS NOT NULL
         ${warehouseId !== undefined ? Prisma.sql`AND "warehouseId" = ${warehouseId}::uuid` : scope === 'ALL' ? Prisma.empty : Prisma.sql`AND "warehouseId" = ANY(${[...scope]}::uuid[])`}`;
     return r?.m == null ? null : Math.round(r.m);
+  }
+
+  // ── D-75 W11: legs, board, gate link ──
+
+  /** Every trip leg of some shipments (any trip status, newest trip first). */
+  legsOf(shipmentIds: readonly string[], tx?: Tx) {
+    if (shipmentIds.length === 0) return Promise.resolve([]);
+    return (tx ?? this.db).wmsTripShipment.findMany({
+      where: { shipmentId: { in: [...shipmentIds] } },
+      select: {
+        shipmentId: true,
+        leg: true,
+        trip: { select: { id: true, tripNo: true, status: true, departedAt: true } },
+      },
+      orderBy: { tripId: 'desc' },
+    });
+  }
+
+  /** Shipment ids on trips of some statuses (board tabs; bounded). */
+  async tripShipmentIds(
+    scope: WarehouseScope,
+    warehouseId: string | undefined,
+    statuses: readonly TripRow['status'][],
+  ): Promise<string[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsTripShipment.findMany({
+        where: { trip: { ...scoped(scope, warehouseId), status: { in: [...statuses] } } },
+        select: { shipmentId: true },
+        take: 2_000,
+      }),
+    );
+    return [...new Set(rows.map((r) => r.shipmentId))];
+  }
+
+  /** Vehicle / driver id → the trip number of its open trip (busy flags, one query). */
+  async openTripNos(kind: 'vehicle' | 'driver', ids: readonly string[]) {
+    if (ids.length === 0) return new Map<string, string>();
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsTrip.findMany({
+        where: {
+          ...(kind === 'vehicle'
+            ? { vehicleId: { in: [...ids] } }
+            : { driverId: { in: [...ids] } }),
+          status: { in: OPEN },
+        },
+        select: { vehicleId: true, driverId: true, tripNo: true },
+      }),
+    );
+    return new Map(
+      rows.map((r) => [(kind === 'vehicle' ? r.vehicleId : r.driverId) ?? '', r.tripNo]),
+    );
+  }
+
+  gateLinkOfTrip(tripId: string, tx?: Tx) {
+    return (tx ?? this.db).wmsTripGateEntry.findUnique({ where: { tripId } });
+  }
+
+  gateLinkOfEntry(tx: Tx, gateEntryId: string) {
+    return tx.wmsTripGateEntry.findUnique({ where: { gateEntryId } });
+  }
+
+  linkGate(tx: Tx, data: { tripId: string; gateEntryId: string; linkedBy: string }) {
+    return withPrismaErrors(() =>
+      tx.wmsTripGateEntry.create({ data: { ...data, linkedAt: new Date() } }),
+    );
+  }
+
+  /** Open STANDARD / BULK trips per status (board KPIs). */
+  async openTripCounts(scope: WarehouseScope, warehouseId?: string) {
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsTrip.groupBy({
+        by: ['status'],
+        where: { ...scoped(scope, warehouseId), status: { in: OPEN }, type: { not: 'TRANSFER' } },
+        _count: { _all: true },
+      }),
+    );
+    return new Map(rows.map((r) => [r.status, r._count._all]));
+  }
+
+  // ── D-75 W11.11 courier consignments ──
+
+  consignment(id: string, tx?: Tx): Promise<ConsignmentRow | null> {
+    return withPrismaErrors(() =>
+      (tx ?? this.db).wmsCourierConsignment.findUnique({ where: { id }, include: CONSIGNMENT }),
+    );
+  }
+
+  async lockConsignment(tx: Tx, id: string): Promise<ConsignmentRow | null> {
+    await tx.$queryRaw`SELECT 1 FROM "warehouse_courier_consignments" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    return this.consignment(id, tx);
+  }
+
+  consignments(
+    scope: WarehouseScope,
+    q: {
+      warehouseId?: string;
+      status?: string;
+      shipmentId?: string;
+      q?: string;
+      cursor?: string;
+      limit: number;
+    },
+  ) {
+    return withPrismaErrors(() =>
+      this.db.wmsCourierConsignment.findMany({
+        where: {
+          ...scoped(scope, q.warehouseId),
+          ...(q.status === undefined ? {} : { status: q.status as ConsignmentRow['status'] }),
+          ...(q.shipmentId === undefined ? {} : { shipmentId: q.shipmentId }),
+          ...(q.q === undefined ? {} : { awbNo: { contains: q.q.toUpperCase() } }),
+          ...(q.cursor === undefined ? {} : { id: { lt: q.cursor } }),
+        },
+        include: CONSIGNMENT,
+        orderBy: { id: 'desc' },
+        take: q.limit + 1,
+      }),
+    );
+  }
+
+  async createConsignment(
+    tx: Tx,
+    data: Prisma.WmsCourierConsignmentUncheckedCreateInput,
+    pieces: { packageId: string; awbNo: string | null }[],
+  ): Promise<ConsignmentRow> {
+    const c = await withPrismaErrors(() =>
+      tx.wmsCourierConsignment.create({ data, select: { id: true } }),
+    );
+    await withPrismaErrors(() =>
+      tx.wmsCourierPiece.createMany({
+        data: pieces.map((p) => ({ ...p, consignmentId: c.id, carrierId: data.carrierId })),
+      }),
+    );
+    const row = await this.consignment(c.id, tx);
+    if (row === null) throw new Error('consignment vanished');
+    return row;
+  }
+
+  async updateConsignment(
+    tx: Tx,
+    id: string,
+    data: Prisma.WmsCourierConsignmentUncheckedUpdateInput,
+  ) {
+    await tx.wmsCourierConsignment.update({
+      where: { id },
+      data: { ...data, version: { increment: 1 } },
+      select: { id: true },
+    });
+  }
+
+  /** Shipments of these with a live (not cancelled) courier consignment. */
+  couriered(tx: Tx, shipmentIds: readonly string[]) {
+    return tx.wmsCourierConsignment.findMany({
+      where: { shipmentId: { in: [...shipmentIds] }, status: { not: 'CANCELLED' } },
+      select: { shipmentId: true, awbNo: true },
+    });
+  }
+
+  activeConsignmentOf(tx: Tx, shipmentId: string) {
+    return tx.wmsCourierConsignment.findFirst({
+      where: { shipmentId, status: { not: 'CANCELLED' } },
+      select: { id: true, awbNo: true },
+    });
+  }
+
+  /** The first of some AWBs already used by this courier (master or box AWB), else null. */
+  async awbTaken(tx: Tx, carrierId: string, awbs: readonly string[]): Promise<string | null> {
+    const where = { carrierId, awbNo: { in: [...awbs] } };
+    const master = await tx.wmsCourierConsignment.findFirst({ where, select: { awbNo: true } });
+    if (master !== null) return master.awbNo;
+    const box = await tx.wmsCourierPiece.findFirst({ where, select: { awbNo: true } });
+    return box?.awbNo ?? null;
+  }
+
+  async scanPiece(tx: Tx, consignmentId: string, packageId: string, by: string) {
+    await tx.wmsCourierPiece.update({
+      where: { consignmentId_packageId: { consignmentId, packageId } },
+      data: { scannedAt: new Date(), scannedBy: by },
+      select: { packageId: true },
+    });
   }
 
   // ── 3PL driver links (§2a.8) ──
@@ -691,10 +893,11 @@ export class DispatchRepository {
       remainingKm: number | null;
       network: string | null;
       source: string;
+      batteryPct?: number | null;
     },
   ) {
-    await tx.$executeRaw`INSERT INTO "warehouse_dispatch_trip_pings" ("tripId", "at", "lat", "lng", "speedKmh", "remainingKm", "network", "source")
-      VALUES (${p.tripId}::uuid, ${p.at}, ${p.lat}, ${p.lng}, ${p.speedKmh}, ${p.remainingKm}, ${p.network}, ${p.source})
+    await tx.$executeRaw`INSERT INTO "warehouse_dispatch_trip_pings" ("tripId", "at", "lat", "lng", "speedKmh", "remainingKm", "network", "source", "batteryPct")
+      VALUES (${p.tripId}::uuid, ${p.at}, ${p.lat}, ${p.lng}, ${p.speedKmh}, ${p.remainingKm}, ${p.network}, ${p.source}, ${p.batteryPct ?? null})
       ON CONFLICT DO NOTHING`;
   }
 
@@ -753,5 +956,253 @@ export class DispatchRepository {
         WHERE "at" < now() - interval '7 days' AND "at" >= now() - interval '8 days'
       ) d
       WHERE p."tripId" = d."tripId" AND p."at" = d."at" AND d.rn > 1`;
+  }
+
+  // ── D-75 W18 fleet ──
+
+  /**
+   * Vehicle row lock: SHARE when a trip takes the vehicle, UPDATE when a service starts — so a
+   * service start and a trip assignment never both pass (each re-reads after the other commits).
+   */
+  async lockVehicle(tx: Tx, id: string, mode: 'SHARE' | 'UPDATE'): Promise<VehicleRow | null> {
+    if (mode === 'SHARE')
+      await tx.$queryRaw`SELECT 1 FROM "warehouse_dispatch_vehicles" WHERE "id" = ${id}::uuid FOR SHARE`;
+    else
+      await tx.$queryRaw`SELECT 1 FROM "warehouse_dispatch_vehicles" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    return tx.wmsVehicle.findUnique({ where: { id } });
+  }
+
+  /** Open trips (PLANNED / LOADING / DEPARTED) of some vehicles: fleet board rows. */
+  openTripsOfVehicles(ids: readonly string[]) {
+    if (ids.length === 0) return Promise.resolve([]);
+    return withPrismaErrors(() =>
+      this.db.wmsTrip.findMany({
+        where: { vehicleId: { in: [...ids] }, status: { in: OPEN } },
+        select: {
+          id: true,
+          tripNo: true,
+          status: true,
+          vehicleId: true,
+          driverId: true,
+          plannedDepartAt: true,
+          etaAt: true,
+        },
+      }),
+    );
+  }
+
+  /** Open trips that run late: departed past the ETA, or not departed past the planned time. */
+  delayedTripCount(scope: WarehouseScope, warehouseId: string | undefined, now: Date) {
+    return withPrismaErrors(() =>
+      this.db.wmsTrip.count({
+        where: {
+          ...scoped(scope, warehouseId),
+          OR: [
+            { status: 'DEPARTED', etaAt: { lt: now } },
+            { status: { in: ['PLANNED', 'LOADING'] }, plannedDepartAt: { lt: now } },
+          ],
+        },
+      }),
+    );
+  }
+
+  /** Active drivers whose default vehicle is one of these (fleet board driver column). */
+  driversOfVehicles(ids: readonly string[]) {
+    if (ids.length === 0) return Promise.resolve([]);
+    return withPrismaErrors(() =>
+      this.db.wmsDriver.findMany({
+        where: { defaultVehicleId: { in: [...ids] }, status: 'ACTIVE' },
+        select: { id: true, name: true, defaultVehicleId: true },
+        orderBy: { name: 'asc' },
+      }),
+    );
+  }
+
+  async setStopOrder(tx: Tx, tripId: string, shipmentIds: readonly string[]): Promise<void> {
+    for (const [i, shipmentId] of shipmentIds.entries())
+      await tx.wmsTripShipment.update({
+        where: { tripId_shipmentId: { tripId, shipmentId } },
+        data: { seq: i + 1 },
+        select: { tripId: true },
+      });
+  }
+
+  // W18.10 running cost
+
+  tripCosts(tripId: string, tx?: Tx): Promise<TripCostRow[]> {
+    return withPrismaErrors(() =>
+      (tx ?? this.db).wmsTripCost.findMany({
+        where: { tripId },
+        orderBy: { id: 'asc' },
+        take: 500,
+      }),
+    );
+  }
+
+  async addCosts(tx: Tx, rows: Prisma.WmsTripCostUncheckedCreateInput[]): Promise<void> {
+    await tx.wmsTripCost.createMany({ data: rows });
+  }
+
+  /** ACTIVE → VOID once (the row lock of the UPDATE makes a second void see VOID → 0). */
+  async voidCost(
+    tx: Tx,
+    tripId: string,
+    id: string,
+    data: { voidedAt: Date; voidedBy: string; voidReason: string },
+  ): Promise<number> {
+    const r = await tx.wmsTripCost.updateMany({
+      where: { id, tripId, status: 'ACTIVE' },
+      data: { ...data, status: 'VOID' },
+    });
+    return r.count;
+  }
+
+  costOf(tx: Tx, tripId: string, id: string) {
+    return tx.wmsTripCost.findFirst({ where: { id, tripId } });
+  }
+
+  /** ACTIVE costs entered in [from, to) per vehicle + type, and the trips they cover. */
+  async runningCost(
+    scope: WarehouseScope,
+    f: { warehouseId?: string; vehicleId?: string; from: Date; to: Date },
+  ) {
+    const where = Prisma.sql`"status" = 'ACTIVE' AND "createdAt" >= ${f.from} AND "createdAt" < ${f.to}
+      ${f.warehouseId !== undefined ? Prisma.sql`AND "warehouseId" = ${f.warehouseId}::uuid` : scope === 'ALL' ? Prisma.empty : Prisma.sql`AND "warehouseId" = ANY(${[...scope]}::uuid[])`}
+      ${f.vehicleId === undefined ? Prisma.empty : Prisma.sql`AND "vehicleId" = ${f.vehicleId}::uuid`}`;
+    const [sums, trips] = await Promise.all([
+      this.db.$queryRaw<{ vehicleId: string | null; type: string; paise: bigint }[]>`
+        SELECT "vehicleId", "type"::text AS "type", sum("amountPaise")::bigint AS "paise"
+        FROM "warehouse_dispatch_trip_costs" WHERE ${where}
+        GROUP BY "vehicleId", "type"`,
+      this.db.$queryRaw<{ vehicleId: string | null; trips: number }[]>`
+        SELECT "vehicleId", count(DISTINCT "tripId")::int AS "trips"
+        FROM "warehouse_dispatch_trip_costs" WHERE ${where}
+        GROUP BY "vehicleId"`,
+    ]);
+    return { sums, trips };
+  }
+
+  // W18.11 maintenance
+
+  createService(tx: Tx, data: Prisma.WmsVehicleServiceUncheckedCreateInput) {
+    return tx.wmsVehicleService.create({ data });
+  }
+
+  service(id: string, tx?: Tx): Promise<VehicleServiceRow | null> {
+    return withPrismaErrors(() => (tx ?? this.db).wmsVehicleService.findUnique({ where: { id } }));
+  }
+
+  async lockService(tx: Tx, id: string): Promise<VehicleServiceRow | null> {
+    await tx.$queryRaw`SELECT 1 FROM "warehouse_vehicle_services" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    return this.service(id, tx);
+  }
+
+  updateService(tx: Tx, id: string, data: Prisma.WmsVehicleServiceUncheckedUpdateInput) {
+    return tx.wmsVehicleService.update({
+      where: { id },
+      data: { ...data, version: { increment: 1 } },
+    });
+  }
+
+  /** Keyset by (dueDate, id); shared-pool vehicles (no warehouse) are listed for every scope. */
+  services(
+    scope: WarehouseScope,
+    f: {
+      warehouseId?: string;
+      status?: string;
+      vehicleId?: string;
+      dueBefore?: Date;
+      after: [Date, string] | null;
+      limit: number;
+    },
+  ): Promise<VehicleServiceRow[]> {
+    return withPrismaErrors(() =>
+      this.db.wmsVehicleService.findMany({
+        where: {
+          AND: [
+            f.warehouseId !== undefined
+              ? { OR: [{ warehouseId: f.warehouseId }, { warehouseId: null }] }
+              : scope === 'ALL'
+                ? {}
+                : { OR: [{ warehouseId: { in: [...scope] } }, { warehouseId: null }] },
+            f.after === null
+              ? {}
+              : {
+                  OR: [
+                    { dueDate: { gt: f.after[0] } },
+                    { dueDate: f.after[0], id: { gt: f.after[1] } },
+                  ],
+                },
+          ],
+          ...(f.status === undefined ? {} : { status: f.status as VehicleServiceRow['status'] }),
+          ...(f.vehicleId === undefined ? {} : { vehicleId: f.vehicleId }),
+          ...(f.dueBefore === undefined ? {} : { dueDate: { lte: f.dueBefore } }),
+        },
+        orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
+        take: f.limit + 1,
+      }),
+    );
+  }
+
+  servicesOfVehicle(vehicleId: string, take: number): Promise<VehicleServiceRow[]> {
+    return withPrismaErrors(() =>
+      this.db.wmsVehicleService.findMany({
+        where: { vehicleId },
+        orderBy: [{ dueDate: 'desc' }, { id: 'desc' }],
+        take,
+      }),
+    );
+  }
+
+  /** Per vehicle: the IN_PROGRESS service and the earliest SCHEDULED one. */
+  async serviceState(vehicleIds: readonly string[]) {
+    if (vehicleIds.length === 0)
+      return new Map<string, { inService: string | null; nextDue: Date | null }>();
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsVehicleService.findMany({
+        where: { vehicleId: { in: [...vehicleIds] }, status: { in: ['SCHEDULED', 'IN_PROGRESS'] } },
+        select: { vehicleId: true, status: true, serviceNo: true, dueDate: true },
+        orderBy: { dueDate: 'asc' },
+        take: 2_000,
+      }),
+    );
+    const out = new Map<string, { inService: string | null; nextDue: Date | null }>();
+    for (const r of rows) {
+      const cur = out.get(r.vehicleId) ?? { inService: null, nextDue: null };
+      if (r.status === 'IN_PROGRESS') cur.inService = r.serviceNo;
+      else cur.nextDue ??= r.dueDate;
+      out.set(r.vehicleId, cur);
+    }
+    return out;
+  }
+
+  async serviceInProgress(tx: Tx, vehicleId: string): Promise<boolean> {
+    return (await tx.wmsVehicleService.count({ where: { vehicleId, status: 'IN_PROGRESS' } })) > 0;
+  }
+
+  /** SCHEDULED services due on or before a date, at a warehouse (maintenance alerts). */
+  dueServices(until: Date, take: number) {
+    return withPrismaErrors(() =>
+      this.db.wmsVehicleService.findMany({
+        where: { status: 'SCHEDULED', dueDate: { lte: until }, warehouseId: { not: null } },
+        orderBy: { dueDate: 'asc' },
+        take,
+      }),
+    );
+  }
+
+  /** D-76 #44: active running costs entered in [gte, lt), per trip, with the trip's shipments. */
+  costsByTrip(gte: Date, lt: Date) {
+    return this.db.$queryRaw<{ tripId: string; warehouseId: string; paise: number; shipmentIds: string[] }[]>`
+      SELECT c."tripId", min(c."warehouseId"::text) AS "warehouseId", c.paise::float8 AS paise,
+        array_remove(array_agg(ts."shipmentId"), NULL)::text[] AS "shipmentIds"
+      FROM (
+        SELECT tc."tripId", min(tc."warehouseId"::text)::uuid AS "warehouseId", sum(tc."amountPaise") AS paise
+        FROM "warehouse_dispatch_trip_costs" tc
+        WHERE tc."status" = 'ACTIVE' AND tc."createdAt" >= ${gte} AND tc."createdAt" < ${lt}
+        GROUP BY tc."tripId"
+      ) c
+      LEFT JOIN "warehouse_dispatch_trip_shipments" ts ON ts."tripId" = c."tripId"
+      GROUP BY c."tripId", c.paise`;
   }
 }

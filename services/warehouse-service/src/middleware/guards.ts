@@ -37,6 +37,7 @@ export const WAREHOUSE_PERMISSIONS = new Set([
   'fulfilment.manage',
   'fulfilment.reallocate',
   'fulfilment.fefo_override',
+  'fulfilment.supervise',
   'compliance.review',
   'routing.manage',
   'orders.update',
@@ -55,6 +56,22 @@ export const WAREHOUSE_PERMISSIONS = new Set([
   'gate.approve',
   'gate.security',
   'gate.configure',
+  // D-74 Figma v2: receiving (W6), labels (W7), put-away / floor (W8), counts (W13), approval matrix
+  'receiving.inspect',
+  'receiving.grn',
+  'receiving.debit_note_manage',
+  'receiving.variance_approve',
+  'receiving.debit_note_approve',
+  'labels.manage',
+  'putaway.assign',
+  'putaway.approve',
+  'floor.move',
+  'counts.manage',
+  'counts.count',
+  'inventory.adjust_major',
+  'quality.release_local',
+  // D-76 admin metrics (aggregates only)
+  'reports.view',
 ]);
 
 /**
@@ -140,6 +157,16 @@ export const staffWrite = (key: string) => [
   rateLimit('write', 60, 60),
 ];
 
+/** Panel write guard accepting any one of several keys (the service checks the exact rule). */
+export const staffWriteAny = (keys: readonly string[]) => {
+  for (const k of keys)
+    if (!WAREHOUSE_PERMISSIONS.has(k)) throw new Error(`staffWriteAny: unknown permission "${k}"`);
+  const anyOf: preHandlerAsyncHookHandler = async (request) => {
+    if (!keys.some((k) => request.access?.holdsAnywhere(k) === true)) throw new ForbiddenError();
+  };
+  return [requireStaff, anyOf, rateLimit('write', 60, 60)];
+};
+
 /** Read guard for an audience: panel = key anywhere; admin = key GLOBALLY. */
 export const audRead = (aud: Audience, key: string) =>
   aud === 'admin' ? [requireStaff, requireGlobal(key)] : staffRead(key);
@@ -149,6 +176,24 @@ export const audWrite = (aud: Audience, key: string) =>
   aud === 'admin'
     ? [requireStaff, requireGlobal(key), rateLimit('write', 60, 60)]
     : staffWrite(key);
+
+/** D-75: write guard accepting any one of several keys (admin: one of them held GLOBALLY). */
+export const audWriteAny = (aud: Audience, keys: readonly string[]) => {
+  if (aud !== 'admin') return staffWriteAny(keys);
+  for (const k of keys)
+    if (!WAREHOUSE_PERMISSIONS.has(k)) throw new Error(`audWriteAny: unknown permission "${k}"`);
+  const anyOf: preHandlerAsyncHookHandler = async (request) => {
+    if (!keys.some((k) => request.access?.isGlobal(k) === true)) throw new ForbiddenError();
+  };
+  return [requireStaff, anyOf, rateLimit('write', 60, 60)];
+};
+
+/** D-75 handheld scans (pick / pack / load): like `audWrite`, 300 scans / minute per user. */
+export const audScan = (aud: Audience, key: string) => [
+  requireStaff,
+  aud === 'admin' ? requireGlobal(key) : requireAnywhere(key),
+  rateLimit('scan', 300, 60),
+];
 
 /** Any signed-in staff user (the portal shell: `me`). */
 export const staffOnly = [requireStaff];

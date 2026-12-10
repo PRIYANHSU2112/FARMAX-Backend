@@ -73,7 +73,7 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
     }),
     kpis: F('Dashboard: 5 KPI cards', 'fulfilment.view', {
       data: any,
-      description: `Orders received, dispatched, on-time dispatch % (today vs yesterday), mean cycle (release → dispatch, last 7 days vs the 7 before), open exceptions. From the daily counters. ${CACHE}`,
+      description: `Orders received, dispatched, on-time dispatch % (today vs yesterday), mean cycle (release → dispatch, last 7 days vs the 7 before), open exceptions. From the daily counters. D-74: with from / to (≤ 92 days) \`period\` adds the range totals vs the previous period of equal length (else null). ${CACHE}`,
     }),
     trend: F('Dashboard: orders vs fulfilled trend', 'fulfilment.view', {
       data: any,
@@ -87,22 +87,23 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
     }),
     statusMix: F('Dashboard: order status donut', 'fulfilment.view', {
       data: any,
-      description: 'Shipments created in the range by bucket (default last 30 days).',
+      description:
+        'Shipments created in the range by bucket (default last 30 days). D-74 `buckets`: Fulfilled (delivered + fulfilled) · Processing (released → ready) · Allocated · Dispatched (incl. out for delivery) · Others.',
     }),
     recent: F('Dashboard: recent orders', 'fulfilment.view', {
       data: any,
       description:
-        'Newest active shipments with ETA (SLA due) and item summary (SKU count, kg). `route` arrives with the route master.',
+        'Newest active shipments with ETA (SLA due), item summary (SKU count, kg) and the dispatch route (`route{id,name}`, `routeName`).',
     }),
     performance: F('Dashboard: warehouse performance', 'fulfilment.view', {
       data: any,
       description:
-        'Per warehouse (or per warehouse type with `groupBy=type`) in the range: received, dispatched, on-time %, mean cycle, open shipments, open exceptions.',
+        'Per warehouse (or per warehouse type with `groupBy=type`) in the range: received, dispatched, on-time %, mean cycle, open shipments, open exceptions. D-74 per warehouse: `otifPct` (on time in full ÷ delivered), `cycleHours`, `activeOrders`.',
     }),
     ops: F('Dashboard: ops footer', 'fulfilment.view', {
       data: any,
       description:
-        'Docks in use, active dock doors, refresh hint (`refreshAfterSec`). Vehicle checks arrive with dispatch.',
+        'Docks in use, active dock doors, trucks in transit (departed trips), refresh hint (`refreshAfterSec`). Vehicle checks arrive with dispatch.',
     }),
     sync: F('Sync status (Live / SYNC)', 'fulfilment.view', {
       data: any,
@@ -197,7 +198,10 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
       description:
         'AVAILABLE lots at the warehouse, first-expiry-first-out (expiry unknown last); eligibility and the FEFO proposal for the remaining quantity.',
     }),
-    summary: L('Allocation summary', 'fulfilment.view', { data: any }),
+    summary: L('Allocation summary', 'fulfilment.view', {
+      data: any,
+      description: 'Ordered / allocated / picked per line. D-75 06.05: each line adds `picked`, `difference` (allocated − picked) and `pickStatus` MATCHED | SHORT.',
+    }),
     allocations: L('Pick list (allocated lots + bins)', 'fulfilment.view', {
       data: list,
       description:
@@ -254,12 +258,12 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
     pick: L('Pick units', 'inventory.pick', {
       data: shipmentState,
       errors: [404, 409, 422],
-      description: `RESERVED → PICKED on the allocated lots (no lines = everything left). First pick → PICKING, task IN_PROGRESS. ${STATE}`,
+      description: `RESERVED → PICKED on the allocated lots (no lines = everything left). First pick → PICKING, task IN_PROGRESS. D-75: 409 WAVE_NOT_RELEASED for an order in a planned wave; the handheld uses pick/scan instead. ${STATE}`,
     }),
     pickComplete: L('Pick complete', 'inventory.pick', {
       data: shipmentState,
       errors: [404, 409],
-      description: `Every lot fully picked → PACKING (409 PICK_INCOMPLETE). ${STATE}`,
+      description: `Every lot fully picked → PACKING (409 PICK_INCOMPLETE; D-75: 409 SHORT_PICK_OPEN / SHORTAGE_OPEN until a supervisor decides). ${STATE}`,
     }),
     pack: L('Pack', 'fulfilment.manage', {
       data: shipmentState,
@@ -287,11 +291,15 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
       paginated: true,
       data: list,
       meta: PAGE_META,
-      description: `Stage tabs all · allocated · picking · packing · qc · ready; filters: search, release date, warehouse, customer, priority, operator, staging bay. SLA order. ${PAGED}`,
+      description: `D-74 rows add routeName, skuCount, totalKg and eta; D-75 adds coldRequired, zoneCodes (zones still to visit), assigneeName and packs. Stage tabs all · allocated · picking · picked (= waiting to pack) · packing · qc · ready; filters: search, release date, warehouse, customer, priority, operator, staging bay, type (cold | normal). SLA order. ${PAGED}`,
+    }),
+    ordersCsv: L('D-74 01.10 Export orders CSV (processing filters)', 'fulfilment.view', {
+      description:
+        'Streamed `text/csv`, at most 50,000 rows; cells starting with = + - @ are neutralised. 5 exports / minute.',
     }),
     procKpis: L('Processing footer KPIs', 'fulfilment.view', {
       data: any,
-      description: `Picking velocity (avg pick start → packed today vs pickTargetMin), staging bay load (staged pallets ÷ staging capacity), QC first-pass (+ holds). ${CACHE}`,
+      description: `Picking velocity (avg pick start → packed today vs pickTargetMin), staging bay load (staged pallets ÷ staging capacity), QC first-pass (+ holds). D-75: queue cards (assigned, priority due today, cold, ready) and packing cards (awaiting, cold, normal, due today), live. ${CACHE}`,
     }),
     // W3.11
     exKpis: E('Exceptions KPIs + tabs', 'fulfilment.view', { data: any }),
@@ -299,12 +307,15 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
       paginated: true,
       data: list,
       meta: PAGE_META,
-      description: `Default: open + in review, SLA order. Row: PO ref, package summary, cause, reported location, expected ref, struck-through cancelled order. ${PAGED}`,
+      description: `Default: open + in review, SLA order. Row: PO ref, package summary, cause, reported location, expected ref, scanned ref, struck-through cancelled order. D-75 filters shipmentId / orderId; cause WRONG_BATCH. ${PAGED}`,
     }),
     exCsv: E('Export exceptions (CSV)', 'fulfilment.view', {
       description: 'Same filters; streamed; CSV-injection safe. 5 per minute.',
     }),
-    exception: E('Exception detail', 'fulfilment.view', { data: any }),
+    exception: E('Exception detail', 'fulfilment.view', {
+      data: any,
+      description: 'D-75 06.16 / 06.49: `scannedRef` (what was scanned instead of `expectedRef`), `evidenceKeys` (photos) and, for an open stock exception, `nextFefo` = the next eligible lots (blocked bins excluded).',
+    }),
     exCreate: E('Raise an exception', 'inventory.exception_raise', {
       status: 201,
       data: any,

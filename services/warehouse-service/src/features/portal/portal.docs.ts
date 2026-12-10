@@ -69,7 +69,7 @@ export const PORTAL_DOCS = {
     tag: WMS_PORTAL_TAG,
     summary: 'Header search',
     description:
-      'Warehouses by code, name or city; a 6-digit query also lists who serves that PIN. From 2 characters: bins by code and stock hits (SKU / product name, batch no, unit QR, receipt CN / RT, restock RST, transfer TR; up to 5 each, needs inventory.view). Orders, shipments, vehicles and trips join with D-57b. Only warehouses the caller may see.',
+      'Warehouses by code, name or city; a 6-digit query also lists who serves that PIN. From 2 characters: bins by code and stock hits (SKU / product name, batch no, unit QR, receipt CN / RT, restock RST, transfer TR, GRN, PO; up to 5 each, needs inventory.view). From 3: gate (inbound INB, vehicle, gate pass, ASN vendor ref; gate.view), receiving RCV, orders / shipments (shipment no or order no; fulfilment.view), dispatch vehicles (reg no, 4+). An invoice number (e.g. FX/2627/0000123) is looked up in order-service with a 150 ms budget and skipped if it is slow. Only warehouses the caller may see.',
     auth: AUTH_STAFF,
     permission: 'warehouse.view',
     success: {
@@ -87,6 +87,16 @@ export const PORTAL_DOCS = {
             'receipt',
             'restock',
             'transfer',
+            'gate_shipment',
+            'gate_entry',
+            'gate_pass',
+            'grn',
+            'po',
+            'asn',
+            'receiving',
+            'order',
+            'vehicle',
+            'invoice',
           ),
           id: Joi.string(),
           title: Joi.string(),
@@ -96,5 +106,34 @@ export const PORTAL_DOCS = {
       ),
     },
     errors: [422],
+  },
+  scan: {
+    tag: WMS_PORTAL_TAG,
+    summary: 'Scan resolver',
+    description:
+      'Header scan button / handheld: resolves a unit or label QR, vendor barcode or GTIN, else an exact bin code or document number (CN, GRN, PO, RCV, RST, TR, INB, GE, gate pass, shipment, order, invoice) to `{kind, id, route}`. `route` is the panel API path (under /v1/wms) to open. 404 when nothing the caller may see matches.',
+    auth: AUTH_STAFF,
+    permission: 'warehouse.view',
+    rateLimit: '600 per user per minute',
+    success: {
+      status: 200,
+      description: 'What the code is',
+      data: Joi.object({
+        kind: Joi.string().example('receipt'),
+        id: Joi.string(),
+        route: Joi.string().example('/stock/receipts/0193a8f2-0000-7000-8000-000000000001'),
+        warehouseId: Joi.string().guid().allow(null),
+      }).meta({ className: 'WmsScanResult' }),
+      example: {
+        success: true,
+        data: {
+          kind: 'receipt',
+          id: '0193a8f2-0000-7000-8000-000000000001',
+          route: '/stock/receipts/0193a8f2-0000-7000-8000-000000000001',
+          warehouseId: '0193a8f2-0000-7000-8000-000000000002',
+        },
+      },
+    },
+    errors: [404, 422, 429],
   },
 } satisfies Record<string, RouteDocs>;

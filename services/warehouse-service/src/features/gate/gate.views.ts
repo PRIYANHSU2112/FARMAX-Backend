@@ -9,6 +9,7 @@ import type {
   WeighmentRow,
 } from './gate.repository.js';
 import {
+  DOC_GROUP,
   DOC_LABEL,
   type EntryStatus,
   type Pause,
@@ -20,6 +21,16 @@ import {
   stepsOf,
   tabOf,
 } from './gate.rules.js';
+
+/** D-74 W5.06d: what the blocked truck is waiting for, per reason. */
+const BLOCK_STATUS_DETAIL: Record<string, string> = {
+  MISSING_DOCUMENT: 'Awaiting corrected documents',
+  INVALID_DOCUMENT: 'Awaiting corrected documents',
+  EWAY_BILL_EXPIRED: 'Awaiting a renewed e-way bill',
+  VEHICLE_MISMATCH: 'Awaiting vendor confirmation of the vehicle',
+  DRIVER_UNVERIFIED: 'Awaiting driver verification',
+  SECURITY_CONCERN: 'Awaiting security clearance',
+};
 
 export const VEHICLE_TYPE_LABEL: Record<string, string> = {
   MINI_TRUCK: 'Mini truck',
@@ -37,6 +48,7 @@ export const PURPOSE_LABEL: Record<string, string> = {
   STOCK_TRANSFER: 'Stock transfer',
   CUSTOMER_RETURN: 'Customer return',
   OTHER: 'Other',
+  DISPATCH_TRIP: 'Dispatch trip (outbound)',
 };
 
 export const ENTRY_STATUS_LABEL: Record<EntryStatus, string> = {
@@ -218,7 +230,19 @@ export const entrySteps = (e: EntryRow | null) =>
 /** Gate entry detail (W5.05 / W5.06 header / W5.08). */
 export const entryView = (
   e: EntryRow,
-  extra: { shipmentNo: string; lastTare?: { tareKg: unknown; entryNo: string } | null },
+  extra: {
+    shipmentNo: string;
+    lastTare?: { tareKg: unknown; entryNo: string; tareAt?: Date | null } | null;
+    shipment?: {
+      vendorId: string | null;
+      vendorName: string | null;
+      sourceLocation?: string | null;
+      totalUnits: number;
+      palletCount?: number | null;
+      declaredNetKg: unknown;
+      invoiceNetKg?: unknown;
+    } | null;
+  },
 ) => ({
   id: e.id,
   entryNo: e.entryNo,
@@ -233,12 +257,47 @@ export const entryView = (
     name: e.driverName,
     mobile: e.piiRedactedAt === null ? formatMobile(e.driverMobile) : e.driverMobile,
     licenceNo: maskRef(e.driverLicenceNo),
+    licenceValidUntil: e.driverLicenceValidUntil?.toISOString().slice(0, 10) ?? null,
+    licenceValid:
+      e.driverLicenceValidUntil === null
+        ? null
+        : e.driverLicenceValidUntil.getTime() >= Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate()),
     verified: e.driverVerified,
   },
+  // D-74 W5.05: manual reefer reading; checked against 2–8 °C on reefer trucks (bay class is Future).
+  reefer:
+    e.reeferTempC === null
+      ? null
+      : {
+          tempC: Number(e.reeferTempC),
+          valid: e.vehicleType === 'REEFER' ? Number(e.reeferTempC) >= 2 && Number(e.reeferTempC) <= 8 : null,
+          rangeC: e.vehicleType === 'REEFER' ? { min: 2, max: 8 } : null,
+        },
+  estimatedNetKg:
+    e.grossKg === null || extra.lastTare === undefined || extra.lastTare === null
+      ? null
+      : (kg(e.grossKg) ?? 0) - (kg(extra.lastTare.tareKg as never) ?? 0),
+  origin:
+    extra.shipment === undefined || extra.shipment === null
+      ? null
+      : {
+          vendorId: extra.shipment.vendorId,
+          vendorName: extra.shipment.vendorName,
+          location: extra.shipment.sourceLocation ?? null,
+        },
+  load:
+    extra.shipment === undefined || extra.shipment === null
+      ? null
+      : {
+          units: extra.shipment.totalUnits,
+          packages: extra.shipment.palletCount ?? null,
+          declaredKg: kg(extra.shipment.declaredNetKg as never),
+          invoiceNetKg: kg((extra.shipment.invoiceNetKg ?? null)),
+        },
   plateMatched: e.plateMatched,
   plateNote: e.plateNote,
   arrivedAt: e.arrivedAt.toISOString(),
-  bay: { dockDoorId: e.dockDoorId, code: e.bayCode },
+  bay: { dockDoorId: e.dockDoorId, code: e.bayCode, typeLabel: null },
   status: e.status,
   statusLabel: ENTRY_STATUS_LABEL[e.status],
   pausedFromStatus: e.pausedFromStatus,
@@ -270,6 +329,7 @@ export const entryView = (
           holdLocation: e.blockHoldLocation,
           remarks: e.blockRemarks,
           at: iso(e.blockedAt),
+          statusDetail: BLOCK_STATUS_DETAIL[e.blockReason] ?? 'Awaiting resolution',
           nextAction: 'Re-verify before issuing gate pass',
         },
   hold:
@@ -317,6 +377,7 @@ export const docView = (d: DocumentRow, today: string) => {
   return {
     id: d.id,
     docType: type,
+    group: DOC_GROUP[type],
     label: DOC_LABEL[type],
     refNo: pii ? maskRef(d.refNo) : d.refNo,
     validUntil: ymd(d.validUntil),
@@ -381,6 +442,15 @@ export const passView = (p: PassRow, qrToken: string | null) => ({
   reissueOfId: p.reissueOfId,
   snapshot: p.snapshot,
   qrToken,
+  // D-74 W5.07: status chip on the pass card.
+  display: {
+    chip:
+      p.status === 'ISSUED'
+        ? p.outcome === 'REJECTED'
+          ? 'REJECTED'
+          : 'APPROVED'
+        : p.status,
+  },
 });
 
 export const eventView = (e: EventRow) => ({

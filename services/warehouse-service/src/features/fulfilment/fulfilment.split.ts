@@ -68,6 +68,7 @@ export class FulfilmentSplit {
       Cradle,
       | 'fulfilmentRepository'
       | 'backordersRepository'
+      | 'fulfilmentInvoices'
       | 'fulfilmentOrders'
       | 'fulfilmentSync'
       | 'shipmentFlow'
@@ -928,6 +929,7 @@ export class FulfilmentSplit {
         reason,
       });
     }
+    this.deps.fulfilmentInvoices.queue(order.orderId, tx);
   }
 
   private async shiftBackordered(tx: Tx, shipmentId: string, variantId: string, delta: number) {

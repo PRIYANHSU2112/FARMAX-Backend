@@ -10,6 +10,7 @@ import { emitWarehouseEvent } from '../../adapters/events.js';
 import { bumpGateVersion } from '../../adapters/gate-version.js';
 import { uuidv7 } from '../../adapters/uuid.js';
 import type { Caller } from '../../middleware/guards.js';
+import type { ApprovalSubject } from '../approvals/index.js';
 import type { Actor } from '../audit/index.js';
 import type { ApplyContext, StockMove } from './stock.engine.js';
 import { projectionRow } from './stock.events.js';
@@ -29,11 +30,14 @@ import {
 } from './stock.rules.js';
 import type {
   AdjustmentInput,
+  AdjustmentLine,
+  AdjustmentPlan,
   MoveInput,
   OwnerFixInput,
   ProposalDecision,
   ProposalInput,
   QualityInput,
+  QualityReviewInput,
   ReceiptInput,
   RelabelInput,
   StatusChangeInput,
@@ -84,6 +88,12 @@ export class StockService {
     | 'stockQuality'
     | 'gateEntries'
     | 'redis'
+    | 'stockInbound'
+    | 'floorCompat'
+    | 'receivingService'
+    | 'fulfilmentExceptions'
+    | 'approvalsService'
+    | 'countsService'
   >;
 
   constructor(
@@ -102,6 +112,12 @@ export class StockService {
       | 'stockQuality'
       | 'gateEntries'
       | 'redis'
+      | 'stockInbound'
+      | 'floorCompat'
+      | 'receivingService'
+      | 'fulfilmentExceptions'
+      | 'approvalsService'
+      | 'countsService'
     >,
   ) {
     this.repo = deps.stockRepository;
@@ -358,25 +374,152 @@ export class StockService {
     const from = input.from ?? 'QC_HOLD';
     await this.lazy.warehousesService.requireVisible(caller, input.warehouseId, 'warehouse.view');
     // D-60: QC_HOLD of a SKU with a quality spec is released only by a W16.07 decision.
-    if (from === 'QC_HOLD') {
-      const batch = await this.mustBatch(input.batchId);
-      if (await this.lazy.stockQuality.isHeld(batch.variantId))
-        throw new ConflictError('Release this batch from Quality release (W16.07)', {
-          details: { reason: 'RELEASE_VIA_QUALITY', batchId: input.batchId },
+    if (from !== 'QC_HOLD')
+      return this.qualityMove(caller, input, from, 'AVAILABLE', 'QC_RELEASE', 'quality.released');
+    const batch = await this.mustBatch(input.batchId);
+    if (await this.lazy.stockQuality.isHeld(batch.variantId))
+      throw new ConflictError('Release this batch from Quality release (W16.07)', {
+        details: { reason: 'RELEASE_VIA_QUALITY', batchId: input.batchId },
+      });
+    // D-74 decision 8: GLOBAL quality.hold_release, or the W-scoped handheld key under conditions.
+    const global = caller.access.can('quality.hold_release', input.warehouseId);
+    if (!global) {
+      if (!caller.access.can('quality.release_local', input.warehouseId))
+        throw new ForbiddenError();
+      const blockers = await this.lazy.stockInbound.localReleaseBlockers(input.warehouseId, batch);
+      if (blockers.length > 0)
+        throw new ForbiddenError('This batch needs a release by a quality admin', {
+          details: { reason: 'NEEDS_GLOBAL_RELEASE', blockers },
         });
     }
-    return this.qualityMove(caller, input, from, 'AVAILABLE', 'QC_RELEASE', 'quality.released');
+    return this.runInTransaction(async (tx) => {
+      // D-74 §9: releasable = QC_HOLD − Σ pending GRN of the batch here (409 GRN_PENDING).
+      const res = await this.lazy.stockInbound.releaseInTx(
+        tx,
+        caller,
+        input.warehouseId,
+        input.batchId,
+        input.qty ?? null,
+        null,
+        global ? { access: caller.access } : 'system',
+        { ...(input.binId === undefined ? {} : { binId: input.binId }), reason: input.reason ?? null },
+      );
+      if (res.qty === 0)
+        throw new ConflictError('Nothing on QC hold can be released here', {
+          details: { reason: 'INSUFFICIENT_STOCK', available: 0 },
+        });
+      await this.auditService.record(tx, actorOf(caller), {
+        action: 'quality.released',
+        targetType: 'stock_batch',
+        targetId: input.batchId,
+        after: { warehouseId: input.warehouseId, from, to: 'AVAILABLE', qty: res.qty, local: !global },
+        reason: input.reason ?? null,
+      });
+      return {
+        batchId: input.batchId,
+        warehouseId: input.warehouseId,
+        from,
+        to: 'AVAILABLE',
+        qty: res.qty,
+        movements: res.movements,
+      };
+    });
+  }
+
+  /** D-74 02.86/02.18: what a release of this batch (× bin) would do, and why it cannot. No locks. */
+  async releaseCheck(caller: Caller, q: { warehouseId: string; batchId: string; binId?: string }) {
+    await this.lazy.warehousesService.requireVisible(caller, q.warehouseId, 'inventory.view');
+    const batch = await this.mustBatch(q.batchId);
+    const global = caller.access.can('quality.hold_release', q.warehouseId);
+    const [r, inspection, viaQuality, local] = await Promise.all([
+      this.lazy.stockInbound.releasable(null, q.warehouseId, q.batchId, q.binId),
+      this.lazy.receivingService.inspectionOfBatch(q.warehouseId, q.batchId),
+      this.lazy.stockQuality.isHeld(batch.variantId),
+      global ? Promise.resolve([]) : this.lazy.stockInbound.localReleaseBlockers(q.warehouseId, batch),
+    ]);
+    const blockers: string[] = [];
+    if (viaQuality) blockers.push('RELEASE_VIA_QUALITY');
+    if (r.releasable < r.qcHold && r.pendingGrn > 0) blockers.push('GRN_PENDING');
+    if (r.releasable === 0) blockers.push('NOTHING_TO_RELEASE');
+    if (!global && !caller.access.can('quality.release_local', q.warehouseId))
+      blockers.push('NO_RELEASE_PERMISSION');
+    else blockers.push(...local);
+    return {
+      batch: {
+        id: batch.id,
+        batchNo: batch.batchNo,
+        expiryDate: batch.expiryDate,
+        qualityState: batch.qualityState,
+        certificateStatus: batch.certificateStatus,
+        qualityBlocked: batch.qualityBlocked,
+      },
+      // tempC: manual/IoT capture is Future (W10).
+      inspection: inspection === null ? null : { ...inspection, tempC: null },
+      coa: { status: batch.certificateStatus },
+      decision: batch.qualityState,
+      binId: q.binId ?? null,
+      qcHold: r.qcHold,
+      pendingGrnQty: r.pendingGrn,
+      releasableQty: r.releasable,
+      canRelease: blockers.length === 0,
+      needsGlobalRelease: !global && local.length > 0,
+      blockers: [...new Set(blockers)],
+    };
+  }
+
+  /** D-74 02.86 "keep on hold": no stock moves; audit + optional QUALITY exception. */
+  async review(caller: Caller, input: QualityReviewInput) {
+    await this.lazy.warehousesService.requireVisible(caller, input.warehouseId, 'warehouse.view');
+    const batch = await this.mustBatch(input.batchId);
+    return this.runInTransaction(async (tx) => {
+      const ex =
+        input.raiseException === true
+          ? await this.lazy.fulfilmentExceptions.raise(tx, {
+              type: 'QUALITY',
+              severity: 'MEDIUM',
+              warehouseId: input.warehouseId,
+              variantId: batch.variantId,
+              batchId: batch.id,
+              binId: input.binId ?? null,
+              title: `Batch ${batch.batchNo}: kept on quality hold (${input.reasonCode})`,
+              diagnostic: { reasonCode: input.reasonCode, note: input.note },
+              dedupeKey: `quality:${batch.id}:${input.binId ?? '-'}`,
+              reportedBy: caller.userId,
+            })
+          : null;
+      await this.auditService.record(tx, actorOf(caller), {
+        action: 'quality.reviewed',
+        targetType: 'stock_batch',
+        targetId: batch.id,
+        after: {
+          warehouseId: input.warehouseId,
+          binId: input.binId ?? null,
+          reasonCode: input.reasonCode,
+          exceptionId: ex?.id ?? null,
+        },
+        reason: input.note,
+      });
+      return {
+        batchId: batch.id,
+        warehouseId: input.warehouseId,
+        binId: input.binId ?? null,
+        decision: 'KEEP_ON_HOLD' as const,
+        reasonCode: input.reasonCode,
+        exception: ex === null ? null : { id: ex.id, exNo: ex.exNo },
+      };
+    });
   }
 
   async hold(caller: Caller, input: QualityInput) {
-    const to = input.to ?? 'QC_HOLD';
+    const from = input.from === 'QC_HOLD' ? 'QC_HOLD' : 'AVAILABLE';
+    const to = from === 'QC_HOLD' ? 'QUARANTINED' : (input.to ?? 'QC_HOLD');
     if (input.reason === undefined)
       throw new ValidationError([{ path: 'body.reason', message: 'say why the stock is held' }]);
     await this.lazy.warehousesService.requireVisible(caller, input.warehouseId, 'warehouse.view');
     return this.qualityMove(
       caller,
       input,
-      'AVAILABLE',
+      from,
       to,
       to === 'QUARANTINED' ? 'QUARANTINE' : 'QC_HOLD',
       'quality.held',
@@ -406,6 +549,14 @@ export class StockService {
         throw new ConflictError(`Only ${have} units are ${from.toLowerCase()} in this batch here`, {
           details: { reason: 'INSUFFICIENT_STOCK', available: have },
         });
+      // D-74 §9: QC hold whose CN has no GRN yet is rejected at inspection, so accounting stays right.
+      if (from === 'QC_HOLD') {
+        const r = await this.lazy.stockInbound.releasable(tx, input.warehouseId, input.batchId, input.binId);
+        if (want > r.releasable)
+          throw new ConflictError('Part of this QC hold still waits for its GRN; hold it at inspection', {
+            details: { reason: 'GRN_PENDING', postedQcHold: r.releasable, pendingGrnQty: r.pendingGrn },
+          });
+      }
       let left = want;
       const moves: StockMove[] = [];
       for (const p of positions) {
@@ -511,6 +662,19 @@ export class StockService {
     if (!isColumn(status) || FLOW_ONLY.has(status))
       throw new ValidationError([{ path: 'body.status', message: 'cannot move this status' }]);
     return this.runInTransaction(async (tx) => {
+      // D-74: the destination bin is locked and checked by the shared validator (storage rules ENFORCED).
+      await this.lazy.storageService.lockBins(tx, [input.toBinId], 'UPDATE');
+      await this.lazy.floorCompat.require(
+        {
+          warehouseId: p.warehouseId,
+          variantId: p.variantId,
+          batchId: p.batchId,
+          qty: input.qty,
+          intent: status === 'QUARANTINED' || status === 'DAMAGED' || status === 'EXPIRED' ? 'QUARANTINE' : 'STORE',
+          binId: input.toBinId,
+        },
+        tx,
+      );
       const review = p.reviewFields.filter((f) => f !== 'bin');
       const res = await this.engine.apply(
         tx,
@@ -549,55 +713,105 @@ export class StockService {
     });
   }
 
-  // ── Adjustments (count corrections; maker-checker above the threshold) ──
+  // ── Adjustments (D-74 §12: always maker-checker; the approval matrix picks the admin tier) ──
 
   async adjust(caller: Caller, input: AdjustmentInput, idempotencyKey: string) {
     await this.lazy.warehousesService.requireVisible(caller, input.warehouseId, 'inventory.adjust');
     const prior = await this.repo.adjustmentByKey(idempotencyKey);
     if (prior !== null) return this.adjustmentView(prior.id);
-    const positions = new Map(
-      (await this.repo.positionsByIds(input.lines.map((l) => l.positionId))).map((p) => [p.id, p]),
-    );
-    const issues = input.lines.flatMap((l, i) => {
-      const p = positions.get(l.positionId);
-      if (p?.warehouseId !== input.warehouseId)
-        return [
-          { path: `body.lines.${i}.positionId`, message: 'not a stock position of this warehouse' },
-        ];
-      if (!isColumn(l.status) || FLOW_ONLY.has(l.status))
-        return [{ path: `body.lines.${i}.status`, message: 'cannot adjust this status' }];
-      return [];
-    });
-    if (issues.length > 0) throw new ValidationError(issues);
-    const total = input.lines.reduce((s, l) => s + Math.abs(l.delta), 0);
-    const limit = await this.settings.get('stock.adjustApprovalUnits', input.warehouseId);
-    const needsApproval = total > limit;
+    const countId = input.cycleCountId ?? null;
+    const plan =
+      countId === null
+        ? await this.manualAdjustment(input)
+        : await this.lazy.countsService.adjustmentPlan(caller, countId, input.countLineIds ?? null);
+    if (plan.warehouseId !== input.warehouseId)
+      throw new ValidationError([{ path: 'body.cycleCountId', message: 'the count is at another warehouse' }]);
+    const value = await this.adjustmentValue(plan.lines);
+    const tier = await this.lazy.approvalsService.evaluate('STOCK_ADJUSTMENT', { units: plan.units, pct: plan.pct, value });
     const id = await this.runInTransaction(async (tx) => {
       const period = periodOf(new Date());
       const adjNo = docNo('ADJ', period, await this.repo.nextSeq(tx, 'ADJ', period));
       const adj = await this.repo.createAdjustment(tx, {
         adjNo,
         warehouseId: input.warehouseId,
-        lines: input.lines,
-        totalUnits: total,
+        lines: plan.lines.map((l) => ({ ...l })),
+        totalUnits: plan.units,
         reasonCode: input.reasonCode,
         note: input.note ?? null,
-        status: needsApproval ? 'PENDING_APPROVAL' : 'APPLIED',
+        status: 'PENDING_APPROVAL',
         idempotencyKey,
         requestedBy: caller.userId,
-        ...(needsApproval ? {} : { decidedBy: caller.userId, decidedAt: new Date() }),
+        cycleCountId: countId,
+        countLineIds: plan.countLineIds,
+        approvalTier: tier.tier,
+        requiredPermission: tier.permission,
       });
-      if (!needsApproval) await this.applyAdjustment(tx, caller, adj.id, adjNo, input);
+      if (countId !== null) await this.lazy.countsService.attachAdjustment(tx, caller, countId, adj.id);
       await this.auditService.record(tx, actorOf(caller), {
-        action: needsApproval ? 'stock.adjustment_requested' : 'stock.adjusted',
+        action: 'stock.adjustment_requested',
         targetType: 'stock_adjustment',
         targetId: adj.id,
-        after: { adjNo, totalUnits: total, lines: input.lines },
+        after: { adjNo, totalUnits: plan.units, pct: plan.pct, value, tier, cycleCountId: countId, lines: plan.lines },
         reason: input.note ?? input.reasonCode,
       });
       return adj.id;
     });
     return this.adjustmentView(id);
+  }
+
+  /** 03.30 "Approval: Super Admin": the tier a request of this size needs. */
+  async approvalPreview(q: { subject: ApprovalSubject; units: number; pct?: number; value?: number }) {
+    const t = await this.lazy.approvalsService.evaluate(q.subject, { units: q.units, pct: q.pct ?? null, value: q.value ?? null });
+    return { subject: q.subject, tier: t.tier, approverLabel: t.label, permission: t.permission };
+  }
+
+  private async manualAdjustment(input: AdjustmentInput): Promise<AdjustmentPlan> {
+    const lines = input.lines ?? [];
+    const positions = new Map((await this.repo.positionsByIds(lines.map((l) => l.positionId))).map((p) => [p.id, p]));
+    const issues = lines.flatMap((l, i) => {
+      const p = positions.get(l.positionId);
+      if (p?.warehouseId !== input.warehouseId)
+        return [{ path: `body.lines.${i}.positionId`, message: 'not a stock position of this warehouse' }];
+      if (!isColumn(l.status) || FLOW_ONLY.has(l.status))
+        return [{ path: `body.lines.${i}.status`, message: 'cannot adjust this status' }];
+      return [];
+    });
+    if (issues.length > 0) throw new ValidationError(issues);
+    const units = lines.reduce((s, l) => s + Math.abs(l.delta), 0);
+    const base = lines.reduce((s, l) => {
+      const p = positions.get(l.positionId);
+      return s + (p === undefined ? 0 : p[COLUMN[l.status as keyof typeof COLUMN]]);
+    }, 0);
+    return {
+      warehouseId: input.warehouseId,
+      units,
+      pct: base > 0 ? Math.round((units / base) * 10_000) / 100 : null,
+      countLineIds: [],
+      lines: lines.map((l) => {
+        const p = positions.get(l.positionId);
+        return {
+          positionId: l.positionId,
+          status: l.status,
+          delta: l.delta,
+          variantId: p?.variantId ?? '',
+          batchId: p?.batchId ?? '',
+          binId: p?.binId ?? null,
+          ownerType: p?.ownerType ?? 'FARMX',
+          vendorId: p?.vendorId ?? null,
+        };
+      }),
+    };
+  }
+
+  /** ₹ value of the moved units: selling price, else MRP (decision 2). */
+  private async adjustmentValue(lines: readonly AdjustmentLine[]): Promise<number> {
+    const prices = new Map(
+      (await this.repo.variants([...new Set(lines.map((l) => l.variantId))])).map((v) => [
+        v.variantId,
+        Number(v.sellingPrice ?? v.mrp ?? 0),
+      ]),
+    );
+    return Math.round(lines.reduce((s, l) => s + Math.abs(l.delta) * (prices.get(l.variantId) ?? 0), 0) * 100) / 100;
   }
 
   async decideAdjustment(
@@ -609,7 +823,16 @@ export class StockService {
   ) {
     const adj = await this.repo.adjustment(id);
     if (adj === null) throw new NotFoundError('Adjustment');
-    caller.access.require('inventory.adjust', adj.warehouseId);
+    const lines = adj.lines as unknown as AdjustmentLine[];
+    // The tier is re-checked at approval: a matrix raised since the request needs the higher admin.
+    const now = await this.lazy.approvalsService.evaluate('STOCK_ADJUSTMENT', {
+      units: adj.totalUnits,
+      pct: null,
+      value: await this.adjustmentValue(lines),
+    });
+    const permission =
+      adj.requiredPermission === null || now.tier > (adj.approvalTier ?? 0) ? now.permission : adj.requiredPermission;
+    caller.access.require(permission, adj.warehouseId);
     if (adj.status !== 'PENDING_APPROVAL')
       throw new ConflictError('The adjustment is already decided', {
         details: { reason: 'ALREADY_DECIDED' },
@@ -634,15 +857,13 @@ export class StockService {
           details: { reason: 'VERSION_CONFLICT' },
         });
       if (approve)
-        await this.applyAdjustment(tx, caller, id, adj.adjNo, {
-          warehouseId: adj.warehouseId,
-          reasonCode: adj.reasonCode,
-          lines: adj.lines as AdjustmentInput['lines'],
-        });
+        await this.applyAdjustment(tx, caller, id, adj.adjNo, { warehouseId: adj.warehouseId, reasonCode: adj.reasonCode, lines }, adj.cycleCountId);
+      if (adj.cycleCountId !== null) await this.lazy.countsService.adjustmentDecided(tx, caller, adj.cycleCountId, approve);
       await this.auditService.record(tx, actorOf(caller), {
         action: approve ? 'stock.adjustment_approved' : 'stock.adjustment_rejected',
         targetType: 'stock_adjustment',
         targetId: id,
+        after: { permission, tier: Math.max(now.tier, adj.approvalTier ?? 0) },
         reason: note,
       });
     });
@@ -654,8 +875,23 @@ export class StockService {
     caller: Caller,
     id: string,
     adjNo: string,
-    input: Pick<AdjustmentInput, 'warehouseId' | 'reasonCode' | 'lines'>,
+    input: { warehouseId: string; reasonCode: string; lines: readonly AdjustmentLine[] },
+    countId: string | null,
   ) {
+    if (countId !== null) {
+      // D-74 §11: a count applies its delta to the position now; going below zero means stock moved → recount.
+      const ids = input.lines.flatMap((l) => (l.positionId === null ? [] : [l.positionId]));
+      const cur = new Map((await this.repo.lockPositions(tx, ids)).map((p) => [p.id, p]));
+      const stale = input.lines.filter((l) => {
+        if (l.delta >= 0 || l.positionId === null) return false;
+        const p = cur.get(l.positionId);
+        return (p === undefined ? 0 : p[COLUMN[l.status as keyof typeof COLUMN]]) + l.delta < 0;
+      });
+      if (stale.length > 0)
+        throw new ConflictError('Stock moved since the count; recount these lines', {
+          details: { reason: 'COUNT_STALE', positionIds: stale.map((l) => l.positionId) },
+        });
+    }
     const moves: StockMove[] = input.lines.map((l) =>
       l.delta > 0
         ? {
@@ -663,26 +899,24 @@ export class StockService {
             from: 'RECEIVED',
             to: l.status,
             qty: l.delta,
-            target: { id: l.positionId },
+            // An unexpected find has no position yet: the engine creates it from the dims.
+            target:
+              l.positionId === null
+                ? { warehouseId: input.warehouseId, variantId: l.variantId, batchId: l.batchId, binId: l.binId, ownerType: l.ownerType, vendorId: l.vendorId }
+                : { id: l.positionId },
           }
         : {
             type: 'ADJUSTMENT',
             from: l.status,
             to: 'WRITTEN_OFF',
             qty: -l.delta,
-            source: { id: l.positionId },
+            source: { id: l.positionId ?? '' },
           },
     );
-    await this.engine.apply(
-      tx,
-      moves,
-      ctxOf(
-        caller,
-        'ADJUSTMENT',
-        { refType: 'ADJUSTMENT', refId: id, refNo: adjNo, reason: input.reasonCode },
-        'none',
-      ),
-    );
+    await this.engine.apply(tx, moves, {
+      ...ctxOf(caller, 'ADJUSTMENT', { refType: 'ADJUSTMENT', refId: id, refNo: adjNo, reason: input.reasonCode }, 'none'),
+      ...(countId === null ? {} : { freezeBypassCountId: countId }),
+    });
   }
 
   async adjustmentView(id: string) {
@@ -1036,6 +1270,12 @@ export class StockService {
     return docNo(kind, period, await this.repo.nextSeq(tx, kind, period));
   }
 
+  /** D-75 waves: `<kind>-YYMMDD-NN` per IST day, inside the caller's tx. */
+  async nextDayDocNo(tx: Tx, kind: DocKind): Promise<string> {
+    const day = new Date(Date.now() + 330 * 60_000).toISOString().slice(2, 10).replaceAll('-', '');
+    return `${kind}-${day}-${String(await this.repo.nextSeq(tx, kind, Number(day))).padStart(2, '0')}`;
+  }
+
   /** Available, thresholds, open inbound and suggested qty per SKU at one warehouse. */
   async levelsFor(warehouseId: string, variantIds: readonly string[]) {
     const rows = await this.repo.levels(warehouseId, variantIds);
@@ -1053,13 +1293,18 @@ export class StockService {
   }
 
   /** Batch rows by id (driver stop detail: batch no. + expiry). */
+  /** D-74: batch ids by number (put-away / storage grid filters). */
+  batchIdsByNo(batchNo: string) {
+    return this.repo.batchIdsByNo(batchNo);
+  }
+
   batchRows(ids: readonly string[], tx?: Tx) {
     return this.repo.batches(ids, tx);
   }
 
   /** AVAILABLE lots of some SKUs at a warehouse in FEFO order (fulfilment W3.05). */
-  async lotsFor(warehouseId: string, variantIds: readonly string[]) {
-    return await this.repo.lots(warehouseId, variantIds);
+  async lotsFor(warehouseId: string, variantIds: readonly string[], tx?: Tx) {
+    return await this.repo.lots(warehouseId, variantIds, tx);
   }
 
   async vendorNames(ids: readonly (string | null)[]) {
@@ -1082,6 +1327,8 @@ export class StockService {
       expiryDate: b.expiryDate,
       certificateStatus: b.certificateStatus,
       coaRef: b.coaRef,
+      qualityState: b.qualityState,
+      serialized: b.serialized,
     }));
   }
 
@@ -1185,6 +1432,21 @@ export class StockService {
     return this.repo.vendorsByIds(ids);
   }
 
+  /** D-74: projection rows (SKU, name, barcode, MRP / selling price, GST, dims) by id. */
+  projection(ids: readonly string[]) {
+    return this.repo.variants(ids);
+  }
+
+  /** D-74: variant by exact barcode (GTIN forms) or SKU (scan resolution). */
+  variantByCode(barcodes: readonly string[], sku: string) {
+    return this.repo.variantByCode(barcodes, sku);
+  }
+
+  /** D-74: batches by id (number, expiry, quality state). */
+  batchFacts(ids: readonly string[]) {
+    return this.repo.batches(ids);
+  }
+
   /** D-62 gate: product search (name / SKU) on the variant projection. */
   searchVariants(q: string, limit: number) {
     return this.repo.searchVariants(q, limit);
@@ -1202,7 +1464,8 @@ export class StockService {
     return this.repo.variants(ids);
   }
 
-  private async upsertBatch(
+  /** Find-or-create a batch by number (receipts, D-74 receiving CN). */
+  async upsertBatch(
     tx: Tx,
     l: { variantId: string; batchNo: string; mfgDate?: string | null; expiryDate?: string | null },
     vendorId: string | null,

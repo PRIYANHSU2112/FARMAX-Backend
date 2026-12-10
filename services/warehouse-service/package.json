@@ -9,7 +9,8 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "load": "node --import tsx scripts/load.ts"
   },
   "dependencies": {
     "@farmx/common": "workspace:*",

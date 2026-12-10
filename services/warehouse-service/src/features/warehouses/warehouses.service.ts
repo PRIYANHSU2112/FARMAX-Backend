@@ -682,6 +682,13 @@ export class WarehousesService {
     };
     return emitWarehouseEvent(tx, WAREHOUSE_EVENTS.upserted, data, correlationId);
   }
+
+  /** D-76 #45 node health: status, reason, days LIMITED in the range. */
+  async health(
+    range: { gte: Date; lt: Date },
+  ): Promise<Awaited<ReturnType<Cradle['warehousesRepository']['health']>>> {
+    return this.repo.health(range.gte, range.lt, new Date());
+  }
 }
 
 const pick = (row: WarehouseRecord, keys: string[]): Record<string, unknown> =>

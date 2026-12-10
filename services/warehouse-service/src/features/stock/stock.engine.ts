@@ -33,6 +33,11 @@ export interface StockMove {
   source?: PositionRef;
   target?: PositionRef;
   shipmentId?: string | null;
+  /**
+   * D-74: serialized batches only — move exactly these scanned unit codes (length = qty), which
+   * must sit in the source position with the `from` status (else 409 UNIT_MISMATCH).
+   */
+  unitCodes?: readonly string[];
 }
 
 export interface ApplyContext {
@@ -56,6 +61,8 @@ export interface ApplyContext {
   silent?: boolean;
   /** Writes modes in which this command may run (default WMS only). */
   modes?: readonly WritesMode[];
+  /** D-74: the cycle count whose own adjustment may touch the bins it froze. */
+  freezeBypassCountId?: string;
 }
 
 export interface ApplyResult {
@@ -77,6 +84,11 @@ const frozen = (mode: WritesMode) =>
 
 const OUT_OF_WAREHOUSE: ReadonlySet<StockStatus> = new Set(['IN_TRANSIT']);
 
+const binFrozen = (binIds: readonly string[]) =>
+  new AppError(ErrorCode.CONFLICT, 'A bin is frozen for a cycle count', 423, {
+    details: { reason: 'BIN_FROZEN', binIds },
+  });
+
 /**
  * THE stock write path (D-57a). One call = one command inside the caller's transaction:
  * lock positions (id order) → lifecycle + quantity checks → positions, summary, ledger, unit QR →
@@ -84,10 +96,12 @@ const OUT_OF_WAREHOUSE: ReadonlySet<StockStatus> = new Set(['IN_TRANSIT']);
  */
 export class StockEngine {
   private readonly repo: Cradle['stockRepository'];
-  private readonly lazy: Pick<Cradle, 'stockSettings'>;
+  private readonly lazy: Pick<Cradle, 'stockSettings' | 'storageService' | 'labelsService' | 'floorService' | 'stockRollups'>;
   private transitionCache: { at: number; rows: Map<string, TransitionRow> } | undefined;
 
-  constructor(deps: Pick<Cradle, 'stockRepository' | 'stockSettings'>) {
+  constructor(
+    deps: Pick<Cradle, 'stockRepository' | 'stockSettings' | 'storageService' | 'labelsService' | 'floorService' | 'stockRollups'>,
+  ) {
     this.repo = deps.stockRepository;
     this.lazy = deps;
   }
@@ -109,8 +123,19 @@ export class StockEngine {
   async apply(tx: Tx, moves: readonly StockMove[], ctx: ApplyContext): Promise<ApplyResult> {
     const mode = await this.lazy.stockSettings.writesMode(tx);
     if (!(ctx.modes ?? ['WMS']).includes(mode)) throw frozen(mode);
-    for (const m of moves)
+    for (const m of moves) {
       if (!Number.isInteger(m.qty) || m.qty <= 0) throw new Error('stock move qty must be > 0');
+      if (m.unitCodes !== undefined && new Set(m.unitCodes).size !== m.qty)
+        throw new Error('unitCodes must list qty distinct codes');
+    }
+
+    // 0. D-74: bins that may get a NEW position are share-locked first (bins before positions, the
+    // count freeze's order), so a freeze snapshot can never miss stock placed while it runs.
+    const dimBins = new Set<string>();
+    for (const m of moves)
+      for (const ref of [m.source, m.target])
+        if (ref !== undefined && !('id' in ref) && ref.binId !== null) dimBins.add(ref.binId);
+    if (dimBins.size > 0) await this.lazy.storageService.lockBins(tx, [...dimBins], 'SHARE');
 
     // 1. Resolve dimension refs to position ids, then lock every position in id order.
     const batchIds = new Set<string>();
@@ -134,6 +159,13 @@ export class StockEngine {
       }
     const locked = await this.repo.lockPositions(tx, [...resolved.values()]);
     const pos = new Map(locked.map((p) => [p.id, p]));
+    // D-74: a count freeze blocks every move touching its bins (checked AFTER the position locks:
+    // a freeze committed meanwhile is seen here; the count's own adjustment is let through).
+    const binIds = [...new Set(locked.map((p) => p.binId).filter((b): b is string => b !== null))];
+    const freezes = (await this.repo.openFreezes(tx, binIds)).filter(
+      (f) => f.countTaskId !== ctx.freezeBypassCountId,
+    );
+    if (freezes.length > 0) throw binFrozen([...new Set(freezes.map((f) => f.binId))]);
     const need = (ref: PositionRef | undefined, side: string): PositionRow => {
       const id = ref === undefined ? undefined : resolved.get(ref);
       const p = id === undefined ? undefined : pos.get(id);
@@ -266,6 +298,14 @@ export class StockEngine {
         ctx.requestId ?? ctx.commandId,
       );
     }
+    // D-74 W1: movement-daily read model (debounced rebuild per warehouse).
+    for (const wid of new Set(ledger.map((l) => l.warehouseId))) this.lazy.stockRollups.noteMovement(wid);
+    // D-74 W8: released stock left a bin → one debounced replenishment scan for that warehouse.
+    for (const m of moves) {
+      const src = m.source === undefined ? undefined : pos.get(resolved.get(m.source) ?? '');
+      if (m.from === 'AVAILABLE' && src !== undefined && src.binId !== null)
+        this.lazy.floorService.noteDrained(src.warehouseId);
+    }
     return { movements: ledger.length, deltas: inv, positionIds: [...pos.keys()] };
   }
 
@@ -281,7 +321,14 @@ export class StockEngine {
     const serializedOps = ops.filter(
       (o) => batches.get((o.src ?? o.dst)?.batchId ?? '')?.serialized,
     );
+    const plain = ops.find((o) => o.move.unitCodes !== undefined && !serializedOps.includes(o));
+    if (plain !== undefined)
+      throw new ConflictError('This batch has no unit QR codes; move it by quantity', {
+        details: { reason: 'NOT_SERIALIZED' },
+      });
     if (serializedOps.length === 0) return;
+    // Parent labels whose units moved: the labels feature marks the ones now split BROKEN.
+    const parents = new Set<string>();
     const skus = new Map(
       (
         await this.repo.variants(
@@ -318,6 +365,29 @@ export class StockEngine {
         });
         continue;
       }
+      if (m.unitCodes !== undefined) {
+        if (src === undefined) throw new Error('unitCodes need a source position');
+        const exact = await this.repo.moveUnitsExact(tx, {
+          codes: m.unitCodes,
+          batchId: batch.id,
+          warehouseId: src.warehouseId,
+          binId: src.binId,
+          ownerType: src.ownerType,
+          from: m.from,
+          to: m.to,
+          toWarehouseId:
+            dst !== undefined ? dst.warehouseId : OUT_OF_WAREHOUSE.has(m.to) ? null : p.warehouseId,
+          toBinId: dst !== undefined ? dst.binId : null,
+          toOwnerType: (dst ?? p).ownerType,
+          shipmentId: m.shipmentId ?? null,
+        });
+        for (const x of exact.parents) parents.add(x);
+        if (exact.n !== m.qty)
+          throw new ConflictError('Some scanned units are not in that position with that status', {
+            details: { reason: 'UNIT_MISMATCH', expected: m.qty, matched: exact.n },
+          });
+        continue;
+      }
       const moved = await this.repo.moveUnits(tx, {
         batchId: batch.id,
         warehouseId: src === undefined ? null : src.warehouseId,
@@ -332,11 +402,13 @@ export class StockEngine {
         toOwnerType: (dst ?? p).ownerType,
         shipmentId: m.shipmentId ?? null,
       });
-      if (moved !== m.qty)
+      for (const x of moved.parents) parents.add(x);
+      if (moved.n !== m.qty)
         throw new Error(
-          `unit QR out of step for batch ${batch.batchNo}: moved ${moved} of ${m.qty} (${m.from} → ${m.to})`,
+          `unit QR out of step for batch ${batch.batchNo}: moved ${moved.n} of ${m.qty} (${m.from} → ${m.to})`,
         );
     }
+    if (parents.size > 0) await this.lazy.labelsService.unitsMoved(tx, [...parents]);
   }
 }
 

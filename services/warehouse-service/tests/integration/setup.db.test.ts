@@ -292,7 +292,7 @@ describe.skipIf(DB_URL === undefined)('warehouse setup screens against Postgres'
     ]);
   });
 
-  it('storage rules: saved NOT_ENFORCED, a same-zone conflict needs review', async () => {
+  it('storage rules: saved ENFORCED, a same-zone conflict needs review', async () => {
     const feed = '0193a5f2-7c1e-7b2a-9f00-00000000c001';
     const chem = '0193a5f2-7c1e-7b2a-9f00-00000000c002';
     await call(app, 'POST', `${base()}/zones`, admin, {
@@ -311,7 +311,7 @@ describe.skipIf(DB_URL === undefined)('warehouse setup screens against Postgres'
     });
     expect(created.statusCode, created.body).toBe(201);
     expect(data(created)).toMatchObject({
-      enforcement: 'NOT_ENFORCED',
+      enforcement: 'ENFORCED',
       minDistanceM: '3.05',
       warnings: [expect.objectContaining({ code: 'SAME_ZONE_CONFLICT' })],
     });
@@ -326,7 +326,7 @@ describe.skipIf(DB_URL === undefined)('warehouse setup screens against Postgres'
       activeRules: 1,
       restrictedItems: 1,
       itemsNeedingReview: 1,
-      enforcement: 'NOT_ENFORCED',
+      enforcement: 'ENFORCED',
     });
   });
 

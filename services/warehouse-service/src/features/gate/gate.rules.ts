@@ -23,7 +23,13 @@ export type ShipmentStage =
 
 export type Outcome = 'COMPLETED' | 'REJECTED';
 export type ShipmentAction = 'REEXPECT' | 'CANCEL';
-export type Purpose = 'INBOUND_CONSIGNMENT' | 'STOCK_TRANSFER' | 'CUSTOMER_RETURN' | 'OTHER';
+export type Purpose =
+  | 'INBOUND_CONSIGNMENT'
+  | 'STOCK_TRANSFER'
+  | 'CUSTOMER_RETURN'
+  | 'OTHER'
+  /** D-75 W11.12: outbound truck of a dispatch trip (outward pass + exit after departure). */
+  | 'DISPATCH_TRIP';
 export type DocType =
   | 'PURCHASE_ORDER'
   | 'DELIVERY_CHALLAN'
@@ -33,7 +39,9 @@ export type DocType =
   | 'PERMIT'
   | 'INSURANCE'
   | 'DRIVER_LICENCE'
-  | 'OTHER';
+  | 'OTHER'
+  | 'BATCH_COA'
+  | 'LR_RECEIPT';
 export type DocStatus = 'PENDING' | 'VERIFIED' | 'REJECTED' | 'EXEMPTED';
 export type ReconResult = 'WITHIN' | 'BREACH' | 'NO_DECLARED_WEIGHT';
 export type HoldResolution = 'ACCEPT_VARIANCE' | 'REWEIGH' | 'ACCEPT_WITH_DEBIT_NOTE';
@@ -73,7 +81,9 @@ export const FROM: Record<Action, readonly EntryStatus[]> = {
   TARE_HOLD: ['UNLOADED'],
   HOLD: ['UNLOADED', 'WEIGHED_OUT'],
   RESOLVE_ACCEPT: ['HELD'],
-  OUTWARD_PASS: ['WEIGHED_OUT', 'REJECTED'],
+  // D-75: a DISPATCH_TRIP truck is weighed on the trip; it leaves from any in-gate state once the
+  // trip departed (the service refuses ARRIVED / WEIGHED_IN / APPROVED for every other purpose).
+  OUTWARD_PASS: ['WEIGHED_OUT', 'REJECTED', 'ARRIVED', 'WEIGHED_IN', 'APPROVED'],
   EXIT: ['PASS_OUT'],
   CANCEL: ['ARRIVED'],
 };
@@ -135,13 +145,28 @@ export const stageOf = (
 
 // ── dashboard tabs ──
 
-export type Tab = 'all' | 'expected' | 'arrived' | 'inProgress' | 'blocked' | 'completed';
+export type Tab =
+  | 'all'
+  | 'expected'
+  | 'arrived'
+  | 'inProgress'
+  | 'blocked'
+  | 'completed'
+  | 'IN_TRANSIT'
+  | 'AT_DOCK'
+  | 'RECEIVING'
+  | 'RECEIVED';
 export const TAB_STAGES: Record<Exclude<Tab, 'all'>, readonly ShipmentStage[]> = {
   expected: ['EXPECTED'],
   arrived: ['ARRIVED'],
   inProgress: ['WEIGHED_IN', 'APPROVED', 'UNLOADING', 'UNLOADED', 'WEIGHED_OUT', 'PASS_OUT'],
   blocked: ['BLOCKED', 'HELD', 'REJECTED'],
   completed: ['COMPLETED'],
+  // D-74 02.114 incoming-shipment tabs (overlap the ones above; listed last so tabOf keeps the old tab).
+  IN_TRANSIT: ['EXPECTED'],
+  AT_DOCK: ['ARRIVED', 'WEIGHED_IN', 'APPROVED'],
+  RECEIVING: ['UNLOADING', 'UNLOADED'],
+  RECEIVED: ['WEIGHED_OUT', 'PASS_OUT', 'COMPLETED'],
 };
 export const tabOf = (stage: ShipmentStage): Exclude<Tab, 'all'> | null => {
   for (const [tab, stages] of Object.entries(TAB_STAGES))
@@ -161,6 +186,23 @@ export const STAGE_LABEL: Record<ShipmentStage, string> = {
   BLOCKED: 'Blocked',
   HELD: 'Held',
   REJECTED: 'Rejected',
+  COMPLETED: 'Completed',
+  CANCELLED: 'Cancelled',
+};
+
+/** D-74 W5.04: next step hint on the shipment review card. */
+export const STAGE_HINT: Record<ShipmentStage, string> = {
+  EXPECTED: 'Waiting for the vehicle at the gate',
+  ARRIVED: 'Capture the gross weight',
+  WEIGHED_IN: 'Verify documents and approve entry',
+  APPROVED: 'Send the vehicle to the bay for unloading',
+  UNLOADING: 'Unloading at the bay',
+  UNLOADED: 'Capture the tare weight',
+  WEIGHED_OUT: 'Issue the outward pass',
+  PASS_OUT: 'Record the exit',
+  BLOCKED: 'Resolve the block before continuing',
+  HELD: 'A supervisor must resolve the weight hold',
+  REJECTED: 'Turned away',
   COMPLETED: 'Completed',
   CANCELLED: 'Cancelled',
 };
@@ -368,6 +410,23 @@ export const DOC_LABEL: Record<DocType, string> = {
   INSURANCE: 'Insurance',
   DRIVER_LICENCE: 'Driver licence',
   OTHER: 'Other document',
+  BATCH_COA: 'Batch COA',
+  LR_RECEIPT: 'LR receipt (3PL)',
+};
+
+/** D-74 W5.03: checklist groups (vehicle papers vs shipment papers). */
+export const DOC_GROUP: Record<DocType, 'VEHICLE' | 'SHIPMENT'> = {
+  RC_BOOK: 'VEHICLE',
+  PERMIT: 'VEHICLE',
+  INSURANCE: 'VEHICLE',
+  DRIVER_LICENCE: 'VEHICLE',
+  PURCHASE_ORDER: 'SHIPMENT',
+  DELIVERY_CHALLAN: 'SHIPMENT',
+  INVOICE: 'SHIPMENT',
+  EWAY_BILL: 'SHIPMENT',
+  BATCH_COA: 'SHIPMENT',
+  LR_RECEIPT: 'SHIPMENT',
+  OTHER: 'SHIPMENT',
 };
 
 /** A YYYY-MM-DD date column that is before today (IST date string). */
@@ -573,12 +632,15 @@ export const GATE_DEFAULTS: GateSettings = {
     STOCK_TRANSFER: { pct: 1, perPalletKg: 25 },
     CUSTOMER_RETURN: { pct: 2, perPalletKg: 25 },
     OTHER: { pct: 1, perPalletKg: 25 },
+    DISPATCH_TRIP: { pct: 1, perPalletKg: 25 },
   },
   'gate.requiredDocs': {
     INBOUND_CONSIGNMENT: ['PURCHASE_ORDER', 'DELIVERY_CHALLAN', 'EWAY_BILL'],
     STOCK_TRANSFER: ['DELIVERY_CHALLAN', 'EWAY_BILL'],
     CUSTOMER_RETURN: ['DELIVERY_CHALLAN'],
     OTHER: [],
+    // The trip checklist holds the e-way bill / LR (fulfilment documents).
+    DISPATCH_TRIP: [],
   },
   'gate.slotMinutes': 90,
   'gate.delayGraceMinutes': 30,

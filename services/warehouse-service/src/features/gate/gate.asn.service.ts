@@ -9,7 +9,8 @@ import { dayBounds, localTime } from '../../middleware/time.js';
 import { isOverlapViolation } from '../docks/index.js';
 import type { WarehouseRecord } from '../warehouses/index.js';
 import type { AsnRow } from './gate.registers.repository.js';
-import { formatRegNo, normalizeRegNo } from './gate.rules.js';
+import { formatRegNo, maskMobile, normalizeRegNo } from './gate.rules.js';
+import type { DocumentInput } from './gate.shipments.service.js';
 import { conflict, isDuplicate } from './gate.support.js';
 
 export interface AsnInput {
@@ -21,7 +22,21 @@ export interface AsnInput {
   etaAt: string;
   declaredNetKg?: number | null;
   notes?: string | null;
-  lines: { variantId: string; qty: number; declaredNetKg?: number | null }[];
+  /** D-74 W5.02 transport header. */
+  transportType?: string | null;
+  carrierName?: string | null;
+  is3pl?: boolean;
+  driverName?: string | null;
+  driverMobile?: string | null;
+  sourceLocation?: string | null;
+  lines: {
+    variantId: string;
+    qty: number;
+    declaredNetKg?: number | null;
+    uom?: string | null;
+    ownerType?: 'FARMX' | 'SOR' | 'JIT' | null;
+    description?: string | null;
+  }[];
 }
 
 export interface ConvertInput {
@@ -75,6 +90,7 @@ export class GateAsnService {
       | 'stockService'
       | 'restockService'
       | 'runInTransaction'
+      | 'gateRepository'
     >,
   ) {}
 
@@ -109,6 +125,20 @@ export class GateAsnService {
       action: ACTION[a.status] ?? 'VIEW',
       source: a.source,
       notes: a.notes,
+      // D-74 W5.02 / W5.12 review header
+      expectedUnitsLabel: `${String(expectedUnits)} units`,
+      arrivalLabel: `${a.etaAt.toISOString().slice(0, 10)} · ${localTime(a.etaAt, w.timezone)}`,
+      dock: { bookingId: a.dockBookingId, code: null, slot: null },
+      transportType: a.transportType,
+      carrierName: a.carrierName,
+      is3pl: a.is3pl,
+      driverName: a.driverName,
+      driverMobileMasked: maskMobile(a.driverMobile),
+      sourceLocation: a.sourceLocation,
+      destination: { warehouseId: a.warehouseId },
+      submittedBy: a.createdBy,
+      submittedAt: a.createdAt.toISOString(),
+      awaitingDocuments: a.awaitingDocuments,
       matchIssues: issues,
       matchBanner:
         a.status === 'MATCHED' || a.status === 'PARTIALLY_CONVERTED' || a.status === 'CONVERTED'
@@ -138,6 +168,11 @@ export class GateAsnService {
         convertedQty: l.convertedQty,
         remainingQty: l.qty - l.convertedQty,
         declaredNetKg: l.declaredNetKg === null ? null : num(l.declaredNetKg),
+        uom: l.uom,
+        ownerType: l.ownerType,
+        ownerLabel: l.ownerType === null ? null : l.ownerType === 'SOR' ? 'SOR' : 'Purchase',
+        consignmentNo: a.restockRequestNo,
+        description: l.description,
       })),
       version: a.version,
       createdAt: a.createdAt.toISOString(),
@@ -278,6 +313,12 @@ export class GateAsnService {
               : null),
           source,
           notes: input.notes ?? null,
+          transportType: input.transportType ?? null,
+          carrierName: input.carrierName ?? null,
+          is3pl: input.is3pl ?? false,
+          driverName: input.driverName ?? null,
+          driverMobile: input.driverMobile ?? null,
+          sourceLocation: input.sourceLocation ?? null,
           createdBy: userId,
           status: 'RECEIVED',
           lines: {
@@ -289,6 +330,9 @@ export class GateAsnService {
               packLabel: variants.get(l.variantId)?.packLabel ?? null,
               qty: l.qty,
               declaredNetKg: l.declaredNetKg ?? null,
+              uom: l.uom ?? null,
+              ownerType: l.ownerType ?? null,
+              description: l.description ?? null,
             })),
           },
         });
@@ -365,6 +409,79 @@ export class GateAsnService {
    * ASN (all or some lines) → one inbound shipment, one transaction: ASN FOR UPDATE, converted
    * qty incremented FIRST, then the shipment is created with the PO locked and re-checked.
    */
+  // ── D-74 W5.02 documents / W5.12a link ──
+
+  async documents(caller: Caller, id: string) {
+    const a = await this.repo.asn(id);
+    if (a === null) throw new NotFoundError('ASN');
+    const w = await this.support.warehouse(caller, a.warehouseId, 'gate.view');
+    return this.deps.gateShipments.asnDocuments(a.id, w);
+  }
+
+  async attachDocument(caller: Caller, id: string, input: DocumentInput) {
+    const a = await this.repo.asn(id);
+    if (a === null) throw new NotFoundError('ASN');
+    if (a.status === 'CANCELLED') throw conflict('STALE_STATE', 'The ASN is cancelled');
+    return this.deps.gateShipments.attachAsnDocument(caller, a, input);
+  }
+
+  /** Asks the vendor for a document (flag + audit; the vendor channel is Future). */
+  async requestDocument(caller: Caller, id: string, input: { docType: string; note?: string | null }) {
+    const a0 = await this.repo.asn(id);
+    if (a0 === null) throw new NotFoundError('ASN');
+    const w = await this.support.warehouse(caller, a0.warehouseId, 'gate.operate');
+    await this.deps.runInTransaction(async (tx) => {
+      const a = await this.repo.lockAsn(tx, id);
+      if (a === null) throw new NotFoundError('ASN');
+      await this.repo.updateAsn(tx, id, { awaitingDocuments: true });
+      await this.support.audit(tx, caller, 'gate.asn_document_requested', 'asn', id, {
+        docType: input.docType,
+        note: input.note ?? null,
+      });
+    });
+    await this.support.bump(w.id);
+    return this.get(caller, id);
+  }
+
+  /** Matches the ASN to an existing EXPECTED shipment of the same vendor (instead of convert). */
+  async linkShipment(caller: Caller, id: string, shipmentId: string) {
+    const a0 = await this.repo.asn(id);
+    if (a0 === null) throw new NotFoundError('ASN');
+    const w = await this.support.warehouse(caller, a0.warehouseId, 'gate.operate');
+    await this.deps.runInTransaction(async (tx) => {
+      const a = await this.repo.lockAsn(tx, id);
+      if (a === null) throw new NotFoundError('ASN');
+      if (a.status === 'CANCELLED' || a.status === 'CONVERTED')
+        throw conflict('STALE_STATE', 'The ASN is closed', { status: a.status });
+      const s = await this.deps.gateRepository.lockShipment(tx, shipmentId);
+      if (s?.warehouseId !== a.warehouseId) throw new NotFoundError('Inbound shipment');
+      if (s.vendorId !== a.vendorId)
+        throw new ValidationError([{ path: 'body.shipmentId', message: 'belongs to another vendor' }]);
+      if (s.asnId !== null && s.asnId !== id)
+        throw conflict('ALREADY_LINKED', 'The shipment is linked to another ASN');
+      if (s.stage === 'COMPLETED' || s.stage === 'CANCELLED' || s.stage === 'REJECTED')
+        throw conflict('STALE_STATE', 'The shipment is closed', { status: s.stage });
+      await this.deps.gateRepository.updateShipment(tx, shipmentId, {
+        asnId: id,
+        ...(s.restockRequestId === null && a.restockRequestId !== null
+          ? { restockRequestId: a.restockRequestId, restockRequestNo: a.restockRequestNo }
+          : {}),
+      });
+      for (const l of a.lines) {
+        const sl = s.lines.find((x) => x.variantId === l.variantId);
+        const take = Math.min(l.qty - l.convertedQty, sl?.expectedQty ?? 0);
+        if (take > 0) await this.repo.addConverted(tx, id, l.lineNo, take);
+      }
+      const after = await this.repo.asn(id, tx);
+      const done = (after?.lines ?? []).every((l) => l.convertedQty >= l.qty);
+      await this.repo.updateAsn(tx, id, { status: done ? 'CONVERTED' : 'PARTIALLY_CONVERTED' });
+      await this.deps.gateRepository.repointAsnDocuments(tx, id, shipmentId);
+      await this.support.audit(tx, caller, 'gate.asn_linked', 'asn', id, { shipmentId });
+    });
+    await this.support.bump(w.id);
+    return this.get(caller, id);
+  }
+
   async convert(caller: Caller, id: string, input: ConvertInput) {
     const a0 = await this.repo.asn(id);
     if (a0 === null) throw new NotFoundError('ASN');
@@ -420,6 +537,8 @@ export class GateAsnService {
         const sid = await this.deps.gateShipments.createInTx(tx, caller, w, shipmentInput, prep, {
           asnId: id,
         });
+        // D-74: ASN documents move to the first shipment made from it.
+        await this.deps.gateRepository.repointAsnDocuments(tx, id, sid);
         const after = await this.repo.asn(id, tx);
         const done = (after?.lines ?? []).every((l) => l.convertedQty >= l.qty);
         await this.repo.updateAsn(tx, id, { status: done ? 'CONVERTED' : 'PARTIALLY_CONVERTED' });

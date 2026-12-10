@@ -8,7 +8,7 @@ export const ADMIN_RULES_TAG = 'Admin Warehouse Storage Rules';
 const T = ADMIN_RULES_TAG;
 const conf = 'warehouse.configure';
 const NOT_ENFORCED =
-  'Rules are SAVED and checked for consistency but NOT ENFORCED until put-away (W8) places stock: every response carries `enforcement: "NOT_ENFORCED"`; show a "Saved, enforced when put-away goes live" badge, never "blocked" or "compliant". Minimum distance is measured between zones (same zone = 0 m).';
+  'D-74: rules are ENFORCED by the shared bin compatibility validator (put-away suggest / allocate / confirm, replenishment, bin transfer, `POST /stock/moves`): a breach is 422 `INCOMPATIBLE_BIN` with `reasons[]` (SEGREGATION, FOOD_GRADE, HAZARD). Every response carries `enforcement: "ENFORCED"`. Minimum distance is measured between zones (same zone = 0 m).';
 
 const category = Joi.object({ id: Joi.string().guid(), name: Joi.string().allow(null) });
 const rule = Joi.object({
@@ -22,7 +22,7 @@ const rule = Joi.object({
   notes: Joi.string().allow(null),
   status: Joi.string(),
   version: Joi.number().integer(),
-  enforcement: Joi.string().valid('NOT_ENFORCED'),
+  enforcement: Joi.string().valid('ENFORCED'),
   warnings: Joi.array().items(Joi.object({ code: Joi.string(), message: Joi.string() })),
 }).meta({ className: 'StorageRule' });
 

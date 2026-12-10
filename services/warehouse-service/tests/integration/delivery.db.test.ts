@@ -123,6 +123,8 @@ const dispatched = async (qty: number, buyer: string) => {
       driverId,
     }),
   );
+  // Pre-D-75 depart rules (no checklist / scan-out): mark it as an old trip.
+  await app.diContainer.resolve('db').wmsTrip.update({ where: { id: trip.id }, data: { flowVersion: 0 } });
   const dep = await call(app, 'POST', `/wms/dispatch/trips/${trip.id}/depart`, admin, {});
   expect(dep.statusCode, dep.body).toBe(200);
   return { orderId, orderNo, shipmentId: sid, tripId: trip.id };
@@ -134,7 +136,9 @@ const otpOf = async (buyer: string, orderId: string) =>
   )[0];
 
 const closeTrip = (tripId: string) =>
-  call(app, 'POST', `/wms/dispatch/trips/${tripId}/complete`, admin);
+  call(app, 'POST', `/wms/dispatch/trips/${tripId}/complete`, admin, {
+    closureNote: 'Closed by the delivery test',
+  });
 
 describe.skipIf(DB_URL === undefined)('D-57b delivery against Postgres', () => {
   beforeAll(async () => {
@@ -203,7 +207,7 @@ describe.skipIf(DB_URL === undefined)('D-57b delivery against Postgres', () => {
     const r = await call(
       app,
       'POST',
-      '/wms/stock/receipts',
+      '/admin/wms/stock/receipts',
       admin,
       {
         warehouseId: W,

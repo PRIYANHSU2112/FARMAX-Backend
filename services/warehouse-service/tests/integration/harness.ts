@@ -196,6 +196,8 @@ export const orderService = {
   }[],
   invoiceAnswer: null as
     null | { ok: false; conflict: { message: string; details: unknown } } | 'UNAVAILABLE',
+  /** D-75: shipments refused once (409 INVOICE_INVALID) on their next call — the two-pass case. */
+  refuseOnce: new Set<string>(),
   /** Invoices issued per shipment id (the stub's "order-service"). */
   invoices: new Map<string, { docNo: string; linesHash: string }>(),
 };
@@ -294,6 +296,7 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
     // Category checks are skipped when the catalog cannot be read (null).
     catalogClient: asValue({ categories: () => Promise.resolve(null) } as never),
     orderClient: asValue({
+      invoiceLookup: () => Promise.resolve(null),
       issueShipmentInvoice: (
         orderId: string,
         shipmentId: string,
@@ -308,6 +311,11 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
             }),
           );
         if (a !== null) return Promise.resolve(a);
+        if (orderService.refuseOnce.delete(shipmentId))
+          return Promise.resolve({
+            ok: false,
+            conflict: { message: 'Invoiced quantity exceeds the order line', details: { reason: 'INVOICE_INVALID' } },
+          });
         const prev = orderService.invoices.get(shipmentId);
         const replayed = prev?.linesHash === body.linesHash;
         const docNo = replayed

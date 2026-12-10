@@ -453,9 +453,9 @@ export class DocksService {
 
   // ── D-62 gate: INBOUND appointments inside the gate's transaction ──
 
-  /** ACTIVE doors that take INBOUND (unloading / both). */
-  inboundDoors(warehouseId: string): Promise<DoorRow[]> {
-    return this.repo.inboundDoors(warehouseId);
+  /** ACTIVE doors that take INBOUND (unloading / both); `outbound` = loading / both (D-75 dispatch trucks). */
+  inboundDoors(warehouseId: string, outbound = false): Promise<DoorRow[]> {
+    return this.repo.inboundDoors(warehouseId, outbound);
   }
 
   /** INBOUND bookings planned to start in [from, to). */

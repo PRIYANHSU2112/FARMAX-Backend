@@ -100,7 +100,7 @@ const receive = (warehouseId: string, binId: string, qty: number) =>
   call(
     app,
     'POST',
-    '/wms/stock/receipts',
+    '/admin/wms/stock/receipts',
     admin,
     {
       warehouseId,

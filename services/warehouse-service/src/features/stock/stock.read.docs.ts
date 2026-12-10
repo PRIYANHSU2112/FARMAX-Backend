@@ -29,6 +29,12 @@ const totals = Joi.object({
   asOf: Joi.string(),
 }).meta({ className: 'StockTotals' });
 
+const stockValueDoc = Joi.object({
+  amount: Joi.string().example('1245000.00').description('₹, units × selling price, else MRP'),
+  basis: Joi.string().valid('SELLING', 'MRP', 'MIXED'),
+  sellingPricedPct: Joi.number().description('Share of priced units valued at selling price'),
+});
+
 const record = Joi.object({
   positionId: Joi.string(),
   product: Joi.object({
@@ -54,6 +60,7 @@ const record = Joi.object({
   expiryDate: Joi.string().allow(null),
   ownership: Joi.string(),
   reviewFields: Joi.array().items(Joi.string()),
+  levelStatus: Joi.string().valid('IN', 'LOW', 'OUT').allow(null).description('SKU available vs minimum at this warehouse'),
 }).meta({ className: 'StockRecord' });
 
 const movement = Joi.object({
@@ -69,6 +76,8 @@ const movement = Joi.object({
     .description('Signed for receipts / issues / transfers; plain qty for status changes'),
   signed: Joi.boolean(),
   reference: Joi.string().allow(null).example('TR-2611-0041'),
+  refNo: Joi.string().allow(null).example('PA-2612-0007'),
+  actorName: Joi.string().allow(null).example('System'),
 }).meta({ className: 'StockMovement' });
 
 const alert = Joi.object({
@@ -107,9 +116,9 @@ export const stockReadDocs = (aud: 'panel' | 'admin') => {
       }),
       description: `On hold = QC hold + quarantined + damaged + expired + returned. ${CACHE}`,
     }),
-    landingByCategory: d('W4.00 Stock by category (+ location text, top mover)', {
+    landingByCategory: d('W4.00 Stock by category or brand (+ location text, top mover)', {
       data: Joi.object().unknown(true),
-      description: `Top root categories by physical qty with share %, the zones / rack ranges holding them ("Racks B-01–B-08 · Dry Zone"), an "Others" bucket, active segment count and the most issued SKU of the last 7 days. ${CACHE}`,
+      description: `D-74: \`groupBy=brand\` returns brand segments (\`brandId\`, no location text); every segment has \`skuCount\` (SKUs in stock). Top root categories by physical qty with share %, the zones / rack ranges holding them ("Racks B-01–B-08 · Dry Zone"), an "Others" bucket, active segment count and the most issued SKU of the last 7 days. ${CACHE}`,
     }),
     landingStatusMix: d('W4.00 Stock by status + fulfilment readiness', {
       data: Joi.object().unknown(true),
@@ -117,20 +126,101 @@ export const stockReadDocs = (aud: 'panel' | 'admin') => {
     }),
     categoryMatrix: d('Inspect matrix (category × warehouse)', {
       data: Joi.object().unknown(true),
-      description: CACHE,
+      description: `D-74 03.01: \`groupBy=brandCategory\` returns one row per brand × root category (\`brand{id,name}\`). ${CACHE}`,
+    }),
+    productsKpis: d('D-74 03.49 Product KPIs + health donut', {
+      data: Joi.object({
+        totalSkus: Joi.number().integer(),
+        inStock: Joi.number().integer().description('Available above the minimum'),
+        lowStock: Joi.number().integer(),
+        outOfStock: Joi.number().integer(),
+        nonMoving: Joi.number().integer().description('Velocity DEAD: in stock, nothing issued for 90 days (nightly job)'),
+        stockValue: Joi.object({ amount: Joi.string(), basis: Joi.string().valid('SELLING', 'MRP', 'MIXED'), sellingPricedPct: Joi.number() }),
+        health: Joi.object({ inStockPct: Joi.number(), lowPct: Joi.number(), outPct: Joi.number(), nonMovingPct: Joi.number() }),
+        asOf: Joi.string(),
+      }),
+      description: `Shares are of all SKUs; non-moving overlaps the stock states. ${CACHE}`,
+    }),
+    productsCsv: d('D-74 03.49 Export product list CSV (same filters)', {
+      description: 'Streamed `text/csv`, at most 50,000 rows; cells starting with = + - @ are neutralised. 5 exports / minute.',
+    }),
+    slowMoving: d('D-74 03.49 Slow moving SKUs', {
+      data: Joi.array().items(Joi.object().unknown(true)),
+      description: 'In stock with no issue for `days` (default 60); never-issued first. Rows per warehouse × SKU: `variant`, `onHand`, `lastIssuedAt`, `daysSinceLastIssue`, `velocityClass`.',
+    }),
+    ageing: d('D-74 03.01 Ageing & turnover buckets', {
+      data: Joi.object().unknown(true),
+      description: `Units and share per age bucket by position receipt date; \`buckets=30,90\` → 0–30, 31–90, > 90. ${CACHE}`,
+    }),
+    lookups: d('D-74 Reason codes and status labels', {
+      data: Joi.object().unknown(true),
+      description: 'Adjustment, quality review (hold), relabel and variance-resolution codes; movement types, quality statuses and ownership labels. Codes are the enums the write routes accept.',
     }),
     products: list(
       'Product list (one row per SKU)',
       Joi.object().unknown(true),
-      'Search (SKU / name / brand), category (incl. sub-categories), brand, vendor, stock state (ok / low / out), warehouse; sort by name / available / on hand.',
+      'D-74 rows add `levelPct` (on hand vs target, else minimum), `primaryBin`, `binCount` and `value` (selling price, else MRP); `tab=in|low|out`. Search (SKU / name / brand), category (incl. sub-categories), brand, vendor, stock state (ok / low / out), warehouse; sort by name / available / on hand.',
+    ),
+    accountingKpis: d('D-74 Physical vs accounting stock KPIs (01.01, 03.01)', {
+      data: Joi.object({
+        physical: Joi.number().integer().description('Every custody status (in transit excluded)'),
+        accounting: Joi.number().integer().description('physical − unposted (book stock after GRN)'),
+        unposted: Joi.object({
+          pendingGrn: Joi.number().integer().description('Accepted at CN, QC hold, GRN not posted'),
+          rejected: Joi.number().integer().description('Damaged / held at receipt, awaiting disposal'),
+        }),
+        pendingCountDelta: Joi.number().integer().description('Units in adjustments awaiting approval'),
+        stockValue: stockValueDoc,
+        asOf: Joi.string(),
+      }),
+      description: CACHE,
+    }),
+    reconciliation: d('D-74 End-of-day reconciliation (01.01)', {
+      data: Joi.object({
+        date: Joi.string(),
+        opening: Joi.number().integer().allow(null),
+        inbound: Joi.number().integer(),
+        outbound: Joi.number().integer(),
+        adjustments: Joi.number().integer(),
+        closing: Joi.number().integer().allow(null),
+        physical: Joi.number().integer().allow(null),
+        accounting: Joi.number().integer().allow(null),
+        variance: Joi.number().integer().allow(null),
+        unpostedReceivings: Joi.object({ pendingGrn: Joi.number(), rejected: Joi.number() }).allow(null),
+        pendingAdjustments: Joi.number().integer().allow(null),
+        status: Joi.string().valid('MATCHED', 'PENDING', 'NOT_AVAILABLE'),
+        asOf: Joi.string(),
+      }),
+      description: `\`date\` (IST, default today, ≤ 92 days back; future → 422). MATCHED = nothing unposted and no count adjustment pending. Past days carry ledger flows only (snapshot fields null). ${CACHE}`,
+    }),
+    unposted: list(
+      'D-74 Unposted receivings drill-down (GRN pending / rejected awaiting disposal)',
+      Joi.object({
+        receiptId: Joi.string(),
+        cnNo: Joi.string(),
+        receivingId: Joi.string().allow(null),
+        warehouse: named,
+        vendor: named.allow(null),
+        receivedAt: Joi.string(),
+        ageHours: Joi.number().integer(),
+        pendingGrnQty: Joi.number().integer(),
+        rejectedUnpostedQty: Joi.number().integer(),
+      }),
+      'Oldest first; keyset paging only (`cursor`).',
     ),
     overviewKpis: d('W4.01 KPIs (on hand, available, reserved, QC hold, damaged, quarantined)', {
-      data: totals,
+      data: totals.keys({
+        nearExpiryBatches: Joi.number().integer(),
+        daysOnHand: Joi.number().integer().allow(null).description('On hand ÷ average daily issue (30 days)'),
+        sorPct: Joi.number(),
+        outrightPct: Joi.number().description('FarmX + JIT share'),
+      }),
       description: CACHE,
     }),
     overviewWarehouses: d('W4.01 Warehouse stock table (+ share of stock)', {
       data: Joi.array().items(Joi.object().unknown(true)),
-      description: CACHE,
+      meta: Joi.object({ totals: Joi.object({ inflow: Joi.number(), outflow: Joi.number(), net: Joi.number() }), asOf: Joi.string() }),
+      description: `D-74 rows add \`physical\`, \`accounting\`, \`inToday\` / \`outToday\` (movement-daily, ≤ 60 s behind) and \`utilizationPct\` (bins holding stock ÷ active bins); \`meta.totals\` is today's inflow / outflow / net. ${CACHE}`,
     }),
     overviewStatusMix: d('W4.01 Stock status donut', {
       data: Joi.object().unknown(true),
@@ -176,7 +266,10 @@ export const stockReadDocs = (aud: 'panel' | 'admin') => {
       Joi.object().unknown(true),
       'Unit QR (FX-<batch>-<seq>), bin and status; serialized batches only.',
     ),
-    unit: d('View one unit (QR)', { data: Joi.object().unknown(true) }),
+    unit: d('View one unit (QR)', {
+      data: Joi.object().unknown(true),
+      description: 'D-74 W7 adds parentCode, print / scan status, label {jobNo, receiptId, cnNo, grnNo, lineNo}, receiptId, cnNo, grnNo and history[] (prints, reprints, scans; newest first). Legacy units without a label job: nulls and [].',
+    }),
     batchQuality: d('W4.04 COA & quality tab', {
       data: Joi.object().unknown(true),
       description:
@@ -197,8 +290,17 @@ export const stockReadDocs = (aud: 'panel' | 'admin') => {
     }),
     ownershipKpis: d('W4.10 Ownership KPIs (SOR, FarmX, JIT)', {
       data: Joi.object().unknown(true),
-      description: CACHE,
+      description: `Per owner: \`onHand\`, \`pctOfTotal\`, \`value\` (selling price, else MRP); SOR adds \`vendorCount\`. ${CACHE}`,
     }),
+    ownershipAgeing: d('D-74 01.05 Ownership ageing & return buckets', {
+      data: Joi.object().unknown(true),
+      description: `Units per age bucket of one owner model (default SOR, \`buckets=30,60,90\`); SOR adds \`returnDue\` (units older than 90 days, debit note on day 91). ${CACHE}`,
+    }),
+    ownershipVendors: list(
+      'D-74 01.05 Ownership by vendor',
+      Joi.object().unknown(true),
+      'Per vendor: `vendor{id,code,name,gstin}`, `activeSkus`, `units`, `value`, `ageingOver60`, `returnDue` (SOR only). Keyset paging (`cursor`); `q` matches vendor name or code.',
+    ),
     ownership: list('W4.10 Stock by ownership', Joi.object().unknown(true)),
     alertKpis: d('W4.06 Depletion KPIs', { data: Joi.object().unknown(true), description: CACHE }),
     alerts: list(

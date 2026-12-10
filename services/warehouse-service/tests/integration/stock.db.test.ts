@@ -38,6 +38,7 @@ const ALL = [
 const admin = staff(ALL);
 const admin2 = staff(ALL);
 const viewer = staff(['warehouse.view', 'inventory.view']);
+const superAdmin = staff([...ALL, 'inventory.adjust_major']);
 const A = randomUUID();
 const B = randomUUID();
 const MMB = `MM-${B.slice(0, 4).toUpperCase()}`;
@@ -153,7 +154,7 @@ describe.skipIf(DB_URL === undefined)('D-57a stock core against Postgres', () =>
     const res = await call(
       app,
       'POST',
-      '/wms/stock/receipts',
+      '/admin/wms/stock/receipts',
       admin,
       {
         warehouseId: w,
@@ -223,14 +224,14 @@ describe.skipIf(DB_URL === undefined)('D-57a stock core against Postgres', () =>
         { variantId: B, batchNo: MMB, expiryDate: '2027-06-30', qty: 20, binId: bins[1] },
       ],
     };
-    const first = await call(app, 'POST', '/wms/stock/receipts', admin, body, key);
+    const first = await call(app, 'POST', '/admin/wms/stock/receipts', admin, body, key);
     expect(first.statusCode, first.body).toBe(201);
     const r = data<{ id: string; cnNo: string; lines: { batchNo: string; status: string }[] }>(
       first,
     );
     expect(r.cnNo).toMatch(/^CN-\d{4}-\d{4}$/);
     expect(r.lines[0]).toMatchObject({ batchNo: 'LF-2608', status: 'QC_HOLD' });
-    const again = await call(app, 'POST', '/wms/stock/receipts', admin, body, key);
+    const again = await call(app, 'POST', '/admin/wms/stock/receipts', admin, body, key);
     expect(data<{ id: string }>(again).id).toBe(r.id);
     expect(await summary(A)).toMatchObject({ qcHold: 40, available: 10 });
 
@@ -349,7 +350,7 @@ describe.skipIf(DB_URL === undefined)('D-57a stock core against Postgres', () =>
     expect(await summary(A)).toMatchObject({ expiryUnknown: 5 });
   });
 
-  it('adjustments: small applies, large waits for a second person', async () => {
+  it('adjustments: always wait for a checker; the matrix tier decides who (D-74)', async () => {
     const pos = await app.diContainer.resolve('db').wmsStockPosition.findFirstOrThrow({
       where: { warehouseId: w, variantId: A, binId: bins[0] ?? null },
     });
@@ -365,7 +366,12 @@ describe.skipIf(DB_URL === undefined)('D-57a stock core against Postgres', () =>
       },
       idem(),
     );
-    expect(data<{ status: string; adjNo: string }>(small)).toMatchObject({ status: 'APPLIED' });
+    const s1 = data<{ id: string; status: string; version: number; approvalTier: number }>(small);
+    expect(s1).toMatchObject({ status: 'PENDING_APPROVAL', approvalTier: 1 });
+    const okSmall = await call(app, 'POST', `/wms/stock/adjustments/${s1.id}/approve`, admin2, { expectedVersion: s1.version });
+    expect(data<{ status: string }>(okSmall).status).toBe('APPLIED');
+    const preview = await call(app, 'GET', '/wms/stock/adjustments/approval-preview?units=60', admin);
+    expect(data<{ tier: number; permission: string }>(preview)).toMatchObject({ tier: 2, permission: 'inventory.adjust_major' });
     const big = data<{ id: string; status: string; version: number }>(
       await call(
         app,
@@ -385,8 +391,10 @@ describe.skipIf(DB_URL === undefined)('D-57a stock core against Postgres', () =>
       expectedVersion: big.version,
     });
     expect(self.statusCode).toBe(403);
+    const lowTier = await call(app, 'POST', `/wms/stock/adjustments/${big.id}/approve`, admin2, { expectedVersion: big.version });
+    expect(lowTier.statusCode).toBe(403);
     const before = (await summary(A))?.available ?? 0;
-    const ok = await call(app, 'POST', `/wms/stock/adjustments/${big.id}/approve`, admin2, {
+    const ok = await call(app, 'POST', `/wms/stock/adjustments/${big.id}/approve`, superAdmin, {
       expectedVersion: big.version,
       note: 'Verified by count',
     });

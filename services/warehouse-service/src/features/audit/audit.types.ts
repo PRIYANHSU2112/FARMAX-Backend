@@ -56,7 +56,37 @@ export type AuditTarget =
   | 'asn'
   | 'gate_visitor'
   | 'outward_material'
-  | 'security_check';
+  | 'security_check'
+  // D-74
+  | 'approval_rule'
+  | 'receiving'
+  | 'receiving_variance'
+  | 'debit_note'
+  | 'receiving_disposal'
+  | 'label_consignment'
+  | 'label_job'
+  | 'label'
+  | 'label_print_job'
+  | 'barcode_map'
+  | 'floor_task'
+  | 'floor_approval'
+  | 'putaway_strategy'
+  | 'count_task'
+  | 'count_schedule'
+  | 'alert'
+  // D-75 picking, packing, dispatch, fleet
+  | 'short_pick'
+  | 'pick_wave'
+  | 'pick_container'
+  | 'pack_station'
+  | 'pack_material'
+  | 'pack_material_request'
+  | 'package'
+  | 'shipment_document'
+  | 'courier_consignment'
+  | 'tracking_link'
+  | 'trip_cost'
+  | 'vehicle_service';
 
 export interface AuditEntry {
   action: string;

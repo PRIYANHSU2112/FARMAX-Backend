@@ -115,7 +115,7 @@ const receive = async (
   const res = await call(
     app,
     'POST',
-    '/wms/stock/receipts',
+    '/admin/wms/stock/receipts',
     admin,
     { warehouseId, lines, ...extra },
     idem(),

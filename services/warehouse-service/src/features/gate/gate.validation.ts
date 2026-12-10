@@ -38,6 +38,7 @@ const PURPOSE = Joi.string().valid(
   'STOCK_TRANSFER',
   'CUSTOMER_RETURN',
   'OTHER',
+  'DISPATCH_TRIP',
 );
 export const DOC_TYPES = [
   'PURCHASE_ORDER',
@@ -49,6 +50,8 @@ export const DOC_TYPES = [
   'INSURANCE',
   'DRIVER_LICENCE',
   'OTHER',
+  'BATCH_COA',
+  'LR_RECEIPT',
 ] as const;
 const DOC_TYPE = Joi.string().valid(...DOC_TYPES);
 const RECEIPT = Joi.string()
@@ -59,6 +62,12 @@ const PAGE = { cursor: PAGING.cursor, limit: PAGING.limit };
 const wh = { warehouseId: ID.required() };
 export const whQuery = { querystring: Joi.object(wh) };
 export const whDateQuery = { querystring: Joi.object({ ...wh, date: DATE }) };
+export const liveQuery = {
+  querystring: Joi.object({
+    ...wh,
+    tab: Joi.string().valid('AT_GATE', 'WEIGHBRIDGE', 'BLOCKED').default('AT_GATE'),
+  }),
+};
 export const whPageQuery = { querystring: Joi.object({ ...wh, ...PAGE }) };
 export const idParam = { params: Joi.object({ id: ID.required() }) };
 const passNoParam = Joi.object({
@@ -90,7 +99,18 @@ export const productsQuery = {
 
 // ── dashboard ──
 
-const TAB = Joi.string().valid('all', 'expected', 'arrived', 'inProgress', 'blocked', 'completed');
+const TAB = Joi.string().valid(
+  'all',
+  'expected',
+  'arrived',
+  'inProgress',
+  'blocked',
+  'completed',
+  'IN_TRANSIT',
+  'AT_DOCK',
+  'RECEIVING',
+  'RECEIVED',
+);
 const listFilters = {
   ...wh,
   statuses: Joi.string()
@@ -159,7 +179,13 @@ export const shipmentSchema = {
     ...shipmentFields,
     transportType: VEHICLE_TYPE.required(),
     etaAt: ISO.required(),
-    lines: LINES.required(),
+    // D-75: an outbound DISPATCH_TRIP truck carries no expected products.
+    // Base array with .when (not Joi.when): the admin form keeps the line editor.
+    lines: LINES.when('purpose', {
+      is: 'DISPATCH_TRIP',
+      then: Joi.array().min(0).default([]),
+      otherwise: Joi.required(),
+    }),
     documents: DOCS,
   }).custom(netNotAboveGross),
 };
@@ -216,6 +242,8 @@ const GROSS = Joi.object({
   slipNo: Joi.string().trim().max(40).allow(null, ''),
   slipReceipt: RECEIPT.allow(null),
 });
+/** Manual reefer reading (°C, one decimal). */
+const TEMP_C = Joi.number().min(-40).max(40).precision(1).allow(null);
 export const entrySchema = {
   body: Joi.object({
     shipmentId: ID.required(),
@@ -224,9 +252,11 @@ export const entrySchema = {
     driverName: NAME.required(),
     driverMobile: MOBILE.required(),
     driverLicenceNo: Joi.string().trim().max(30).allow(null, ''),
+    driverLicenceValidUntil: DATE.allow(null),
+    reeferTempC: TEMP_C,
     driverVerified: Joi.boolean(),
     arrivedAt: ISO,
-    dockDoorId: ID.allow(null),
+    dockDoorId: ID.required().description('D-74 W5.05: the bay is required'),
     plateNote: Joi.string().trim().max(300).allow(null, ''),
     gross: GROSS,
   }),
@@ -240,8 +270,10 @@ export const entryPatchSchema = {
     driverName: NAME,
     driverMobile: MOBILE,
     driverLicenceNo: Joi.string().trim().max(30).allow(null, ''),
+    driverLicenceValidUntil: DATE.allow(null),
+    reeferTempC: TEMP_C,
     driverVerified: Joi.boolean(),
-    dockDoorId: ID.allow(null),
+    dockDoorId: ID,
     plateNote: Joi.string().trim().max(300).allow(null, ''),
   }).min(2),
 };
@@ -315,7 +347,17 @@ export const weighSchema = {
     slipReceipt: RECEIPT.allow(null),
   }),
 };
-export const holdSchema = { ...idParam, body: Joi.object({ note: REASON.required() }) };
+export const holdSchema = {
+  ...idParam,
+  body: Joi.object({
+    reasonCode: Joi.string().valid('MANUAL', 'WEIGHT_VARIANCE').default('MANUAL'),
+    note: REASON.allow(null, '').when('reasonCode', {
+      is: 'WEIGHT_VARIANCE',
+      otherwise: REASON.required(),
+    }),
+  }),
+};
+export const OVERRIDE_REASONS = ['SENSOR_UNAVAILABLE', 'SCALE_ERROR', 'CORRECTION', 'OTHER'] as const;
 export const resolveSchema = {
   ...idParam,
   body: Joi.object({
@@ -335,7 +377,14 @@ export const resolveSchema = {
 };
 export const overrideSchema = {
   ...idParam,
-  body: Joi.object({ weightKg: KG.required(), reason: REASON.required(), scaleId: ID.allow(null) }),
+  body: Joi.object({
+    weightKg: KG.required(),
+    reasonCode: Joi.string()
+      .valid(...OVERRIDE_REASONS)
+      .required(),
+    reason: REASON.required(),
+    scaleId: ID.allow(null),
+  }),
 };
 export const reviewSchema = {
   ...idParam,
@@ -359,7 +408,11 @@ export const bookSchema = {
     slotStart: ISO.required(),
     dockDoorId: ID.required(),
     loadQty: Joi.number().positive().max(100_000).allow(null),
-  }),
+  }).custom((v: { restockRequestId?: string | null; asnId?: string | null; inboundShipmentId?: string | null }, h) =>
+    (v.restockRequestId ?? v.asnId ?? v.inboundShipmentId ?? null) === null
+      ? h.message({ custom: 'link a PO (restockRequestId), an ASN or a shipment' })
+      : v,
+  ),
 };
 export const apptQuery = { ...idParam, querystring: Joi.object(wh) };
 export const apptListQuery = { querystring: Joi.object({ ...wh, date: DATE, ...PAGE }) };
@@ -407,9 +460,22 @@ const asnBody = {
   etaAt: ISO.required(),
   declaredNetKg: KG.allow(null),
   notes: NOTE,
+  transportType: VEHICLE_TYPE.allow(null),
+  carrierName: Joi.string().trim().max(120).allow(null, ''),
+  is3pl: Joi.boolean(),
+  driverName: NAME.allow(null, ''),
+  driverMobile: MOBILE.allow(null, ''),
+  sourceLocation: Joi.string().trim().max(160).allow(null, ''),
   lines: Joi.array()
     .items(
-      Joi.object({ variantId: ID.required(), qty: QTY.required(), declaredNetKg: KG.allow(null) }),
+      Joi.object({
+        variantId: ID.required(),
+        qty: QTY.required(),
+        declaredNetKg: KG.allow(null),
+        uom: Joi.string().trim().max(20).allow(null, ''),
+        ownerType: Joi.string().valid('FARMX', 'SOR', 'JIT').allow(null),
+        description: Joi.string().trim().max(300).allow(null, ''),
+      }),
     )
     .min(1)
     .max(100)
@@ -418,6 +484,11 @@ const asnBody = {
 export const asnSchema = { body: Joi.object({ ...wh, ...asnBody }) };
 export const asnInternalSchema = { body: Joi.object({ ...wh, ...asnBody }) };
 export const matchSchema = { ...idParam, body: Joi.object({ restockRequestId: ID.required() }) };
+export const linkShipmentSchema = { ...idParam, body: Joi.object({ shipmentId: ID.required() }) };
+export const requestDocSchema = {
+  ...idParam,
+  body: Joi.object({ docType: DOC_TYPE.required(), note: NOTE }),
+};
 export const convertSchema = {
   ...idParam,
   body: Joi.object({

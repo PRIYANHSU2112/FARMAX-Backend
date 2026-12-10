@@ -38,6 +38,8 @@ const COLS9 = [
 ];
 const PHYS = `(${COLS9.map((c) => `"${c}"`).join('+')})`;
 /** Physical on-hand expression for a table alias: (p."qcHold"+p."available"+…). */
+/** Unit value: selling price, else MRP (D-74 decision 2); needs projection alias `v`. */
+const PRICE = 'COALESCE(v."sellingPrice", v."mrp", 0)';
 const phys = (alias: string): string => `(${COLS9.map((c) => `${alias}."${c}"`).join('+')})`;
 
 const EMPTY: Totals = {
@@ -222,6 +224,7 @@ export class StockReadRepository {
         reorderLevel: number;
         targetStock: number;
         warehouses: number;
+        value: string;
       }[]
     >`
       SELECT * FROM (
@@ -234,7 +237,8 @@ export class StockReadRepository {
           sum(s."damaged" + s."quarantined" + s."expired")::int AS blocked,
           COALESCE(sum(t."reorderLevel"),0)::int AS "reorderLevel",
           COALESCE(sum(t."targetStock"),0)::int AS "targetStock",
-          count(DISTINCT s."warehouseId")::int AS warehouses
+          count(DISTINCT s."warehouseId")::int AS warehouses,
+          COALESCE(sum(${Prisma.raw(phys('s'))} * ${Prisma.raw(PRICE)}), 0)::text AS value
         FROM "warehouse_stock_summary" s
         JOIN "warehouse_variant_projection" v ON v."variantId" = s."variantId"
         LEFT JOIN "warehouse_stock_thresholds" t
@@ -346,6 +350,9 @@ export class StockReadRepository {
         available: number;
         reserved: number;
         binIds: (string | null)[];
+        binQtys: number[];
+        qcHold: number;
+        quarantined: number;
         isOpening: boolean;
       }[]
     >`
@@ -353,7 +360,9 @@ export class StockReadRepository {
         sum(${Prisma.raw(phys('p'))})::int AS physical,
         sum(p."available")::int AS available,
         sum(p."reserved" + p."picked" + p."packed")::int AS reserved,
-        array_agg(p."binId" ORDER BY p."available" DESC) AS "binIds"
+        array_agg(p."binId" ORDER BY p."available" DESC) AS "binIds",
+        array_agg(${Prisma.raw(phys('p'))} ORDER BY p."available" DESC)::int[] AS "binQtys",
+        sum(p."qcHold")::int AS "qcHold", sum(p."quarantined")::int AS quarantined
       FROM "warehouse_stock_positions" p JOIN "warehouse_batches" b ON b."id" = p."batchId"
       WHERE p."variantId" = ${variantId}::uuid ${inScope('p."warehouseId"', scope, warehouseId)}
       GROUP BY p."batchId", b."batchNo", p."warehouseId", b."expiryDate", b."mfgDate", b."isOpening"
@@ -386,9 +395,14 @@ export class StockReadRepository {
         receivedAt: Date;
         qty: number;
         sourceType: string;
+        grnNo: string | null;
+        grnPostedAt: Date | null;
+        receivingId: string | null;
+        unposted: number;
       }[]
     >`
-      SELECT r."id" AS "receiptId", r."cnNo", r."warehouseId", r."receivedAt", sum(l."qty")::int AS qty, r."sourceType"::text
+      SELECT r."id" AS "receiptId", r."cnNo", r."warehouseId", r."receivedAt", sum(l."qty")::int AS qty, r."sourceType"::text,
+        r."grnNo", r."grnPostedAt", r."receivingId", sum(l."pendingGrnQty" + l."rejectedUnpostedQty")::int AS unposted
       FROM "warehouse_receipt_lines" l JOIN "warehouse_receipts" r ON r."id" = l."receiptId"
       WHERE l."batchId" = ${batchId}::uuid
       ${warehouseId === undefined ? Prisma.empty : Prisma.sql`AND r."warehouseId" = ${warehouseId}::uuid`}
@@ -452,6 +466,7 @@ export class StockReadRepository {
       warehouseId?: string;
       variantId?: string;
       batchId?: string;
+      binId?: string;
       refNo?: string;
       from?: string;
       to?: string;
@@ -474,6 +489,7 @@ export class StockReadRepository {
         ${f.types === undefined ? Prisma.empty : Prisma.sql`AND m."type"::text = ANY(${[...f.types]}::text[])`}
         ${f.variantId === undefined ? Prisma.empty : Prisma.sql`AND m."variantId" = ${f.variantId}::uuid`}
         ${f.batchId === undefined ? Prisma.empty : Prisma.sql`AND m."batchId" = ${f.batchId}::uuid`}
+        ${f.binId === undefined ? Prisma.empty : Prisma.sql`AND m."binId" = ${f.binId}::uuid`}
         ${f.refNo === undefined ? Prisma.empty : Prisma.sql`AND m."refNo" = ${f.refNo}`}
         ${f.from === undefined ? Prisma.empty : Prisma.sql`AND m."createdAt" >= ${f.from}::date`}
         ${f.to === undefined ? Prisma.empty : Prisma.sql`AND m."createdAt" < ${f.to}::date + 1`}
@@ -501,11 +517,150 @@ export class StockReadRepository {
   // ── ownership ──
 
   ownershipTotals(scope: WarehouseScope, warehouseId?: string) {
-    return this.db.$queryRaw<{ ownerType: string; physical: number; available: number }[]>`
-      SELECT p."ownerType"::text, sum(${Prisma.raw(phys('p'))})::int AS physical,
-        sum(p."available")::int AS available
-      FROM "warehouse_stock_positions" p WHERE true ${inScope('p."warehouseId"', scope, warehouseId)}
+    const P = Prisma.raw(phys('p'));
+    return this.db.$queryRaw<
+      { ownerType: string; physical: number; available: number; value: string; vendors: number }[]
+    >`
+      SELECT p."ownerType"::text, sum(${P})::int AS physical,
+        sum(p."available")::int AS available,
+        COALESCE(sum(${P} * ${Prisma.raw(PRICE)}), 0)::text AS value,
+        count(DISTINCT COALESCE(p."vendorId", b."vendorId")) FILTER (WHERE ${P} > 0)::int AS vendors
+      FROM "warehouse_stock_positions" p
+      JOIN "warehouse_batches" b ON b."id" = p."batchId"
+      LEFT JOIN "warehouse_variant_projection" v ON v."variantId" = p."variantId"
+      WHERE true ${inScope('p."warehouseId"', scope, warehouseId)}
       GROUP BY p."ownerType"`;
+  }
+
+  /** D-74 01.05 ownership by vendor (keyset on vendor id). */
+  ownershipVendors(
+    scope: WarehouseScope,
+    f: { owner: string; q?: string; warehouseId?: string },
+    page: { limit: number; after: string | null },
+  ) {
+    const P = Prisma.raw(phys('p'));
+    return this.db.$queryRaw<
+      {
+        vendorId: string;
+        code: string;
+        name: string;
+        gstin: string | null;
+        activeSkus: number;
+        units: number;
+        value: string;
+        ageingOver60: number;
+        returnDue: number;
+      }[]
+    >`
+      SELECT wv."id" AS "vendorId", wv."code", wv."name", wv."gstin",
+        count(DISTINCT p."variantId")::int AS "activeSkus", sum(${P})::int AS units,
+        COALESCE(sum(${P} * ${Prisma.raw(PRICE)}), 0)::text AS value,
+        COALESCE(sum(${P}) FILTER (WHERE p."receivedAt" < now() - interval '60 days'), 0)::int AS "ageingOver60",
+        COALESCE(sum(${P}) FILTER (WHERE p."receivedAt" < now() - interval '90 days'), 0)::int AS "returnDue"
+      FROM "warehouse_stock_positions" p
+      JOIN "warehouse_batches" b ON b."id" = p."batchId"
+      JOIN "warehouse_vendors" wv ON wv."id" = COALESCE(p."vendorId", b."vendorId")
+      LEFT JOIN "warehouse_variant_projection" v ON v."variantId" = p."variantId"
+      WHERE p."ownerType" = ${f.owner}::"WmsOwnerType" AND ${P} > 0 ${inScope('p."warehouseId"', scope, f.warehouseId)}
+      ${f.q === undefined ? Prisma.empty : Prisma.sql`AND (wv."name" ILIKE ${`%${f.q}%`} OR wv."code" ILIKE ${`%${f.q}%`})`}
+      ${page.after === null ? Prisma.empty : Prisma.sql`AND wv."id" > ${page.after}::uuid`}
+      GROUP BY wv."id" ORDER BY wv."id" LIMIT ${page.limit + 1}`;
+  }
+
+  /** D-74 donut / explorer: in-stock SKUs + physical per root category or brand. */
+  groupTotals(scope: WarehouseScope, warehouseId: string | undefined, by: 'category' | 'brand') {
+    const key = Prisma.raw(by === 'brand' ? 'v."brandId"' : 'v."rootCategoryId"');
+    return this.db.$queryRaw<
+      { key: string | null; name: string | null; skus: number; physical: number }[]
+    >`
+      SELECT ${key} AS key, ${by === 'brand' ? Prisma.sql`max(v."brandName")` : Prisma.sql`NULL::text`} AS name,
+        count(DISTINCT s."variantId") FILTER (WHERE ${Prisma.raw(phys('s'))} > 0)::int AS skus,
+        sum(${Prisma.raw(phys('s'))})::int AS physical
+      FROM "warehouse_stock_summary" s
+      JOIN "warehouse_variant_projection" v ON v."variantId" = s."variantId"
+      WHERE true ${inScope('s."warehouseId"', scope, warehouseId)}
+      GROUP BY ${key}`;
+  }
+
+  /** D-74 03.01 brand × category explorer cells. */
+  brandCategoryCells(scope: WarehouseScope) {
+    return this.db.$queryRaw<
+      {
+        brandId: string;
+        brandName: string | null;
+        rootCategoryId: string | null;
+        warehouseId: string;
+        physical: number;
+      }[]
+    >`
+      SELECT v."brandId", max(v."brandName") AS "brandName", v."rootCategoryId", s."warehouseId",
+        sum(${Prisma.raw(phys('s'))})::int AS physical
+      FROM "warehouse_stock_summary" s
+      JOIN "warehouse_variant_projection" v ON v."variantId" = s."variantId"
+      WHERE true ${inScope('s."warehouseId"', scope)}
+      GROUP BY v."brandId", v."rootCategoryId", s."warehouseId"`;
+  }
+
+  /** Bins holding each SKU (product list primary bin + bin count). */
+  productBins(variantIds: readonly string[], scope: WarehouseScope, warehouseId?: string) {
+    if (variantIds.length === 0) return Promise.resolve([]);
+    return this.db.$queryRaw<{ variantId: string; binId: string; qty: number }[]>`
+      SELECT p."variantId", p."binId", sum(${Prisma.raw(phys('p'))})::int AS qty
+      FROM "warehouse_stock_positions" p
+      WHERE p."variantId" = ANY(${[...variantIds]}::uuid[]) AND p."binId" IS NOT NULL
+      ${inScope('p."warehouseId"', scope, warehouseId)}
+      GROUP BY p."variantId", p."binId" HAVING sum(${Prisma.raw(phys('p'))}) > 0`;
+  }
+
+  /** Available vs minimum per warehouse × SKU (All Stock level status). */
+  levels(pairs: readonly { warehouseId: string; variantId: string }[]) {
+    if (pairs.length === 0) return Promise.resolve([]);
+    return this.db.$queryRaw<
+      { warehouseId: string; variantId: string; available: number; reorderLevel: number }[]
+    >`
+      SELECT s."warehouseId", s."variantId", s."available", COALESCE(t."reorderLevel", 0)::int AS "reorderLevel"
+      FROM unnest(${pairs.map((x) => x.warehouseId)}::uuid[], ${pairs.map((x) => x.variantId)}::uuid[]) AS k(w, v)
+      JOIN "warehouse_stock_summary" s ON s."warehouseId" = k.w AND s."variantId" = k.v
+      LEFT JOIN "warehouse_stock_thresholds" t ON t."warehouseId" = k.w AND t."variantId" = k.v`;
+  }
+
+  /** Unposted units + stock value of one SKU. */
+  async variantFigures(scope: WarehouseScope, variantId: string, warehouseId?: string) {
+    const rows = await this.db.$queryRaw<{ unposted: number; value: string }[]>`
+      SELECT COALESCE(sum(s."pendingGrnQty" + s."rejectedUnpostedQty"), 0)::int AS unposted,
+        COALESCE(sum(${Prisma.raw(phys('s'))} * ${Prisma.raw(PRICE)}), 0)::text AS value
+      FROM "warehouse_stock_summary" s
+      LEFT JOIN "warehouse_variant_projection" v ON v."variantId" = s."variantId"
+      WHERE s."variantId" = ${variantId}::uuid ${inScope('s."warehouseId"', scope, warehouseId)}`;
+    return rows[0] ?? { unposted: 0, value: '0' };
+  }
+
+  /** 03.49 SKU health: in stock / low / out (same rule as the product list) + non-moving (DEAD). */
+  async skuHealth(scope: WarehouseScope, warehouseId?: string) {
+    const rows = await this.db.$queryRaw<
+      { total: number; inStock: number; low: number; out: number; nonMoving: number }[]
+    >`
+      SELECT count(*)::int AS total,
+        count(*) FILTER (WHERE g.a > g.r)::int AS "inStock",
+        count(*) FILTER (WHERE g.a > 0 AND g.a <= g.r)::int AS low,
+        count(*) FILTER (WHERE g.a = 0)::int AS out,
+        count(*) FILTER (WHERE g.dead)::int AS "nonMoving"
+      FROM (
+        SELECT s."variantId", sum(s."available") AS a, COALESCE(sum(t."reorderLevel"), 0) AS r,
+          bool_or(s."velocityClass" = 'DEAD') AS dead
+        FROM "warehouse_stock_summary" s
+        LEFT JOIN "warehouse_stock_thresholds" t ON t."warehouseId" = s."warehouseId" AND t."variantId" = s."variantId"
+        WHERE true ${inScope('s."warehouseId"', scope, warehouseId)}
+        GROUP BY s."variantId") g`;
+    return rows[0] ?? { total: 0, inStock: 0, low: 0, out: 0, nonMoving: 0 };
+  }
+
+  /** Units issued in the last 30 days (days on hand). */
+  async issued30(scope: WarehouseScope, warehouseId?: string): Promise<number> {
+    const rows = await this.db.$queryRaw<{ n: number }[]>`
+      SELECT COALESCE(sum("issued30d"), 0)::int AS n FROM "warehouse_stock_summary"
+      WHERE true ${inScope('"warehouseId"', scope, warehouseId)}`;
+    return rows[0]?.n ?? 0;
   }
 
   ownership(
@@ -638,7 +793,8 @@ export class StockReadRepository {
 
   /**
    * Header search (D-56 portal `GET /search`): SKU, batch, unit QR, receipt (CN / RT), restock
-   * request (RST) and transfer (TR) numbers, each capped at `limit` rows, scoped.
+   * request (RST) and transfer (TR) numbers, each capped at `limit` rows, scoped. D-74: GRN and PO
+   * numbers (unique indexes) only when the query starts with GRN / PO.
    */
   search(scope: WarehouseScope, q: string, limit: number) {
     const up = q.toUpperCase();
@@ -683,7 +839,25 @@ export class StockReadRepository {
         FROM "warehouse_transfers" t
         WHERE t."trNo" LIKE ${prefix}
           ${scope === 'ALL' ? Prisma.empty : Prisma.sql`AND (t."destWarehouseId" = ANY(${[...scope]}::uuid[]) OR t."sourceWarehouseId" = ANY(${[...scope]}::uuid[]))`}
-        ORDER BY t."trNo" DESC LIMIT ${limit})`;
+        ORDER BY t."trNo" DESC LIMIT ${limit})
+      ${
+        up.startsWith('GRN')
+          ? Prisma.sql`UNION ALL
+      (SELECT 'grn', r."id"::text, r."grnNo", r."cnNo", r."warehouseId"::text
+        FROM "warehouse_receipts" r
+        WHERE r."grnNo" LIKE ${prefix} ${inScope('r."warehouseId"', scope)}
+        ORDER BY r."grnNo" DESC LIMIT ${limit})`
+          : Prisma.empty
+      }
+      ${
+        up.startsWith('PO')
+          ? Prisma.sql`UNION ALL
+      (SELECT 'po', r."id"::text, r."poNo", r."requestNo" || ' · ' || r."status"::text, r."destWarehouseId"::text
+        FROM "warehouse_restock_requests" r
+        WHERE r."poNo" LIKE ${prefix} ${inScope('r."destWarehouseId"', scope)}
+        ORDER BY r."poNo" DESC LIMIT ${limit})`
+          : Prisma.empty
+      }`;
   }
 
   batchNos(scope: WarehouseScope, q: string | undefined, limit: number) {

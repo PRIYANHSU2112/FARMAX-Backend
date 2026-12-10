@@ -92,6 +92,7 @@ export class FulfilmentDelivery {
       | 'auditService'
       | 'warehousesService'
       | 'dispatchService'
+      | 'fulfilmentHandover'
     >,
   ) {}
 
@@ -249,6 +250,10 @@ export class FulfilmentDelivery {
       signatureReceipt?: string | null;
       lat?: number | null;
       lng?: number | null;
+      /** D-75 W11.09: seals checked at the door and boxes received. */
+      sealsIntact?: boolean | null;
+      sealNos?: string[];
+      receivedPackages?: number | null;
     },
   ) {
     const pre = await this.repo.shipment(shipmentId);
@@ -292,6 +297,10 @@ export class FulfilmentDelivery {
       signatureReceipt?: string | null;
       lat?: number | null;
       lng?: number | null;
+      /** D-75 W11.09: seals checked at the door and boxes received. */
+      sealsIntact?: boolean | null;
+      sealNos?: string[];
+      receivedPackages?: number | null;
     },
   ) {
     const media = this.media(
@@ -339,20 +348,24 @@ export class FulfilmentDelivery {
         throw new ConflictError(`A ${s.status} shipment cannot fail delivery`, {
           details: { reason: 'INVALID_STATE' },
         });
-      await this.deps.shipmentFlow.move(
-        tx,
-        s,
-        'DELIVERY_FAILED',
-        this.flowActor(actor),
-        'DELIVERY_FAILED',
-        {
-          note: input.note ?? input.reason,
-          data: {
-            failedReason: input.reason.slice(0, 300),
-            deliveryAttempts: s.deliveryAttempts + 1,
-          },
+      const who = this.flowActor(actor);
+      await this.deps.fulfilmentHandover.attemptInTx(tx, s, {
+        outcome: 'FAILED',
+        reason: input.reason,
+        note: input.note ?? null,
+        actor: who,
+        tripId: actor.kind === 'staff' ? null : actor.tripId,
+      });
+      await this.deps.shipmentFlow.move(tx, s, 'DELIVERY_FAILED', who, 'DELIVERY_FAILED', {
+        note: input.note ?? input.reason,
+        data: {
+          failedReason: input.reason.slice(0, 300),
+          deliveryAttempts: s.deliveryAttempts + 1,
+          // D-75: a failed re-delivery leg needs a NEW decision (no third trip on the old slot).
+          rescheduledFor: null,
+          rescheduledUntil: null,
         },
-      );
+      });
       await this.deps.fulfilmentExceptions.raise(tx, {
         type: 'DELIVERY',
         cause: 'OTHER',
@@ -364,6 +377,8 @@ export class FulfilmentDelivery {
         diagnostic: { attempt: s.deliveryAttempts + 1, note: input.note ?? null },
         proposal: { action: 'REATTEMPT_OR_RETURN' },
         dedupeKey: `delivery:${s.id}:${String(s.deliveryAttempts + 1)}`,
+        // D-75: the REATTEMPT / RETURN decision is taken by someone else (maker ≠ checker).
+        reportedBy: actor.kind === 'staff' ? actor.caller.userId : null,
       });
     });
     return this.state(shipmentId);
@@ -584,50 +599,56 @@ export class FulfilmentDelivery {
   async returnToWarehouse(caller: Caller, shipmentId: string, input: { reason: string }) {
     await this.deps.runInTransaction(async (tx) => {
       const s = await this.lock(tx, { kind: 'staff', caller }, shipmentId, 'inventory.receive');
-      if (s.status !== 'DELIVERY_FAILED')
-        throw new ConflictError('Only a failed delivery can return', {
-          details: { reason: 'INVALID_STATE' },
-        });
-      const issued = (await this.repo.allocations(s.id, tx)).filter((a) => a.status === 'ISSUED');
-      await this.deps.shipmentFlow.stock(
-        tx,
-        s,
-        issued.map((a) => ({
-          type: 'RETURN' as const,
-          from: 'DISPATCHED' as const,
-          to: 'RETURNED' as const,
-          qty: a.qty,
-          target: { id: a.positionId },
-          shipmentId: s.id,
-        })),
-        'RETURN',
-        staff(caller),
-        input.reason,
-      );
-      for (const a of issued)
-        await this.repo.updateAllocation(tx, a.id, {
-          status: 'RELEASED',
-          releasedAt: new Date(),
-          releaseReason: 'Returned to warehouse',
-        });
-      await this.deps.shipmentFlow.move(
-        tx,
-        s,
-        'RETURNED_TO_WAREHOUSE',
-        staff(caller),
-        'RETURNED_TO_WAREHOUSE',
-        { note: input.reason },
-      );
-      await this.audit(
-        tx,
-        caller,
-        'delivery.returned',
-        s.id,
-        { units: issued.reduce((n, a) => n + a.qty, 0) },
-        input.reason,
-      );
+      await this.returnInTx(tx, caller, s, input.reason);
     });
     return this.state(shipmentId);
+  }
+
+  /** D-75: the RETURN decision of a failed delivery runs this in the exception's transaction. */
+  async returnInTx(tx: Tx, caller: Caller, s: ShipmentRow, reason: string) {
+    caller.access.require('inventory.receive', s.warehouseId);
+    if (s.status !== 'DELIVERY_FAILED')
+      throw new ConflictError('Only a failed delivery can return', {
+        details: { reason: 'INVALID_STATE' },
+      });
+    const issued = (await this.repo.allocations(s.id, tx)).filter((a) => a.status === 'ISSUED');
+    await this.deps.shipmentFlow.stock(
+      tx,
+      s,
+      issued.map((a) => ({
+        type: 'RETURN' as const,
+        from: 'DISPATCHED' as const,
+        to: 'RETURNED' as const,
+        qty: a.qty,
+        target: { id: a.positionId },
+        shipmentId: s.id,
+      })),
+      'RETURN',
+      staff(caller),
+      reason,
+    );
+    for (const a of issued)
+      await this.repo.updateAllocation(tx, a.id, {
+        status: 'RELEASED',
+        releasedAt: new Date(),
+        releaseReason: 'Returned to warehouse',
+      });
+    await this.deps.shipmentFlow.move(
+      tx,
+      s,
+      'RETURNED_TO_WAREHOUSE',
+      staff(caller),
+      'RETURNED_TO_WAREHOUSE',
+      { note: reason },
+    );
+    await this.audit(
+      tx,
+      caller,
+      'delivery.returned',
+      s.id,
+      { units: issued.reduce((n, a) => n + a.qty, 0) },
+      reason,
+    );
   }
 
   /** Final quantities confirmed → FULFILLED with the settlement status (W3.10). */
@@ -816,6 +837,11 @@ export class FulfilmentDelivery {
             approvedBy: pod.overrideApprovedBy,
             approvedAt: pod.overrideApprovedAt,
           },
+      seals: {
+        intact: pod.sealsIntact,
+        sealNos: pod.sealNos,
+        receivedPackages: pod.receivedPackages,
+      },
       onTime: pod.onTime,
       deliveredVia: pod.deliveredVia,
       deliveredAt: pod.deliveredAt,
@@ -1150,6 +1176,9 @@ export class FulfilmentDelivery {
       signatureKey: string | null;
       lat?: number | null;
       lng?: number | null;
+      sealsIntact?: boolean | null;
+      sealNos?: string[];
+      receivedPackages?: number | null;
       byOtp: boolean;
       otpVerifiedAt: Date | null;
       overrideReason?: string;
@@ -1211,6 +1240,14 @@ export class FulfilmentDelivery {
       tempStatus: d.tempStatus ?? null,
       arrivalTempC: d.arrivalTempC == null ? null : d.arrivalTempC.toFixed(1),
       handoverPoint: d.handoverPoint ?? null,
+      sealsIntact: d.sealsIntact ?? null,
+      sealNos: d.sealNos ?? [],
+      receivedPackages: d.receivedPackages ?? null,
+    });
+    await this.deps.fulfilmentHandover.attemptInTx(tx, s, {
+      outcome: 'DELIVERED',
+      actor: this.flowActor(actor),
+      tripId: actor.kind === 'staff' ? null : actor.tripId,
     });
     await this.deps.shipmentFlow.move(
       tx,
@@ -1223,8 +1260,11 @@ export class FulfilmentDelivery {
         data: { deliveryAttempts: s.deliveryAttempts + 1 },
       },
     );
-    if (onTime === true)
-      await this.repo.bumpDaily(tx, s.warehouseId, istDay(now), { onTimeDelivery: 1 });
+    if (onTime === true) {
+      // OTIF (01.08): on time AND every line received in full.
+      const inFull = received.every((l) => l.delivered === l.dispatched);
+      await this.repo.bumpDaily(tx, s.warehouseId, istDay(now), { onTimeDelivery: 1, onTimeInFull: inFull ? 1 : 0 });
+    }
   }
 
   /** Pending settlement reasons, most important first. */

@@ -3,6 +3,7 @@ import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
 import type { Caller } from '../../middleware/guards.js';
+import type { CompatRule } from '../storage/index.js';
 import { num } from '../../middleware/http.js';
 import type { Actor } from '../audit/index.js';
 import { MAX_RULES, type RuleRow } from './storage-rules.repository.js';
@@ -33,7 +34,8 @@ const assertShape = (r: {
 
 /**
  * Storage compatibility rules (W2.08, D-56). Saved and checked for consistency (zone setup,
- * catalog), never enforced until put-away (W8): every response says `NOT_ENFORCED`.
+ * catalog). D-74: ENFORCED by the shared bin compatibility validator (put-away, replenishment,
+ * bin transfer, `POST /stock/moves`).
  */
 export class StorageRulesService {
   private readonly repo: Cradle['storageRulesRepository'];
@@ -60,6 +62,18 @@ export class StorageRulesService {
     this.lazy = deps;
   }
 
+  /** D-74: ACTIVE rules of a warehouse in the validator's shape (no caller check). */
+  async activeRules(warehouseId: string): Promise<CompatRule[]> {
+    return (await this.repo.list(warehouseId))
+      .filter((r) => r.status === 'ACTIVE')
+      .map((r) => ({
+        type: r.type,
+        subjectCategoryIds: r.subjectCategoryIds,
+        keepAwayCategoryIds: r.keepAwayCategoryIds,
+        allowedZoneId: r.allowedZoneId,
+      }));
+  }
+
   async list(caller: Caller, warehouseId: string, type?: RuleType): Promise<RuleView[]> {
     await this.visible(caller, warehouseId, 'warehouse.view');
     const [rows, ctx] = await Promise.all([
@@ -83,8 +97,8 @@ export class StorageRulesService {
       foodGradeZones: ctx.zones.filter((z) => z.status === 'ACTIVE' && z.isFoodGrade).length,
       restrictedItems: restricted.size,
       itemsNeedingReview: active.filter((r) => this.view(r, ctx).warnings.length > 0).length,
-      enforcement: 'NOT_ENFORCED',
-      modules: { putaway: false },
+      enforcement: 'ENFORCED',
+      modules: { putaway: true },
     };
   }
 
@@ -221,7 +235,7 @@ export class StorageRulesService {
       notes: r.notes,
       status: r.status,
       version: r.version,
-      enforcement: 'NOT_ENFORCED',
+      enforcement: 'ENFORCED',
       warnings: ruleWarnings(
         {
           type: r.type,

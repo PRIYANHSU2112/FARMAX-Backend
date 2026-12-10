@@ -12,7 +12,15 @@ import type {
   ShipmentRow,
   ShipmentUpdate,
 } from './fulfilment.repository.js';
-import { NEXT, STAMP, type ShipmentStatus, blockedByHold, istDay } from './fulfilment.rules.js';
+import {
+  INVOICEABLE,
+  IN_WAREHOUSE,
+  NEXT,
+  STAMP,
+  type ShipmentStatus,
+  blockedByHold,
+  istDay,
+} from './fulfilment.rules.js';
 
 /** Who moved a shipment (timeline + audit). */
 export interface FlowActor {
@@ -35,9 +43,22 @@ const minutes = (a: Date | null, b: Date) =>
  */
 export class ShipmentFlow {
   private readonly repo: Cradle['fulfilmentRepository'];
-  private readonly lazy: Pick<Cradle, 'stockEngine'>;
+  private readonly lazy: Pick<
+    Cradle,
+    'stockEngine' | 'fulfilmentInvoices' | 'fulfilmentControl' | 'fulfilmentWaves' | 'fulfilmentHandover'
+  >;
 
-  constructor(deps: Pick<Cradle, 'fulfilmentRepository' | 'stockEngine'>) {
+  constructor(
+    deps: Pick<
+      Cradle,
+      | 'fulfilmentRepository'
+      | 'stockEngine'
+      | 'fulfilmentInvoices'
+      | 'fulfilmentControl'
+      | 'fulfilmentWaves'
+      | 'fulfilmentHandover'
+    >,
+  ) {
     this.repo = deps.fulfilmentRepository;
     this.lazy = deps;
   }
@@ -63,14 +84,28 @@ export class ShipmentFlow {
       throw new ConflictError('The order is on hold', { details: { reason: 'ON_HOLD' } });
     const now = new Date();
     const stamp = STAMP[to];
+    const invoiced = !INVOICEABLE.includes(s.status) && INVOICEABLE.includes(to);
     await this.repo.updateShipment(tx, s.id, {
       status: to,
       ...(stamp === undefined ? {} : { [stamp]: now }),
+      // D-75: entering allocated → ready marks the confirmation invoice; leaving the warehouse ends it.
+      ...(invoiced
+        ? { invoiceDirtyAt: now, invoiceError: null, invoiceErrorAt: null }
+        : IN_WAREHOUSE.includes(to)
+          ? {}
+          : { invoiceDirtyAt: null, invoiceError: null, invoiceErrorAt: null }),
       ...(o.data ?? {}),
     });
     await this.timeline(tx, s, s.status, to, action, actor, o.note ?? null);
-    await this.count(tx, s, to, now);
+    await this.count(tx, s, to, now, actor);
     await this.publish(tx, s, s.status, to, now);
+    if (invoiced) this.lazy.fulfilmentInvoices.queue(s.orderId, tx);
+    // D-75: every (re)release asks for auto FEFO; the job re-checks hold / compliance / setting.
+    if (to === 'RELEASED') this.lazy.fulfilmentControl.queueReleased(tx, s.id, s.version + 1);
+    // D-75: a wave closes by itself once none of its orders is still to pick (after commit).
+    if (to === 'PACKING' || to === 'CANCELLED') this.lazy.fulfilmentWaves.afterMove(tx, s.id);
+    // D-75 W11.13: the tracking link is created at dispatch; its expiry follows every later move.
+    await this.lazy.fulfilmentHandover.onMove(tx, s, to, actor);
   }
 
   /** A new shipment (PENDING_RELEASE): timeline + event + "received" counter. */
@@ -199,13 +234,14 @@ export class ShipmentFlow {
     });
   }
 
-  private async count(tx: Tx, s: ShipmentRow, to: ShipmentStatus, now: Date) {
+  private async count(tx: Tx, s: ShipmentRow, to: ShipmentStatus, now: Date, actor: FlowActor) {
     const inc: Partial<Record<DailyField, number>> & {
       cycleMin?: number;
       pickToPackMin?: number;
       value?: string;
     } = {};
     if (to === 'RELEASED') inc.released = 1;
+    if (to === 'ALLOCATED' && s.status === 'RELEASED' && actor.type === 'SYSTEM') inc.autoAllocated = 1;
     if (to === 'DISPATCHED') {
       inc.dispatched = 1;
       if (s.slaDueAt === null || now <= s.slaDueAt) inc.onTimeDispatch = 1;

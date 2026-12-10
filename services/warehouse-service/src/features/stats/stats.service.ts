@@ -11,9 +11,11 @@ import {
   type DailyRow,
   type OverviewView,
   type StockByCategoryView,
+  type StockDailyRow,
   type StockFigures,
   UNCLASSIFIED,
 } from './stats.types.js';
+import { istDayOf } from '../stock/index.js';
 
 const COLD = new Set(['CC_REF', 'CC_FRZ']);
 
@@ -42,6 +44,7 @@ export class StatsService {
     | 'calendarService'
     | 'storageService'
     | 'serviceAreasService'
+    | 'stockRollups'
   >;
 
   constructor(
@@ -58,6 +61,7 @@ export class StatsService {
       | 'calendarService'
       | 'storageService'
       | 'serviceAreasService'
+      | 'stockRollups'
     >,
   ) {
     this.repo = deps.statsRepository;
@@ -73,6 +77,7 @@ export class StatsService {
 
   /** Pull inventory figures → current + by-category rows + today's daily row, in one transaction. */
   async refresh(now = new Date()): Promise<{ warehouses: number } | { skipped: true }> {
+    await this.refreshWms(now);
     const stats = await this.inventoryClient.warehouseStats();
     if (stats === null) return { skipped: true };
     const warehouses = await this.lazy.warehousesService.visible('ALL');
@@ -123,6 +128,37 @@ export class StatsService {
     });
     this.logger.debug({ warehouses: ids.length }, 'warehouse stats refreshed');
     return { warehouses: ids.length };
+  }
+
+  /** D-74: WMS figures of today's daily row (independent of the inventory pull). */
+  private async refreshWms(now: Date): Promise<void> {
+    const warehouses = await this.lazy.warehousesService.visible('ALL');
+    const ids = warehouses.map((w) => w.id);
+    const [snap, flows] = await Promise.all([this.lazy.stockRollups.snapshot(ids), this.lazy.stockRollups.dayByWarehouse(ids, istDayOf(now).day)]);
+    const rows: StockDailyRow[] = warehouses.map((w) => {
+      const s = snap.get(w.id);
+      const f = flows.get(w.id);
+      return {
+        warehouseId: w.id,
+        day: localDate(now, w.timezone),
+        qcHold: s?.qcHold ?? 0,
+        quarantined: s?.quarantined ?? 0,
+        damaged: s?.damaged ?? 0,
+        physical: s?.physical ?? 0,
+        accounting: s?.accounting ?? 0,
+        inbound: f?.inbound ?? 0,
+        outbound: f?.outbound ?? 0,
+        stockValue: s?.stockValue.amount ?? '0.00',
+        stockValueBasis: s?.stockValue.basis ?? 'MRP',
+        nearExpiryBatches: s?.nearExpiryBatches ?? 0,
+      };
+    });
+    await this.runInTransaction((tx) => this.repo.upsertStockDaily(tx, rows));
+  }
+
+  /** D-74 dashboards: per-day sums of the scope (deltas, trends). */
+  daySums(ids: 'ALL' | readonly string[], from: string, to: string) {
+    return this.repo.daySums(ids, from, to);
   }
 
   // ── For other features (through index.ts) ──

@@ -135,6 +135,20 @@ export const gateRoutes =
         sendCached(reply, await res(req).dash.summary(callerOf(req), wh(req), ifNoneMatch(req))),
     );
     app.get(
+      '/gate/entries/live',
+      { schema: { ...V.liveQuery, ...routeDocs(D.live) }, preHandler: r() },
+      async (req, reply) =>
+        sendCached(
+          reply,
+          await res(req).dash.live(
+            callerOf(req),
+            wh(req),
+            (s(q(req).tab) ?? 'AT_GATE') as 'AT_GATE',
+            ifNoneMatch(req),
+          ),
+        ),
+    );
+    app.get(
       '/gate/status-mix',
       { schema: { ...V.whDateQuery, ...routeDocs(D.statusMix) }, preHandler: r() },
       async (req, reply) =>
@@ -462,7 +476,7 @@ export const gateRoutes =
       { schema: { ...V.holdSchema, ...routeDocs(D.hold) }, preHandler: w('gate.operate') },
       async (req, reply) =>
         sendIdempotent(req, reply, 'gate.entries.hold', 200, () =>
-          res(req).weigh.hold(callerOf(req), id(req), s(b(req).note) ?? ''),
+          res(req).weigh.hold(callerOf(req), id(req), body(req)),
         ),
     );
     app.post(
@@ -662,6 +676,44 @@ export const gateRoutes =
       async (req, reply) =>
         sendIdempotent(req, reply, 'gate.asns.match', 200, () =>
           res(req).asn.match(callerOf(req), id(req), s(b(req).restockRequestId) ?? ''),
+        ),
+    );
+    app.post(
+      '/gate/asns/:id/link-shipment',
+      {
+        schema: { ...V.linkShipmentSchema, ...routeDocs(D.linkShipment) },
+        preHandler: w('gate.operate'),
+      },
+      async (req, reply) =>
+        sendIdempotent(req, reply, 'gate.asns.link', 200, () =>
+          res(req).asn.linkShipment(callerOf(req), id(req), s(b(req).shipmentId) ?? ''),
+        ),
+    );
+    app.get(
+      '/gate/asns/:id/documents',
+      { schema: { ...V.idParam, ...routeDocs(D.asnDocs) }, preHandler: r() },
+      async (req) => ok(await res(req).asn.documents(callerOf(req), id(req))),
+    );
+    app.post(
+      '/gate/asns/:id/documents',
+      {
+        schema: { ...V.attachDocSchema, ...routeDocs(D.asnAttachDoc) },
+        preHandler: w('gate.operate'),
+      },
+      async (req, reply) =>
+        sendIdempotent(req, reply, 'gate.asns.documents', 201, () =>
+          res(req).asn.attachDocument(callerOf(req), id(req), body(req)),
+        ),
+    );
+    app.post(
+      '/gate/asns/:id/request-document',
+      {
+        schema: { ...V.requestDocSchema, ...routeDocs(D.asnRequestDoc) },
+        preHandler: w('gate.operate'),
+      },
+      async (req, reply) =>
+        sendIdempotent(req, reply, 'gate.asns.request_doc', 200, () =>
+          res(req).asn.requestDocument(callerOf(req), id(req), body(req)),
         ),
     );
     app.post(

@@ -586,6 +586,12 @@ export const gateDocs = (aud: 'panel' | 'admin') => {
       summary,
       'Total weighments (vs yesterday), completed (throughput), active (avg wait), held. Warehouse-local day.',
     ),
+    live: cachedRead(
+      GATE_ENTRY_AREA,
+      'D-74 W5.05a Live vehicle register (at gate / weighbridge / blocked)',
+      obj,
+      '`tab` AT_GATE (arrived → approved), WEIGHBRIDGE (waiting for gross or tare), BLOCKED (blocked + weight hold). Latest 50 + counts per tab. ETag; every gate write invalidates it.',
+    ),
     statusMix: cachedRead(
       GATE_AREA,
       'W5.01 Vehicle Entry Status donut',
@@ -611,7 +617,7 @@ export const gateDocs = (aud: 'panel' | 'admin') => {
       GATE_AREA,
       'W5.01 Tab badges (All / Expected / Arrived / In progress / Blocked)',
       obj,
-      'Same filters as the table.',
+      'Same filters as the table. D-74 02.114 adds IN_TRANSIT (expected), AT_DOCK (arrived → approved), RECEIVING (unloading / unloaded) and RECEIVED (weighed out → completed); they overlap the W5.01 tabs and are not part of all.',
     ),
     // shipments
     preview: w(GATE_AREA, 'W5.02–W5.04 Wizard preview (no write)', 'gate.operate', {
@@ -872,11 +878,28 @@ export const gateDocs = (aud: 'panel' | 'admin') => {
       description:
         'PO row FOR UPDATE; vendor, SKUs and open qty checked → MATCHED / UNMATCHED with issues.',
     }),
+    linkShipment: w(GATE_YARD_AREA, 'D-74 W5.12a Link the ASN to an existing shipment', 'gate.operate', {
+      data: asn,
+      description:
+        'ASN and shipment rows locked. Same warehouse and vendor; the shipment must be open and not linked to another ASN. Matching line quantities count as converted; ASN documents move to the shipment; the PO is copied when the shipment has none.',
+      examples: { 409: [ERR.stale] },
+    }),
+    asnDocs: d(GATE_YARD_AREA, 'D-74 W5.02 ASN documents', 'gate.view', { data: Joi.array().items(doc) }),
+    asnAttachDoc: w(GATE_YARD_AREA, 'D-74 W5.02 Attach a document to an ASN', 'gate.operate', {
+      status: 201,
+      data: doc,
+      description:
+        'Upload first: `POST /v1/upload?purpose=gate_document`. New types BATCH_COA and LR_RECEIPT. The documents move to the shipment on convert / link.',
+    }),
+    asnRequestDoc: w(GATE_YARD_AREA, 'D-74 W5.02 Request a document from the vendor', 'gate.operate', {
+      data: asn,
+      description: 'Sets `awaitingDocuments` and audits the request. Sending it to the vendor is Future (vendor channel).',
+    }),
     convert: w(GATE_YARD_AREA, 'Create shipment from ASN (all or some lines)', 'gate.operate', {
       status: 201,
       data: obj,
       description:
-        'One shipment per truck (split consignments). ASN row locked; converted qty and the PO re-checked in one transaction.',
+        'One shipment per truck (split consignments). ASN row locked; converted qty and the PO re-checked in one transaction. ASN documents move to the first shipment.',
       examples: { 409: [ERR.overPo, ERR.stale] },
     }),
     // security

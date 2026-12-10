@@ -13,6 +13,9 @@ const PRIORITY = Joi.string().valid('STANDARD', 'PRIORITY');
 const QTY = Joi.number().integer().min(1).max(1_000_000);
 
 export const whQuery = { querystring: Joi.object({ warehouseId: ID, fresh: FRESH }) };
+export const kpisQuery = {
+  querystring: Joi.object({ warehouseId: ID, from: DATE, to: DATE, fresh: FRESH }),
+};
 export const rangeQuery = {
   querystring: Joi.object({ warehouseId: ID, from: DATE, to: DATE, fresh: FRESH }),
 };
@@ -60,6 +63,7 @@ const HOLD_REASON = Joi.string().valid(
   'COMPLIANCE',
   'QUALITY',
   'OPERATIONS',
+  'WEATHER',
   'OTHER',
 );
 export const holdSchema = {
@@ -287,8 +291,9 @@ export const processingBulkSchema = {
 export const processingQuery = {
   querystring: Joi.object({
     stage: Joi.string()
-      .valid('all', 'allocated', 'picking', 'packing', 'qc', 'ready')
+      .valid('all', 'allocated', 'picking', 'picked', 'packing', 'qc', 'ready')
       .default('all'),
+    type: Joi.string().valid('cold', 'normal'),
     q: Q,
     date: DATE,
     warehouseId: ID,
@@ -313,6 +318,9 @@ const EX_TYPES = [
   'STOCK_DRIFT',
   'ALLOCATION_MISMATCH',
   'ISSUE_MISMATCH',
+  'BIN_CAPACITY',
+  'BIN_TEMPERATURE',
+  'BIN_LOCATION',
 ];
 const SEVERITY = Joi.string().valid('LOW', 'MEDIUM', 'HIGH', 'CRITICAL');
 export const exceptionsQuery = {
@@ -325,6 +333,8 @@ export const exceptionsQuery = {
     to: DATE,
     warehouseId: ID,
     customerId: ID,
+    shipmentId: ID,
+    orderId: ID,
     ...PAGING,
   }),
 };
@@ -345,6 +355,7 @@ export const exceptionCreateSchema = {
       'ZERO_STOCK_AT_NODE',
       'CUSTOMER_CANCEL',
       'DRIFT',
+      'WRONG_BATCH',
       'OTHER',
     ),
     severity: SEVERITY.default('MEDIUM'),
@@ -358,6 +369,8 @@ export const exceptionCreateSchema = {
     impactedQty: Joi.number().integer().min(0),
     reportedLocation: Joi.string().trim().max(60),
     expectedRef: Joi.string().trim().max(60),
+    scannedRef: Joi.string().trim().max(60),
+    evidenceKeys: Joi.array().items(Joi.string().trim().max(300)).max(6),
     title: Joi.string().trim().min(5).max(200).required(),
   }),
 };
@@ -387,10 +400,17 @@ export const resolveSchema = {
         'PARTIAL_SHIP',
         'CANCEL_LINES',
         'NO_ACTION',
+        'REATTEMPT',
+        'RETURN',
       )
       .required(),
     params: Joi.object().unknown(true).default({}),
     note: NOTE,
+    // D-75: REATTEMPT / RETURN check the exception version (two people deciding at once).
+    expectedVersion: VERSION.when('action', {
+      is: Joi.valid('REATTEMPT', 'RETURN'),
+      then: Joi.required(),
+    }),
   }),
 };
 export const exceptionBulkSchema = {
@@ -473,6 +493,12 @@ const GEO = {
   lat: Joi.number().min(-90).max(90).allow(null),
   lng: Joi.number().min(-180).max(180).allow(null),
 };
+/** D-75 W11.09: seals checked at the door and boxes received. */
+const SEALS = {
+  sealsIntact: Joi.boolean().allow(null),
+  sealNos: Joi.array().items(Joi.string().trim().min(1).max(40)).max(50).unique(),
+  receivedPackages: Joi.number().integer().min(0).max(500).allow(null),
+};
 
 export const deliverSchema = {
   ...idParams,
@@ -485,6 +511,7 @@ export const deliverSchema = {
     podReceipts: Joi.array().items(RECEIPT).max(10),
     signatureReceipt: RECEIPT.allow(null),
     ...GEO,
+    ...SEALS,
   }),
 };
 export const overrideSchema = {
@@ -496,6 +523,7 @@ export const overrideSchema = {
     podReceipts: Joi.array().items(RECEIPT).max(10),
     signatureReceipt: RECEIPT.allow(null),
     ...GEO,
+    ...SEALS,
   }),
 };
 export const failedSchema = {
@@ -585,6 +613,7 @@ export const driverDeliverSchema = {
     receiverName: Joi.string().trim().min(2).max(120).required(),
     receivedLines: RECEIVED,
     ...GEO,
+    ...SEALS,
   }),
 };
 export const driverFailedSchema = {

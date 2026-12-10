@@ -79,6 +79,13 @@ export class StockQualityRepository {
       WHERE "id" = ${batchId}::uuid`;
   }
 
+  /** D-74: quality-service batch state, only when newer than the stored one (events can reorder). */
+  async setQualityState(tx: Tx, batchId: string, state: string, version: number): Promise<void> {
+    await tx.$executeRaw`
+      UPDATE "warehouse_batches" SET "qualityState" = ${state}, "qualityStateVersion" = ${version}, "updatedAt" = now()
+      WHERE "id" = ${batchId}::uuid AND "qualityStateVersion" < ${version}`;
+  }
+
   /** Newer decision only: version + blocked flag (returns false for an older / duplicate one). */
   async bumpQuality(tx: Tx, batchId: string, version: number, blocked: boolean): Promise<boolean> {
     const n = await tx.$executeRaw`
