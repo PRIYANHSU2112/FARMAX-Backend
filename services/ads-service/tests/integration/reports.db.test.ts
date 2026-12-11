@@ -386,13 +386,36 @@ describe.skipIf(DB_URL === undefined)('ads reports and insights (Postgres)', () 
 
     const rev = await get<{
       kpis: { revenue: string; activeAdvertisers: number };
-      heatGrid: { placementCode: string; sold: number }[];
+      heatGrid: { placementCode: string; sold: number; offered: number }[];
       topAdvertisers: { advertiserId: string | null }[];
     }> // Seats stay on the booked days (20–21 ahead); the test moved only the slot-days to today.
     (`/admin/ads/insights/revenue?from=${today}&to=${day(21)}`, adOps);
     expect(Number(rev.kpis.revenue)).toBeGreaterThan(0);
     expect(rev.kpis.activeAdvertisers).toBeGreaterThanOrEqual(1);
     expect(rev.heatGrid.some((h) => h.placementCode === 'P4_FEED_CARD' && h.sold > 0)).toBe(true);
+
+    // D-76 #68–#71 read the same revenue (one cache entry) plus credited ad orders.
+    const span = `from=${today}&to=${day(21)}`;
+    const am = await get<{
+      metrics: { key: string; value: number | null; numerator?: number; denominator?: number }[];
+      byPlacement: { placementCode: string; sold: number }[];
+    }>(`/admin/ads/metrics?${span}`, adOps);
+    const k = (key: string) => am.metrics.find((x) => x.key === key);
+    expect(k('k13')?.numerator).toBe(rev.heatGrid.reduce((a, x) => a + x.sold, 0));
+    expect(k('k13')?.denominator).toBe(rev.heatGrid.reduce((a, x) => a + x.offered, 0));
+    expect(am.byPlacement.find((p) => p.placementCode === 'P4_FEED_CARD')?.sold).toBeGreaterThan(0);
+    expect(k('impressions')?.value).toBeGreaterThanOrEqual(67);
+    expect(k('adOrders')?.value).toBeGreaterThanOrEqual(1);
+    // #4 is a Finance read: ads.view alone is not enough.
+    expect(
+      (await call(app, 'GET', `/admin/ads/metrics/revenue?${span}`, { user: adOps })).statusCode,
+    ).toBe(403);
+    const net = await get<{ metrics: { key: string; value: number | null; available: boolean }[] }>(
+      `/admin/ads/metrics/revenue?${span}`,
+      staff('reports.view'),
+    );
+    expect(net.metrics.find((x) => x.key === 'netRevenue')?.value).toBe(Number(rev.kpis.revenue));
+    expect(net.metrics.find((x) => x.key === 'vendorFees')?.available).toBe(false);
 
     const h = await get<{
       funnel: { step: string; count: number }[];
@@ -527,6 +550,7 @@ describe.skipIf(DB_URL === undefined)('ads reports and insights (Postgres)', () 
       ['wallet stats', () => `/admin/ads/wallets/stats?${range}`, adOps, 200],
       ['revenue (cold)', cold('/admin/ads/insights/revenue'), adOps, 200],
       ['health (cold)', cold('/admin/ads/insights/health'), adOps, 200],
+      ['ad metrics (cold)', cold('/admin/ads/metrics'), adOps, 200],
     ];
     try {
       const seen: string[] = [];

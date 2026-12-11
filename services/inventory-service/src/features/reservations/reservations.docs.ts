@@ -1,3 +1,4 @@
+import { metricValueSchema } from '@farmx/common/metrics';
 import { countsSchema } from '@farmx/common/stats';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
@@ -6,6 +7,7 @@ import { AUTH_ADMIN, IDS, ok } from '../../docs/shared.js';
 import { RESERVATION_STATUSES } from './reservations.validation.js';
 
 export const ADMIN_RESERVATIONS_TAG = 'Admin Reservations';
+export const ADMIN_INVENTORY_METRICS_TAG = 'Admin Inventory Metrics';
 
 const reservationSchema = Joi.object({
   id: Joi.string().guid(),
@@ -78,6 +80,34 @@ const example = {
 };
 
 export const RESERVATION_DOCS = {
+  matching: {
+    tag: ADMIN_INVENTORY_METRICS_TAG,
+    summary: 'Match rate (#12): cart lines one node fills without a split',
+    description:
+      'Reservations created between two India days (both inclusive, at most 92 apart), any status, each against the period of the same length just before. A reservation is one checkout; its primary node holds most of its lines (ties → the lower node id). `matchRate` = lines (variants) whose whole qty is reserved at the primary node ÷ reserved lines. Lines that could not be reserved at all are stock-outs, not here. Reads the lines as they are now, so a later reallocation counts. Cached 1 h.',
+    auth: AUTH_ADMIN,
+    permission: 'inventory.view',
+    success: {
+      status: 200,
+      description: 'Metrics',
+      data: Joi.object({
+        from: Joi.string().example('2026-11-11'),
+        to: Joi.string().example('2026-12-10'),
+        previous: Joi.object({ from: Joi.string(), to: Joi.string() }),
+        metrics: Joi.array().items(metricValueSchema),
+        byNode: Joi.array().items(
+          Joi.object({
+            warehouseId: Joi.string().guid().example(IDS.warehouse),
+            lines: Joi.number().integer(),
+            matched: Joi.number().integer(),
+            pct: Joi.number().allow(null).example(92.5),
+          }),
+        ),
+        asOf: Joi.string().isoDate(),
+      }).meta({ className: 'InventoryMatchingMetrics' }),
+    },
+    errors: [422],
+  },
   stats: {
     tag: ADMIN_RESERVATIONS_TAG,
     summary: 'Reservation counts for a date range',

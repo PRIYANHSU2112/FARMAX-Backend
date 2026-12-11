@@ -1,0 +1,245 @@
+// D-77 W14 (warehouse-service `quarantine`): quality holds, investigations (shared with W10 cold
+// chain), write-offs (WO-) and returns to vendor (RTV-). Stock moves only through StockEngine.
+
+enum WmsHoldStatus {
+  ACTIVE
+  UNDER_INVESTIGATION
+  DISPOSITION_PENDING
+  CLOSED
+  CANCELLED
+}
+
+enum WmsInvestigationStatus {
+  OPEN
+  SUBMITTED
+  DECIDED
+  CANCELLED
+}
+
+enum WmsWriteOffStatus {
+  DRAFT
+  PENDING_QA
+  PENDING_FINANCE
+  APPROVED
+  POSTED
+  REJECTED
+  CANCELLED
+}
+
+enum WmsVendorReturnStatus {
+  DRAFT
+  APPROVED
+  DISPATCHED
+  CLOSED
+  CANCELLED
+}
+
+/// W14.03 quality hold (QH-): stock of one batch at one warehouse moved to QUARANTINED.
+/// `positions` = [{positionId, qty}] actually moved, so release / disposal takes back exactly
+/// what this hold put there.
+model WmsQualityHold {
+  id              String        @id @default(uuid(7)) @db.Uuid
+  holdNo          String        @unique @db.VarChar(20)
+  warehouseId     String        @db.Uuid
+  variantId       String        @db.Uuid
+  batchId         String        @db.Uuid
+  binId           String?       @db.Uuid
+  qty             Int
+  positions       Json
+  reasonCode      String        @db.VarChar(30)
+  /// MANUAL · COLD_CHAIN · RETURN · COA · RECALL
+  source          String        @default("MANUAL") @db.VarChar(12)
+  sourceRef       String?       @db.VarChar(40)
+  notes           String        @db.VarChar(500)
+  evidenceKeys    String[]      @default([])
+  status          WmsHoldStatus @default(ACTIVE)
+  investigationId String?       @db.Uuid
+  /// RELEASE · RTV · DISPOSAL (the investigation decision)
+  dispositionType String?       @db.VarChar(10)
+  /// Open write-off / vendor return carrying the disposition (null after its reject / cancel).
+  dispositionId   String?       @db.Uuid
+  /// RELEASED · RTV · DISPOSED · CANCELLED
+  outcome         String?       @db.VarChar(10)
+  /// W15 exception raised by "Escalate to QA".
+  exceptionId     String?       @db.Uuid
+  /// null = raised by the system (cold-chain excursion hold).
+  createdBy       String?       @db.Uuid
+  createdAt       DateTime      @default(now())
+  closedBy        String?       @db.Uuid
+  closedAt        DateTime?
+  closeReason     String?       @db.VarChar(500)
+  version         Int           @default(0)
+  updatedAt       DateTime      @updatedAt
+
+  @@index([warehouseId, status, createdAt(sort: Desc)])
+  @@index([batchId, status])
+  @@index([dispositionId])
+  @@map("warehouse_quality_holds")
+}
+
+/// W14.07 = W10.07 investigation (QI-). One open per source (partial unique in the migration SQL).
+model WmsInvestigation {
+  id           String                 @id @default(uuid(7)) @db.Uuid
+  qiNo         String                 @unique @db.VarChar(20)
+  warehouseId  String                 @db.Uuid
+  /// HOLD · EXCURSION · RETURN · COA
+  source       String                 @db.VarChar(12)
+  sourceId     String                 @db.Uuid
+  batchId      String?                @db.Uuid
+  status       WmsInvestigationStatus @default(OPEN)
+  /// [{key, label, done, note}]
+  checklist    Json                   @default("[]")
+  findings     String?                @db.VarChar(2000)
+  rootCause    String?                @db.VarChar(60)
+  evidenceKeys String[]               @default([])
+  /// RELEASE · RTV · DISPOSAL
+  decision     String?                @db.VarChar(10)
+  decisionNote String?                @db.VarChar(500)
+  openedBy     String                 @db.Uuid
+  openedAt     DateTime               @default(now())
+  submittedBy  String?                @db.Uuid
+  submittedAt  DateTime?
+  decidedBy    String?                @db.Uuid
+  decidedAt    DateTime?
+  cancelledBy  String?                @db.Uuid
+  cancelledAt  DateTime?
+  cancelReason String?                @db.VarChar(500)
+  version      Int                    @default(0)
+  updatedAt    DateTime               @updatedAt
+
+  @@index([warehouseId, status, openedAt(sort: Desc)])
+  @@index([source, sourceId])
+  @@map("warehouse_investigations")
+}
+
+/// W14.09 write-off (WO-) of one batch at one warehouse. QA, then Finance (WRITE_OFF tier), then
+/// the destruction certificate posts it (stock → WRITTEN_OFF). Maker ≠ QA ≠ Finance.
+model WmsWriteOff {
+  id                 String            @id @default(uuid(7)) @db.Uuid
+  woNo               String            @unique @db.VarChar(20)
+  warehouseId        String            @db.Uuid
+  variantId          String            @db.Uuid
+  batchId            String            @db.Uuid
+  /// HOLD · EXPIRY · DAMAGE
+  source             String            @db.VarChar(10)
+  sourceId           String?           @db.Uuid
+  /// EXPIRY · AGEING · VENDOR_CAUSED · DAMAGE · LOSS (decides who pays per line)
+  reasonCode         String            @db.VarChar(20)
+  reason             String            @db.VarChar(500)
+  qty                Int
+  valuePaise         BigInt
+  vendorBornePaise   BigInt            @default(0)
+  /// A line was priced by hand (no PO price): flagged for Finance.
+  manualCost         Boolean           @default(false)
+  status             WmsWriteOffStatus @default(DRAFT)
+  evidenceKeys       String[]          @default([])
+  certificateKey     String?           @db.VarChar(300)
+  approvalTier       Int?              @db.SmallInt
+  requiredPermission String?           @db.VarChar(60)
+  createdBy          String            @db.Uuid
+  createdAt          DateTime          @default(now())
+  submittedBy        String?           @db.Uuid
+  submittedAt        DateTime?
+  qaBy               String?           @db.Uuid
+  qaAt               DateTime?
+  financeBy          String?           @db.Uuid
+  financeAt          DateTime?
+  postedBy           String?           @db.Uuid
+  postedAt           DateTime?
+  rejectedBy         String?           @db.Uuid
+  rejectedAt         DateTime?
+  rejectReason       String?           @db.VarChar(500)
+  cancelledBy        String?           @db.Uuid
+  cancelledAt        DateTime?
+  cancelReason       String?           @db.VarChar(500)
+  version            Int               @default(0)
+  updatedAt          DateTime          @updatedAt
+
+  lines WmsWriteOffLine[]
+
+  @@index([warehouseId, status, createdAt(sort: Desc)])
+  @@index([source, sourceId])
+  @@map("warehouse_write_offs")
+}
+
+model WmsWriteOffLine {
+  writeOffId    String       @db.Uuid
+  lineNo        Int
+  positionId    String       @db.Uuid
+  /// QUARANTINED · EXPIRED · DAMAGED
+  fromStatus    String       @db.VarChar(12)
+  ownerType     WmsOwnerType
+  vendorId      String?      @db.Uuid
+  qty           Int
+  unitCostPaise BigInt
+  /// PO_PRICE · MANUAL
+  costBasis     String       @db.VarChar(10)
+  valuePaise    BigInt
+  /// FARMX · VENDOR
+  borneBy       String       @db.VarChar(6)
+
+  writeOff WmsWriteOff @relation(fields: [writeOffId], references: [id], onDelete: Cascade)
+
+  @@id([writeOffId, lineNo])
+  @@index([positionId])
+  @@map("warehouse_write_off_lines")
+}
+
+/// W14.10 return to vendor (RTV-): one vendor. Approve drafts the debit note; dispatch takes the
+/// stock out (movement VENDOR_RETURN → DISPATCHED).
+model WmsVendorReturn {
+  id           String                @id @default(uuid(7)) @db.Uuid
+  rtvNo        String                @unique @db.VarChar(20)
+  warehouseId  String                @db.Uuid
+  vendorId     String                @db.Uuid
+  /// HOLD · EXPIRY · DAMAGE · SOR_AGEING · RETURN
+  source       String                @db.VarChar(12)
+  sourceId     String?               @db.Uuid
+  reason       String                @db.VarChar(500)
+  status       WmsVendorReturnStatus @default(DRAFT)
+  qty          Int
+  valuePaise   BigInt
+  debitNoteId  String?               @db.Uuid
+  ewayNo       String?               @db.VarChar(12)
+  /// Vendor acknowledgement / credit reference at close.
+  vendorRef    String?               @db.VarChar(60)
+  createdBy    String                @db.Uuid
+  createdAt    DateTime              @default(now())
+  approvedBy   String?               @db.Uuid
+  approvedAt   DateTime?
+  dispatchedBy String?               @db.Uuid
+  dispatchedAt DateTime?
+  closedBy     String?               @db.Uuid
+  closedAt     DateTime?
+  closeNote    String?               @db.VarChar(500)
+  cancelledBy  String?               @db.Uuid
+  cancelledAt  DateTime?
+  cancelReason String?               @db.VarChar(500)
+  version      Int                   @default(0)
+  updatedAt    DateTime              @updatedAt
+
+  lines WmsVendorReturnLine[]
+
+  @@index([warehouseId, status, createdAt(sort: Desc)])
+  @@index([vendorId, createdAt(sort: Desc)])
+  @@index([source, sourceId])
+  @@map("warehouse_vendor_returns")
+}
+
+model WmsVendorReturnLine {
+  vendorReturnId String @db.Uuid
+  lineNo         Int
+  positionId     String @db.Uuid
+  variantId      String @db.Uuid
+  batchId        String @db.Uuid
+  /// QUARANTINED · EXPIRED · DAMAGED
+  fromStatus     String @db.VarChar(12)
+  qty            Int
+  unitCostPaise  BigInt
+
+  vendorReturn WmsVendorReturn @relation(fields: [vendorReturnId], references: [id], onDelete: Cascade)
+
+  @@id([vendorReturnId, lineNo])
+  @@index([positionId])
+  @@map("warehouse_vendor_return_lines")
+}

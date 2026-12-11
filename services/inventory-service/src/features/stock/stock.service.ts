@@ -1,3 +1,5 @@
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
+import type { StatsRange } from '@farmx/common/stats';
 import { istRange, sumCounts, toCounts } from '@farmx/common/stats';
 import {
   AppError,
@@ -45,6 +47,7 @@ type Deps = Pick<
   | 'warehousesService'
   | 'projectionsService'
   | 'settingsService'
+  | 'config'
 >;
 
 export interface OperationResult {
@@ -314,6 +317,15 @@ export class StockService {
     const row = await this.deps.stockRepository.findLevel(warehouseId, variantId);
     if (row === null) throw new NotFoundError('Stock level');
     return one(await this.views([row]), 'stock level');
+  }
+
+  /** D-76 #74: stock adjustments waiting for an approver (one working day). */
+  adjustmentSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.stockRepository.adjustmentSlaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
   }
 
   listOperations(query: OperationListQuery): Promise<Paginated<OperationView>> {

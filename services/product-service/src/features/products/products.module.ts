@@ -12,6 +12,9 @@ import { lookupsAdminRoutes, lookupsRoutes } from './lookups.routes.js';
 import { LookupsService } from './lookups.service.js';
 import { ProductsController } from './products.controller.js';
 import { createProductEventHandlers } from './products.events.js';
+import { ProductMetrics } from './products.metrics.js';
+import { ProductsMetricsRepository } from './products.metrics.repository.js';
+import { productsMetricsRoutes } from './products.metrics.routes.js';
 import { ProductsRepository } from './products.repository.js';
 import { productsAdminRoutes, productsInternalRoutes, productsRoutes } from './products.routes.js';
 import { ProductsSearchRepository } from './products.search.repository.js';
@@ -32,6 +35,8 @@ declare module '@fastify/awilix' {
     productsService: ProductsService;
     storefrontService: StorefrontService;
     productsController: ProductsController;
+    productsMetricsRepository: ProductsMetricsRepository;
+    productMetrics: ProductMetrics;
     /** Inbox handlers by routing key (catalog / pricing / inventory events). */
     productEventHandlers: EventHandlerMap;
   }
@@ -49,6 +54,8 @@ export const productsModule = defineModule({
       lookupsService: asClass(LookupsService).singleton(),
       lookupsController: asClass(LookupsController).singleton(),
       productsRepository: asClass(ProductsRepository).singleton(),
+      productsMetricsRepository: asClass(ProductsMetricsRepository).singleton(),
+      productMetrics: asClass(ProductMetrics).singleton(),
       productsSearchRepository: asClass(ProductsSearchRepository).singleton(),
       productsService: asClass(ProductsService).singleton(),
       storefrontService: asClass(StorefrontService).singleton(),
@@ -93,4 +100,11 @@ export const diseasesAdminModule = defineModule({
   name: 'diseases-admin',
   prefix: '/admin/catalog/diseases',
   routes: diseasesAdminRoutes,
+});
+
+/** D-76 catalogue metrics (#16, #22) and their targets. */
+export const productsMetricsModule = defineModule({
+  name: 'products-metrics',
+  prefix: '/admin/catalog/metrics',
+  routes: productsMetricsRoutes,
 });

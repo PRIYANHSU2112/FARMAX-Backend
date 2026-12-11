@@ -322,3 +322,25 @@ model OrderSupportLink {
 
   @@map("order_support_links")
 }
+
+/// D-76 #2: an order's ad / sales-call attributed lines (snapshot from ads.attribution_changed.v1).
+model OrderAdLine {
+  orderId   String   @db.Uuid
+  variantId String   @db.Uuid
+  /// AD (ad click ≤ 7 days) · LEAD (sales call ≤ 30 days).
+  kind      String   @db.VarChar(8)
+  /// Attributed quantity still standing (a partial cancel lowers it).
+  quantity  Int
+  reversed  Boolean  @default(false)
+  /// occurredAt of the snapshot: an older event never replaces a newer one.
+  at        DateTime
+  /// Copies taken when the snapshot lands, so GMV-by-channel reads need no join.
+  placedAt  DateTime
+  channel   String   @db.VarChar(20)
+  /// Line GMV credited: min(quantity, qty − cancelledQty) × published unit price, at `at`.
+  gmv       Decimal  @db.Decimal(14, 2)
+
+  @@id([orderId, variantId])
+  @@index([placedAt])
+  @@map("order_ad_lines")
+}

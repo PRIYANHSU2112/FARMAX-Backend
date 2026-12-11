@@ -1,0 +1,57 @@
+/// D-77 W21.09 landed charges of a receiving (allocated to its PO lines by value), entered before
+/// the GRN is posted.
+model WmsReceivingCharge {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  receivingId String   @db.Uuid
+  /// FREIGHT · HANDLING · INSURANCE · OTHER
+  kind        String   @db.VarChar(10)
+  amountPaise BigInt
+  note        String?  @db.VarChar(300)
+  createdBy   String   @db.Uuid
+  createdAt   DateTime @default(now())
+
+  @@index([receivingId])
+  @@map("warehouse_receiving_charges")
+}
+
+/// D-77 W21.09 a month's valuation run (FarmX-owned stock): DRAFT (re-runnable) → REVIEWED → LOCKED
+/// (finance, `settlements.approve`; a locked month never changes).
+model WmsValuationPeriod {
+  /// YYYY-MM (IST month)
+  period     String    @id @db.Char(7)
+  /// DRAFT · REVIEWED · LOCKED
+  status     String    @default("DRAFT") @db.VarChar(10)
+  /// Headline method at the run (setting `valuation.method`): WAC · FIFO
+  method     String    @default("WAC") @db.VarChar(4)
+  runAt      DateTime
+  runBy      String?   @db.Uuid
+  reviewedBy String?   @db.Uuid
+  reviewedAt DateTime?
+  reviewNote String?   @db.VarChar(500)
+  lockedBy   String?   @db.Uuid
+  lockedAt   DateTime?
+  version    Int       @default(0)
+
+  @@map("warehouse_valuation_periods")
+}
+
+/// D-77 W21.09 closing value per month × warehouse × SKU (FarmX-owned on-hand): periodic WAC and
+/// FIFO side by side. Units without any cost (no PO price, no earlier WAC) are `basisMissingQty`.
+model WmsValuationSnapshot {
+  period          String  @db.Char(7)
+  warehouseId     String  @db.Uuid
+  variantId       String  @db.Uuid
+  qty             Int
+  inQty           Int     @default(0)
+  inValuePaise    BigInt  @default(0)
+  wacUnitPaise    BigInt?
+  wacValuePaise   BigInt?
+  fifoValuePaise  BigInt?
+  basisMissingQty Int     @default(0)
+  /// WAC · PO_PRICE · NONE
+  costBasis       String  @db.VarChar(8)
+
+  @@id([period, warehouseId, variantId])
+  @@index([warehouseId, variantId, period(sort: Desc)])
+  @@map("warehouse_valuation_snapshots")
+}

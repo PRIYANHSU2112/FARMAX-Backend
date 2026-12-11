@@ -31,9 +31,14 @@ enum WmsEvidenceType {
   OTHER
 }
 
-/// Regulatory registry: which lines need which checks.
-model WmsComplianceRule {
-  key            String                   @id @db.VarChar(40)
+/// Regulatory registry (D-77 W20.06): which lines need which checks, versioned and effective-dated,
+/// never retroactive. The rule in force for a key = the APPROVED version with the latest
+/// effectiveFrom ≤ now (a version with isActive = false switches the rule off).
+/// Partial unique (SQL only): ("ruleKey") WHERE "status" IN ('DRAFT', 'PENDING_APPROVAL').
+model WmsComplianceRuleVersion {
+  id             String                   @id @default(uuid(7)) @db.Uuid
+  ruleKey        String                   @db.VarChar(40)
+  versionNo      Int
   name           String                   @db.VarChar(120)
   /// {drugSchedules?: string[], antimicrobial?: boolean, hazardClasses?: string[], vetConsult?: boolean}
   appliesWhen    Json
@@ -41,11 +46,107 @@ model WmsComplianceRule {
   legalBasis     String?                  @db.VarChar(200)
   periodLimitQty Int?
   isActive       Boolean                  @default(true)
+  effectiveFrom  DateTime
+  /// DRAFT · PENDING_APPROVAL · APPROVED · REJECTED
+  status         String                   @default("DRAFT") @db.VarChar(16)
+  makerId        String?                  @db.Uuid
+  submittedAt    DateTime?
+  decidedBy      String?                  @db.Uuid
+  decidedAt      DateTime?
+  decisionNote   String?                  @db.VarChar(500)
   version        Int                      @default(0)
-  updatedBy      String?                  @db.Uuid
+  createdAt      DateTime                 @default(now())
   updatedAt      DateTime                 @updatedAt
 
-  @@map("warehouse_compliance_rules")
+  @@unique([ruleKey, versionNo])
+  @@index([status, ruleKey, effectiveFrom(sort: Desc)])
+  @@map("warehouse_compliance_rule_versions")
+}
+
+/// D-77 W20.07: buyer licences verified on a compliance case; reused (pre-verified) on later orders
+/// of the same buyer while valid. Expiry is read from validUntil (no job).
+model WmsBuyerLicence {
+  id             String                 @id @default(uuid(7)) @db.Uuid
+  customerUserId String                 @db.Uuid
+  /// DRUG_LICENCE · RESTRICTED_PERMIT
+  type           WmsComplianceCheckType
+  licenceNo      String                 @db.VarChar(60)
+  issuerName     String?                @db.VarChar(120)
+  validUntil     DateTime               @db.Date
+  mediaKeys      String[]
+  sourceCaseId   String                 @db.Uuid
+  verifiedBy     String                 @db.Uuid
+  verifiedAt     DateTime
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+
+  @@unique([customerUserId, type, licenceNo])
+  @@index([customerUserId, type, validUntil(sort: Desc)])
+  @@map("warehouse_buyer_licences")
+}
+
+/// D-77 W20.01: "reviewed" marks on compliance queue items (append-only).
+model WmsComplianceReview {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  /// CASE · EWAY_BILL · TRANSFER_DOC · VENDOR_RETURN
+  targetType  String   @db.VarChar(16)
+  targetId    String   @db.Uuid
+  warehouseId String?  @db.Uuid
+  remarks     String   @db.VarChar(500)
+  reviewedBy  String   @db.Uuid
+  reviewedAt  DateTime @default(now())
+
+  @@index([targetType, targetId, reviewedAt(sort: Desc)])
+  @@map("warehouse_compliance_reviews")
+}
+
+/// D-77 W20.03: e-way bill register for every movement that needs one (shipment, stock transfer,
+/// return to vendor). Filled by the subject's own entry (handover document, transfer document, RTV
+/// dispatch) in the same transaction; Part-B, extension and cancel keep their history in
+/// WmsEwayEvent. EXPIRED is shown when validUntil has passed (not stored).
+/// Partial unique (SQL only): ("subjectType", "subjectId") and ("ewbNo") WHERE "status" = 'ACTIVE'.
+model WmsEwayBill {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  ewbNo        String    @db.VarChar(12)
+  /// SHIPMENT · TRANSFER · RTV
+  subjectType  String    @db.VarChar(10)
+  /// Shipment id · transfer document id · RTV id
+  subjectId    String    @db.Uuid
+  subjectNo    String    @db.VarChar(40)
+  warehouseId  String    @db.Uuid
+  valuePaise   BigInt?
+  vehicleNo    String?   @db.VarChar(15)
+  validUntil   DateTime?
+  /// ACTIVE · CANCELLED
+  status       String    @default("ACTIVE") @db.VarChar(10)
+  createdBy    String?   @db.Uuid
+  createdAt    DateTime  @default(now())
+  cancelledBy  String?   @db.Uuid
+  cancelledAt  DateTime?
+  cancelReason String?   @db.VarChar(500)
+  version      Int       @default(0)
+
+  @@index([warehouseId, createdAt(sort: Desc), id])
+  @@index([createdAt(sort: Desc), id])
+  @@index([status, validUntil])
+  @@map("warehouse_eway_bills")
+}
+
+model WmsEwayEvent {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  ewbId        String    @db.Uuid
+  /// RECORDED · PART_B · EXTENDED · CANCELLED
+  kind         String    @db.VarChar(10)
+  vehicleNo    String?   @db.VarChar(15)
+  validUntil   DateTime?
+  remainingKm  Int?
+  currentPlace String?   @db.VarChar(120)
+  reason       String?   @db.VarChar(500)
+  by           String?   @db.Uuid
+  at           DateTime  @default(now())
+
+  @@index([ewbId, at])
+  @@map("warehouse_eway_events")
 }
 
 model WmsComplianceCase {

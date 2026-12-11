@@ -184,7 +184,7 @@ export class FulfilmentPickingRepository {
 
   async openShortageOf(tx: Tx, shipmentId: string): Promise<boolean> {
     return (
-      (await tx.wmsException.count({ where: { shipmentId, type: 'SHORTAGE', status: { in: ['OPEN', 'IN_REVIEW'] } } })) > 0
+      (await tx.wmsException.count({ where: { shipmentId, type: 'SHORTAGE', status: { in: ['OPEN', 'IN_REVIEW', 'PENDING_APPROVAL'] } } })) > 0
     );
   }
 

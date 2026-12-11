@@ -37,6 +37,9 @@ const RESULT_FROM: readonly SampleStatus[] = [
  * W16.01–W16.04 samples. Every step is one transaction: optimistic version check + status
  * change + timeline event + audit row (D-60 points 1, 3 and 5).
  */
+/** Sent and not answered yet: the lab's turnaround clock runs. */
+const AT_LAB = ['SENT', 'ACKNOWLEDGED', 'TESTING'] as const;
+
 export class SamplesService {
   constructor(
     private readonly deps: {
@@ -57,9 +60,14 @@ export class SamplesService {
   /** W16.01 cards: counts per bucket in the caller's warehouses. */
   async summary(caller: Caller, warehouseId?: string) {
     if (warehouseId !== undefined) requireAt(caller, 'quality.view', warehouseId, 'Warehouse');
-    const rows = await this.repo.countByStatus(
-      warehouseId === undefined ? warehouseWhere(caller, 'quality.view') : { warehouseId },
-    );
+    const scope = warehouseId === undefined ? warehouseWhere(caller, 'quality.view') : { warehouseId };
+    const now = new Date();
+    const [rows, tatOverdue, failed30d] = await Promise.all([
+      this.repo.countByStatus(scope),
+      this.repo.count({ ...scope, status: { in: [...AT_LAB] }, expectedResultAt: { lt: now } }),
+      this.repo.count({ ...scope, status: 'FAILED', closedAt: { gte: new Date(now.getTime() - 30 * 86_400_000) } }),
+    ]);
+    const n = (st: readonly string[]) => rows.filter((r) => st.includes(r.status)).reduce((x, r) => x + r._count._all, 0);
     const out: Record<Bucket, number> = {
       pending: 0,
       testing: 0,
@@ -68,7 +76,8 @@ export class SamplesService {
       cancelled: 0,
     };
     for (const r of rows) out[bucketOf(r.status)] += r._count._all;
-    return out;
+    // D-77 W16.01 KPI cards.
+    return { ...out, pendingCollection: n(['PENDING']), atLab: n(AT_LAB), tatOverdue, failed30d };
   }
 
   async list(caller: Caller, q: SampleListQuery) {

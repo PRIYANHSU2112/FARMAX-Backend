@@ -93,6 +93,8 @@ export class FulfilmentDelivery {
       | 'warehousesService'
       | 'dispatchService'
       | 'fulfilmentHandover'
+      | 'stockQuality'
+      | 'wmsReturns'
     >,
   ) {}
 
@@ -633,6 +635,8 @@ export class FulfilmentDelivery {
         releasedAt: new Date(),
         releaseReason: 'Returned to warehouse',
       });
+    // D-77 W17.04: the RTO record (RECEIVED) for grading / disposition and the order-side credit.
+    await this.deps.wmsReturns.rtoInTx(tx, caller, s, issued);
     await this.deps.shipmentFlow.move(
       tx,
       s,
@@ -1249,6 +1253,11 @@ export class FulfilmentDelivery {
       actor: this.flowActor(actor),
       tripId: actor.kind === 'staff' ? null : actor.tripId,
     });
+    // D-76 K3: COA state of the delivered batches at this moment (under the shipment lock).
+    const batchIds = (await this.repo.allocations(s.id, tx))
+      .filter((a) => a.status !== 'RELEASED' && a.pickedQty > 0)
+      .map((a) => a.batchId);
+    const coaComplete = await this.deps.stockQuality.coaComplete(tx, [...new Set(batchIds)]);
     await this.deps.shipmentFlow.move(
       tx,
       s,
@@ -1257,7 +1266,7 @@ export class FulfilmentDelivery {
       d.byOtp ? 'DELIVERED_OTP' : 'DELIVERED_OVERRIDE',
       {
         force: s.status === 'DISPATCHED',
-        data: { deliveryAttempts: s.deliveryAttempts + 1 },
+        data: { deliveryAttempts: s.deliveryAttempts + 1, coaComplete },
       },
     );
     if (onTime === true) {

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { DB_URL, buildTestApp, call, staff } from './harness.js';
+import { DB_URL, buildTestApp, readP95, staff } from './harness.js';
 
 /**
  * D-75 P6: in-process latency of the D-75 read APIs on the test DB (opt-in: WAREHOUSE_P95=1).
@@ -79,40 +79,7 @@ describe.skipIf(!RUN)('D-75 read p95 (in-process)', () => {
       ['vehicles (W18.02)', `/wms/dispatch/vehicles?${q}`],
       ['drivers (W18.03)', `/wms/dispatch/drivers?${q}`],
     ];
-    const run = async (url: string, user: string, calls: number, inFlight: number) => {
-      const ms: number[] = [];
-      const statuses = new Set<number>();
-      let next = 0;
-      await Promise.all(
-        Array.from({ length: inFlight }, async () => {
-          while (next < calls) {
-            next += 1;
-            const t0 = performance.now();
-            const r = await call(app, 'GET', url, user);
-            ms.push(performance.now() - t0);
-            statuses.add(r.statusCode);
-          }
-        }),
-      );
-      ms.sort((a, b) => a - b);
-      const p = (x: number) => ms[Math.min(ms.length - 1, Math.floor((x / 100) * ms.length))] ?? 0;
-      return { p50: p(50), p95: p(95), statuses: [...statuses] };
-    };
-    const f = (n: number) => `${n.toFixed(0).padStart(4)}ms`;
-    const lines: string[] = [];
-    const slow: string[] = [];
-    for (const [name, url] of paths) {
-      const user = staff(KEYS);
-      await call(app, 'GET', url, user); // warm-up (plans, caches)
-      const one = await run(url, user, 20, 1); // API latency, nothing else running
-      const ten = await run(url, user, 50, 10); // one process under 10 concurrent requests
-      lines.push(
-        `${one.p95 > 50 ? '>50 ' : 'ok  '}${name.padEnd(30)} 1: p50=${f(one.p50)} p95=${f(one.p95)} | 10: p50=${f(ten.p50)} p95=${f(ten.p95)}${ten.p95 > 200 ? ' >200' : ''}  ${[...one.statuses, ...ten.statuses].join(',')}`,
-      );
-      if (one.p95 > 200 || [...one.statuses, ...ten.statuses].some((x) => x !== 200))
-        slow.push(name);
-    }
-    process.stdout.write(`\nD-75 read latency (in-process, warehouse ${W})\n${lines.join('\n')}\n`);
+    const slow = await readP95(app, `D-75 read latency (in-process, warehouse ${W})`, paths, () => staff(KEYS));
     expect(slow).toEqual([]);
   }, 600_000);
 });

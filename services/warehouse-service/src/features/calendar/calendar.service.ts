@@ -3,10 +3,17 @@ import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
 import type { Caller } from '../../middleware/guards.js';
-import { localDate, localIsoDay } from '../../middleware/time.js';
+import { localDate, localIsoDay, localMidnight } from '../../middleware/time.js';
 import type { Actor, AuditEntry } from '../audit/index.js';
 import type { HolidayRow, ShiftRow } from './calendar.repository.js';
-import { minutes, shiftProblems } from './calendar.rules.js';
+import {
+  DEFAULT_WEEK,
+  type OpenWindow,
+  type WorkCalendar,
+  addWorkingMinutes,
+  minutes,
+  shiftProblems,
+} from './calendar.rules.js';
 import {
   CUTOFF_TYPES,
   type CalendarView,
@@ -87,6 +94,38 @@ export class CalendarService {
     this.runInTransaction = deps.runInTransaction;
     this.auditService = deps.auditService;
     this.lazy = deps;
+  }
+
+  /**
+   * D-77 SLA clock: `start` + `mins` working minutes at the warehouse (weekly hours + holidays;
+   * Mon–Sat 09:30–18:30 when no weekday is open). Two small reads; no caller check (internal).
+   */
+  async addWorkingMinutes(warehouseId: string, start: Date, mins: number): Promise<Date> {
+    const [w] = await this.lazy.warehousesService.findMany([warehouseId]);
+    const timeZone = w?.timezone ?? 'Asia/Kolkata';
+    const today = localDate(start, timeZone);
+    const [hours, holidays] = await Promise.all([
+      this.repo.hours(warehouseId),
+      this.repo.holidays(warehouseId, asDbDate(today)),
+    ]);
+    const open = hours.filter((h) => h.isOpen && h.opensAt !== null && h.closesAt !== null);
+    const week: OpenWindow[] =
+      open.length === 0
+        ? [...DEFAULT_WEEK]
+        : [1, 2, 3, 4, 5, 6, 7].map((d) => {
+            const h = open.find((x) => x.isoDay === d);
+            return h === undefined ? null : { opensAt: h.opensAt ?? '00:00', closesAt: h.closesAt ?? '00:00' };
+          });
+    const days = new Map<string, OpenWindow>(
+      holidays.map((h) => [
+        fromDbDate(h.date),
+        h.mode === 'LIMITED' && h.limitedFrom !== null && h.limitedTo !== null
+          ? { opensAt: h.limitedFrom, closesAt: h.limitedTo }
+          : null,
+      ]),
+    );
+    const cal: WorkCalendar = { timeZone, week, days };
+    return addWorkingMinutes(start, mins, cal, today, (ymd) => localMidnight(ymd, timeZone));
   }
 
   async get(caller: Caller, warehouseId: string): Promise<CalendarView> {

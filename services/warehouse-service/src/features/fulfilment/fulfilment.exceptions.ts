@@ -11,7 +11,7 @@ import {
   toPageResult,
 } from '../../middleware/paging.js';
 import type { ExceptionRow, JsonInput } from './fulfilment.repository.js';
-import { exceptionDue, istDay, istStart } from './fulfilment.rules.js';
+import { exceptionDue, istDay, istStart, pct } from './fulfilment.rules.js';
 
 type Severity = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 type ExType = ExceptionRow['type'];
@@ -41,9 +41,12 @@ export interface RaiseInput {
   proposal?: Record<string, unknown>;
   dedupeKey?: string | null;
   reportedBy?: string | null;
+  /** D-77: vendor at fault (W15 / W19 analysis) and links to the documents involved. */
+  vendorId?: string | null;
+  links?: readonly { refType: string; refId: string; label?: string | null }[];
 }
 
-const TYPE_LABEL: Record<ExType, string> = {
+export const TYPE_LABEL: Record<ExType, string> = {
   SHORTAGE: 'Shortage',
   PARTIAL: 'Partial',
   CANCELLATION: 'Cancellation',
@@ -57,7 +60,18 @@ const TYPE_LABEL: Record<ExType, string> = {
   BIN_CAPACITY: 'Bin capacity',
   BIN_TEMPERATURE: 'Bin temperature',
   BIN_LOCATION: 'Bin location',
+  // D-77 W15
+  DAMAGE: 'Damage',
+  TEMPERATURE: 'Temperature',
+  SCAN_MISMATCH: 'Scan mismatch',
+  TRANSFER_VARIANCE: 'Transfer variance',
+  RETURN: 'Return',
+  COMPLIANCE: 'Compliance',
+  OWNERSHIP: 'Ownership',
 };
+/** Statuses that count as "open" (SLA running, bins blocked, dedupe active). */
+const OPEN: readonly ExceptionRow['status'][] = ['OPEN', 'IN_REVIEW', 'PENDING_APPROVAL'];
+const DONE: readonly ExceptionRow['status'][] = ['RESOLVED', 'CLOSED', 'CANCELLED'];
 
 /** Resolve actions available now (SPLIT / BACKORDER / PARTIAL_SHIP arrive with Phase 5). */
 export const RESOLVE_ACTIONS = [
@@ -103,6 +117,8 @@ export class FulfilmentExceptions {
       | 'fulfilmentControl'
       | 'fulfilmentHandover'
       | 'fulfilmentDelivery'
+      | 'calendarService'
+      | 'stockRepository'
     >,
   ) {}
 
@@ -115,6 +131,15 @@ export class FulfilmentExceptions {
     return new Set(binIds.length === 0 ? [] : await this.repo.openBinIds(binIds, tx));
   }
 
+  /** D-77 W20: an open COMPLIANCE exception linked to the document blocks generating it. */
+  async assertNoComplianceFlag(refType: string, refId: string, tx?: Tx): Promise<void> {
+    const exNo = await this.repo.openComplianceFlag(refType, refId, tx);
+    if (exNo !== null)
+      throw new ConflictError(`Compliance exception ${exNo} is open on this document`, {
+        details: { reason: 'COMPLIANCE_FLAG', exceptionNo: exNo },
+      });
+  }
+
   /** Inside the caller's tx; returns the open exception with the same dedupe key if any. */
   async raise(tx: Tx, i: RaiseInput): Promise<ExceptionRow> {
     if (i.dedupeKey !== undefined && i.dedupeKey !== null) {
@@ -123,10 +148,6 @@ export class FulfilmentExceptions {
     }
     const severity = i.severity ?? 'MEDIUM';
     const now = new Date();
-    const sla = await this.deps.fulfilmentSettings.get(
-      'fulfilment.exceptionSlaHours',
-      i.warehouseId,
-    );
     let kg = 0;
     if (i.variantId !== undefined && i.variantId !== null && (i.impactedQty ?? 0) > 0) {
       const [v] = await this.deps.stockService.variantRows([i.variantId], tx);
@@ -154,12 +175,34 @@ export class FulfilmentExceptions {
       title: i.title.slice(0, 200),
       diagnostic: (i.diagnostic ?? {}) as JsonInput,
       proposal: (i.proposal ?? {}) as JsonInput,
-      slaDueAt: exceptionDue(now, severity, sla),
+      slaDueAt: await this.dueAt(i.type, severity, i.warehouseId, now, tx),
       reportedBy: i.reportedBy ?? null,
       dedupeKey: i.dedupeKey ?? null,
+      vendorId: i.vendorId ?? null,
     });
+    if (i.links !== undefined && i.links.length > 0) await this.repo.addExceptionLinks(tx, row.id, i.links);
     await this.repo.bumpDaily(tx, i.warehouseId, istDay(now), { exceptionsOpened: 1 });
     return row;
+  }
+
+  /**
+   * D-77 W15.07: due time from the type × severity rule in WORKING minutes (W2.09 calendar,
+   * fallback Mon–Sat 09:30–18:30); without an active rule the old 24×7 hours setting applies.
+   */
+  async dueAt(type: ExType, severity: Severity, warehouseId: string, from: Date, tx?: Tx): Promise<Date> {
+    const rule = await this.repo.exceptionRule(type, severity, tx);
+    if (rule?.active === true)
+      return this.deps.calendarService.addWorkingMinutes(warehouseId, from, rule.slaMinutes);
+    const sla = await this.deps.fulfilmentSettings.get('fulfilment.exceptionSlaHours', warehouseId);
+    return exceptionDue(from, severity, sla);
+  }
+
+  /** D-75: an open SHORTAGE held back auto FEFO and the confirmation invoice; resolving frees both. */
+  async afterResolved(tx: Tx, e: ExceptionRow): Promise<void> {
+    if (e.type !== 'SHORTAGE' || e.orderId === null) return;
+    this.deps.fulfilmentInvoices.queue(e.orderId, tx);
+    const s = e.shipmentId === null ? null : await this.repo.shipment(e.shipmentId, tx);
+    if (s?.status === 'RELEASED') this.deps.fulfilmentControl.queueReleased(tx, s.id, s.version);
   }
 
   // ── W3.11 reads ──
@@ -179,6 +222,8 @@ export class FulfilmentExceptions {
       impactedKg: k.impactedKg,
       restockRequiredOrders: k.restockOrders,
       dockReturned: k.dockReturned,
+      pendingApproval: k.pendingApproval,
+      resolvedWithinSlaPct: pct(k.resolvedOnTime30, k.resolved30),
       crossWarehouseRouted: k.routed,
       activeReroutes: k.reroutes,
       byType: Object.fromEntries(
@@ -214,6 +259,10 @@ export class FulfilmentExceptions {
       customerId?: string;
       shipmentId?: string;
       orderId?: string;
+      vendorId?: string;
+      refType?: string;
+      refId?: string;
+      slaState?: string;
     },
     p: Paging,
   ) {
@@ -242,7 +291,10 @@ export class FulfilmentExceptions {
     const e = await this.repo.exception(id);
     if (e === null) throw new NotFoundError('Exception');
     caller.access.require('fulfilment.view', e.warehouseId);
-    const [ctx] = await this.deps.fulfilmentReadRepository.exceptionContext([e.id]);
+    const [[ctx], links] = await Promise.all([
+      this.deps.fulfilmentReadRepository.exceptionContext([e.id]),
+      this.repo.exceptionLinks(e.id),
+    ]);
     // D-75 06.17: the next FEFO lots a supervisor can move the line to (open stock exceptions).
     const live = e.status === 'OPEN' || e.status === 'IN_REVIEW';
     const nextFefo =
@@ -260,6 +312,22 @@ export class FulfilmentExceptions {
       resolvedAt: e.resolvedAt,
       version: e.version,
       actions: e.type === 'DELIVERY' ? DELIVERY_ACTIONS : STOCK_ACTIONS,
+      // D-77 W15.02 / .04 / .05
+      links,
+      slaMinutesLeft: e.slaDueAt === null || !OPEN.includes(e.status) ? null : Math.round((e.slaDueAt.getTime() - Date.now()) / 60_000),
+      investigation:
+        e.investigatedAt === null
+          ? null
+          : {
+              rootCauseCode: e.rootCauseCode,
+              correctiveAction: e.correctiveAction,
+              inventoryImpactQty: e.inventoryImpactQty,
+              costImpactPaise: e.costImpactPaise === null ? null : Number(e.costImpactPaise),
+              investigatedBy: e.investigatedBy,
+              investigatedAt: e.investigatedAt,
+            },
+      approval: e.approvedAt === null ? null : { approvedBy: e.approvedBy, approvedAt: e.approvedAt },
+      escalation: { level: e.escalationLevel, escalatedAt: e.escalatedAt },
     };
   }
 
@@ -269,6 +337,8 @@ export class FulfilmentExceptions {
       input.warehouseId,
       'inventory.exception_raise',
     );
+    if (input.vendorId !== undefined && input.vendorId !== null && (await this.deps.stockRepository.vendor(input.vendorId)) === null)
+      throw new ValidationError([{ path: 'body.vendorId', message: 'is not a known vendor' }]);
     const id = await this.deps.runInTransaction(async (tx) => {
       const e = await this.raise(tx, { ...input, reportedBy: caller.userId });
       await this.audit(tx, caller, 'exception.raised', e.id, { type: e.type, title: e.title });
@@ -296,19 +366,20 @@ export class FulfilmentExceptions {
         throw new ConflictError('The exception changed', {
           details: { reason: 'VERSION_CONFLICT' },
         });
-      if (e.status === 'RESOLVED' || e.status === 'CLOSED')
+      if (DONE.includes(e.status))
         throw new ConflictError('The exception is closed', {
           details: { reason: 'INVALID_STATE' },
         });
-      const sla = await this.deps.fulfilmentSettings.get(
-        'fulfilment.exceptionSlaHours',
-        e.warehouseId,
-      );
+      // D-77: a case awaiting approval leaves it only through approve / send back.
+      if (e.status === 'PENDING_APPROVAL' && input.status !== undefined)
+        throw new ConflictError('Approve or send back the exception first', {
+          details: { reason: 'PENDING_APPROVAL' },
+        });
       await this.repo.updateException(tx, id, {
         ...(input.status === undefined ? {} : { status: input.status }),
         ...(input.severity === undefined
           ? {}
-          : { severity: input.severity, slaDueAt: exceptionDue(e.createdAt, input.severity, sla) }),
+          : { severity: input.severity, slaDueAt: await this.dueAt(e.type, input.severity, e.warehouseId, e.createdAt, tx) }),
         ...(input.assignedTo === undefined ? {} : { assignedTo: input.assignedTo }),
         ...(input.expectedRef === undefined ? {} : { expectedRef: input.expectedRef }),
         ...(input.reportedLocation === undefined
@@ -343,8 +414,10 @@ export class FulfilmentExceptions {
     const e = await this.repo.exception(id);
     if (e === null) throw new NotFoundError('Exception');
     caller.access.require('fulfilment.manage', e.warehouseId);
-    if (e.status === 'RESOLVED' || e.status === 'CLOSED')
+    if (DONE.includes(e.status))
       throw new ConflictError('The exception is closed', { details: { reason: 'INVALID_STATE' } });
+    if (e.status === 'PENDING_APPROVAL')
+      throw new ConflictError('The exception awaits approval', { details: { reason: 'PENDING_APPROVAL' } });
     const params = input.params ?? {};
     let outcome: Record<string, unknown> = {};
     switch (input.action) {
@@ -422,12 +495,7 @@ export class FulfilmentExceptions {
         { action: input.action, outcome },
         input.note ?? null,
       );
-      // D-75: an open SHORTAGE held back auto FEFO and the confirmation invoice.
-      if (e.type === 'SHORTAGE' && e.orderId !== null) {
-        this.deps.fulfilmentInvoices.queue(e.orderId, tx);
-        const s = e.shipmentId === null ? null : await this.repo.shipment(e.shipmentId, tx);
-        if (s?.status === 'RELEASED') this.deps.fulfilmentControl.queueReleased(tx, s.id, s.version);
-      }
+      await this.afterResolved(tx, e);
     });
     return this.get(caller, id);
   }
@@ -457,7 +525,7 @@ export class FulfilmentExceptions {
       if (s === null) throw new NotFoundError('Shipment');
       const e = await this.repo.lockException(tx, id);
       if (e === null) throw new NotFoundError('Exception');
-      if (e.status === 'RESOLVED' || e.status === 'CLOSED')
+      if (DONE.includes(e.status) || e.status === 'PENDING_APPROVAL')
         throw new ConflictError('The exception is closed', {
           details: { reason: 'INVALID_STATE' },
         });
@@ -633,11 +701,11 @@ export class FulfilmentExceptions {
       expectedRef: r.expectedRef,
       scannedRef: r.scannedRef,
       evidenceKeys: r.evidenceKeys,
+      vendorId: r.vendorId,
+      rootCauseCode: r.rootCauseCode,
+      escalationLevel: r.escalationLevel,
       slaDueAt: r.slaDueAt,
-      overdue:
-        r.slaDueAt !== null &&
-        r.slaDueAt.getTime() < now &&
-        (r.status === 'OPEN' || r.status === 'IN_REVIEW'),
+      overdue: r.slaDueAt !== null && r.slaDueAt.getTime() < now && OPEN.includes(r.status),
       createdAt: r.createdAt,
     };
   }

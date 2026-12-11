@@ -61,3 +61,22 @@ export const toGstStateCode = (code: string | null | undefined): string | null =
   if (/^\d{2}$/.test(c)) return GST_CODES.has(c) ? c : null;
   return LETTER_TO_GST[c] ?? null;
 };
+
+const GSTIN = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+const CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+/** The GSTN check character for the first 14 characters (Luhn mod-36). */
+export const gstinCheckChar = (first14: string): string => {
+  let sum = 0;
+  for (let i = 0; i < 14; i += 1) {
+    const product = CHARS.indexOf(first14.charAt(i)) * (i % 2 === 0 ? 1 : 2);
+    sum += Math.floor(product / 36) + (product % 36);
+  }
+  return CHARS.charAt((36 - (sum % 36)) % 36);
+};
+
+/** D-77: format, a GST state code and the checksum (warehouse GSTINs). */
+export const isValidGstin = (gstin: string): boolean =>
+  GSTIN.test(gstin) &&
+  GST_CODES.has(gstin.slice(0, 2)) &&
+  gstinCheckChar(gstin.slice(0, 14)) === gstin.charAt(14);

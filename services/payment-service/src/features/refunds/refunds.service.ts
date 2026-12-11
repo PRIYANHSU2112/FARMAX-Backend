@@ -1,4 +1,5 @@
 import { type StatsRange, istRange, sumCounts } from '@farmx/common/stats';
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import { ConflictError, ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import type { Paginated } from '@farmx/common/types';
 import type { Tx } from '@farmx/database';
@@ -34,6 +35,7 @@ type Deps = Pick<
   | 'settingsService'
   | 'auditService'
   | 'logger'
+  | 'config'
 >;
 
 const CLAIM_BATCH = 10;
@@ -458,6 +460,24 @@ export class RefundsService {
     const r = await this.deps.refundsRepository.find(id);
     if (r === null) throw new NotFoundError('Refund');
     return toRefundView(r);
+  }
+
+  /** D-76 #74: refunds waiting for approval (one working day). */
+  approvalSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.refundsRepository.approvalSlaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
+  }
+
+  /** D-76 #74: failed refunds waiting for a person (one working day). */
+  failedSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.refundsRepository.failedSlaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
   }
 
   async list(query: RefundListQuery): Promise<Paginated<RefundView>> {

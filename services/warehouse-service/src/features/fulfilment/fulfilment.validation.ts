@@ -308,7 +308,7 @@ export const processingDayQuery = {
   querystring: Joi.object({ warehouseId: ID, date: DATE, fresh: FRESH }),
 };
 
-const EX_TYPES = [
+export const EX_TYPES = [
   'SHORTAGE',
   'PARTIAL',
   'CANCELLATION',
@@ -321,12 +321,23 @@ const EX_TYPES = [
   'BIN_CAPACITY',
   'BIN_TEMPERATURE',
   'BIN_LOCATION',
+  // D-77 W15
+  'DAMAGE',
+  'TEMPERATURE',
+  'SCAN_MISMATCH',
+  'TRANSFER_VARIANCE',
+  'RETURN',
+  'COMPLIANCE',
+  'OWNERSHIP',
 ];
-const SEVERITY = Joi.string().valid('LOW', 'MEDIUM', 'HIGH', 'CRITICAL');
+export const SEVERITY = Joi.string().valid('LOW', 'MEDIUM', 'HIGH', 'CRITICAL');
+/** D-77: a document the exception is about (transfer, hold, return, e-way bill, sample …). */
+const REF_TYPE = Joi.string().trim().pattern(/^[A-Z][A-Z_]{1,29}$/).messages({ 'string.pattern.base': 'must be an UPPER_CASE type, e.g. TRANSFER' });
+const REF_ID = Joi.string().trim().min(1).max(60);
 export const exceptionsQuery = {
   querystring: Joi.object({
     type: Joi.string().valid('all', ...EX_TYPES),
-    status: Joi.string().valid('all', 'OPEN', 'IN_REVIEW', 'RESOLVED', 'CLOSED'),
+    status: Joi.string().valid('all', 'OPEN', 'IN_REVIEW', 'PENDING_APPROVAL', 'RESOLVED', 'CLOSED', 'CANCELLED'),
     severity: SEVERITY,
     q: Q,
     from: DATE,
@@ -335,6 +346,10 @@ export const exceptionsQuery = {
     customerId: ID,
     shipmentId: ID,
     orderId: ID,
+    vendorId: ID,
+    refType: REF_TYPE,
+    refId: REF_ID.when('refType', { is: Joi.exist(), then: Joi.required() }),
+    slaState: Joi.string().valid('ON_TRACK', 'DUE_SOON', 'OVERDUE'),
     ...PAGING,
   }),
 };
@@ -372,6 +387,11 @@ export const exceptionCreateSchema = {
     scannedRef: Joi.string().trim().max(60),
     evidenceKeys: Joi.array().items(Joi.string().trim().max(300)).max(6),
     title: Joi.string().trim().min(5).max(200).required(),
+    vendorId: ID,
+    links: Joi.array()
+      .items(Joi.object({ refType: REF_TYPE.required(), refId: REF_ID.required(), label: Joi.string().trim().max(120) }))
+      .max(10)
+      .unique((a: { refType: string; refId: string }, b: { refType: string; refId: string }) => a.refType === b.refType && a.refId === b.refId),
   }),
 };
 export const exceptionPatchSchema = {

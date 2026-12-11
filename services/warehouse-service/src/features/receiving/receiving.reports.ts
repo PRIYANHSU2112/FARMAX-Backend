@@ -40,7 +40,11 @@ export class ReceivingReports {
           this.repo.queue([warehouseId], warehouseId, 5),
           canGate ? this.deps.gateDashboard.summary(caller, warehouseId) : Promise.resolve(null),
           canGate
-            ? this.deps.gateAsn.list(caller, { warehouseId, from: ymdIst(today), to: ymdIst(today) }, { limit: 5 })
+            ? this.deps.gateAsn.list(
+                caller,
+                { warehouseId, from: ymdIst(today), to: ymdIst(today) },
+                { limit: 5 },
+              )
             : Promise.resolve(null),
         ]);
         const n = (s: string) => mix.find((m) => m.status === s)?._count._all ?? 0;
@@ -49,10 +53,13 @@ export class ReceivingReports {
           const to = new Date(from.getTime() + 86_400_000);
           return {
             day: ymdIst(from),
-            grnPosted: posted.filter((p) => p.grnPostedAt !== null && p.grnPostedAt >= from && p.grnPostedAt < to).length,
+            grnPosted: posted.filter(
+              (p) => p.grnPostedAt !== null && p.grnPostedAt >= from && p.grnPostedAt < to,
+            ).length,
           };
         });
-        const g = gate?.body as { emptyState?: { scheduledToday: number; inProgress: number } } | undefined;
+        const g = gate?.body as
+          { emptyState?: { scheduledToday: number; inProgress: number } } | undefined;
         return {
           expectedConsignments: g?.emptyState?.scheduledToday ?? null,
           atGate: g?.emptyState?.inProgress ?? null,
@@ -72,7 +79,11 @@ export class ReceivingReports {
             statusLabel: R.STATUS_LABEL[q.status],
             ageMins: Math.round((Date.now() - q.createdAt.getTime()) / 60_000),
           })),
-          progressMix: mix.map((m) => ({ status: m.status, label: R.STATUS_LABEL[m.status], count: m._count._all })),
+          progressMix: mix.map((m) => ({
+            status: m.status,
+            label: R.STATUS_LABEL[m.status],
+            count: m._count._all,
+          })),
           trend7d: trend,
           asOf: new Date().toISOString(),
         };
@@ -81,7 +92,10 @@ export class ReceivingReports {
     );
   }
 
-  async topVendors(caller: Caller, q: { warehouseId?: string; from: string; to: string; limit: number }) {
+  async topVendors(
+    caller: Caller,
+    q: { warehouseId?: string; from: string; to: string; limit: number },
+  ) {
     if (q.warehouseId !== undefined) caller.access.require('inventory.view', q.warehouseId);
     const r = istRange(q.from, q.to, true) as { from: Date; to: Date };
     const rows = await this.repo.topVendors(caller.access.scope('inventory.view'), {
@@ -90,10 +104,16 @@ export class ReceivingReports {
       to: r.to,
       limit: q.limit,
     });
-    return rows.map((x) => ({ vendor: { id: x.vendorId, name: x.vendorName }, receivings: x._count._all }));
+    return rows.map((x) => ({
+      vendor: { id: x.vendorId, name: x.vendorName },
+      receivings: x._count._all,
+    }));
   }
 
-  async scorecard(caller: Caller, q: { vendorId?: string; warehouseId?: string; from: string; to: string }) {
+  async scorecard(
+    caller: Caller,
+    q: { vendorId?: string; warehouseId?: string; from: string; to: string },
+  ) {
     if (q.warehouseId !== undefined) caller.access.require('inventory.view', q.warehouseId);
     const scope = caller.access.scope('inventory.view');
     const r = istRange(q.from, q.to, true) as { from: Date; to: Date };
@@ -107,11 +127,24 @@ export class ReceivingReports {
       this.repo.claims(q.vendorId, scope),
       this.deps.stockSettings.raw(['receiving.scorecardTargets']),
     ]);
-    const targets = { ...R.DEFAULT_TARGETS, ...((s.get('receiving.scorecardTargets') as Partial<R.ScoreTargets> | undefined) ?? {}) };
-    return { vendorId: q.vendorId ?? null, from: q.from, to: q.to, receivings: raw.receivings, ...R.scorecard(raw, targets), claims };
+    const targets = {
+      ...R.DEFAULT_TARGETS,
+      ...((s.get('receiving.scorecardTargets') as Partial<R.ScoreTargets> | undefined) ?? {}),
+    };
+    return {
+      vendorId: q.vendorId ?? null,
+      from: q.from,
+      to: q.to,
+      receivings: raw.receivings,
+      ...R.scorecard(raw, targets),
+      claims,
+    };
   }
 
-  async scorecardShipments(caller: Caller, q: { vendorId: string; from: string; to: string; cursor?: string; limit: number }) {
+  async scorecardShipments(
+    caller: Caller,
+    q: { vendorId: string; from: string; to: string; cursor?: string; limit: number },
+  ) {
     const r = istRange(q.from, q.to, true) as { from: Date; to: Date };
     const c = decodeCursor(q.cursor);
     const rows = await this.repo.postedForVendor(caller.access.scope('inventory.view'), {
@@ -141,7 +174,10 @@ export class ReceivingReports {
           damaged,
         };
       }),
-      nextCursor: rows.length > q.limit && last !== undefined ? encodeCursor([last.createdAt.toISOString(), last.id]) : null,
+      nextCursor:
+        rows.length > q.limit && last !== undefined
+          ? encodeCursor([last.createdAt.toISOString(), last.id])
+          : null,
       limit: q.limit,
     };
   }

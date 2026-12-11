@@ -13,7 +13,7 @@ import { createSystemModule } from '../features/system/index.js';
  *   /v1/auth/*                                proxy → auth-service
  *   /v1/upload · /v1/media/*                  proxy → media-service
  *   /v1/farms/* · /v1/admin/farms/*           proxy → farm-service
- *   /v1/catalog/products|lookups|diseases|reviews, /v1/admin/catalog/products|lookups|diseases|reviews|product-attributes|compliance-profiles → product-service
+ *   /v1/catalog/products|lookups|diseases|reviews, /v1/admin/catalog/products|lookups|diseases|reviews|product-attributes|compliance-profiles|metrics → product-service
  *   /v1/catalog/* · /v1/admin/catalog/*       proxy → catalog-service
  *   /v1/admin/system/overview                 system → health of every service (Super Admin, D-68)
  * `/metrics` (Prometheus) comes from @farmx/common/server and is never proxied.

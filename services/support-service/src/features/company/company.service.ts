@@ -1,3 +1,5 @@
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
+import type { StatsRange } from '@farmx/common/stats';
 import { createHash } from 'node:crypto';
 
 import { ConflictError, NotFoundError } from '@farmx/common/errors';
@@ -34,6 +36,7 @@ type Deps = Pick<
   | 'cacheGen'
   | 'mediaClient'
   | 'authDirectory'
+  | 'config'
 >;
 
 /** Company licences / certificates (public, cached) and dealer / partner applications. */
@@ -145,6 +148,15 @@ export class CompanyService {
   }
 
   // ── applications (staff) ──
+
+  /** D-76 #74: partner applications waiting for review (one working day). */
+  reviewSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.companyRepository.slaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
+  }
 
   async queue(query: ApplicationQueueQuery) {
     const rows = await this.deps.companyRepository.queue(query, query.limit + 1);

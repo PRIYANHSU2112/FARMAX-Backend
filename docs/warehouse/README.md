@@ -1233,3 +1233,57 @@ cold-box pairing (app); live scale readings; e-way bill and e-invoice IRN APIs; 
 labels, webhooks); WhatsApp; FASTag / fuel-card feeds; running-cost receipt photos; driver performance
 score; cost per km; GST delivery challan for non-sale moves; a tracked staging location for goods held for
 re-delivery.
+
+## D-77 · Warehouse Figma v4 — 08 Transfers, 09 Quality & Compliance, 10 Returns, 11 Vendor & Settlement
+
+Built 2026-12-11 (P0–P9, back to back). Decision record: `docs/decisions.md` D-77. Same conventions as
+D-74 / D-75: `/v1/wms` (scoped) and `/v1/admin/wms` (GLOBAL); `Idempotency-Key` on creates and quantity
+moves; `expectedVersion` on editable rows; reasons 5–500 characters; keyset lists. Settlement money lives
+in the new **vendor-service** (`docs/vendor/README.md`). Screen → API map: the plan table in D-77 and
+the Swagger tags at `/api-docs`.
+
+| Area                    | Feature (warehouse-service unless named)                           | Main flow                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| W15 Exceptions          | `fulfilment` exception flow                                        | raise (types + links + vendor) → assign → investigation → PENDING_APPROVAL → approve (`inventory.exception_approve`, ≠ raiser / investigator) or return; cancel with reason. SLA in **working minutes** on the warehouse calendar (fallback Mon–Sat 09:30–18:30 IST); escalation rides the 5-min `alerts-sweep` → `warehouse.exception_escalated.v1`. Rules `/fulfilment/exception-rules`, analysis + CSV.                                                                                                                                                                                                                                |
+| W12 Transfers, W21.08   | `transfers`                                                        | request → approve (RESTOCK tier) → dispatch = PICKING (stock leaves AVAILABLE) → scan out → scan-out (READY) → DC / STI + e-way no. → trip depart (READY + issued doc) → scan in → receive (QC_HOLD + CN) → claim (TCL, GLOBAL approval; transit loss → WRITTEN_OFF / DAMAGED, FarmX-borne) → complete. Lanes; replenishment engine job 02:45 IST. Same GSTIN → challan, different → stock-transfer invoice (CA sign-off on value), missing → 409 `GSTIN_MISSING`.                                                                                                                                                                        |
+| W14 Quarantine          | `quarantine` + quality-service recalls                             | hold (QH) → investigation (QI, shared with cold chain) → decide → disposition RELEASE (Super Admin `inventory.quarantine_release`) / RTV (auto debit note) / DISPOSAL (write-off WO: QA → Finance → certificate → POSTED). Who pays comes from the reason (expiry / ageing / vendor-caused → vendor charge; damage / loss in custody → FarmX, SOR/JIT gets a LOSS title event). Expiry buckets 0-30 / 31-60 / 61-90 / expired. Recall REC- quarantines at once; Super Admin approve = RECALL + notices (resend 10-min cooldown, customer ack).                                                                                            |
+| W10 Cold chain          | `coldchain`                                                        | IoT ingest `POST /v1/iot/coldchain/readings` (gateway key `kid.secret`, ≤ 500 readings, replay-safe rollup, MKT) + manual readings; excursions EXC- (one OPEN per device) with delayed L1 / L2 / HOLD jobs + 15-min `cold-sweep`; HOLD opens W14 holds. Devices, gateway keys (secret shown once), alarm / stability policies (maker ≠ activator), qualifications, calibrations, calendar, register CSV, packing spec, asset KPIs, coolant conditioning. Admin room page = `ColdRoomPage`.                                                                                                                                                |
+| W17 Returns             | order-service `returns` + warehouse `returns`                      | RET- request (qty ≤ delivered − returned) → approve (biologicals: `returns.biological_approve` + integrity note) → `order.return_approved.v1` → warehouse expect → pickup → receive (RETURNED + RT CN) → grade → disposition (RESTOCK; biological restock = Super Admin; HOLD / RTV / DISPOSAL via W14) → `warehouse.return_updated.v1` snapshot → settle → credit-note request CNR (approve issues the credit note + refund in one transaction). RTO is created inside return-to-warehouse.                                                                                                                                              |
+| W20 Compliance, W16     | `compliance` + order-service `invoices.einvoice` + quality summary | licence / Rx rule **versions** (maker → checker `compliance.rule_approve`, effective-dated), buyer licence register, e-way register (Part-B, extend, history), compliance queue ORD / EWB / TRF / RTV + review marks; an open COMPLIANCE exception blocks the document (409 `COMPLIANCE_FLAG`). E-invoice provider `off` (prod) / `mock`.                                                                                                                                                                                                                                                                                                 |
+| W19.01–.03, .06, W21.09 | `consignment` + `valuation`                                        | ownership rules OWR- (maker `vendors.manage` → checker `vendors.approve`, never retroactive, trigger default FULFILMENT); title events TRANSFER / REVERSAL / LOSS → `warehouse.title_transferred.v1` / `title_reversed.v1` → vendor-service payables; SOR ageing job 03:15 IST (DUE flag → `warehouse.sor_return_due.v1`, window → SOR_AGEING hold + RTV draft once, storage charge only when `SOR_STORAGE_PAISE_PER_UNIT_DAY` > 0); valuation monthly WAC + FIFO snapshot (1st), review → lock by another finance user; `valuationService.unitCosts` (latest WAC, else last PO price) values write-offs, RTV, transfer documents and K5. |
+
+**K5 (#50):** FARMX-owned write-offs at `unitCosts` + SOR/JIT loss at the vendor LOSS payable (vendor-service
+`/internal/settlements/loss-totals`, new tile `sorLossValue`; vendor-service down → that tile is unavailable).
+
+**Events:** published `warehouse.exception_escalated.v1`, `warehouse.cold_excursion_escalated.v1`,
+`warehouse.sor_return_due.v1` (notification-service, template `warehouse.alert_raised`),
+`warehouse.vendor_charge_raised.v1`, `warehouse.title_transferred.v1`, `warehouse.title_reversed.v1`
+(vendor-service), `warehouse.return_updated.v1` (order-service). Consumed `order.return_approved.v1`.
+
+**Speed:** `tests/integration/d77.p95.db.test.ts` (`WAREHOUSE_P95=1`): 36 D-77 reads, every p95 one at a
+time ≤ 47 ms on 5434; with 10 in flight all ≤ 132 ms except the transfers list (249 ms). `scripts/load.ts`
+has the D-77 paths (live run pending).
+
+### Deploy checklist
+
+- Migrations `20261231430000` … `20261231490000` (warehouse, order, quality) + vendor
+  `20261231500000`, on the private 5434 DB only so far — **Neon only with the owner's OK**. Enum values
+  are in their own files.
+- `pnpm db:seed`: permission keys `inventory.exception_approve`, `compliance.rule_approve`,
+  `invoices.manage`, `invoices.approve`, `settlements.manage` (+ the existing `cold_chain.*`,
+  `returns.*`, `quality.recall_approve`, `inventory.quarantine_release`).
+- Env: `VENDOR_SERVICE_URL`, `EWAY_BILL_THRESHOLD_PAISE`, `SOR_STORAGE_PAISE_PER_UNIT_DAY` (0 until agreed),
+  order `EINVOICE_PROVIDER=off`; gateway route `/v1/iot/coldchain` (gateway keys per IoT gateway,
+  created in the admin panel).
+- CA sign-off: STI value basis, commission GST basis, TDS 194Q / TCS.
+- Evidence uses media purposes `wms_evidence` / `wms_document`; the Spaces bucket is public today (fix
+  needs an OK).
+
+### Future (no data source yet)
+
+Real IRP e-invoice and NIC e-way APIs (GSP), live GSTIN lookup; SMS / WhatsApp / IVR / strobe escalation;
+logger vendor connectors; LIMS; coolant tags per box; customer-app return request; driver-app pickup stop
+with OTP; carrier recovery on transit claims; vendor election in the portal; future-dated ownership
+rules (a rule takes effect at approval); pallet-based storage fee; per-warehouse SLA overrides; ads pause
+on recall; W20.08 statutory registers, W20.09 audit export; legal title / GST liability per model
+(client decision).

@@ -35,6 +35,8 @@ export interface WarehouseRecord {
   city: string;
   district: string | null;
   stateCode: string;
+  /** D-77: GSTIN (checksum-validated); decides challan vs stock-transfer invoice. */
+  gstin: string | null;
   pinCode: string;
   latitude: string | null;
   longitude: string | null;
@@ -134,6 +136,7 @@ export interface CreateWarehouseInput {
   city: string;
   district: string;
   stateCode: string;
+  gstin?: string | null;
   pinCode: string;
   latitude?: number | null;
   longitude?: number | null;

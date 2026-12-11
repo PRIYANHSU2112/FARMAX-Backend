@@ -13,6 +13,7 @@ import type { FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 export const PRODUCT_PERMISSIONS = new Set([
   'catalogue.publish',
   'catalogue.manage',
+  'catalogue.view',
   'reviews.view',
   'reviews.moderate',
 ]);

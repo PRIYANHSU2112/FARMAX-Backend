@@ -29,6 +29,8 @@ model OrderVariantProjection {
   /// pricing-service selling price + its sequence.
   sellingPrice           Decimal?  @db.Decimal(14, 2)
   priceVersion           BigInt    @default(-1)
+  /// D-76 #14: first event time the variant was active (listing); null = listed before 2026-12-10.
+  listedAt               DateTime?
   updatedAt              DateTime  @updatedAt
 
   @@index([productId])

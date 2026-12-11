@@ -1,3 +1,4 @@
+import { istToday } from '@farmx/common/stats';
 import { randomUUID } from 'node:crypto';
 
 import type { FastifyInstance } from 'fastify';
@@ -310,6 +311,27 @@ describe.skipIf(DB_URL === undefined)('ads creatives and review gates (Postgres)
     });
     expect(data<Booking>(approved).status).toBe('SCHEDULED');
     expect(data<Booking>(approved).review.slaDueAt).toBeNull();
+    const today = istToday();
+    for (const gate of ['AUTHORIZATION', 'VALIDATION']) {
+      const sla = data<{ inSla: number; slaMinutes: number }>(
+        await call(
+          app,
+          'GET',
+          `/admin/ads/review-queue/sla?gate=${gate}&from=${today}&to=${today}`,
+          {
+            user: adOps,
+          },
+        ),
+      );
+      expect(sla.inSla).toBeGreaterThanOrEqual(1);
+    }
+    expect(
+      (
+        await call(app, 'GET', `/admin/ads/review-queue/sla?gate=NOPE&from=${today}&to=${today}`, {
+          user: adOps,
+        })
+      ).statusCode,
+    ).toBe(422);
   });
 
   it('clinical path: a disease claim goes to a third person', async () => {

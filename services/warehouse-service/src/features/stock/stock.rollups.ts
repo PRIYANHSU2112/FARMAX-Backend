@@ -23,7 +23,8 @@ export type Snapshot = SnapshotRow & {
   nearExpiryBatches: number;
 };
 
-const pct = (part: number, whole: number) => (whole <= 0 ? 0 : Math.round((part / whole) * 1000) / 10);
+const pct = (part: number, whole: number) =>
+  whole <= 0 ? 0 : Math.round((part / whole) * 1000) / 10;
 export const valueBasis = (selling: number, priced: number) =>
   ({
     basis: selling === 0 ? 'MRP' : selling >= priced ? 'SELLING' : 'MIXED',
@@ -37,7 +38,12 @@ export const valueBasis = (selling: number, priced: number) =>
 export class StockRollups {
   private readonly noted = new Map<string, number>();
 
-  constructor(private readonly deps: Pick<Cradle, 'stockRollupsRepository' | 'runInTransaction' | 'jobsRuntime' | 'logger' | 'stockSettings'>) {}
+  constructor(
+    private readonly deps: Pick<
+      Cradle,
+      'stockRollupsRepository' | 'runInTransaction' | 'jobsRuntime' | 'logger' | 'stockSettings'
+    >,
+  ) {}
 
   private get repo() {
     return this.deps.stockRollupsRepository;
@@ -49,7 +55,12 @@ export class StockRollups {
     if ((this.noted.get(warehouseId) ?? 0) > now - WINDOW_MS) return;
     this.noted.set(warehouseId, now);
     void this.deps.jobsRuntime
-      .enqueue('movement-daily', { warehouseId }, `md-${warehouseId}-${String(Math.floor(now / WINDOW_MS))}`, WINDOW_MS)
+      .enqueue(
+        'movement-daily',
+        { warehouseId },
+        `md-${warehouseId}-${String(Math.floor(now / WINDOW_MS))}`,
+        WINDOW_MS,
+      )
       .catch((e: unknown) => {
         this.deps.logger.warn({ err: e, warehouseId }, 'movement-daily enqueue failed');
       });
@@ -60,7 +71,8 @@ export class StockRollups {
     const today = istDayOf(now);
     const yesterday = istDayOf(new Date(now.getTime() - DAY));
     await this.deps.runInTransaction(async (tx) => {
-      for (const d of [yesterday, today]) await this.repo.rebuildMovementDay(tx, warehouseId, d.day, d.from, d.to);
+      for (const d of [yesterday, today])
+        await this.repo.rebuildMovementDay(tx, warehouseId, d.day, d.from, d.to);
     });
   }
 
@@ -76,7 +88,10 @@ export class StockRollups {
 
   async snapshot(ids: readonly string[]): Promise<Map<string, Snapshot>> {
     const days = await this.deps.stockSettings.get('stock.nearExpiryDays');
-    const [rows, near] = await Promise.all([this.repo.snapshot(ids), this.repo.nearExpiryBatches(ids, new Date(Date.now() + days * DAY))]);
+    const [rows, near] = await Promise.all([
+      this.repo.snapshot(ids),
+      this.repo.nearExpiryBatches(ids, new Date(Date.now() + days * DAY)),
+    ]);
     return new Map(
       rows.map((r) => [
         r.warehouseId,
@@ -104,7 +119,9 @@ export class StockRollups {
               severity: out ? 'HIGH' : 'MEDIUM',
               dedupeKey: `${out ? 'OUT_OF_STOCK' : 'LOW_STOCK'}:${r.warehouseId}:${r.variantId}`,
               subject: { kind: 'SKU', id: r.variantId, label: r.name ?? r.sku ?? 'SKU' },
-              detail: out ? `Out of stock (reorder level ${String(r.reorderLevel)})` : `${String(r.available)} available, reorder level ${String(r.reorderLevel)}`,
+              detail: out
+                ? `Out of stock (reorder level ${String(r.reorderLevel)})`
+                : `${String(r.available)} available, reorder level ${String(r.reorderLevel)}`,
               action: { label: 'Create restock', kind: 'RESTOCK_PREFILL', refId: r.variantId },
             };
           }),
@@ -114,18 +131,27 @@ export class StockRollups {
         candidates: async () => {
           const days = await this.deps.stockSettings.get('stock.nearExpiryDays');
           const now = Date.now();
-          return (await this.repo.expiryAlerts(new Date(now + days * DAY), ALERT_LIMIT)).map((r): AlertCandidate => {
-            const left = Math.ceil((r.expiryDate.getTime() - now) / DAY);
-            return {
-              warehouseId: r.warehouseId,
-              type: 'EXPIRY',
-              severity: left <= 0 ? 'CRITICAL' : left <= 30 ? 'HIGH' : 'MEDIUM',
-              dedupeKey: `EXPIRY:${r.warehouseId}:${r.batchId}`,
-              subject: { kind: 'BATCH', id: r.batchId, label: `${r.name ?? 'Batch'} · ${r.batchNo}` },
-              detail: left <= 0 ? `${String(r.units)} units past expiry` : `${String(r.units)} units expire in ${String(left)} days`,
-              action: { label: 'Prioritise FEFO', kind: 'FEFO_ALLOCATE', refId: r.batchId },
-            };
-          });
+          return (await this.repo.expiryAlerts(new Date(now + days * DAY), ALERT_LIMIT)).map(
+            (r): AlertCandidate => {
+              const left = Math.ceil((r.expiryDate.getTime() - now) / DAY);
+              return {
+                warehouseId: r.warehouseId,
+                type: 'EXPIRY',
+                severity: left <= 0 ? 'CRITICAL' : left <= 30 ? 'HIGH' : 'MEDIUM',
+                dedupeKey: `EXPIRY:${r.warehouseId}:${r.batchId}`,
+                subject: {
+                  kind: 'BATCH',
+                  id: r.batchId,
+                  label: `${r.name ?? 'Batch'} · ${r.batchNo}`,
+                },
+                detail:
+                  left <= 0
+                    ? `${String(r.units)} units past expiry`
+                    : `${String(r.units)} units expire in ${String(left)} days`,
+                action: { label: 'Prioritise FEFO', kind: 'FEFO_ALLOCATE', refId: r.batchId },
+              };
+            },
+          );
         },
       },
     ];
@@ -142,7 +168,9 @@ export class StockRollups {
   }
   async nearExpiryBatchCount(ids: 'ALL' | readonly string[]): Promise<number> {
     const days = await this.deps.stockSettings.get('stock.nearExpiryDays');
-    return [...(await this.repo.nearExpiryBatches(ids, new Date(Date.now() + days * DAY))).values()].reduce((a, b) => a + b, 0);
+    return [
+      ...(await this.repo.nearExpiryBatches(ids, new Date(Date.now() + days * DAY))).values(),
+    ].reduce((a, b) => a + b, 0);
   }
 
   occupiedBins(ids: 'ALL' | readonly string[]) {
@@ -160,13 +188,22 @@ export class StockRollups {
       slow: m.get('SLOW') ?? 0,
       dead: m.get('DEAD') ?? 0,
       unclassified: m.get(null) ?? 0,
-      thresholds: { fastPer30d: VELOCITY.fast, moderatePer30d: VELOCITY.moderate, deadAfterDays: VELOCITY.deadDays },
+      thresholds: {
+        fastPer30d: VELOCITY.fast,
+        moderatePer30d: VELOCITY.moderate,
+        deadAfterDays: VELOCITY.deadDays,
+      },
     };
   }
 
   async abc(ids: 'ALL' | readonly string[]) {
     const m = await this.repo.abcCounts(ids);
-    return { a: m.get('A') ?? 0, b: m.get('B') ?? 0, c: m.get('C') ?? 0, unclassified: m.get(null) ?? 0 };
+    return {
+      a: m.get('A') ?? 0,
+      b: m.get('B') ?? 0,
+      c: m.get('C') ?? 0,
+      unclassified: m.get(null) ?? 0,
+    };
   }
 
   topMovers(ids: 'ALL' | readonly string[], limit: number) {
@@ -176,6 +213,14 @@ export class StockRollups {
     return this.repo.slowMoving(ids, days, limit);
   }
 
+  sorReturnDue(ids: 'ALL' | readonly string[]) {
+    return this.repo.sorReturnDue(ids);
+  }
+
+  titlePending(ids: 'ALL' | readonly string[]) {
+    return this.repo.titlePending(ids);
+  }
+
   /** Units per age bucket: edges [30, 60, 90] → 0–30, 31–60, 61–90, > 90 days. */
   async ageing(ids: 'ALL' | readonly string[], edges: readonly number[], ownerType?: string) {
     const m = await this.repo.ageing(ids, edges, ownerType);
@@ -183,9 +228,17 @@ export class StockRollups {
     return {
       totalUnits: total,
       buckets: [...edges, null].map((to, i) => {
-        const v = m.get(i) ?? { units: 0, skus: 0 };
+        const v = m.get(i) ?? { units: 0, skus: 0, value: '0' };
         const from = i === 0 ? 0 : (edges[i - 1] ?? 0) + 1;
-        return { key: to === null ? `>${String(edges.at(-1) ?? 0)}` : `${String(from)}-${String(to)}`, fromDays: from, toDays: to, units: v.units, skus: v.skus, sharePct: pct(v.units, total) };
+        return {
+          key: to === null ? `>${String(edges.at(-1) ?? 0)}` : `${String(from)}-${String(to)}`,
+          fromDays: from,
+          toDays: to,
+          units: v.units,
+          skus: v.skus,
+          value: v.value,
+          sharePct: pct(v.units, total),
+        };
       }),
     };
   }

@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import type { GstVerification, KycDocument } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
@@ -24,6 +25,17 @@ export class KycRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-76 #74: KYC documents (entered = uploaded, decided = accepted or rejected; replaced before review = left out).
+   * shortcut: the createdAt range scans the table, index it past ~100k documents. */
+  slaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<SlaRow[]>`
+      SELECT "createdAt" AS "enteredAt", "reviewedAt" AS "decidedAt" FROM "kyc_documents"
+      WHERE "status" = 'UPLOADED'
+         OR ("createdAt" >= ${gte} AND "createdAt" < ${lt} AND "reviewedAt" IS NOT NULL)`,
+    );
   }
 
   /** Supersedes the owner's previous live document of the same type, then inserts the new one. */

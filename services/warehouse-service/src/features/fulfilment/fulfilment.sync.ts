@@ -168,6 +168,7 @@ export class FulfilmentSync {
       orderId: d.orderId,
       orderNo: d.orderNo,
       warehouseId: shipments[0]?.warehouseId ?? null,
+      userId: order.userId,
       lines: d.lines,
       value: order.grandTotal.toFixed(2),
     });

@@ -27,3 +27,12 @@ describe('warehouse event contracts (D-56)', () => {
     expect(new Set(types).size).toBe(types.length);
   });
 });
+
+describe('vendor event contracts (D-77)', () => {
+  it('uses unique <aggregate>.<event>.v<N> routing keys', async () => {
+    const { VENDOR_EVENTS } = await import('../index.js');
+    const types = Object.values(VENDOR_EVENTS);
+    for (const type of types) expect(type).toMatch(EVENT_TYPE_PATTERN);
+    expect(new Set(types).size).toBe(types.length);
+  });
+});

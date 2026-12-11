@@ -36,6 +36,26 @@ export const retrySchema = {
   body: Joi.object({ reason: Joi.string().trim().min(5).max(300).required() }),
 };
 
+/** D-77 W20.02 e-invoices. */
+export const einvoiceListSchema = {
+  querystring: Joi.object({
+    status: Joi.string().valid('DRAFT', 'PENDING', 'GENERATED', 'FAILED', 'CANCELLED'),
+    q: Joi.string().trim().min(3).max(20).description('Exact document no. or buyer GSTIN'),
+    ...PAGE,
+  }),
+};
+export const einvoiceVersionSchema = {
+  ...docParams,
+  body: Joi.object({ expectedVersion: Joi.number().integer().min(0).required() }),
+};
+export const einvoiceCancelSchema = {
+  ...docParams,
+  body: Joi.object({
+    expectedVersion: Joi.number().integer().min(0).required(),
+    reason: Joi.string().trim().min(5).max(300).required(),
+  }),
+};
+
 export const exportSchema = {
   querystring: Joi.object({ from: DAY.required(), to: DAY.required() }),
 };

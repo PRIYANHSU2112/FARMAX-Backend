@@ -1,6 +1,6 @@
 import Joi from 'joi';
 
-import { PAGE } from '../../middleware/http.js';
+import { ID, PAGE } from '../../middleware/http.js';
 
 const CN = Joi.string()
   .trim()
@@ -23,3 +23,6 @@ export const watchSchema = {
   body: Joi.object({ watch: Joi.boolean().required() }),
 };
 export const verifySchema = { params: Joi.object({ code: Joi.alternatives(CN, QR).required() }) };
+
+/** D-77 W14.11 buyer acknowledgement of a recall notice. */
+export const recallAckSchema = { params: Joi.object({ decisionId: ID.required() }) };

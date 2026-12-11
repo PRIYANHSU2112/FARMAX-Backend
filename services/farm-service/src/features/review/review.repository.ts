@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, toPage, withPrismaErrors } from '@farmx/database';
 import type { DuplicateCase, Prisma } from '@farmx/database/client';
@@ -34,6 +35,17 @@ export class ReviewRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-76 #74: duplicate-farm cases (entered = opened, decided = resolved, due = the stored slaDueAt).
+   * shortcut: the createdAt range scans the table (cases are few), index it past ~100k cases. */
+  slaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<SlaRow[]>`
+      SELECT "createdAt" AS "enteredAt", "resolvedAt" AS "decidedAt", "slaDueAt" AS "dueAt"
+      FROM "farm_duplicate_cases"
+      WHERE "status" = 'OPEN' OR ("createdAt" >= ${gte} AND "createdAt" < ${lt})`,
+    );
   }
 
   async create(tx: Tx, data: Prisma.DuplicateCaseUncheckedCreateInput): Promise<CaseView> {

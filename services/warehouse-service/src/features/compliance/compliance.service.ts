@@ -1,3 +1,5 @@
+import { type StatsRange, istRange } from '@farmx/common/stats';
+import { type ApprovalSla, approvalSla } from '@farmx/common/metrics';
 import {
   ConflictError,
   ForbiddenError,
@@ -9,7 +11,8 @@ import type { Cradle } from '@fastify/awilix';
 
 import type { Caller } from '../../middleware/guards.js';
 import { type Paging, csvCell, offsetOf } from '../../middleware/paging.js';
-import type { CaseRow, CheckRow, JsonInput, RuleRow } from './compliance.repository.js';
+import { istDay } from './compliance.registry.js';
+import type { CaseRow, CheckRow, LicenceRow, RuleRow } from './compliance.repository.js';
 
 type Status = CaseRow['status'];
 type CheckType = CheckRow['type'];
@@ -22,6 +25,23 @@ const CHECK_LABEL: Record<CheckType, string> = {
   COA: 'Certificate of analysis',
 };
 const OPEN: readonly Status[] = ['PENDING', 'FLAGGED', 'ON_HOLD'];
+const LICENCE_TYPES: readonly CheckType[] = ['DRUG_LICENCE', 'RESTRICTED_PERMIT'];
+
+/** W20.07: a check the buyer's valid registered licence already satisfies (the case still needs a decision). */
+const fromRegister = (l: LicenceRow | undefined) =>
+  l === undefined
+    ? {}
+    : {
+        status: 'VERIFIED' as const,
+        documentNo: l.licenceNo,
+        issuerName: l.issuerName,
+        validUntil: l.validUntil,
+        mediaKeys: l.mediaKeys,
+        verificationMethod: 'MANUAL' as const,
+        verifiedBy: l.verifiedBy,
+        verifiedAt: new Date(),
+        note: `Buyer licence register (verified ${l.verifiedAt.toISOString().slice(0, 10)})`,
+      };
 
 interface AppliesWhen {
   drugSchedules?: string[];
@@ -81,6 +101,9 @@ export class ComplianceService {
       | 'runInTransaction'
       | 'auditService'
       | 'logger'
+      | 'fulfilmentRepository'
+      | 'fulfilmentExceptions'
+      | 'complianceRegistry'
     >,
   ) {}
 
@@ -97,6 +120,8 @@ export class ComplianceService {
       orderId: string;
       orderNo: string;
       warehouseId: string | null;
+      /** Buyer: licences verified on an earlier order are reused while valid (W20.07). */
+      userId: string | null;
       lines: readonly { lineNo: number; variantId: string; qty: number }[];
       value: string;
     },
@@ -104,7 +129,7 @@ export class ComplianceService {
     const existing = await this.repo.byOrder(o.orderId, tx);
     if (existing !== null) return existing.status;
     const [rules, variants, settings] = await Promise.all([
-      this.repo.rules(tx),
+      this.repo.rulesInForce(new Date(), tx),
       this.deps.stockService.variantRows(
         o.lines.map((l) => l.variantId),
         tx,
@@ -126,7 +151,7 @@ export class ComplianceService {
         for (const t of r.requiredChecks) {
           const c = checks.get(t) ?? {
             lineNos: [],
-            ruleKey: r.key,
+            ruleKey: r.ruleKey,
             legalBasis: r.legalBasis,
             qty: 0,
           };
@@ -136,6 +161,8 @@ export class ComplianceService {
         }
     }
     if (checks.size === 0) return 'NOT_REQUIRED';
+    const licences =
+      o.userId === null ? [] : await this.repo.validLicences(tx, o.userId, istDay());
     await this.repo.create(
       tx,
       {
@@ -154,6 +181,7 @@ export class ComplianceService {
         lineNos: c.lineNos,
         legalBasis: c.legalBasis,
         qtyLabel: `${String(c.qty)} units`,
+        ...fromRegister(licences.find((l) => l.type === type)),
       })),
     );
     return 'PENDING';
@@ -223,9 +251,10 @@ export class ComplianceService {
 
   async kpis(caller: Caller, warehouseId?: string) {
     const scope = this.scope(caller, warehouseId);
-    const [counts, avg] = await Promise.all([
+    const [counts, avg, eWayToReview] = await Promise.all([
       this.repo.statusCounts(scope, warehouseId),
       this.repo.avgDecisionMinutes(scope, new Date(Date.now() - 30 * 86_400_000), warehouseId),
+      this.deps.complianceRegistry.ewayToReview(scope, warehouseId),
     ]);
     const n = (s: Status) => counts[s] ?? 0;
     return {
@@ -237,6 +266,9 @@ export class ComplianceService {
         { key: 'REJECTED', label: 'Rejected', count: n('REJECTED') },
       ],
       autoAuditAvgMinutes: avg,
+      /** D-77 W20.01: orders held by an open case; e-way bills expiring ≤ 24 h + documents waiting for their number. */
+      blockedOrders: n('PENDING') + n('FLAGGED') + n('ON_HOLD'),
+      eWayToReview,
       statePortalSync: null,
       modules: { statePortal: false, ocr: false, whatsapp: false },
       asOf: new Date().toISOString(),
@@ -545,6 +577,7 @@ export class ComplianceService {
         verifiedAt: new Date(),
         note: input.note ?? null,
       });
+      if (input.decision === 'VERIFIED') await this.registerLicence(tx, caller, c, chk);
       await this.audit(
         tx,
         caller,
@@ -616,6 +649,8 @@ export class ComplianceService {
       throw new ConflictError('The case changed', { details: { reason: 'VERSION_CONFLICT' } });
     if (!OPEN.includes(c.status))
       throw new ConflictError(`The case is ${c.status}`, { details: { reason: 'INVALID_STATE' } });
+    // D-77 W20: an open COMPLIANCE exception on the order blocks approval.
+    if (input.decision === 'APPROVE') await this.deps.fulfilmentExceptions.assertNoComplianceFlag('ORDER', c.orderId);
     if (input.decision === 'REJECT') {
       if ((input.note ?? '').trim().length < 5)
         throw new ValidationError([{ path: 'body.note', message: 'a reason is required' }]);
@@ -719,38 +754,7 @@ export class ComplianceService {
     return this.case(caller, id);
   }
 
-  // ── registry + inspectors (admin) ──
-
-  registry() {
-    return this.repo.rules();
-  }
-
-  async putRule(
-    caller: Caller,
-    key: string,
-    input: {
-      name: string;
-      appliesWhen: AppliesWhen;
-      requiredChecks: CheckType[];
-      legalBasis?: string | null;
-      periodLimitQty?: number | null;
-      isActive?: boolean;
-    },
-  ) {
-    return this.deps.runInTransaction(async (tx) => {
-      const r = await this.repo.upsertRule(tx, key, {
-        name: input.name,
-        appliesWhen: input.appliesWhen as JsonInput,
-        requiredChecks: input.requiredChecks,
-        legalBasis: input.legalBasis ?? null,
-        periodLimitQty: input.periodLimitQty ?? null,
-        isActive: input.isActive ?? true,
-        updatedBy: caller.userId,
-      });
-      await this.audit(tx, caller, 'compliance.rule_saved', key, input);
-      return r;
-    });
-  }
+  // ── inspectors (admin) ──
 
   inspectors() {
     return this.repo.inspectors();
@@ -861,9 +865,39 @@ export class ComplianceService {
     };
   }
 
+  /** W20.07: a verified drug licence / permit with number and validity goes to the buyer register. */
+  private async registerLicence(tx: Tx, caller: Caller, c: CaseRow, chk: CheckRow) {
+    if (!LICENCE_TYPES.includes(chk.type) || chk.documentNo === null || chk.validUntil === null) return;
+    const order = await this.deps.fulfilmentRepository.order(c.orderId, tx);
+    if (order?.userId == null) return;
+    await this.repo.upsertLicence(
+      tx,
+      { customerUserId: order.userId, type: chk.type, licenceNo: chk.documentNo },
+      {
+        issuerName: chk.issuerName,
+        validUntil: chk.validUntil,
+        mediaKeys: chk.mediaKeys,
+        sourceCaseId: c.id,
+        verifiedBy: caller.userId,
+        verifiedAt: new Date(),
+      },
+    );
+  }
+
   private requireReviewer(caller: Caller) {
     if (!caller.access.isGlobal('compliance.review'))
       throw new ForbiddenError('Compliance decisions need the GLOBAL compliance review permission');
+  }
+
+  /** D-76 #74: compliance cases against each case's stored slaDueAt (hours per warehouse); slaMinutes shows the global setting. */
+  async caseSla(caller: Caller, range: StatsRange): Promise<ApprovalSla> {
+    const scope = caller.access.scope('fulfilment.view');
+    const { gte, lt } = istRange(range);
+    const [rows, settings] = await Promise.all([
+      this.repo.slaRows(scope, gte, lt),
+      this.deps.fulfilmentSettings.all('GLOBAL'),
+    ]);
+    return approvalSla(range, rows, settings['fulfilment.complianceSlaHours'] * 60, null);
   }
 
   private scope(caller: Caller, warehouseId?: string) {

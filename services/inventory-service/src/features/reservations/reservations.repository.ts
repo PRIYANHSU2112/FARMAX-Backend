@@ -12,6 +12,7 @@ import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
 import type {
+  MatchRow,
   ReservationListQuery,
   ReservationView,
   ReservationStatus,
@@ -114,6 +115,36 @@ export class ReservationsRepository {
       }),
     );
     return toPage(rows.map(toView), query.limit);
+  }
+
+  /**
+   * D-76 #12 match rate of reservations created in [gte, lt), any status, by primary node (the
+   * node holding most of the reservation's lines; ties → the lower id). A line (variant) matches
+   * when its whole qty sits at the primary node. Reads the lines as they are now (reallocations
+   * included).
+   */
+  async matching(gte: Date, lt: Date): Promise<MatchRow[]> {
+    return await this.db.$queryRaw<MatchRow[]>`
+      WITH l AS (
+        SELECT l."reservationId", l."warehouseId", l."variantId"
+        FROM "inventory_reservations" r
+        JOIN "inventory_reservation_lines" l ON l."reservationId" = r."id"
+        -- All statuses, named, so the (status, createdAt) index serves the range.
+        WHERE r."status"::text = ANY(${[...RESERVATION_STATUSES]}::text[])
+          AND r."createdAt" >= ${gte} AND r."createdAt" < ${lt}
+      ), p AS (
+        SELECT DISTINCT ON ("reservationId") "reservationId", "warehouseId"
+        FROM (SELECT "reservationId", "warehouseId", count(*) AS n FROM l GROUP BY 1, 2) x
+        ORDER BY "reservationId", n DESC, "warehouseId"
+      ), v AS (
+        SELECT l."reservationId", count(*) = 1 AND bool_and(l."warehouseId" = p."warehouseId") AS ok
+        FROM l JOIN p ON p."reservationId" = l."reservationId"
+        GROUP BY l."reservationId", l."variantId"
+      )
+      SELECT p."warehouseId"::text AS "warehouseId", count(*)::int AS lines,
+        count(*) FILTER (WHERE v.ok)::int AS matched
+      FROM v JOIN p ON p."reservationId" = v."reservationId"
+      GROUP BY p."warehouseId"`;
   }
 
   /** Reservations created in a range per status. */

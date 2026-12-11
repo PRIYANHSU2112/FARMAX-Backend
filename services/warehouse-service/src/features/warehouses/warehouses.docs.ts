@@ -37,6 +37,7 @@ const warehouse = Joi.object({
   city: Joi.string(),
   district: Joi.string().allow(null),
   stateCode: Joi.string().example('27'),
+  gstin: Joi.string().allow(null).example('27AAACF1234A1Z5'),
   stateName: Joi.string().allow(null).example('Maharashtra'),
   pinCode: Joi.string().example('411001'),
   latitude: Joi.string().allow(null),

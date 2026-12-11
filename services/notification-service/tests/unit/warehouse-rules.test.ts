@@ -183,4 +183,68 @@ describe('shipment messages (D-75 W11.13)', () => {
     for (const key of ['shipment.dispatched', 'shipment.slot_confirmed']) expect(sql).toContain(`'${key}', 'SMS'`);
     expect(sql.match(/"name":"trackingUrl","type":"string","maxLength":200,"required":false/g)).toHaveLength(4);
   });
+
+  it('D-77: an escalated exception pushes the rule permission at its warehouse, once per level', () => {
+    const ev = {
+      exceptionId: 'x1',
+      exNo: 'EX-2612-0001',
+      warehouseId: 'w1',
+      type: 'TRANSFER_VARIANCE',
+      severity: 'CRITICAL',
+      level: 2,
+      permission: 'inventory.exception_approve',
+      title: 'Transfer short by 2 cartons',
+      auto: true,
+      escalatedAt: 'x',
+    };
+    expect(EVENT_BINDINGS).toContain('warehouse.exception_escalated.v1');
+    const [d] = build('warehouse.exception_escalated.v1', ev);
+    expect(d).toMatchObject({
+      audience: { kind: 'permission', permission: 'inventory.exception_approve', warehouseId: 'w1' },
+      templateKey: 'warehouse.alert_raised',
+      dedupeKey: 'warehouse.exception:x1:2',
+      priority: 'CRITICAL',
+      requiresAck: true,
+    });
+    expect(build('warehouse.exception_escalated.v1', { ...ev, severity: 'LOW' })[0]?.priority).toBe('HIGH');
+  });
+
+  it('D-77: SOR return due warns the RTV desk at the warehouse; an RTV draft is HIGH', () => {
+    const ev = {
+      vendorId: 'v1',
+      warehouseId: 'w1',
+      step: 'DUE',
+      batches: 3,
+      units: 40,
+      firstDueOn: '2026-12-20',
+      rtvIds: [],
+    };
+    expect(EVENT_BINDINGS).toContain('warehouse.sor_return_due.v1');
+    const [d] = build('warehouse.sor_return_due.v1', ev);
+    expect(d).toMatchObject({
+      audience: { kind: 'permission', permission: 'receiving.debit_note_manage', warehouseId: 'w1' },
+      templateKey: 'warehouse.alert_raised',
+      priority: 'NORMAL',
+      vars: { title: '3 SOR batch(es) due for return' },
+    });
+    expect(d?.dedupeKey).toMatch(/^warehouse\.sor:v1:w1:DUE:\d{4}-\d{2}-\d{2}$/);
+    const [r] = build('warehouse.sor_return_due.v1', { ...ev, step: 'RTV', rtvIds: ['r1', 'r2'] });
+    expect(r).toMatchObject({ priority: 'HIGH', vars: { title: 'Return to vendor drafted for 2 SOR batch(es)' } });
+  });
+
+  it('D-77: settlement exposure alert pushes finance in the admin console, once per day', () => {
+    expect(EVENT_BINDINGS).toContain('settlement.exposure_alert.v1');
+    const [d] = build('settlement.exposure_alert.v1', {
+      day: '2026-12-11',
+      exposurePaise: '1250000000',
+      ceilingPaise: '1000000000',
+      vendors: 4,
+    });
+    expect(d).toMatchObject({
+      app: 'ADMIN',
+      audience: { kind: 'permission', permission: 'settlements.approve' },
+      dedupeKey: 'settlement.exposure:2026-12-11',
+      vars: { title: 'Vendor payouts owed ₹1,25,00,000, above the ₹1,00,00,000 limit' },
+    });
+  });
 });

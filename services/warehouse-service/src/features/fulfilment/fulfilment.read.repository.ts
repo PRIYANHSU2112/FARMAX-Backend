@@ -88,7 +88,7 @@ export class FulfilmentReadRepository {
     const at = (statuses: string[]) =>
       Prisma.sql`EXISTS (SELECT 1 FROM "warehouse_shipments" s WHERE s."orderId" = o."orderId" AND s."status"::text = ANY(${statuses}) ${SH_IN_SCOPE(scope)})`;
     const needs = Prisma.sql`(EXISTS (SELECT 1 FROM "warehouse_exceptions" e WHERE e."orderId" = o."orderId"
-        AND e."status" IN ('OPEN','IN_REVIEW') AND e."type" IN ('ALLOCATION_ISSUE','SHORTAGE'))
+        AND e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL') AND e."type" IN ('ALLOCATION_ISSUE','SHORTAGE'))
       OR (o."paymentStatus" = 'PAID' AND o."orderStatus" IN ('PENDING_ADMIN_CONFIRMATION','CONFIRMED')
         AND NOT EXISTS (SELECT 1 FROM "warehouse_shipments" s2 WHERE s2."orderId" = o."orderId" AND s2."status" <> 'CANCELLED')))`;
     const tab =
@@ -128,7 +128,7 @@ export class FulfilmentReadRepository {
         COALESCE(sh.whs, '{}') AS "warehouseIds", COALESCE(sh.sts, '{}') AS "shipmentStatuses",
         fl."variantId" AS "firstVariantId", fl."name" AS "firstName",
         EXISTS (SELECT 1 FROM "warehouse_exceptions" e WHERE e."orderId" = o."orderId"
-          AND e."status" IN ('OPEN','IN_REVIEW') AND e."type" IN ('ALLOCATION_ISSUE','SHORTAGE')) AS "needsAllocation"
+          AND e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL') AND e."type" IN ('ALLOCATION_ISSUE','SHORTAGE')) AS "needsAllocation"
       FROM "warehouse_orders" o
       LEFT JOIN LATERAL (
         SELECT array_agg(DISTINCT s."warehouseId"::text) AS whs, array_agg(s."status"::text ORDER BY s."createdAt") AS sts
@@ -179,7 +179,7 @@ export class FulfilmentReadRepository {
         GROUP BY x."orderId"
       ), ex AS (
         SELECT DISTINCT e."orderId" FROM "warehouse_exceptions" e
-        WHERE e."status" IN ('OPEN','IN_REVIEW') AND e."type" IN ('ALLOCATION_ISSUE','SHORTAGE')
+        WHERE e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL') AND e."type" IN ('ALLOCATION_ISSUE','SHORTAGE')
       )
       SELECT count(*)::int AS "all",
         count(*) FILTER (WHERE sh."isNew")::int AS "new",
@@ -219,7 +219,7 @@ export class FulfilmentReadRepository {
     >`
       SELECT
         (SELECT count(*)::int FROM "warehouse_shipments" s WHERE s."status" IN ('PENDING_RELEASE','RELEASED') ${inScope('s."warehouseId"', scope, warehouseId)}) AS "newOrders",
-        (SELECT count(*)::int FROM "warehouse_exceptions" e WHERE e."status" IN ('OPEN','IN_REVIEW') ${inScope('e."warehouseId"', scope, warehouseId)}) AS "openExceptions",
+        (SELECT count(*)::int FROM "warehouse_exceptions" e WHERE e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL') ${inScope('e."warehouseId"', scope, warehouseId)}) AS "openExceptions",
         (SELECT count(*)::int FROM "warehouse_compliance_cases" c WHERE c."status" IN ('PENDING','FLAGGED') ${inScope('c."warehouseId"', scope, warehouseId)}) AS "compliancePending",
         (SELECT count(*)::int FROM "warehouse_shipments" s WHERE s."holdActive" AND s."status" IN ('RELEASED','ALLOCATED','ASSIGNED','PICKING','PACKING','QC','READY_TO_DISPATCH') ${inScope('s."warehouseId"', scope, warehouseId)}) AS "onHold"`;
     return r ?? { newOrders: 0, openExceptions: 0, compliancePending: 0, onHold: 0 };
@@ -427,7 +427,7 @@ export class FulfilmentReadRepository {
         count(*) FILTER (WHERE s."dispatchedAt" IS NOT NULL AND s."dispatchedAt" > s."slaDueAt"
           AND s."dispatchedAt" <= s."slaDueAt" + make_interval(hours => ${graceH}))::int AS "bufferDelay",
         count(*) FILTER (WHERE s."dispatchedAt" IS NULL AND (s."holdActive" OR EXISTS (
-          SELECT 1 FROM "warehouse_exceptions" e WHERE e."shipmentId" = s."id" AND e."severity" = 'CRITICAL' AND e."status" IN ('OPEN','IN_REVIEW'))))::int AS critical,
+          SELECT 1 FROM "warehouse_exceptions" e WHERE e."shipmentId" = s."id" AND e."severity" = 'CRITICAL' AND e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL'))))::int AS critical,
         count(*) FILTER (WHERE (s."dispatchedAt" IS NULL AND s."slaDueAt" < now()) OR s."dispatchedAt" > s."slaDueAt" + make_interval(hours => ${graceH}))::int AS late
       FROM "warehouse_shipments" s
       WHERE s."slaDueAt" >= ${from} AND s."slaDueAt" < ${to} AND s."status" <> 'CANCELLED'
@@ -486,7 +486,7 @@ export class FulfilmentReadRepository {
         COALESCE(d.delivered, 0)::int AS delivered, COALESCE(d."onTimeInFull", 0)::int AS "onTimeInFull",
         (SELECT count(*)::int FROM "warehouse_shipments" s WHERE s."warehouseId" = w."warehouseId"
           AND s."status" IN ('RELEASED','ALLOCATED','ASSIGNED','PICKING','PACKING','QC','READY_TO_DISPATCH')) AS open,
-        (SELECT count(*)::int FROM "warehouse_exceptions" e WHERE e."warehouseId" = w."warehouseId" AND e."status" IN ('OPEN','IN_REVIEW')) AS "openExceptions"
+        (SELECT count(*)::int FROM "warehouse_exceptions" e WHERE e."warehouseId" = w."warehouseId" AND e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL')) AS "openExceptions"
       FROM (SELECT DISTINCT s."warehouseId" FROM "warehouse_shipments" s WHERE true ${inScope('s."warehouseId"', scope)}) w
       LEFT JOIN (
         SELECT "warehouseId", sum("received") AS received, sum("dispatched") AS dispatched,
@@ -854,11 +854,27 @@ export class FulfilmentReadRepository {
       orderId?: string;
       fromAt?: Date;
       toAt?: Date;
+      vendorId?: string;
+      refType?: string;
+      refId?: string;
+      slaState?: string;
     },
   ) {
-    return Prisma.sql`WHERE true ${inScope('e."warehouseId"', scope, f.warehouseId)}
+    // D-77: DUE_SOON = due within 2 h; SLA states apply to open cases only.
+    const open = Prisma.sql`AND e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL')`;
+    const sla =
+      f.slaState === 'OVERDUE'
+        ? Prisma.sql`${open} AND e."slaDueAt" < now()`
+        : f.slaState === 'DUE_SOON'
+          ? Prisma.sql`${open} AND e."slaDueAt" >= now() AND e."slaDueAt" < now() + interval '2 hours'`
+          : f.slaState === 'ON_TRACK'
+            ? Prisma.sql`${open} AND (e."slaDueAt" IS NULL OR e."slaDueAt" >= now() + interval '2 hours')`
+            : Prisma.empty;
+    return Prisma.sql`WHERE true ${inScope('e."warehouseId"', scope, f.warehouseId)} ${sla}
+      ${f.vendorId === undefined ? Prisma.empty : Prisma.sql`AND e."vendorId" = ${f.vendorId}::uuid`}
+      ${f.refType === undefined || f.refId === undefined ? Prisma.empty : Prisma.sql`AND EXISTS (SELECT 1 FROM "warehouse_exception_links" l WHERE l."exceptionId" = e."id" AND l."refType" = ${f.refType} AND l."refId" = ${f.refId})`}
       ${f.type === undefined || f.type === 'all' ? Prisma.empty : Prisma.sql`AND e."type"::text = ${f.type}`}
-      ${f.status === undefined ? Prisma.sql`AND e."status" IN ('OPEN','IN_REVIEW')` : f.status === 'all' ? Prisma.empty : Prisma.sql`AND e."status"::text = ${f.status}`}
+      ${f.status === undefined ? Prisma.sql`AND e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL')` : f.status === 'all' ? Prisma.empty : Prisma.sql`AND e."status"::text = ${f.status}`}
       ${f.severity === undefined ? Prisma.empty : Prisma.sql`AND e."severity"::text = ${f.severity}`}
       ${f.q === undefined ? Prisma.empty : Prisma.sql`AND (e."exNo" ILIKE ${`%${f.q}%`} OR e."title" ILIKE ${`%${f.q}%`} OR o."searchText" ILIKE ${`%${f.q.toLowerCase()}%`})`}
       ${f.customerId === undefined ? Prisma.empty : Prisma.sql`AND o."userId" = ${f.customerId}::uuid`}
@@ -944,7 +960,7 @@ export class FulfilmentReadRepository {
   ) {
     const rows = await this.db.$queryRaw<{ type: string; n: number }[]>`
       SELECT e."type"::text AS type, count(*)::int AS n FROM "warehouse_exceptions" e
-      WHERE e."status" IN ('OPEN','IN_REVIEW') ${inScope('e."warehouseId"', scope, warehouseId)}
+      WHERE e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL') ${inScope('e."warehouseId"', scope, warehouseId)}
         ${range.from === undefined ? Prisma.empty : Prisma.sql`AND e."createdAt" >= ${range.from}`}
         ${range.to === undefined ? Prisma.empty : Prisma.sql`AND e."createdAt" < ${range.to}`}
       GROUP BY 1`;
@@ -957,15 +973,21 @@ export class FulfilmentReadRepository {
         impactedKg: number;
         restockOrders: number;
         dockReturned: number;
+        pendingApproval: number;
+        resolved30: number;
+        resolvedOnTime30: number;
       }[]
     >`
-      SELECT count(*) FILTER (WHERE e."status" IN ('OPEN','IN_REVIEW'))::int AS open,
-        count(*) FILTER (WHERE e."status" IN ('OPEN','IN_REVIEW') AND e."severity" = 'CRITICAL')::int AS critical,
-        count(*) FILTER (WHERE e."status" IN ('OPEN','IN_REVIEW') AND e."slaDueAt" < now())::int AS overdue,
+      SELECT count(*) FILTER (WHERE e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL'))::int AS open,
+        count(*) FILTER (WHERE e."status" = 'PENDING_APPROVAL')::int AS "pendingApproval",
+        count(*) FILTER (WHERE e."status" IN ('RESOLVED','CLOSED') AND e."resolvedAt" >= now() - interval '30 days')::int AS "resolved30",
+        count(*) FILTER (WHERE e."status" IN ('RESOLVED','CLOSED') AND e."resolvedAt" >= now() - interval '30 days' AND (e."slaDueAt" IS NULL OR e."resolvedAt" <= e."slaDueAt"))::int AS "resolvedOnTime30",
+        count(*) FILTER (WHERE e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL') AND e."severity" = 'CRITICAL')::int AS critical,
+        count(*) FILTER (WHERE e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL') AND e."slaDueAt" < now())::int AS overdue,
         count(*) FILTER (WHERE e."createdAt" >= ${since})::int AS "sinceToday",
-        COALESCE(sum(e."impactedKg") FILTER (WHERE e."status" IN ('OPEN','IN_REVIEW')), 0)::float8 AS "impactedKg",
-        count(DISTINCT e."orderId") FILTER (WHERE e."status" IN ('OPEN','IN_REVIEW') AND e."type" = 'SHORTAGE')::int AS "restockOrders",
-        count(*) FILTER (WHERE e."status" IN ('OPEN','IN_REVIEW') AND e."type" = 'DELIVERY' AND e."reportedLocation" ILIKE 'dock%')::int AS "dockReturned"
+        COALESCE(sum(e."impactedKg") FILTER (WHERE e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL')), 0)::float8 AS "impactedKg",
+        count(DISTINCT e."orderId") FILTER (WHERE e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL') AND e."type" = 'SHORTAGE')::int AS "restockOrders",
+        count(*) FILTER (WHERE e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL') AND e."type" = 'DELIVERY' AND e."reportedLocation" ILIKE 'dock%')::int AS "dockReturned"
       FROM "warehouse_exceptions" e WHERE true ${inScope('e."warehouseId"', scope, warehouseId)}`;
     const reroutes = await this.db.$queryRaw<
       {
@@ -992,11 +1014,48 @@ export class FulfilmentReadRepository {
         impactedKg: 0,
         restockOrders: 0,
         dockReturned: 0,
+        pendingApproval: 0,
+        resolved30: 0,
+        resolvedOnTime30: 0,
       }),
       byType: Object.fromEntries(rows.map((r) => [r.type, r.n])) as Record<string, number>,
       reroutes,
       routed: routed?.n ?? 0,
     };
+  }
+
+  /** D-77 W15.08: exceptions raised in [from, to) grouped by type × root cause × vendor. */
+  exceptionAnalysis(scope: WarehouseScope, warehouseId: string | undefined, from: Date, to: Date) {
+    return this.db.$queryRaw<
+      {
+        type: string;
+        rootCauseCode: string | null;
+        vendorId: string | null;
+        vendorName: string | null;
+        raised: number;
+        open: number;
+        resolved: number;
+        resolvedOnTime: number;
+        cancelled: number;
+        impactQty: number;
+        costImpactPaise: bigint;
+        avgResolveMinutes: number | null;
+      }[]
+    >`
+      SELECT e."type"::text AS type, e."rootCauseCode", e."vendorId", max(vd."name") AS "vendorName",
+        count(*)::int AS raised,
+        count(*) FILTER (WHERE e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL'))::int AS open,
+        count(*) FILTER (WHERE e."status" IN ('RESOLVED','CLOSED'))::int AS resolved,
+        count(*) FILTER (WHERE e."status" IN ('RESOLVED','CLOSED') AND (e."slaDueAt" IS NULL OR e."resolvedAt" <= e."slaDueAt"))::int AS "resolvedOnTime",
+        count(*) FILTER (WHERE e."status" = 'CANCELLED')::int AS cancelled,
+        COALESCE(sum(COALESCE(e."inventoryImpactQty", e."impactedQty")), 0)::int AS "impactQty",
+        COALESCE(sum(e."costImpactPaise"), 0)::bigint AS "costImpactPaise",
+        (avg(extract(epoch FROM e."resolvedAt" - e."createdAt") / 60) FILTER (WHERE e."resolvedAt" IS NOT NULL))::float8 AS "avgResolveMinutes"
+      FROM "warehouse_exceptions" e LEFT JOIN "warehouse_vendors" vd ON vd."id" = e."vendorId"
+      WHERE e."createdAt" >= ${from} AND e."createdAt" < ${to} ${inScope('e."warehouseId"', scope, warehouseId)}
+      GROUP BY 1, 2, 3
+      ORDER BY raised DESC
+      LIMIT 2000`;
   }
 
   // ── W4.05 reserved stock ──
@@ -1162,7 +1221,7 @@ export class FulfilmentReadRepository {
       }[]
     >`
       SELECT e."id", e."warehouseId", e."exNo", e."type"::text AS "type", e."severity"::text AS "severity", e."title", e."binId"
-      FROM "warehouse_exceptions" e WHERE e."status" IN ('OPEN','IN_REVIEW')
+      FROM "warehouse_exceptions" e WHERE e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL')
       ORDER BY e."id" DESC LIMIT ${limit}`;
   }
 

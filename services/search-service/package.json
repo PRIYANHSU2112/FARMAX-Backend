@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run --passWithNoTests",
-    "eval:assistant": "node --import tsx --env-file-if-exists=../../.env tests/eval/assistant.eval.ts"
+    "eval:assistant": "node --import tsx --env-file-if-exists=../../.env tests/eval/assistant.eval.ts",
+    "backfill:user-orders": "node --import tsx --env-file-if-exists=../../.env scripts/user-orders-backfill.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",

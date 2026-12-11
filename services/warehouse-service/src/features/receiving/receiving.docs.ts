@@ -7,7 +7,9 @@ export const RECEIVING_AREA = 'Receiving & GRN';
 export const CLAIMS_AREA = 'Variances & debit notes';
 
 const id = Joi.string().example('01940000-0000-7000-8000-000000000001');
-const vendor = Joi.object({ id, name: Joi.string().allow(null).example('Venky Feeds') }).allow(null);
+const vendor = Joi.object({ id, name: Joi.string().allow(null).example('Venky Feeds') }).allow(
+  null,
+);
 
 const row = Joi.object({
   id,
@@ -44,7 +46,10 @@ const line = Joi.object({
   batchNo: Joi.string().allow(null),
   mfgDate: Joi.string().allow(null),
   expiryDate: Joi.string().allow(null),
-  expectedQty: Joi.number().integer().allow(null).description('null while a blind count is not submitted'),
+  expectedQty: Joi.number()
+    .integer()
+    .allow(null)
+    .description('null while a blind count is not submitted'),
   countedQty: Joi.number().integer(),
   damagedQty: Joi.number().integer(),
   acceptedQty: Joi.number().integer(),
@@ -65,12 +70,27 @@ const detail = Joi.object({
   gateEntry: Joi.object().allow(null),
   vendor,
   poNo: Joi.string().allow(null),
-  challan: Joi.object({ no: Joi.string().allow(null), date: Joi.string().allow(null), mediaId: id.allow(null) }),
+  challan: Joi.object({
+    no: Joi.string().allow(null),
+    date: Joi.string().allow(null),
+    mediaId: id.allow(null),
+  }),
   staging: Joi.object(),
   inspection: Joi.object().allow(null),
-  cns: Joi.array().items(Joi.object({ receiptId: id, cnNo: Joi.string(), grnNo: Joi.string().allow(null), voided: Joi.boolean() })),
+  cns: Joi.array().items(
+    Joi.object({
+      receiptId: id,
+      cnNo: Joi.string(),
+      grnNo: Joi.string().allow(null),
+      voided: Joi.boolean(),
+    }),
+  ),
   lines: Joi.array().items(line),
-  variances: Joi.object({ open: Joi.number(), pendingApproval: Joi.number(), items: Joi.array().items(Joi.object()) }),
+  variances: Joi.object({
+    open: Joi.number(),
+    pendingApproval: Joi.number(),
+    items: Joi.array().items(Joi.object()),
+  }),
   version: Joi.number().integer(),
 }).meta({ className: 'WmsReceivingDetail' });
 
@@ -138,31 +158,68 @@ export const receivingDocs = (aud: Audience) => {
     start: d(A, 'Start a receiving without a gate entry', 'inventory.receive', {
       status: 201,
       data: detail,
-      description: 'Normally the gate handover creates the receiving (same RCV number). A manual start prefills open PO quantities.',
-      requestExample: { warehouseId: '01940000-0000-7000-8000-0000000000aa', restockRequestId: null, mode: 'STANDARD' },
+      description:
+        'Normally the gate handover creates the receiving (same RCV number). A manual start prefills open PO quantities.',
+      requestExample: {
+        warehouseId: '01940000-0000-7000-8000-0000000000aa',
+        restockRequestId: null,
+        mode: 'STANDARD',
+      },
     }),
-    detail: d(A, 'Receiving detail (stepper, lines, CNs, variances)', 'inventory.view', { data: detail }),
-    challan: d(A, 'Capture the delivery challan', 'inventory.receive', { data: detail, errors: [404, 409, 422] }),
-    staging: d(A, 'Set dock / staging area', 'inventory.receive', { data: detail, errors: [404, 409, 422] }),
+    detail: d(A, 'Receiving detail (stepper, lines, CNs, variances)', 'inventory.view', {
+      data: detail,
+    }),
+    challan: d(A, 'Capture the delivery challan', 'inventory.receive', {
+      data: detail,
+      errors: [404, 409, 422],
+    }),
+    staging: d(A, 'Set dock / staging area', 'inventory.receive', {
+      data: detail,
+      errors: [404, 409, 422],
+    }),
     lines: d(A, 'Save the standard count (verify + variance + photos)', 'inventory.receive', {
       data: detail,
       errors: [404, 409, 422],
       description: `Server computes SHORT / EXCESS / DAMAGED / UNPLANNED variances (VAR-) per line. Lines carry their PO (\`restockRequestId\`). ${IF_VERSION}`,
     }),
-    blind: d(A, 'Blind count: scans so far (expected hidden)', 'inventory.view', { data: Joi.object() }),
-    blindScan: d(A, 'Blind count scan', 'inventory.receive', {
-      data: Joi.object({ scanId: id, duplicate: Joi.boolean(), resolved: Joi.boolean(), variantId: id.allow(null), batchNo: Joi.string().allow(null) }),
-      errors: [404, 409, 422],
-      description: 'Codes: GS1 (01)GTIN(10)batch(17)expiry, vendor barcode / GTIN, SKU. The same scanId twice counts once.',
+    blind: d(A, 'Blind count: scans so far (expected hidden)', 'inventory.view', {
+      data: Joi.object(),
     }),
-    voidScan: d(A, 'Void a blind scan', 'inventory.receive', { data: Joi.object(), errors: [404, 409] }),
-    blindSubmit: d(A, 'Submit the blind count', 'inventory.receive', { data: detail, errors: [404, 409] }),
+    blindScan: d(A, 'Blind count scan', 'inventory.receive', {
+      data: Joi.object({
+        scanId: id,
+        duplicate: Joi.boolean(),
+        resolved: Joi.boolean(),
+        variantId: id.allow(null),
+        batchNo: Joi.string().allow(null),
+      }),
+      errors: [404, 409, 422],
+      description:
+        'Codes: GS1 (01)GTIN(10)batch(17)expiry, vendor barcode / GTIN, SKU. The same scanId twice counts once.',
+    }),
+    voidScan: d(A, 'Void a blind scan', 'inventory.receive', {
+      data: Joi.object(),
+      errors: [404, 409],
+    }),
+    blindSubmit: d(A, 'Submit the blind count', 'inventory.receive', {
+      data: detail,
+      errors: [404, 409],
+    }),
     summary: d(A, 'Receiving summary before the CN', 'inventory.view', { data: Joi.object() }),
     confirm: d(A, 'Confirm: one CN per PO (Idempotency-Key)', 'inventory.receive', {
       data: Joi.object({
         receivingId: id,
         rcvNo: Joi.string(),
-        cns: Joi.array().items(Joi.object({ cnNo: Joi.string(), receiptId: id, poNo: Joi.string().allow(null), accepted: Joi.number(), damaged: Joi.number(), finalForGate: Joi.boolean() })),
+        cns: Joi.array().items(
+          Joi.object({
+            cnNo: Joi.string(),
+            receiptId: id,
+            poNo: Joi.string().allow(null),
+            accepted: Joi.number(),
+            damaged: Joi.number(),
+            finalForGate: Joi.boolean(),
+          }),
+        ),
         quarantineBin: Joi.object().allow(null),
         next: Joi.string(),
       }),
@@ -172,16 +229,25 @@ export const receivingDocs = (aud: Audience) => {
     void: d(A, 'Void / cancel a receiving', 'inventory.receive', {
       data: detail,
       errors: [404, 409, 422],
-      description: 'Before the CN: cancel. After the CN (needs receiving.grn): only if nothing moved — every CN is voided with RECEIPT_VOID; else 409 STOCK_ALREADY_MOVED. Never deleted.',
+      description:
+        'Before the CN: cancel. After the CN (needs receiving.grn): only if nothing moved — every CN is voided with RECEIPT_VOID; else 409 STOCK_ALREADY_MOVED. Never deleted.',
     }),
-    inspection: d(A, 'Inspection screen (CN lines, sample size, checks)', 'inventory.view', { data: Joi.object() }),
-    saveChecks: d(A, 'Save inspection checks', 'receiving.inspect', { data: Joi.object(), errors: [404, 409, 422] }),
+    inspection: d(A, 'Inspection screen (CN lines, sample size, checks)', 'inventory.view', {
+      data: Joi.object(),
+    }),
+    saveChecks: d(A, 'Save inspection checks', 'receiving.inspect', {
+      data: Joi.object(),
+      errors: [404, 409, 422],
+    }),
     decide: d(A, 'Inspection decision per CN line (QC-)', 'receiving.inspect', {
       data: Joi.object(),
       errors: [404, 409, 422],
-      description: 'Body must cover every CN line waiting for inspection; acceptedQty + holdQty = its QC-hold quantity; holds need a reasonCode and move QC_HOLD → QUARANTINED (pending → rejected). recordVariance raises QUALITY variances.',
+      description:
+        'Body must cover every CN line waiting for inspection; acceptedQty + holdQty = its QC-hold quantity; holds need a reasonCode and move QC_HOLD → QUARANTINED (pending → rejected). recordVariance raises QUALITY variances.',
     }),
-    verification: d(A, 'GRN verification (reconciliation + prerequisites)', 'inventory.view', { data: Joi.object() }),
+    verification: d(A, 'GRN verification (reconciliation + prerequisites)', 'inventory.view', {
+      data: Joi.object(),
+    }),
     grn: d(A, 'Post the GRN: one per CN (Idempotency-Key)', 'receiving.grn', {
       data: Joi.object(),
       errors: [404, 409],
@@ -190,9 +256,12 @@ export const receivingDocs = (aud: Audience) => {
     grnPdf: d(A, 'GRN PDF', 'inventory.view', { errors: [404, 409] }),
     overview: d(A, 'Inbound overview (02.01 / 02.114)', 'inventory.view', {
       data: Joi.object(),
-      description: 'Cached 60 s with ETag (If-None-Match → 304). putawayPending is filled once put-away ships.',
+      description:
+        'Cached 60 s with ETag (If-None-Match → 304). putawayPending is filled once put-away ships.',
     }),
-    topVendors: d(A, 'Top suppliers by GRNs', 'inventory.view', { data: Joi.array().items(Joi.object()) }),
+    topVendors: d(A, 'Top suppliers by GRNs', 'inventory.view', {
+      data: Joi.array().items(Joi.object()),
+    }),
     scorecard: d(A, 'Vendor scorecard (02.50)', 'inventory.view', {
       data: Joi.object({
         otifPct: Joi.number().allow(null),
@@ -203,48 +272,103 @@ export const receivingDocs = (aud: Audience) => {
         rating: Joi.object({ score: Joi.number().allow(null), band: Joi.string().allow(null) }),
         claims: Joi.object({ active: Joi.number(), overdueResponses: Joi.number() }),
       }),
-      description: 'From GRN-posted receivings in the range; targets from setting receiving.scorecardTargets.',
+      description:
+        'From GRN-posted receivings in the range; targets from setting receiving.scorecardTargets.',
     }),
-    scorecardShipments: d(A, 'Scorecard shipments', 'inventory.view', { data: Joi.array().items(Joi.object()), paginated: true }),
+    scorecardShipments: d(A, 'Scorecard shipments', 'inventory.view', {
+      data: Joi.array().items(Joi.object()),
+      paginated: true,
+    }),
 
     variances: d(C, 'Receiving variances', 'inventory.view', {
       data: Joi.array().items(variance),
       paginated: true,
       description: 'RESOLVED / CANCELLED need from + to.',
     }),
-    variance: d(C, 'Variance detail (+ approval tier preview)', 'inventory.view', { data: variance }),
-    patchVariance: d(C, 'Edit an open variance', 'inventory.receive', { data: variance, errors: [404, 409, 422] }),
-    submitVariance: d(C, 'Submit a variance for approval', 'inventory.receive', { data: variance, errors: [404, 409, 422] }),
-    approveVariance: d(C, 'Approve a variance', 'receiving.variance_approve', { data: variance, errors: [404, 409, 422], description: MATRIX }),
-    rejectVariance: d(C, 'Reject a variance (back to OPEN)', 'receiving.variance_approve', { data: variance, errors: [404, 409, 422], description: MATRIX }),
-    vendorResponse: d(C, 'Record the vendor response', 'inventory.receive', { data: variance, errors: [404, 409, 422] }),
+    variance: d(C, 'Variance detail (+ approval tier preview)', 'inventory.view', {
+      data: variance,
+    }),
+    patchVariance: d(C, 'Edit an open variance', 'inventory.receive', {
+      data: variance,
+      errors: [404, 409, 422],
+    }),
+    submitVariance: d(C, 'Submit a variance for approval', 'inventory.receive', {
+      data: variance,
+      errors: [404, 409, 422],
+    }),
+    approveVariance: d(C, 'Approve a variance', 'receiving.variance_approve', {
+      data: variance,
+      errors: [404, 409, 422],
+      description: MATRIX,
+    }),
+    rejectVariance: d(C, 'Reject a variance (back to OPEN)', 'receiving.variance_approve', {
+      data: variance,
+      errors: [404, 409, 422],
+      description: MATRIX,
+    }),
+    vendorResponse: d(C, 'Record the vendor response', 'inventory.receive', {
+      data: variance,
+      errors: [404, 409, 422],
+    }),
     resolveVariance: d(C, 'Resolve an approved variance', 'inventory.receive', {
       data: variance,
       errors: [404, 409, 422],
-      description: 'ACCEPT_LOSS / RETURN_TO_VENDOR resolve now (RTV dispatch is Future); DEBIT_NOTE raises a DN draft and resolves when the DN is approved.',
+      description:
+        'ACCEPT_LOSS / RETURN_TO_VENDOR resolve now (RTV dispatch is Future); DEBIT_NOTE raises a DN draft and resolves when the DN is approved.',
     }),
     createDn: d(C, 'Create a debit note', 'receiving.debit_note_manage', {
       status: 201,
       data: dn,
       errors: [404, 422],
-      description: 'Rate defaults to the PO line price (else selling price, else MRP); GST from the product. Money in paise, half-up.',
+      description:
+        'Rate defaults to the PO line price (else selling price, else MRP); GST from the product. Money in paise, half-up.',
     }),
     dns: d(C, 'Debit notes', 'inventory.view', { data: Joi.array().items(dn), paginated: true }),
     dn: d(C, 'Debit note detail', 'inventory.view', { data: dn }),
-    patchDn: d(C, 'Edit a draft debit note', 'receiving.debit_note_manage', { data: dn, errors: [404, 409, 422], description: IF_VERSION }),
-    submitDn: d(C, 'Submit a debit note', 'receiving.debit_note_manage', { data: dn, errors: [404, 409] }),
-    approveDn: d(C, 'Approve a debit note', 'receiving.debit_note_approve', { data: dn, errors: [404, 409, 422], description: MATRIX }),
-    rejectDn: d(C, 'Reject a debit note (back to DRAFT)', 'receiving.debit_note_approve', { data: dn, errors: [404, 409, 422], description: MATRIX }),
-    cancelDn: d(C, 'Cancel a debit note', 'receiving.debit_note_manage', { data: dn, errors: [404, 409, 422] }),
+    patchDn: d(C, 'Edit a draft debit note', 'receiving.debit_note_manage', {
+      data: dn,
+      errors: [404, 409, 422],
+      description: IF_VERSION,
+    }),
+    submitDn: d(C, 'Submit a debit note', 'receiving.debit_note_manage', {
+      data: dn,
+      errors: [404, 409],
+    }),
+    approveDn: d(C, 'Approve a debit note', 'receiving.debit_note_approve', {
+      data: dn,
+      errors: [404, 409, 422],
+      description: MATRIX,
+    }),
+    rejectDn: d(C, 'Reject a debit note (back to DRAFT)', 'receiving.debit_note_approve', {
+      data: dn,
+      errors: [404, 409, 422],
+      description: MATRIX,
+    }),
+    cancelDn: d(C, 'Cancel a debit note', 'receiving.debit_note_manage', {
+      data: dn,
+      errors: [404, 409, 422],
+    }),
     dnPdf: d(C, 'Debit note PDF', 'inventory.view'),
     dispose: d(C, 'Raise a disposal of rejected stock (WRITE_OFF)', 'inventory.receive', {
       status: 201,
       data: disposal,
       errors: [404, 409, 422],
-      description: 'PENDING until an admin approves (matrix WRITE_OFF). Approve: QUARANTINED → WRITTEN_OFF and rejected unposted −= qty, so accounting reaches physical.',
+      description:
+        'PENDING until an admin approves (matrix WRITE_OFF). Approve: QUARANTINED → WRITTEN_OFF and rejected unposted −= qty, so accounting reaches physical.',
     }),
-    disposals: d(C, 'Disposals', 'inventory.view', { data: Joi.array().items(disposal), paginated: true }),
-    approveDisposal: d(C, 'Approve a disposal', 'inventory.write_off', { data: disposal, errors: [404, 409, 422], description: MATRIX }),
-    rejectDisposal: d(C, 'Reject a disposal', 'inventory.write_off', { data: disposal, errors: [404, 409, 422], description: MATRIX }),
+    disposals: d(C, 'Disposals', 'inventory.view', {
+      data: Joi.array().items(disposal),
+      paginated: true,
+    }),
+    approveDisposal: d(C, 'Approve a disposal', 'inventory.write_off', {
+      data: disposal,
+      errors: [404, 409, 422],
+      description: MATRIX,
+    }),
+    rejectDisposal: d(C, 'Reject a disposal', 'inventory.write_off', {
+      data: disposal,
+      errors: [404, 409, 422],
+      description: MATRIX,
+    }),
   };
 };

@@ -1,6 +1,7 @@
+import { type AdBookingDayStatus, type AdBookingStatus, Prisma } from '@farmx/database/client';
+import type { SlaRow } from '@farmx/common/metrics';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, toPage, withPrismaErrors } from '@farmx/database';
-import { type AdBookingDayStatus, Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
 import { CREATIVE_FROZEN, OPEN_STATUSES } from './bookings.types.js';
@@ -177,6 +178,28 @@ export class BookingsRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /**
+   * D-76 #74: one review gate, from the timeline: entered = a move INTO the gate's status in the
+   * dates, decided = the first move out of it after that; plus bookings still waiting that entered
+   * before the dates.
+   */
+  gateSlaRows(status: AdBookingStatus, gte: Date, lt: Date): Promise<SlaRow[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<SlaRow[]>`
+      SELECT e."at" AS "enteredAt",
+        (SELECT MIN(x."at") FROM "ad_booking_events" x
+          WHERE x."bookingId" = e."bookingId" AND x."at" >= e."at"
+            AND x."fromStatus" = e."toStatus" AND x."toStatus" <> e."toStatus") AS "decidedAt"
+      FROM "ad_booking_events" e
+      WHERE e."toStatus" = ${status}::"AdBookingStatus"
+        AND e."fromStatus" IS DISTINCT FROM e."toStatus"
+        AND e."at" >= ${gte} AND e."at" < ${lt}
+      UNION ALL
+      SELECT b."gateEnteredAt", NULL FROM "ad_bookings" b
+      WHERE b."status" = ${status}::"AdBookingStatus" AND b."gateEnteredAt" < ${gte}`,
+    );
   }
 
   /** AD-26-0318: year of the booking + the booking sequence. */

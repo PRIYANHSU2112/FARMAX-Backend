@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { previousRange } from '@farmx/common/stats';
 import type { Paginated } from '@farmx/common/types';
 import type { EventEnvelope, OrderPaidV1, SupportTicketCreatedV1 } from '@farmx/infra/events';
 import { adsKeys } from '@farmx/infra/redis';
@@ -12,6 +13,12 @@ import type { InsightFilter } from '../bookings/index.js';
 import { RETURN_CODES } from '../creatives/index.js';
 import type { PricedCode } from '../placements/index.js';
 import { ratio } from '../reports/index.js';
+import {
+  type AdMetrics,
+  type NetRevenueMetrics,
+  toAdMetrics,
+  toNetRevenue,
+} from './insights.metrics.js';
 
 type Deps = Pick<
   Cradle,
@@ -225,7 +232,30 @@ export class InsightsService {
   // ── Ad Revenue (platform owner, screen 4.8) ──
 
   revenue(r: Range) {
-    return this.cached('revenue', r, () => this.buildRevenue(r));
+    // 'revenue.v2': the D-76 `delivery` totals were added; older cached copies lack them.
+    return this.cached('revenue.v2', r, () => this.buildRevenue(r));
+  }
+
+  /** D-76 #68–#71 (Ads › Overview): K13 seat fill, fare vs base, views, taps, ad orders. */
+  metrics(r: Range): Promise<AdMetrics> {
+    return this.cached('metrics', r, async () => {
+      const prev = previousRange(r);
+      const [cur, before, oc, op, card] = await Promise.all([
+        this.revenue(r),
+        this.revenue(prev),
+        this.deps.trackingService.adOrders(istStart(r.from), istStart(addDays(r.to, 1))),
+        this.deps.trackingService.adOrders(istStart(prev.from), istStart(addDays(prev.to, 1))),
+        this.deps.placementsService.cardInForce(),
+      ]);
+      const band = card === null ? null : card.config.clamp;
+      return toAdMetrics(r, cur, before, { cur: oc, prev: op }, band, new Date().toISOString());
+    });
+  }
+
+  /** D-76 #4 (Reports › Marketplace): net revenue; only the ad part exists today. */
+  async netRevenue(r: Range): Promise<NetRevenueMetrics> {
+    const [cur, before] = await Promise.all([this.revenue(r), this.revenue(previousRange(r))]);
+    return toNetRevenue(r, cur, before, new Date().toISOString());
   }
 
   private async buildRevenue(r: Range) {
@@ -329,6 +359,8 @@ export class InsightsService {
     const impressions = delivery?.impressions ?? 0;
     return {
       ...r,
+      /** Capped views and taps of the bookings sold in the range. */
+      delivery: { impressions, clicks: delivery?.clicks ?? 0 },
       kpis: {
         /** Recognised fares of delivered slot-days minus approved credits, before GST. */
         revenue: rupees(net),

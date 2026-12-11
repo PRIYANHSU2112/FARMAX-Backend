@@ -183,8 +183,15 @@ export const adjustmentSchema = {
       )
       .min(1)
       .max(100),
-    cycleCountId: ID.description('D-74: a count in VARIANCE (its variance lines become the adjustment)'),
-    countLineIds: Joi.array().items(ID).min(1).max(1000).unique().description('Only these count lines (default: every variance line)'),
+    cycleCountId: ID.description(
+      'D-74: a count in VARIANCE (its variance lines become the adjustment)',
+    ),
+    countLineIds: Joi.array()
+      .items(ID)
+      .min(1)
+      .max(1000)
+      .unique()
+      .description('Only these count lines (default: every variance line)'),
   })
     .xor('lines', 'cycleCountId')
     .with('countLineIds', 'cycleCountId'),

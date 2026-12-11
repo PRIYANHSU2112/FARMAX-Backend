@@ -1,3 +1,5 @@
+import { approvalSlaDocs } from '@farmx/common/metrics';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -33,6 +35,25 @@ export const adjustmentsRoutes: FastifyPluginAsync = async (app) => {
       preHandler: admin('ads.view'),
     },
     async (req) => paginated(await svc(req).list(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: ADJUSTMENT_DOCS.list.tag,
+            queue: 'ad credits and refunds',
+            permission: 'ads.view',
+            auth: ADJUSTMENT_DOCS.list.auth,
+            rule: 'Entry = Ad Ops or the system raises a credit or refund; decision = another person approves or rejects it. SLA one working day.',
+          }),
+        ),
+      },
+      preHandler: admin('ads.view'),
+    },
+    async (req) => ok(await svc(req).approvalSla(req.query)),
   );
   app.get<Id>(
     '/:id',

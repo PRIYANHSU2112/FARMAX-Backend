@@ -77,6 +77,45 @@ const CASES: Case[] = [
     args: [NOVEMBER],
     range: true,
   },
+  {
+    url: `/admin/inventory/metrics/matching?${RANGE}`,
+    permission: 'inventory.view',
+    repo: 'reservationsRepository',
+    method: 'matching',
+    // The same rows for November and the 30 days before it.
+    returns: [{ warehouseId: '01900000-0000-7000-8000-000000000008', lines: 8, matched: 6 }],
+    data: {
+      from: '2026-11-01',
+      to: '2026-11-30',
+      previous: { from: '2026-10-02', to: '2026-10-31' },
+      metrics: [
+        {
+          key: 'matchRate',
+          unit: 'PCT',
+          value: 75,
+          available: true,
+          previous: 75,
+          changePct: 0,
+          numerator: 6,
+          denominator: 8,
+        },
+        {
+          key: 'reservedLines',
+          unit: 'COUNT',
+          value: 8,
+          available: true,
+          previous: 8,
+          changePct: 0,
+        },
+      ],
+      byNode: [
+        { warehouseId: '01900000-0000-7000-8000-000000000008', lines: 8, matched: 6, pct: 75 },
+      ],
+      asOf: expect.any(String) as unknown,
+    },
+    args: [NOVEMBER.gte, NOVEMBER.lt],
+    range: true,
+  },
 ];
 
 let app: FastifyInstance | undefined;
@@ -95,6 +134,7 @@ async function build(c: Case, allowed = true) {
     tokenVerifier: asValue(() => Promise.resolve(caller)),
     accessClient: asValue({ hasPermission } as never),
     [c.repo]: asValue({ [c.method]: fake } as never),
+    cache: asValue({ getOrSet: (_k: string, _t: number, fn: () => unknown) => fn() } as never),
   });
   const get = (url: string, headers: Record<string, string> = { authorization: 'Bearer t' }) =>
     app!.inject({ method: 'GET', url, headers });

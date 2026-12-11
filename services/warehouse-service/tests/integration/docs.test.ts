@@ -89,6 +89,24 @@ describe('OpenAPI spec (merged by the gateway)', () => {
       '/admin/wms/dispatch/maintenance/{id}/complete',
     ])
       expect(paths).toContain(p);
+    // D-77 W10 cold chain (both audiences) + the device-key ingest route.
+    const cold = Object.entries(spec.paths).filter(([p]) => /^\/(admin\/)?wms\/coldchain\//.test(p) || p.startsWith('/iot/'));
+    expect(cold.length).toBeGreaterThanOrEqual(69);
+    for (const [p, ops] of cold)
+      for (const [m, op] of Object.entries(ops)) {
+        expect(op.summary, `${m} ${p}`).toBeTruthy();
+        expect(op.tags?.length, `${m} ${p}`).toBe(1);
+        expect(Object.keys(op.responses ?? {}).some((c) => c.startsWith('2')), `${m} ${p}`).toBe(true);
+      }
+    expect(paths).toContain('/iot/coldchain/readings');
+    // D-77 W17 returns (both audiences): 9 routes each.
+    const ret = Object.entries(spec.paths).filter(([p]) => /^\/(admin\/)?wms\/returns/.test(p));
+    expect(ret.flatMap(([, ops]) => Object.keys(ops)).length).toBe(18);
+    for (const [p, ops] of ret)
+      for (const [m, op] of Object.entries(ops)) {
+        expect(op.summary, `${m} ${p}`).toBeTruthy();
+        expect(op.tags?.length, `${m} ${p}`).toBe(1);
+      }
     expect(Object.keys(spec.paths).some((p) => p.startsWith('/internal/'))).toBe(false);
   });
 });

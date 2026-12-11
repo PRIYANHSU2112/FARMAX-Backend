@@ -47,6 +47,8 @@ export interface WarehouseConfig extends BaseConfig {
   TRACKING_LINK_BASE_URL?: string;
   /** D-75: notification-service (shipment message log, service token). */
   NOTIFICATION_SERVICE_URL: string;
+  /** D-77: vendor-service (FarmX-borne SOR / JIT loss for K5 #50, service token). */
+  VENDOR_SERVICE_URL: string;
   RABBITMQ_URL: string;
   /** Outbox relay + order event consumer (off in tests). */
   EVENTS_ENABLED: boolean;
@@ -61,6 +63,8 @@ export interface WarehouseConfig extends BaseConfig {
   DISPATCH_REQUIRE_INVOICE: boolean;
   /** D-61: invoice value above which gate-out flags an e-way bill (warning only), in paise. */
   EWAY_BILL_THRESHOLD_PAISE: number;
+  /** D-77 W19.06: storage charge per SOR unit per day past the return window + 15 days grace (0 = off until agreed). */
+  SOR_STORAGE_PAISE_PER_UNIT_DAY: number;
 }
 
 const offInTests = (parent: { NODE_ENV?: string }) => parent.NODE_ENV !== 'test';
@@ -113,6 +117,9 @@ const schema = Joi.object<WarehouseConfig>({
   NOTIFICATION_SERVICE_URL: Joi.string()
     .uri({ scheme: ['http', 'https'] })
     .default('http://localhost:3010'),
+  VENDOR_SERVICE_URL: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .default('http://localhost:3020'),
   RABBITMQ_URL: Joi.string()
     .uri({ scheme: ['amqp', 'amqps'] })
     .default('amqp://farmx:farmx@localhost:5672'),
@@ -125,6 +132,7 @@ const schema = Joi.object<WarehouseConfig>({
     .default(true)
     .when('APP_ENV', { is: 'prod', then: Joi.valid(true) }),
   EWAY_BILL_THRESHOLD_PAISE: Joi.number().integer().min(0).default(5_000_000),
+  SOR_STORAGE_PAISE_PER_UNIT_DAY: Joi.number().integer().min(0).max(100_000).default(0),
 });
 
 /** The root `.env` sets a generic PORT for the gateway; this service reads WAREHOUSE_SERVICE_PORT. */

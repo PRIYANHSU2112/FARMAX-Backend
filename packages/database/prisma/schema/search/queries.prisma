@@ -29,3 +29,15 @@ model SearchQueryLog {
   @@index([createdAt])
   @@map("search_query_logs")
 }
+
+/// D-76 #10: customers' orders for search-to-fill, from order.placed.v1 / order.paid.v1 (either
+/// may come first) and a one-time backfill. Rows older than 92 days are purged hourly.
+model SearchUserOrder {
+  orderId  String    @id @db.Uuid
+  userId   String?   @db.Uuid
+  placedAt DateTime?
+  paid     Boolean   @default(false)
+
+  @@index([userId, placedAt])
+  @@map("search_user_orders")
+}

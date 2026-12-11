@@ -23,6 +23,8 @@ export const WAREHOUSE_PERMISSIONS = new Set([
   'inventory.pick',
   'inventory.transfer',
   'inventory.exception_raise',
+  // D-77 W15: resolution approval (≠ raiser / investigator)
+  'inventory.exception_approve',
   'inventory.adjust',
   'inventory.quarantine_release',
   'inventory.write_off',
@@ -32,6 +34,8 @@ export const WAREHOUSE_PERMISSIONS = new Set([
   'quality.view',
   'quality.hold_create',
   'quality.hold_release',
+  // D-77 W14: QA decision on investigations and write-offs (GLOBAL)
+  'quality.deviation_close',
   'vendors.manage',
   'fulfilment.view',
   'fulfilment.manage',
@@ -39,6 +43,8 @@ export const WAREHOUSE_PERMISSIONS = new Set([
   'fulfilment.fefo_override',
   'fulfilment.supervise',
   'compliance.review',
+  // D-77 W20.06: licence / Rx rule versions (checker, GLOBAL)
+  'compliance.rule_approve',
   'routing.manage',
   'orders.update',
   'orders.cancel',
@@ -48,6 +54,12 @@ export const WAREHOUSE_PERMISSIONS = new Set([
   'logistics.delivery_exception_manage',
   'logistics.fleet_manage',
   'logistics.delivery_confirm',
+  // D-77 W10 cold rooms: readings, excursions, devices, policies
+  'cold_chain.view',
+  'cold_chain.manage',
+  // D-77 W17 returns (warehouse side: pickup, cancel; receiving uses inventory.receive).
+  'returns.view',
+  'returns.manage',
   // D-67 cold-chain assets (shippers, loggers, coolant)
   'logistics.assets_manage',
   // D-62 gate & weighbridge
@@ -72,6 +84,12 @@ export const WAREHOUSE_PERMISSIONS = new Set([
   'quality.release_local',
   // D-76 admin metrics (aggregates only)
   'reports.view',
+  'traceability.coa_view',
+  'vendors.view',
+  'catalogue.view',
+  // D-77 W19.02 ownership rule checker; W21.09 valuation review / lock (GLOBAL)
+  'vendors.approve',
+  'settlements.approve',
 ]);
 
 /**

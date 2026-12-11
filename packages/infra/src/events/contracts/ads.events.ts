@@ -1,6 +1,7 @@
 /**
  * Event contracts PUBLISHED by ads-service (D-73; docs/ads). Ids and amounts only, never PII.
- * Money is integer PAISE. Consumers: notification-service; payment-service (refund_requested).
+ * Money is integer PAISE. Consumers: notification-service; payment-service (refund_requested);
+ * order-service (attribution_changed, D-76 GMV by channel).
  */
 import type { EventEnvelope } from '../envelope.js';
 import type { AdsPaymentReferenceType } from './payment.events.js';
@@ -15,6 +16,7 @@ export const ADS_EVENTS = {
   adjustmentStatusChanged: 'ads.adjustment_status_changed.v1',
   reportReady: 'ads.report_ready.v1',
   refundRequested: 'ads.refund_requested.v1',
+  attributionChanged: 'ads.attribution_changed.v1',
 } as const;
 
 export type AdsEventType = (typeof ADS_EVENTS)[keyof typeof ADS_EVENTS];
@@ -97,6 +99,16 @@ export interface AdsRefundRequestedV1 {
   requestedBy: string | null;
 }
 
+/**
+ * The full set of an order's ad / lead attributions after a change (attributed at payment, or a
+ * line reversed by a cancellation). A snapshot, so consumers replace the order's rows: the newest
+ * occurredAt wins and a redelivered or older event changes nothing.
+ */
+export interface AdsAttributionChangedV1 {
+  orderId: string;
+  lines: { variantId: string; kind: 'AD' | 'LEAD'; quantity: number; reversed: boolean }[];
+}
+
 export interface AdsEventMap {
   'ads.booking_status_changed.v1': AdsBookingStatusChangedV1;
   'ads.hold_expiring.v1': AdsHoldExpiringV1;
@@ -105,6 +117,7 @@ export interface AdsEventMap {
   'ads.adjustment_status_changed.v1': AdsAdjustmentStatusChangedV1;
   'ads.report_ready.v1': AdsReportReadyV1;
   'ads.refund_requested.v1': AdsRefundRequestedV1;
+  'ads.attribution_changed.v1': AdsAttributionChangedV1;
 }
 
 export type AdsEvent<T extends AdsEventType = AdsEventType> = EventEnvelope<T, AdsEventMap[T]>;

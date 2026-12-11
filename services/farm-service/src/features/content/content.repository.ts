@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import { ConflictError } from '@farmx/common/errors';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, isUniqueViolation, toPage, withPrismaErrors } from '@farmx/database';
@@ -301,6 +302,23 @@ export class ContentRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-76 #74: content in review (entered = submitted, decided = the first move out of IN_REVIEW after it).
+   * shortcut: the submittedAt range scans content_items (hundreds of rows), index it past ~100k items. */
+  reviewSlaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<SlaRow[]>`
+      SELECT c."submittedAt" AS "enteredAt",
+        CASE WHEN c."status" = 'IN_REVIEW' THEN NULL ELSE COALESCE(
+          (SELECT MIN(e."createdAt") FROM "content_status_events" e
+            WHERE e."contentId" = c."id" AND e."from" = 'IN_REVIEW'
+              AND e."createdAt" >= c."submittedAt"),
+          c."updatedAt") END AS "decidedAt"
+      FROM "content_items" c
+      WHERE c."submittedAt" IS NOT NULL
+        AND (c."status" = 'IN_REVIEW' OR (c."submittedAt" >= ${gte} AND c."submittedAt" < ${lt}))`,
+    );
   }
 
   // ── Topics ──

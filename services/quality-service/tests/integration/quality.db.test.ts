@@ -280,6 +280,14 @@ describe.skipIf(DB_URL === undefined)('D-60 quality-service against Postgres', (
     expect(await outbox(app, 'quality.coa_published.v1', 'batchId', B1)).toEqual([
       expect.objectContaining({ verdict: 'FAIL' }),
     ]);
+    // D-76: every batch-state emit carries a new certSeq; the newest equals the stored one.
+    const seqs = (await outbox(app, 'quality.batch_state_changed.v1', 'batchId', B1)).map(
+      (s) => s.certSeq as number,
+    );
+    expect(seqs.length).toBeGreaterThan(0);
+    expect(new Set(seqs).size).toBe(seqs.length);
+    const st = await app.diContainer.resolve('db').qaBatchState.findUnique({ where: { batchId: B1 } });
+    expect(Math.max(...seqs)).toBe(st?.certSeq);
 
     // A shipment of the batch that left after the recall → that buyer is told (once).
     const late = shipment(custB, `ORD-B-${TAG}`);

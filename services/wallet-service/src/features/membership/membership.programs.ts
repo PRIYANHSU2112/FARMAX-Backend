@@ -1,3 +1,5 @@
+import type { StatsRange } from '@farmx/common/stats';
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import {
   AppError,
   ErrorCode,
@@ -20,7 +22,7 @@ import type {
 
 type Deps = Pick<
   Cradle,
-  'membershipRepository' | 'runInTransaction' | 'settingsService' | 'auditService'
+  'membershipRepository' | 'runInTransaction' | 'settingsService' | 'auditService' | 'config'
 >;
 
 const CACHE_MS = 15_000;
@@ -133,6 +135,15 @@ export class MembershipProgramsService {
 
   invalidate(): void {
     this.cached = undefined;
+  }
+
+  /** D-76 #74: programme drafts waiting to be published by a second admin (one working day). */
+  publishSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.membershipRepository.programSlaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
   }
 
   async list(status?: ProgramView['status']): Promise<Omit<ProgramView, 'tiers'>[]> {

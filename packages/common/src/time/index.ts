@@ -1,9 +1,9 @@
 import { DateTime } from 'luxon';
 
 /**
- * Review SLA in working time (D-73). Copied from support-service `topics/topics.sla.ts` (pure,
- * DST-safe: windows are built from local wall-clock times in the calendar's IANA zone) — keep the
- * two in step. Non-working weekdays and holidays add no minutes; a clock that starts outside
+ * Working-time maths (D-73 ads review, D-55 support tickets, D-76 approvals SLA): pure,
+ * DST-safe (windows are built from local wall-clock times in the calendar's IANA zone).
+ * Non-working weekdays and holidays add no minutes; a clock that starts outside
  * working hours begins at the next opening. `null` calendar = 24×7 wall-clock minutes.
  */
 export interface BusinessCalendar {
@@ -104,3 +104,21 @@ export const calendarOf = (card: {
   })),
   holidays: new Set(card.holidays),
 });
+
+/**
+ * D-76 #74 approvals clock: Monday–Saturday 09:30–18:30 India time, minus `holidays`
+ * (comma-separated `YYYY-MM-DD`, env `SLA_HOLIDAYS`).
+ */
+export const approvalsCalendar = (holidays = ''): BusinessCalendar => ({
+  timezone: 'Asia/Kolkata',
+  weekly: [1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, startMinute: 570, endMinute: 1110 })),
+  holidays: new Set(
+    holidays
+      .split(',')
+      .map((d) => d.trim())
+      .filter((d) => d !== ''),
+  ),
+});
+
+/** One working day of the approvals clock (09:30–18:30): the SLA when a queue has none of its own. */
+export const WORKING_DAY_MINUTES = 540;

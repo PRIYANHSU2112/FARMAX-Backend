@@ -107,7 +107,7 @@ export class AtpRepository {
         SELECT tr."destWarehouseId" AS "warehouseId", tl."variantId",
           sum(GREATEST(tl."qty" - tl."receivedQty", 0))::int AS inbound
         FROM "warehouse_transfer_lines" tl JOIN "warehouse_transfers" tr ON tr."id" = tl."transferId"
-        WHERE tr."status"::text IN ('IN_TRANSIT', 'PARTIALLY_RECEIVED')
+        WHERE tr."status"::text IN ('PICKING', 'READY', 'IN_TRANSIT', 'PARTIALLY_RECEIVED')
           AND (tr."etaAt" IS NULL OR tr."etaAt" <= now() + interval '24 hours')
           ${scoped('tr."destWarehouseId"', scope, f.warehouseId)}
         GROUP BY 1, 2
@@ -307,7 +307,7 @@ export class AtpRepository {
           sum(GREATEST(tl."qty" - tl."receivedQty", 0))::int AS units,
           count(DISTINCT tr."id")::int AS transfers, min(tr."etaAt") AS eta
         FROM "warehouse_transfers" tr JOIN "warehouse_transfer_lines" tl ON tl."transferId" = tr."id"
-        WHERE tr."status"::text IN ('IN_TRANSIT', 'PARTIALLY_RECEIVED')
+        WHERE tr."status"::text IN ('PICKING', 'READY', 'IN_TRANSIT', 'PARTIALLY_RECEIVED')
           ${scoped('tr."destWarehouseId"', scope)}
         GROUP BY 1
       )

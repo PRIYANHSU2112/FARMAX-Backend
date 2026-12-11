@@ -55,7 +55,7 @@ export class StockQuality {
       },
       'quality.batch_state_changed.v1': async (e, tx) => {
         const d = e.data as QualityBatchStateChangedV1;
-        await this.repo.setCertificate(tx, d.batchId, d.certificateStatus, d.coaRef);
+        await this.repo.setCertificate(tx, d.batchId, d.certificateStatus, d.coaRef, d.certSeq);
         // D-74: batch state for GRN auto-release and the handheld release key (newest version wins).
         await this.repo.setQualityState(tx, d.batchId, d.state, d.version);
       },
@@ -242,6 +242,11 @@ export class StockQuality {
   /** QC_HOLD of this SKU is released only through quality-service. */
   isHeld(variantId: string): Promise<boolean> {
     return this.repo.isHeld(variantId);
+  }
+
+  /** D-76 K3 snapshot at delivery (inside the caller's transaction). */
+  coaComplete(tx: Tx, batchIds: readonly string[]): Promise<boolean | null> {
+    return this.repo.coaComplete(tx, batchIds);
   }
 
   /** Quality policy per SKU (receipt: held SKUs land in QC_HOLD). */

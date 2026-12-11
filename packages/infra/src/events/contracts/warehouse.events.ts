@@ -50,6 +50,20 @@ export const WAREHOUSE_EVENTS = {
   binsFrozen: 'warehouse.bins_frozen.v1',
   /** D-74: a personal notice for one staff user (notification-service USER audience). */
   userNotice: 'warehouse.user_notice.v1',
+  /** D-77 W15: an exception passed its SLA (auto) or was escalated by staff. */
+  exceptionEscalated: 'warehouse.exception_escalated.v1',
+  /** D-77 W14: a charge the vendor bears (vendor-risk write-off) → vendor-service deduction (P8). */
+  vendorChargeRaised: 'warehouse.vendor_charge_raised.v1',
+  /** D-77 W19.03: title of vendor-owned units passed (TRANSFER) or was lost in FarmX custody (LOSS) → vendor-service payable (P8). */
+  titleTransferred: 'warehouse.title_transferred.v1',
+  /** D-77 W19.03: a title transfer was reversed (cancel, RTO, customer return) → vendor-service deduction / payable reversal. */
+  titleReversed: 'warehouse.title_reversed.v1',
+  /** D-77 W19.06: SOR stock reaches its return window within 30 days (or now: return to vendor drafted). */
+  sorReturnDue: 'warehouse.sor_return_due.v1',
+  /** D-77 W10: a cold-room excursion reached a level (0 alert · 1 warning · 2 critical · 3 stock hold). */
+  coldExcursionEscalated: 'warehouse.cold_excursion_escalated.v1',
+  /** D-77 W17: return snapshot (pickup, receiving, grading, close) → order-service return. */
+  returnUpdated: 'warehouse.return_updated.v1',
   /** D-75 W11.13: message the buyer about a shipment (template + ids; no tracking token). */
   notifyRequested: 'shipment.notify_requested.v1',
 } as const;
@@ -424,6 +438,76 @@ export interface WarehouseAlertRaisedV1 {
   raisedAt: string;
 }
 
+/**
+ * D-77 W14: a vendor-borne charge (expiry / ageing / vendor-caused write-off of SOR or JIT stock).
+ * vendor-service turns it into one deduction per `sourceRef` (unique). Damage or loss in FarmX
+ * custody never raises one. Money as integer paise text.
+ */
+export interface WarehouseVendorChargeRaisedV1 {
+  /** WRITE_OFF (vendor-risk write-off) · STORAGE (SOR kept past its return window + grace, per day). */
+  kind: 'WRITE_OFF' | 'STORAGE';
+  /** Dedupe key: `<docNo>:<vendorId>` · `storage:<vendorId>:<warehouseId>:<YYYY-MM-DD>`. */
+  sourceRef: string;
+  sourceId: string;
+  sourceNo: string;
+  vendorId: string;
+  warehouseId: string;
+  variantId: string;
+  qty: number;
+  amountPaise: string;
+  reasonCode: string;
+  raisedAt: string;
+}
+
+/** D-77 W19.03: ids only — vendor-service reads the event over `/internal/wms/title-events/:id`. */
+export interface WarehouseTitleEventV1 {
+  titleEventId: string;
+  kind: 'TRANSFER' | 'REVERSAL' | 'LOSS';
+  vendorId: string;
+}
+
+/** D-77 W19.06: one per vendor × warehouse and step (DUE = within 30 days, RTV = return drafted). */
+export interface WarehouseSorReturnDueV1 {
+  vendorId: string;
+  warehouseId: string;
+  step: 'DUE' | 'RTV';
+  batches: number;
+  units: number;
+  firstDueOn: string;
+  rtvIds: string[];
+}
+
+/** D-77 W15: exception escalated → staff holding `permission` at the warehouse (ids + staff text). */
+export interface WarehouseExceptionEscalatedV1 {
+  exceptionId: string;
+  exNo: string;
+  warehouseId: string;
+  type: string;
+  severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  level: number;
+  permission: string;
+  title: string;
+  /** true = SLA breach (job), false = escalated by a person. */
+  auto: boolean;
+  escalatedAt: string;
+}
+
+/** D-77 W10: cold-room excursion level reached (push to the warehouse's cold-chain staff). */
+export interface WarehouseColdExcursionEscalatedV1 {
+  excursionId: string;
+  excNo: string;
+  warehouseId: string;
+  zoneId: string | null;
+  deviceId: string;
+  /** HIGH | LOW | SPIKE | MANUAL */
+  kind: string;
+  level: number;
+  /** °C as text (Decimal). */
+  peakC: string;
+  title: string;
+  escalatedAt: string;
+}
+
 /** D-74 W13: bins frozen by a count (ids + codes only). */
 export interface WarehouseBinsFrozenV1 {
   countId: string;
@@ -468,11 +552,38 @@ export interface ShipmentNotifyRequestedV1 {
   requestedAt: string;
 }
 
+/**
+ * D-77 W17: the warehouse side of a return after every change. `version` grows by one per change:
+ * order-service applies a snapshot only when it is newer than the last one it stored. An RTO
+ * (`orderReturnId` null) is first seen here; order-service then creates its return record.
+ */
+export interface WarehouseReturnUpdatedV1 {
+  returnId: string;
+  returnNo: string;
+  orderReturnId: string | null;
+  type: 'CUSTOMER_RETURN' | 'RTO';
+  status: 'EXPECTED' | 'PICKUP_SCHEDULED' | 'PICKED_UP' | 'RECEIVED' | 'INSPECTED' | 'CLOSED' | 'CANCELLED';
+  version: number;
+  orderId: string;
+  shipmentId: string;
+  warehouseId: string;
+  /** receivedQty = units received; acceptedQty = received units graded eligible for credit. */
+  lines: { orderLineNo: number; variantId: string; qty: number; receivedQty: number; acceptedQty: number }[];
+  updatedAt: string;
+}
+
 export interface WarehouseEventMap {
   'warehouse.grn_posted.v1': WarehouseGrnPostedV1;
   'warehouse.alert_raised.v1': WarehouseAlertRaisedV1;
   'warehouse.bins_frozen.v1': WarehouseBinsFrozenV1;
   'warehouse.user_notice.v1': WarehouseUserNoticeV1;
+  'warehouse.exception_escalated.v1': WarehouseExceptionEscalatedV1;
+  'warehouse.vendor_charge_raised.v1': WarehouseVendorChargeRaisedV1;
+  'warehouse.title_transferred.v1': WarehouseTitleEventV1;
+  'warehouse.title_reversed.v1': WarehouseTitleEventV1;
+  'warehouse.sor_return_due.v1': WarehouseSorReturnDueV1;
+  'warehouse.cold_excursion_escalated.v1': WarehouseColdExcursionEscalatedV1;
+  'warehouse.return_updated.v1': WarehouseReturnUpdatedV1;
   'dispatch.driver_changed.v1': DispatchDriverChangedV1;
   'dispatch.vehicle_changed.v1': DispatchVehicleChangedV1;
   'dispatch.trip_changed.v1': DispatchTripChangedV1;

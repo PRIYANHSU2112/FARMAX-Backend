@@ -123,6 +123,16 @@ const receive = async (
   return res;
 };
 
+/** D-77: every picked unit scanned (fixture shortcut), then scan-out → READY. */
+const scanAllOut = async (transferId: string, version: number) => {
+  await app.diContainer.resolve('db')
+    .$executeRaw`UPDATE "warehouse_transfer_lines" SET "scannedOutQty" = "qty" WHERE "transferId" = ${transferId}::uuid`;
+  const r = await call(app, 'POST', `/wms/stock/transfers/${transferId}/scan-out`, admin, {
+    expectedVersion: version,
+  });
+  expect(r.statusCode, r.body).toBe(200);
+};
+
 interface Req {
   id: string;
   requestNo: string;
@@ -385,7 +395,7 @@ describe.skipIf(DB_URL === undefined)('D-57a W4 screens + restock against Postgr
     expect(list.json<{ meta: { total: number } }>().meta.total).toBe(1);
   });
 
-  it('transfer: FEFO dispatch → in transit → partial receive (QC hold) → close short', async () => {
+  it('transfer: FEFO pick → scan-out (READY) → partial receive (QC hold) → close short (claim)', async () => {
     const draft = data<Req>(
       await call(app, 'POST', '/wms/stock/restock-requests', admin, {
         type: 'TRANSFER',
@@ -423,10 +433,11 @@ describe.skipIf(DB_URL === undefined)('D-57a W4 screens + restock against Postgr
       trNo: string;
       status: string;
       units: number;
+      version: number;
       lines: { lineNo: number; variantId: string; batchNo: string; qty: number }[];
     }>(sent);
     expect(tr.trNo).toMatch(/^TR-\d{4}-\d{4}$/);
-    expect(tr.status).toBe('IN_TRANSIT');
+    expect(tr.status).toBe('PICKING');
     expect(tr.units).toBe(30);
     const aLines = tr.lines.filter((l) => l.variantId === A);
     expect(aLines.map((l) => [l.batchNo, l.qty])).toEqual([
@@ -456,6 +467,12 @@ describe.skipIf(DB_URL === undefined)('D-57a W4 screens + restock against Postgr
     );
     expect(outList.body).toContain(tr.trNo);
 
+    // D-77: not received before it leaves; sent without a FarmX trip it is received from READY.
+    expect(
+      (await call(app, 'POST', `/wms/stock/transfers/${tr.id}/receive`, admin, { lines: [], close: true }))
+        .statusCode,
+    ).toBe(409);
+    await scanAllOut(tr.id, tr.version);
     const first = aLines[0];
     const over = await call(app, 'POST', `/wms/stock/transfers/${tr.id}/receive`, admin, {
       lines: [{ lineNo: first?.lineNo, receivedQty: 21 }],
@@ -476,7 +493,10 @@ describe.skipIf(DB_URL === undefined)('D-57a W4 screens + restock against Postgr
       lines: [],
       close: true,
     });
-    expect(data<{ status: string }>(closed).status).toBe('RECEIVED');
+    expect(data<{ status: string; claimedUnits: number }>(closed)).toMatchObject({
+      status: 'RECEIVED',
+      claimedUnits: 10,
+    });
     expect(
       data<Req>(await call(app, 'GET', `/wms/stock/restock-requests/${draft.id}`, admin)).status,
     ).toBe('RECEIVED');
@@ -574,7 +594,12 @@ describe.skipIf(DB_URL === undefined)('D-57a W4 screens + restock against Postgr
       {},
     );
     expect(sent.statusCode, sent.body).toBe(201);
-    const tr = data<{ id: string; trNo: string; lines: { lineNo: number; qty: number }[] }>(sent);
+    const tr = data<{
+      id: string;
+      trNo: string;
+      version: number;
+      lines: { lineNo: number; qty: number }[];
+    }>(sent);
 
     // Boxes: one shipper with a calibrated logger.
     const key = randomUUID().slice(0, 6).toUpperCase();
@@ -700,8 +725,23 @@ describe.skipIf(DB_URL === undefined)('D-57a W4 screens + restock against Postgr
     expect(
       (await assets()).every((a) => a.status === 'ISSUED' && a.currentTripId === trip.id),
     ).toBe(true);
-    const dep = await call(app, 'POST', `/wms/dispatch/trips/${trip.id}/depart`, boss, {});
+    // D-77: the trip leaves only with the transfer scanned out and its challan issued.
+    const depart = () => call(app, 'POST', `/wms/dispatch/trips/${trip.id}/depart`, boss, {});
+    expect(errorOf(await depart()).details?.reason).toBe('TRANSFER_NOT_READY');
+    await scanAllOut(tr.id, tr.version);
+    expect(errorOf(await depart()).details?.reason).toBe('TRANSFER_DOCS_REQUIRED');
+    await db.wmsWarehouse.updateMany({ where: { id: { in: [S.id, D.id] } }, data: { gstin: '37AAAAA0000A1Z5' } });
+    await db.wmsVariantProjection.update({ where: { variantId: A }, data: { mrp: '120.00' } });
+    const dc = await call(app, 'POST', `/wms/stock/transfers/${tr.id}/documents`, boss, {});
+    expect(dc.statusCode, dc.body).toBe(201);
+    expect(data<{ kind: string; docNo: string; taxPaise: number; ewayRequired: boolean }>(dc)).toMatchObject({
+      kind: 'DC',
+      taxPaise: 0,
+      ewayRequired: false,
+    });
+    const dep = await depart();
     expect(dep.statusCode, dep.body).toBe(200);
+    expect(data<{ status: string }>(await call(app, 'GET', `/wms/stock/transfers/${tr.id}`, boss)).status).toBe('IN_TRANSIT');
     // Too late to repack once the truck left.
     expect(
       (

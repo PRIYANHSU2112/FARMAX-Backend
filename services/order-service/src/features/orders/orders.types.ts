@@ -38,7 +38,9 @@ export type RefundSource =
   | 'AUTO_REJECT'
   | 'AMOUNT_MISMATCH'
   /** F1 (D-57b W3.10): delivered less than dispatched (prepaid settlement). */
-  | 'SHORTAGE';
+  | 'SHORTAGE'
+  /** D-77 W17: approved credit-note request (customer return, RTO or staff credit). */
+  | 'RETURN';
 export type ActorType = 'CUSTOMER' | 'STAFF' | 'SYSTEM' | 'SERVICE';
 /** ITEMS = a partial cancel (lines changed, order status unchanged). */
 export type StatusField = 'STATUS' | 'PAYMENT' | 'STOCK' | 'REFUND' | 'ITEMS';
@@ -202,7 +204,7 @@ export interface SalesGroup {
 export interface GmvDay {
   /** `YYYY-MM-DD` (IST). */
   date: string;
-  /** APP · WEB · ASSISTED */
+  /** APP · WEB · ASSISTED, or AD_CLICK · SALES_CALL (attributed line GMV only, orders 0). */
   channel: string;
   orders: number;
   /** Rupees with paise. */

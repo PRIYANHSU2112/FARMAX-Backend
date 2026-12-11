@@ -305,6 +305,47 @@ export class OrdersRepository {
   }
 
   /** Paid + stock committed, waiting for a decision: oldest payment first. */
+  /**
+   * D-76 #74: review SLA (clock time from payment) of paid orders placed in [gte, lt), and the
+   * reviewable orders open now. Decided = confirmed, rejected or cancelled.
+   */
+  async reviewSlaCounts(gte: Date, lt: Date, slaMinutes: number, now: Date) {
+    const rows = await withPrismaErrors(
+      () => this.db.$queryRaw<
+        {
+          entered: number;
+          inSla: number;
+          missed: number;
+          open: number;
+          overdue: number;
+          oldest: Date | null;
+        }[]
+      >`
+      WITH c AS (
+        SELECT "paidAt" + make_interval(mins => ${slaMinutes}::int) AS due,
+               CASE WHEN "status" <> 'PENDING_ADMIN_CONFIRMATION'
+                    THEN COALESCE("confirmedAt", "rejectedAt", "cancelledAt", "updatedAt") END AS decided
+        FROM "orders"
+        WHERE "placedAt" >= ${gte} AND "placedAt" < ${lt} AND "paidAt" IS NOT NULL
+      ),
+      o AS (
+        SELECT count(*)::int AS open,
+               (count(*) FILTER (
+                 WHERE "paidAt" + make_interval(mins => ${slaMinutes}::int) < ${now}))::int AS overdue,
+               min("paidAt") AS oldest
+        FROM "orders"
+        WHERE "status" = 'PENDING_ADMIN_CONFIRMATION' AND "paymentStatus" = 'PAID'
+          AND "stockStatus" = 'COMMITTED'
+      )
+      SELECT (SELECT count(*) FROM c)::int AS entered,
+             (SELECT count(*) FROM c WHERE decided <= due)::int AS "inSla",
+             (SELECT count(*) FROM c WHERE COALESCE(decided, ${now}) > due)::int AS missed,
+             o.open, o.overdue, o.oldest
+      FROM o`,
+    );
+    return rows[0] ?? { entered: 0, inSla: 0, missed: 0, open: 0, overdue: 0, oldest: null };
+  }
+
   async reviewQueue(limit: number): Promise<OrderWithLines[]> {
     return await withPrismaErrors(() =>
       this.db.order.findMany({
@@ -353,17 +394,35 @@ export class OrdersRepository {
     );
   }
 
-  /** D-76 metrics: GMV orders per India day × channel, with the K1 check counts (index-only). */
+  /**
+   * D-76 metrics: GMV orders per India day × channel, with the K1 check counts. The order scan is
+   * index-only; GMV of lines credited to an ad tap or a sales call (order_ad_lines, not reversed)
+   * moves from the order's channel to AD_CLICK / SALES_CALL, while orders stay where they were placed.
+   * Totals are always exact; the split catches up when ads sends the snapshot after a cancellation.
+   */
   async gmvDays({ gte, lt }: { gte: Date; lt: Date }): Promise<GmvDay[]> {
     return await withPrismaErrors(
       () => this.db.$queryRaw<GmvDay[]>`
-        SELECT to_char(${IST_DAY}, 'YYYY-MM-DD') AS "date", "channel",
-          COUNT(*)::int AS "orders", SUM(${GMV})::text AS "gmv",
-          COUNT("priceVerified")::int AS "priceChecked",
-          (COUNT(*) FILTER (WHERE "priceVerified"))::int AS "priceOk"
-        FROM "orders"
-        WHERE "placedAt" >= ${gte} AND "placedAt" < ${lt} AND ${IN_GMV}
-        GROUP BY 1, 2
+        WITH ad AS (
+          SELECT ("placedAt" + interval '5 hours 30 minutes')::date AS "day", "channel",
+            CASE "kind" WHEN 'LEAD' THEN 'SALES_CALL' ELSE 'AD_CLICK' END AS "to", SUM("gmv") AS "gmv"
+          FROM "order_ad_lines"
+          WHERE NOT "reversed" AND "placedAt" >= ${gte} AND "placedAt" < ${lt}
+          GROUP BY 1, 2, 3
+        )
+        SELECT to_char("day", 'YYYY-MM-DD') AS "date", "channel",
+          SUM("orders")::int AS "orders", SUM("gmv")::text AS "gmv",
+          SUM("priceChecked")::int AS "priceChecked", SUM("priceOk")::int AS "priceOk"
+        FROM (
+          SELECT ${IST_DAY} AS "day", "channel"::text AS "channel", COUNT(*) AS "orders", SUM(${GMV}) AS "gmv",
+            COUNT("priceVerified") AS "priceChecked", COUNT(*) FILTER (WHERE "priceVerified") AS "priceOk"
+          FROM "orders"
+          WHERE "placedAt" >= ${gte} AND "placedAt" < ${lt} AND ${IN_GMV}
+          GROUP BY 1, 2
+          UNION ALL SELECT "day", "channel", 0, -SUM("gmv"), 0, 0 FROM "ad" GROUP BY 1, 2
+          UNION ALL SELECT "day", "to", 0, SUM("gmv"), 0, 0 FROM "ad" GROUP BY 1, 2
+        ) "d"
+        GROUP BY "day", "channel"
         ORDER BY 1, 2`,
     );
   }

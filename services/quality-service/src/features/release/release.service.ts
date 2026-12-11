@@ -1,4 +1,4 @@
-import { ForbiddenError, NotFoundError } from '@farmx/common/errors';
+import { AppError, ErrorCode, ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import type { Logger } from '@farmx/common/logger';
 import { type RunInTransaction, type Tx, isUniqueViolation } from '@farmx/database';
 import type {
@@ -19,6 +19,7 @@ import type { CoasService } from '../coas/index.js';
 import type { ProjectionsService } from '../projections/index.js';
 import type { SamplesService } from '../samples/index.js';
 import type { SpecsService } from '../specs/index.js';
+import type { RecallsService } from './release.recalls.js';
 import type { ReleaseRepository } from './release.repository.js';
 import type {
   ChecklistItem,
@@ -28,6 +29,7 @@ import type {
 } from './release.types.js';
 
 const NEW_STATE = { RELEASE: 'RELEASED', QUARANTINE: 'QUARANTINED', RECALL: 'RECALLED' } as const;
+const QUARANTINED_BLOCKER = 'Batch is quarantined: release it from Quarantine & Expiry (W14)';
 const DONE_TASK = new Set(['DONE', 'NO_STOCK', 'SUPERSEDED']);
 const today = () => new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z');
 
@@ -50,6 +52,7 @@ export class ReleaseService {
       coasService: CoasService;
       specsService: SpecsService;
       samplesService: SamplesService;
+      recallsService: RecallsService;
       config: QualityConfig;
       logger: Logger;
     },
@@ -123,7 +126,7 @@ export class ReleaseService {
     const blockers: string[] = [];
     if (st === 'RECALLED') blockers.push('Batch is recalled and can never be released');
     if (st === 'QUARANTINED')
-      blockers.push('Batch is quarantined: release it from Quarantine & Expiry (W14)');
+      blockers.push(QUARANTINED_BLOCKER);
     for (const i of [coaItem, specItem, matchItem])
       if (i.state !== 'REVIEWED') blockers.push(`${i.label}: ${i.detail ?? i.state.toLowerCase()}`);
     return {
@@ -182,6 +185,20 @@ export class ReleaseService {
 
   async decide(caller: Caller, batchId: string, input: DecisionInput, idempotencyKey: string) {
     this.requireKind(caller, input.kind);
+    // D-77 W14.06: a manual recall is a case (quarantine now, Super Admin approval applies RECALL).
+    if (input.kind === 'RECALL')
+      throw conflict('RECALL_VIA_CASE', 'Open a recall case (W14.06); its approval applies the recall');
+    // D-77 decision 8: releasing a QUARANTINED batch is Super Admin only, after an investigation.
+    const quarantineRelease =
+      input.kind === 'RELEASE' && (await this.repo.state(batchId))?.state === 'QUARANTINED';
+    if (quarantineRelease) {
+      if (!caller.access.isGlobal('inventory.quarantine_release'))
+        throw new ForbiddenError('Only a Super Admin releases a quarantined batch (inventory.quarantine_release)');
+      if (input.investigationRef === undefined)
+        throw new AppError(ErrorCode.VALIDATION_ERROR, 'Give the investigation (QI-) that cleared this batch', 422, {
+          details: { reason: 'INVESTIGATION_REQUIRED' },
+        });
+    }
     const prior = await this.repo.decisionByKey(idempotencyKey);
     if (prior !== null) return this.replay(prior, batchId, input.kind);
     const evidenceKeys = (input.evidence ?? []).map(
@@ -199,6 +216,7 @@ export class ReleaseService {
             evidenceKeys,
             expectedVersion: input.expectedVersion,
             idempotencyKey,
+            ...(quarantineRelease ? { quarantineRelease, investigationRef: input.investigationRef } : {}),
           },
           caller.requestId,
         ),
@@ -230,6 +248,9 @@ export class ReleaseService {
       evidenceKeys: string[];
       expectedVersion: number;
       idempotencyKey: string;
+      /** RELEASE of a QUARANTINED batch by a quarantine releaser (the caller checked the key). */
+      quarantineRelease?: boolean;
+      investigationRef?: string;
     },
     correlationId: string,
   ): Promise<string> {
@@ -238,10 +259,9 @@ export class ReleaseService {
     const check = await this.checklist(d.batchId, tx);
     if (check.state === 'RECALLED')
       throw conflict('ALREADY_RECALLED', 'This batch is recalled; no further decision is possible');
-    if (d.kind === 'RELEASE' && !check.canRelease)
-      throw conflict('RELEASE_BLOCKED', 'This batch cannot be released yet', {
-        blockers: check.blockers,
-      });
+    const blockers = check.blockers.filter((b) => !(d.quarantineRelease === true && b === QUARANTINED_BLOCKER));
+    if (d.kind === 'RELEASE' && blockers.length > 0)
+      throw conflict('RELEASE_BLOCKED', 'This batch cannot be released yet', { blockers });
 
     if (
       !(await this.repo.updateStateVersioned(tx, d.batchId, d.expectedVersion, {
@@ -271,7 +291,12 @@ export class ReleaseService {
       remarks: d.remarks,
       evidenceKeys: d.evidenceKeys,
       checklist: JSON.parse(
-        JSON.stringify({ mode: check.mode, items: check.items, blockers: check.blockers }),
+        JSON.stringify({
+          mode: check.mode,
+          items: check.items,
+          blockers: check.blockers,
+          ...(d.investigationRef === undefined ? {} : { investigationRef: d.investigationRef }),
+        }),
       ) as object,
       coaIds: check.coaIds,
       expectedVersion: d.expectedVersion,
@@ -324,7 +349,7 @@ export class ReleaseService {
   ) {
     const st = await this.repo.ensureState(tx, batchId);
     if (st.state === 'RECALLED') return null;
-    return this.decideInTx(
+    const id = await this.decideInTx(
       tx,
       actor,
       {
@@ -337,6 +362,9 @@ export class ReleaseService {
       },
       correlationId,
     );
+    // D-77 W14.06: the automatic recall is a recall case too (approved; an open case is closed into it).
+    await this.deps.recallsService.attachAuto(tx, actor, batchId, id, reason);
+    return id;
   }
 
   /** All release / quarantine / recall decisions, newest first (admin panel, GLOBAL). */
@@ -462,7 +490,8 @@ export class ReleaseService {
   }
 
   async emitBatchState(tx: Tx, batchId: string, correlationId: string): Promise<void> {
-    const st = await this.repo.ensureState(tx, batchId);
+    // Bump first: the row lock orders concurrent emits, so a higher certSeq reads a newer state.
+    const st = await this.repo.nextCertSeq(tx, batchId);
     const cert = await this.certificateStatus(batchId, tx);
     await emitQualityEvent(
       tx,
@@ -474,6 +503,7 @@ export class ReleaseService {
         certificateStatus: cert.status,
         coaRef: cert.coaRef,
         version: st.version,
+        certSeq: st.certSeq,
       },
       correlationId,
     );
@@ -502,7 +532,7 @@ export class ReleaseService {
     const fresh: typeof candidates = [];
     for (const b of candidates)
       if (
-        (await this.repo.insertNotice(tx, decisionId, b.userId)) ||
+        (await this.repo.insertNotice(tx, decisionId, b.userId, b.orderNo)) ||
         fresh.some((f) => f.userId === b.userId)
       )
         fresh.push(b);
@@ -510,7 +540,7 @@ export class ReleaseService {
     const batch = await projectionsService.batch(batchId, tx);
     if (batch === null) return;
     const [variants, cnNos] = await Promise.all([
-      projectionsService.variants([batch.variantId]),
+      projectionsService.variants([batch.variantId], tx),
       projectionsService.cnNosOf(batchId, tx),
     ]);
     const variant = variants.get(batch.variantId);

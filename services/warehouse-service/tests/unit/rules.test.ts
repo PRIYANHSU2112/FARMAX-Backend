@@ -10,6 +10,7 @@ import type { WarehouseRecord } from '../../src/features/warehouses/warehouses.t
 const ready: WarehouseRecord = {
   id: 'w1',
   code: 'CW-PUN-01',
+  gstin: null,
   name: 'Central Warehouse',
   type: 'MOTHER',
   status: 'SETUP',

@@ -1,4 +1,5 @@
 import { ok, paginated } from '@farmx/common/response';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
@@ -44,5 +45,18 @@ export const insightsAdminRoutes: FastifyPluginAsync = async (app) => {
     '/insights/health',
     { schema: { ...healthSchema, ...routeDocs(INSIGHT_DOCS.health) }, preHandler: view },
     async (req) => ok(await svc(req).health(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/metrics',
+    { schema: { querystring: statsQuery(), ...routeDocs(INSIGHT_DOCS.metrics) }, preHandler: view },
+    async (req) => ok(await svc(req).metrics(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/metrics/revenue',
+    {
+      schema: { querystring: statsQuery(), ...routeDocs(INSIGHT_DOCS.netRevenue) },
+      preHandler: admin('reports.view'),
+    },
+    async (req) => ok(await svc(req).netRevenue(req.query)),
   );
 };

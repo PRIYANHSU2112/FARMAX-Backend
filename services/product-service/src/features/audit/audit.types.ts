@@ -12,6 +12,7 @@ export interface AuditEntry {
     | 'lookup'
     | 'review'
     | 'review_report'
+    | 'product_settings'
     | 'disease';
   targetId: string;
   before?: object | null;

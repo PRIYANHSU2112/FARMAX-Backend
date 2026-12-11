@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, isUniqueViolation, toPage, withPrismaErrors } from '@farmx/database';
 import type { Prisma } from '@farmx/database/client';
@@ -11,6 +12,32 @@ export class RefundsRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-76 #74: refunds that waited for approval (entered = raised, decided = approved). */
+  approvalSlaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<SlaRow[]>`
+      SELECT "createdAt" AS "enteredAt", "approvedAt" AS "decidedAt" FROM "refunds"
+      WHERE "status" = 'PENDING_APPROVAL'
+         OR ("createdAt" >= ${gte} AND "createdAt" < ${lt} AND "approvedBy" IS NOT NULL)`,
+    );
+  }
+
+  /**
+   * D-76 #74: refunds the gateway gave up on (entered = failed, decided = retried or closed).
+   * shortcut: the decision time is updatedAt, which a later retry step moves by minutes; add a
+   * resolvedAt column if this SLA is ever disputed.
+   */
+  failedSlaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<SlaRow[]>`
+      SELECT "failedAt" AS "enteredAt",
+             CASE WHEN "status" = 'FAILED_FINAL' THEN NULL ELSE "updatedAt" END AS "decidedAt"
+      FROM "refunds"
+      WHERE "failedAt" IS NOT NULL
+        AND ("status" = 'FAILED_FINAL' OR ("failedAt" >= ${gte} AND "failedAt" < ${lt}))`,
+    );
   }
 
   async find(id: string, tx?: Tx): Promise<RefundRow | null> {

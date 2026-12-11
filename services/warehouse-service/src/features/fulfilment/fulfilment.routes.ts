@@ -14,6 +14,7 @@ import {
 } from '../../middleware/guards.js';
 import { type Paging, pageBody } from '../../middleware/paging.js';
 import { controlRoutes } from './fulfilment.control.routes.js';
+import { exceptionFlowRoutes } from './fulfilment.exception-flow.routes.js';
 import { pickingRoutes } from './fulfilment.picking.routes.js';
 import { packingRoutes } from './fulfilment.packing.routes.js';
 import { handoverRoutes } from './fulfilment.handover.routes.js';
@@ -86,6 +87,7 @@ export const fulfilmentRoutes =
     await deliveryRoutes(aud)(app, {});
     await splitRoutes(aud)(app, {});
     await controlRoutes(aud)(app, {});
+    await exceptionFlowRoutes(aud)(app, {});
     await pickingRoutes(aud)(app, {});
     await packingRoutes(aud)(app, {});
     await handoverRoutes(aud)(app, {});

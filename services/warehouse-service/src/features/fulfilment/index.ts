@@ -21,6 +21,7 @@ export type { FulfilmentSync } from './fulfilment.sync.js';
 export {
   SHIPMENT_STATUSES,
   addDays,
+  boxRange,
   invoiceLinesHash,
   istAt,
   istDay,

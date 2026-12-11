@@ -1,0 +1,257 @@
+// D-77 vendor-service `settlement` (tables vendor_*). Money in integer paise (BigInt).
+// Payables come from warehouse title events (one per event), deductions from vendor charges or
+// finance; a daily run per vendor nets them and is paid manually against a UTR.
+
+/// Vendor terms: how a title event becomes a payable. Versioned, never retroactive.
+model VndTerm {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  termNo        String    @unique @db.VarChar(20)
+  vendorId      String    @db.Uuid
+  /// 'ALL' or a variant id (a nullable column would not be unique)
+  scopeKey      String    @db.VarChar(36)
+  /// RATE (consignment rate × qty) · COMMISSION (price − max(commission, min fee × qty))
+  basis         String    @db.VarChar(12)
+  ratePaise     BigInt?
+  commissionBps Int?
+  minFeePaise   BigInt?
+  /// Vendor GST on the payable; null = the SKU's GST rate
+  gstRateBps    Int?
+  note          String?   @db.VarChar(500)
+  /// DRAFT · PENDING_APPROVAL · ACTIVE · SUPERSEDED · REJECTED
+  status        String    @default("DRAFT") @db.VarChar(20)
+  effectiveFrom DateTime?
+  supersededAt  DateTime?
+  makerId       String    @db.Uuid
+  submittedAt   DateTime?
+  decidedBy     String?   @db.Uuid
+  decidedAt     DateTime?
+  decisionNote  String?   @db.VarChar(500)
+  version       Int       @default(0)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([vendorId, scopeKey, status])
+  @@index([status, createdAt(sort: Desc), id])
+  @@map("vendor_terms")
+}
+
+/// One payable per warehouse title event (TRANSFER pays, REVERSAL takes back, LOSS pays).
+model VndPayable {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  titleEventId    String    @unique @db.Uuid
+  /// TRANSFER · REVERSAL · LOSS
+  kind            String    @db.VarChar(10)
+  vendorId        String    @db.Uuid
+  warehouseId     String?   @db.Uuid
+  variantId       String?   @db.Uuid
+  batchId         String?   @db.Uuid
+  orderId         String?   @db.Uuid
+  refNo           String?   @db.VarChar(40)
+  /// REVERSAL: the title event it takes back
+  reversesTitleId String?   @db.Uuid
+  qty             Int       @default(0)
+  /// PENDING_PRICING · ACCRUED · ON_HOLD · IN_RUN · SETTLED
+  status          String    @default("PENDING_PRICING") @db.VarChar(16)
+  prevStatus      String?   @db.VarChar(16)
+  holdReason      String?   @db.VarChar(500)
+  termId          String?   @db.Uuid
+  basis           String?   @db.VarChar(12)
+  /// Term version, unit price and GST rate the amount was computed from
+  basisSnapshot   Json?
+  unitPaise       BigInt?
+  grossPaise      BigInt    @default(0)
+  commissionPaise BigInt    @default(0)
+  gstPaise        BigInt    @default(0)
+  /// gross − commission + GST (negative for a REVERSAL)
+  amountPaise     BigInt    @default(0)
+  occurredAt      DateTime?
+  accruedAt       DateTime?
+  runId           String?   @db.Uuid
+  attempts        Int       @default(0)
+  lastError       String?   @db.VarChar(300)
+  version         Int       @default(0)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([vendorId, status, accruedAt, id])
+  @@index([status, createdAt])
+  @@index([runId])
+  @@index([createdAt(sort: Desc), id])
+  @@map("vendor_payables")
+}
+
+/// Money taken off a vendor's next run (vendor-borne write-off, storage, debit note, reversal …).
+model VndDeduction {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  dedNo        String    @unique @db.VarChar(20)
+  vendorId     String    @db.Uuid
+  /// WRITE_OFF · STORAGE · RTV_FREIGHT · DEBIT_NOTE · REVERSAL · OTHER
+  kind         String    @db.VarChar(12)
+  /// Dedupe key of the source (event sourceRef, reversal id, manual key)
+  sourceRef    String    @db.VarChar(120)
+  sourceNo     String?   @db.VarChar(40)
+  warehouseId  String?   @db.Uuid
+  amountPaise  BigInt
+  reason       String    @db.VarChar(500)
+  /// DRAFT · PENDING_APPROVAL · APPROVED · APPLIED · REJECTED · CANCELLED
+  status       String    @default("PENDING_APPROVAL") @db.VarChar(18)
+  /// null = raised by an event
+  makerId      String?   @db.Uuid
+  decidedBy    String?   @db.Uuid
+  decidedAt    DateTime?
+  decisionNote String?   @db.VarChar(500)
+  runId        String?   @db.Uuid
+  appliedAt    DateTime?
+  version      Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([kind, sourceRef])
+  @@index([vendorId, status, createdAt])
+  @@index([status, createdAt(sort: Desc), id])
+  @@index([runId])
+  @@map("vendor_deductions")
+}
+
+/// Daily settlement run of one vendor (payables − deductions), paid manually against a UTR.
+model VndRun {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  runNo           String    @unique @db.VarChar(20)
+  vendorId        String    @db.Uuid
+  runDate         DateTime  @db.Date
+  /// DRAFT · PENDING_APPROVAL · PENDING_DUAL · APPROVED · ON_HOLD · PAID · REJECTED
+  status          String    @default("DRAFT") @db.VarChar(18)
+  prevStatus      String?   @db.VarChar(18)
+  holdReason      String?   @db.VarChar(500)
+  payableCount    Int       @default(0)
+  deductionCount  Int       @default(0)
+  grossPaise      BigInt    @default(0)
+  gstPaise        BigInt    @default(0)
+  deductionsPaise BigInt    @default(0)
+  netPaise        BigInt    @default(0)
+  /// null = the daily job
+  generatedBy     String?   @db.Uuid
+  submittedBy     String?   @db.Uuid
+  submittedAt     DateTime?
+  approvedBy      String?   @db.Uuid
+  approvedAt      DateTime?
+  dualBy          String?   @db.Uuid
+  dualAt          DateTime?
+  decisionNote    String?   @db.VarChar(500)
+  rejectedBy      String?   @db.Uuid
+  rejectedAt      DateTime?
+  rejectReason    String?   @db.VarChar(500)
+  paidAt          DateTime?
+  version         Int       @default(0)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@unique([vendorId, runDate])
+  @@index([status, runDate(sort: Desc), id])
+  @@index([runDate(sort: Desc), id])
+  @@map("vendor_runs")
+}
+
+/// The manual payout of one run (immutable).
+model VndPayment {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  runId       String   @unique @db.Uuid
+  vendorId    String   @db.Uuid
+  utr         String   @unique @db.VarChar(30)
+  paidAt      DateTime
+  amountPaise BigInt
+  proofKey    String?  @db.VarChar(300)
+  payerId     String   @db.Uuid
+  createdAt   DateTime @default(now())
+
+  @@index([vendorId, paidAt])
+  @@map("vendor_payments")
+}
+
+/// Taking money back from a paid run (Super Admin approves): becomes a deduction on the next run.
+model VndReversal {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  revNo        String    @unique @db.VarChar(20)
+  runId        String    @db.Uuid
+  vendorId     String    @db.Uuid
+  amountPaise  BigInt
+  reason       String    @db.VarChar(500)
+  /// PENDING_APPROVAL · APPROVED · REJECTED
+  status       String    @default("PENDING_APPROVAL") @db.VarChar(18)
+  raisedBy     String    @db.Uuid
+  decidedBy    String?   @db.Uuid
+  decidedAt    DateTime?
+  decisionNote String?   @db.VarChar(500)
+  deductionId  String?   @db.Uuid
+  version      Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([status, createdAt(sort: Desc), id])
+  @@index([runId])
+  @@map("vendor_reversals")
+}
+
+/// Vendor statement for a period (immutable snapshot).
+model VndStatement {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  stmtNo    String   @unique @db.VarChar(20)
+  vendorId  String   @db.Uuid
+  fromDay   DateTime @db.Date
+  toDay     DateTime @db.Date
+  totals    Json
+  lines     Json
+  createdBy String   @db.Uuid
+  createdAt DateTime @default(now())
+
+  @@index([vendorId, createdAt(sort: Desc), id])
+  @@index([createdAt(sort: Desc), id])
+  @@map("vendor_statements")
+}
+
+/// Payout bank account (D-77 rule exception): account number AES-256-GCM with a key id.
+model VndPayee {
+  vendorId      String   @id @db.Uuid
+  accountName   String   @db.VarChar(120)
+  accountCipher Bytes
+  kid           String   @db.VarChar(16)
+  last4         String   @db.VarChar(4)
+  ifsc          String   @db.VarChar(11)
+  bankName      String?  @db.VarChar(80)
+  proofKey      String?  @db.VarChar(300)
+  updatedBy     String   @db.Uuid
+  version       Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@map("vendor_payees")
+}
+
+/// Append-only (trigger) audit of every settlement change and full payee read.
+model VndAuditLog {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  actorUserId String?  @db.Uuid
+  action      String   @db.VarChar(60)
+  targetType  String   @db.VarChar(30)
+  targetId    String   @db.VarChar(64)
+  before      Json?
+  after       Json?
+  reason      String?  @db.VarChar(500)
+  ip          String?  @db.VarChar(45)
+  requestId   String?  @db.VarChar(64)
+  createdAt   DateTime @default(now())
+
+  @@index([targetType, targetId, createdAt])
+  @@index([createdAt])
+  @@map("vendor_audit_log")
+}
+
+/// Document numbers per kind × YYMM (PAY- is not used: payables are keyed by title event).
+model VndSequence {
+  kind   String @db.VarChar(8)
+  period String @db.VarChar(4)
+  next   Int    @default(1)
+
+  @@id([kind, period])
+  @@map("vendor_sequences")
+}

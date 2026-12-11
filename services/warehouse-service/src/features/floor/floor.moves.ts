@@ -7,10 +7,19 @@ import type { Caller } from '../../middleware/guards.js';
 import { decodeCursor, encodeCursor } from '../../middleware/paging.js';
 import type { StockMove } from '../stock/index.js';
 import type { TaskRow } from './floor.repository.js';
-import { DOC_KIND, OPEN_STATUSES, type TaskStatus, conflict, unprocessable } from './floor.rules.js';
+import {
+  DOC_KIND,
+  OPEN_STATUSES,
+  type TaskStatus,
+  conflict,
+  unprocessable,
+} from './floor.rules.js';
 
 type MoveKind = 'REPLENISH' | 'BIN_TRANSFER';
-const NAME: Record<MoveKind, string> = { REPLENISH: 'Replenishment task', BIN_TRANSFER: 'Bin transfer' };
+const NAME: Record<MoveKind, string> = {
+  REPLENISH: 'Replenishment task',
+  BIN_TRANSFER: 'Bin transfer',
+};
 const REF: Record<MoveKind, string> = { REPLENISH: 'REPLENISH', BIN_TRANSFER: 'BIN_TRANSFER' };
 
 export interface ReplenishInput {
@@ -70,7 +79,12 @@ export class FloorMoves {
     if (variantId === null)
       throw unprocessable('VARIANT_REQUIRED', 'Give the SKU (the bin has no fixed SKU)');
     const plan = await this.plan(input.warehouseId, dest, variantId, input.sourceBinId, input.qty);
-    const id = await this.create(caller, 'REPLENISH', { ...plan, warehouseId: input.warehouseId, variantId, destBinId: dest.id }, key);
+    const id = await this.create(
+      caller,
+      'REPLENISH',
+      { ...plan, warehouseId: input.warehouseId, variantId, destBinId: dest.id },
+      key,
+    );
     return this.get(caller, 'REPLENISH', id);
   }
 
@@ -78,13 +92,21 @@ export class FloorMoves {
     const prior = await this.repo.byKey('createKey', key);
     if (prior !== null) return this.get(caller, 'BIN_TRANSFER', prior.id);
     await this.deps.warehousesService.requireVisible(caller, input.warehouseId, 'floor.move');
-    if (input.sourceBinId === input.destBinId) throw unprocessable('SAME_BIN', 'Source and destination are the same bin');
+    if (input.sourceBinId === input.destBinId)
+      throw unprocessable('SAME_BIN', 'Source and destination are the same bin');
     const [batch] = await this.deps.stockService.batchRows([input.batchId]);
     if (batch === undefined) throw new NotFoundError('Batch');
     const id = await this.create(
       caller,
       'BIN_TRANSFER',
-      { warehouseId: input.warehouseId, variantId: batch.variantId, batchId: batch.id, sourceBinId: input.sourceBinId, destBinId: input.destBinId, qty: input.qty },
+      {
+        warehouseId: input.warehouseId,
+        variantId: batch.variantId,
+        batchId: batch.id,
+        sourceBinId: input.sourceBinId,
+        destBinId: input.destBinId,
+        qty: input.qty,
+      },
       key,
     );
     return this.get(caller, 'BIN_TRANSFER', id);
@@ -98,12 +120,16 @@ export class FloorMoves {
     sourceBinId: string | undefined,
     qty: number | undefined,
   ) {
-    const current = (await this.deps.stockBins.availableOf([{ binId: dest.id, variantId }])).get(`${dest.id}|${variantId}`) ?? 0;
+    const current =
+      (await this.deps.stockBins.availableOf([{ binId: dest.id, variantId }])).get(
+        `${dest.id}|${variantId}`,
+      ) ?? 0;
     const sources = (await this.deps.stockBins.sources(warehouseId, variantId, dest.id)).filter(
       (s) => sourceBinId === undefined || s.binId === sourceBinId,
     );
     const src = sources[0];
-    if (src === undefined) throw conflict('NO_SOURCE_STOCK', 'No released stock of this SKU in another bin');
+    if (src === undefined)
+      throw conflict('NO_SOURCE_STOCK', 'No released stock of this SKU in another bin');
     const want = qty ?? (dest.maxQty ?? (dest.minQty ?? 0) * 2) - current;
     if (want <= 0) throw unprocessable('QTY_REQUIRED', 'The bin is at its max; give a quantity');
     return { batchId: src.batchId, sourceBinId: src.binId, qty: Math.min(want, src.available) };
@@ -112,14 +138,28 @@ export class FloorMoves {
   private async create(
     caller: Caller | null,
     kind: MoveKind,
-    p: { warehouseId: string; variantId: string; batchId: string; sourceBinId: string; destBinId: string; qty: number },
+    p: {
+      warehouseId: string;
+      variantId: string;
+      batchId: string;
+      sourceBinId: string;
+      destBinId: string;
+      qty: number;
+    },
     key: string | null,
   ): Promise<string> {
     return this.deps.runInTransaction(async (tx) => {
       await this.deps.storageService.lockBins(tx, [p.sourceBinId, p.destBinId], 'UPDATE');
       const src = await this.source(tx, p.warehouseId, p.batchId, p.sourceBinId, p.qty);
       const dest = await this.deps.floorCompat.require(
-        { warehouseId: p.warehouseId, variantId: p.variantId, batchId: p.batchId, qty: p.qty, intent: 'STORE', binId: p.destBinId },
+        {
+          warehouseId: p.warehouseId,
+          variantId: p.variantId,
+          batchId: p.batchId,
+          qty: p.qty,
+          intent: 'STORE',
+          binId: p.destBinId,
+        },
         tx,
         'INCOMPATIBLE_DESTINATION',
       );
@@ -148,7 +188,8 @@ export class FloorMoves {
           createdBy: caller?.userId ?? null,
         },
       ]);
-      if (n === 0) throw conflict('REPLENISH_OPEN', 'This bin already has an open replenishment for the SKU');
+      if (n === 0)
+        throw conflict('REPLENISH_OPEN', 'This bin already has an open replenishment for the SKU');
       await this.deps.auditService.record(tx, actor(caller), {
         action: kind === 'REPLENISH' ? 'replenish.created' : 'bin_transfer.created',
         targetType: 'floor_task',
@@ -164,24 +205,39 @@ export class FloorMoves {
     const rows = await this.deps.stockBins.lockAt(tx, warehouseId, batchId, binId);
     const p = [...rows].sort((a, b) => b.available - a.available)[0];
     if (p === undefined || p.available < qty)
-      throw conflict('INSUFFICIENT_STOCK', `Only ${p?.available ?? 0} released units are in the source bin`, { available: p?.available ?? 0 });
+      throw conflict(
+        'INSUFFICIENT_STOCK',
+        `Only ${p?.available ?? 0} released units are in the source bin`,
+        { available: p?.available ?? 0 },
+      );
     return p;
   }
 
   /** Job: one open task per PICK_FACE bin + fixed SKU below its min (system-created). */
   async autoReplenish(warehouseId: string): Promise<number> {
     const bins = (await this.deps.storageService.compatBins(warehouseId, null)).filter(
-      (b) => b.binType === 'PICK_FACE' && b.status === 'ACTIVE' && b.fixedVariantId !== null && b.minQty !== null,
+      (b) =>
+        b.binType === 'PICK_FACE' &&
+        b.status === 'ACTIVE' &&
+        b.fixedVariantId !== null &&
+        b.minQty !== null,
     );
     if (bins.length === 0) return 0;
-    const avail = await this.deps.stockBins.availableOf(bins.map((b) => ({ binId: b.id, variantId: b.fixedVariantId ?? '' })));
+    const avail = await this.deps.stockBins.availableOf(
+      bins.map((b) => ({ binId: b.id, variantId: b.fixedVariantId ?? '' })),
+    );
     let created = 0;
     for (const b of bins) {
       const variantId = b.fixedVariantId ?? '';
       if ((avail.get(`${b.id}|${variantId}`) ?? 0) >= (b.minQty ?? 0)) continue;
       try {
         const plan = await this.plan(warehouseId, b, variantId, undefined, undefined);
-        await this.create(null, 'REPLENISH', { ...plan, warehouseId, variantId, destBinId: b.id }, null);
+        await this.create(
+          null,
+          'REPLENISH',
+          { ...plan, warehouseId, variantId, destBinId: b.id },
+          null,
+        );
         created += 1;
       } catch (err) {
         // No source, already open, or the bin cannot take it now: the next drain tries again.
@@ -193,21 +249,33 @@ export class FloorMoves {
 
   // ── reads ──
 
-  async list(caller: Caller, kind: MoveKind, f: { warehouseId?: string; status?: string; cursor?: string; limit: number }) {
+  async list(
+    caller: Caller,
+    kind: MoveKind,
+    f: { warehouseId?: string; status?: string; cursor?: string; limit: number },
+  ) {
     if (f.warehouseId !== undefined) caller.access.require('inventory.view', f.warehouseId);
     const after = decodeCursor(f.cursor) as [string, string] | null;
     const rows = await this.repo.list(caller.access.scope('inventory.view'), {
       kind,
       limit: f.limit,
       ...(f.warehouseId === undefined ? {} : { warehouseId: f.warehouseId }),
-      ...(f.status === undefined ? {} : { statuses: f.status === 'OPEN_ALL' ? OPEN_STATUSES : (f.status.split(',') as TaskStatus[]) }),
+      ...(f.status === undefined
+        ? {}
+        : {
+            statuses:
+              f.status === 'OPEN_ALL' ? OPEN_STATUSES : (f.status.split(',') as TaskStatus[]),
+          }),
       ...(after === null ? {} : { after }),
     });
     const page = rows.slice(0, f.limit);
     const last = page.at(-1);
     return {
       items: await this.withCards(page),
-      nextCursor: rows.length > f.limit && last !== undefined ? encodeCursor([last.createdAt.toISOString(), last.id]) : null,
+      nextCursor:
+        rows.length > f.limit && last !== undefined
+          ? encodeCursor([last.createdAt.toISOString(), last.id])
+          : null,
       limit: f.limit,
     };
   }
@@ -219,7 +287,14 @@ export class FloorMoves {
     return {
       ...v,
       sourceScanned: t.sourceScannedAt !== null,
-      scans: scans.map((s) => ({ at: s.createdAt.toISOString(), step: s.step, code: s.code, ok: s.ok, reason: s.reason, qty: s.qty })),
+      scans: scans.map((s) => ({
+        at: s.createdAt.toISOString(),
+        step: s.step,
+        code: s.code,
+        ok: s.ok,
+        reason: s.reason,
+        qty: s.qty,
+      })),
     };
   }
 
@@ -230,19 +305,23 @@ export class FloorMoves {
     const wh = rows[0]?.warehouseId;
     const [bins, avail] = await Promise.all([
       wh === undefined ? [] : this.deps.storageService.compatBins(wh, destIds),
-      this.deps.stockBins.availableOf(rows.flatMap((r) => [
-        ...(r.destBinId === null ? [] : [{ binId: r.destBinId, variantId: r.variantId }]),
-        ...(r.sourceBinId === null ? [] : [{ binId: r.sourceBinId, variantId: r.variantId }]),
-      ])),
+      this.deps.stockBins.availableOf(
+        rows.flatMap((r) => [
+          ...(r.destBinId === null ? [] : [{ binId: r.destBinId, variantId: r.variantId }]),
+          ...(r.sourceBinId === null ? [] : [{ binId: r.sourceBinId, variantId: r.variantId }]),
+        ]),
+      ),
     ]);
     const binById = new Map(bins.map((b) => [b.id, b]));
     return rows.map((r, i) => {
       const dest = r.destBinId === null ? undefined : binById.get(r.destBinId);
-      const destCurrent = r.destBinId === null ? 0 : (avail.get(`${r.destBinId}|${r.variantId}`) ?? 0);
+      const destCurrent =
+        r.destBinId === null ? 0 : (avail.get(`${r.destBinId}|${r.variantId}`) ?? 0);
       return {
         ...views[i],
         card: {
-          sourceAvailable: r.sourceBinId === null ? 0 : (avail.get(`${r.sourceBinId}|${r.variantId}`) ?? 0),
+          sourceAvailable:
+            r.sourceBinId === null ? 0 : (avail.get(`${r.sourceBinId}|${r.variantId}`) ?? 0),
           destCurrent,
           destMin: dest?.minQty ?? null,
           destMax: dest?.maxQty ?? null,
@@ -254,33 +333,63 @@ export class FloorMoves {
 
   // ── scan source / destination ──
 
-  async scanSource(caller: Caller, kind: MoveKind, id: string, input: { binCode: string; codes?: string[] }) {
+  async scanSource(
+    caller: Caller,
+    kind: MoveKind,
+    id: string,
+    input: { binCode: string; codes?: string[] },
+  ) {
     const t = await this.must(caller, kind, id, 'floor.move');
     const code = input.binCode.trim().toUpperCase();
     const binId = await this.deps.storageService.binByCode(t.warehouseId, code);
     if (binId !== t.sourceBinId) {
-      await this.repo.insertScan(null, { taskId: t.id, step: 'SOURCE', code, method: 'SCAN', kind: 'BIN', ok: false, reason: 'BIN_MISMATCH', userId: caller.userId });
-      throw unprocessable('BIN_MISMATCH', `Scanned ${code}; take the stock from the source bin`, { actual: code });
+      await this.repo.insertScan(null, {
+        taskId: t.id,
+        step: 'SOURCE',
+        code,
+        method: 'SCAN',
+        kind: 'BIN',
+        ok: false,
+        reason: 'BIN_MISMATCH',
+        userId: caller.userId,
+      });
+      throw unprocessable('BIN_MISMATCH', `Scanned ${code}; take the stock from the source bin`, {
+        actual: code,
+      });
     }
     const [batch] = await this.deps.stockService.batchRows([t.batchId]);
     const codes = [...new Set((input.codes ?? []).map((c) => c.trim().toUpperCase()))];
     if (batch?.serialized === true) {
       if (codes.length !== t.qty - t.movedQty)
-        throw unprocessable('UNITS_REQUIRED', `Scan the ${t.qty - t.movedQty} unit QR codes you take`);
+        throw unprocessable(
+          'UNITS_REQUIRED',
+          `Scan the ${t.qty - t.movedQty} unit QR codes you take`,
+        );
       const units = await this.deps.stockUnits.byCodes(codes);
-      const bad = units.find((u) => u.batchId !== t.batchId || u.binId !== t.sourceBinId || u.status !== 'AVAILABLE');
+      const bad = units.find(
+        (u) => u.batchId !== t.batchId || u.binId !== t.sourceBinId || u.status !== 'AVAILABLE',
+      );
       if (units.length !== codes.length || bad !== undefined)
-        throw unprocessable('QR_MISMATCH', `${bad?.qrCode ?? 'A code'} is not released stock of this batch in the source bin`, { mismatch: 'WRONG_UNIT' });
+        throw unprocessable(
+          'QR_MISMATCH',
+          `${bad?.qrCode ?? 'A code'} is not released stock of this batch in the source bin`,
+          { mismatch: 'WRONG_UNIT' },
+        );
     }
     await this.deps.runInTransaction(async (tx) => {
       const x = await this.lockOpen(tx, t.id);
-      if (x.assigneeId !== null && x.assigneeId !== caller.userId) throw conflict('TASK_TAKEN', `${x.taskNo} is assigned to another operator`);
+      if (x.assigneeId !== null && x.assigneeId !== caller.userId)
+        throw conflict('TASK_TAKEN', `${x.taskNo} is assigned to another operator`);
       if (codes.length > 0 && batch?.serialized === true) {
         const c = await this.repo.claim(tx, x.id, codes);
         const other = c.others[0];
         if (other !== undefined) {
           const owner = await this.repo.task(other.taskId, tx);
-          throw conflict('UNIT_CLAIMED', `${other.unitCode} is on ${owner?.taskNo ?? 'another task'}`, { unitCode: other.unitCode, taskNo: owner?.taskNo ?? null });
+          throw conflict(
+            'UNIT_CLAIMED',
+            `${other.unitCode} is on ${owner?.taskNo ?? 'another task'}`,
+            { unitCode: other.unitCode, taskNo: owner?.taskNo ?? null },
+          );
         }
       }
       await this.repo.updateTask(tx, x.id, {
@@ -290,7 +399,16 @@ export class FloorMoves {
         sourceScannedAt: new Date(),
         scannedQty: x.qty - x.movedQty,
       });
-      await this.repo.insertScan(tx, { taskId: x.id, step: 'SOURCE', code, method: 'SCAN', kind: 'BIN', qty: x.qty - x.movedQty, ok: true, userId: caller.userId });
+      await this.repo.insertScan(tx, {
+        taskId: x.id,
+        step: 'SOURCE',
+        code,
+        method: 'SCAN',
+        kind: 'BIN',
+        qty: x.qty - x.movedQty,
+        ok: true,
+        userId: caller.userId,
+      });
     });
     return this.get(caller, kind, id);
   }
@@ -302,11 +420,26 @@ export class FloorMoves {
     const ok = binId === t.destBinId;
     await this.deps.runInTransaction(async (tx) => {
       const x = await this.lockOpen(tx, t.id);
-      if (x.sourceScannedAt === null) throw conflict('SOURCE_NOT_SCANNED', 'Scan the source bin first');
-      await this.repo.insertScan(tx, { taskId: x.id, step: 'DEST', code, method: 'SCAN', kind: 'BIN', ok, reason: ok ? null : 'BIN_MISMATCH', userId: caller.userId });
+      if (x.sourceScannedAt === null)
+        throw conflict('SOURCE_NOT_SCANNED', 'Scan the source bin first');
+      await this.repo.insertScan(tx, {
+        taskId: x.id,
+        step: 'DEST',
+        code,
+        method: 'SCAN',
+        kind: 'BIN',
+        ok,
+        reason: ok ? null : 'BIN_MISMATCH',
+        userId: caller.userId,
+      });
       if (ok) await this.repo.updateTask(tx, x.id, { binVerifiedAt: new Date() });
     });
-    if (!ok) throw unprocessable('BIN_MISMATCH', `Scanned ${code}; this task goes to its destination bin`, { actual: code });
+    if (!ok)
+      throw unprocessable(
+        'BIN_MISMATCH',
+        `Scanned ${code}; this task goes to its destination bin`,
+        { actual: code },
+      );
     return this.get(caller, kind, id);
   }
 
@@ -318,31 +451,58 @@ export class FloorMoves {
     const t0 = await this.must(caller, kind, id, 'floor.move');
     await this.deps.runInTransaction(async (tx) => {
       const t = await this.lockOpen(tx, t0.id);
-      if (t.assigneeId !== caller.userId) throw conflict('TASK_TAKEN', `${t.taskNo} is assigned to another operator`);
-      if (t.sourceScannedAt === null || t.binVerifiedAt === null || t.sourceBinId === null || t.destBinId === null)
+      if (t.assigneeId !== caller.userId)
+        throw conflict('TASK_TAKEN', `${t.taskNo} is assigned to another operator`);
+      if (
+        t.sourceScannedAt === null ||
+        t.binVerifiedAt === null ||
+        t.sourceBinId === null ||
+        t.destBinId === null
+      )
         throw conflict('STEPS_PENDING', 'Scan the source and the destination bin first');
       const qty = input.qty ?? t.qty - t.movedQty;
-      if (qty > t.qty - t.movedQty) throw unprocessable('EXCESS_QTY', `At most ${t.qty - t.movedQty} units`);
+      if (qty > t.qty - t.movedQty)
+        throw unprocessable('EXCESS_QTY', `At most ${t.qty - t.movedQty} units`);
       await this.deps.storageService.lockBins(tx, [t.sourceBinId, t.destBinId], 'UPDATE');
       await this.deps.floorCompat.require(
-        { warehouseId: t.warehouseId, variantId: t.variantId, batchId: t.batchId, qty, intent: 'STORE', binId: t.destBinId, exceptTaskId: t.id },
+        {
+          warehouseId: t.warehouseId,
+          variantId: t.variantId,
+          batchId: t.batchId,
+          qty,
+          intent: 'STORE',
+          binId: t.destBinId,
+          exceptTaskId: t.id,
+        },
         tx,
         'INCOMPATIBLE_DESTINATION',
       );
-      const src = (await this.deps.stockBins.lockAt(tx, t.warehouseId, t.batchId, t.sourceBinId)).find(
-        (p) => p.ownerType === t.ownerType && p.vendorId === t.vendorId,
-      );
+      const src = (
+        await this.deps.stockBins.lockAt(tx, t.warehouseId, t.batchId, t.sourceBinId)
+      ).find((p) => p.ownerType === t.ownerType && p.vendorId === t.vendorId);
       if (src === undefined || src.available < qty)
-        throw conflict('INSUFFICIENT_STOCK', `Only ${src?.available ?? 0} released units are in the source bin`, { available: src?.available ?? 0 });
+        throw conflict(
+          'INSUFFICIENT_STOCK',
+          `Only ${src?.available ?? 0} released units are in the source bin`,
+          { available: src?.available ?? 0 },
+        );
       const codes = await this.repo.claimsOf(t.id, tx);
-      if (codes.length > 0 && codes.length !== qty) throw unprocessable('UNITS_REQUIRED', 'A partial move of unit QR stock needs a new task');
+      if (codes.length > 0 && codes.length !== qty)
+        throw unprocessable('UNITS_REQUIRED', 'A partial move of unit QR stock needs a new task');
       const move: StockMove = {
         type: 'BIN_MOVE',
         from: 'AVAILABLE',
         to: 'AVAILABLE',
         qty,
         source: { id: src.id },
-        target: { warehouseId: t.warehouseId, variantId: t.variantId, batchId: t.batchId, binId: t.destBinId, ownerType: t.ownerType, vendorId: t.vendorId },
+        target: {
+          warehouseId: t.warehouseId,
+          variantId: t.variantId,
+          batchId: t.batchId,
+          binId: t.destBinId,
+          ownerType: t.ownerType,
+          vendorId: t.vendorId,
+        },
         ...(codes.length > 0 ? { unitCodes: codes } : {}),
       };
       await this.deps.stockEngine.apply(tx, [move], {
@@ -400,7 +560,8 @@ export class FloorMoves {
 
   private async must(caller: Caller, kind: MoveKind, id: string, key: string): Promise<TaskRow> {
     const t = await this.repo.task(id);
-    if (t?.kind !== kind || !caller.access.can('inventory.view', t.warehouseId)) throw new NotFoundError(NAME[kind]);
+    if (t?.kind !== kind || !caller.access.can('inventory.view', t.warehouseId))
+      throw new NotFoundError(NAME[kind]);
     caller.access.require(key, t.warehouseId);
     return t;
   }
@@ -408,9 +569,14 @@ export class FloorMoves {
   private async lockOpen(tx: Tx, id: string): Promise<TaskRow> {
     const t = await this.repo.lockTask(tx, id);
     if (t === null) throw new NotFoundError('Floor task');
-    if (t.status === 'DONE' || t.status === 'CANCELLED') throw conflict('TASK_CLOSED', `${t.taskNo} is ${t.status}`);
+    if (t.status === 'DONE' || t.status === 'CANCELLED')
+      throw conflict('TASK_CLOSED', `${t.taskNo} is ${t.status}`);
     return t;
   }
 }
 
-const actor = (c: Caller | null) => ({ userId: c?.userId ?? null, ip: c?.ip ?? null, requestId: c?.requestId ?? null });
+const actor = (c: Caller | null) => ({
+  userId: c?.userId ?? null,
+  ip: c?.ip ?? null,
+  requestId: c?.requestId ?? null,
+});

@@ -1,0 +1,107 @@
+/// D-77 W19.02 ownership rule versions (OWR-) per vendor × SKU: maker `vendors.manage`, checker
+/// GLOBAL `vendors.approve` (≠ maker). Approval activates it (effectiveFrom = approval time, never
+/// retroactive), supersedes the active one and mirrors the model into the vendor SKU row (receipt
+/// default). Partial uniques (migration): one ACTIVE and one open (DRAFT / PENDING_APPROVAL) per pair.
+model WmsOwnershipRule {
+  id               String       @id @default(uuid(7)) @db.Uuid
+  ruleNo           String       @unique @db.VarChar(20)
+  vendorId         String       @db.Uuid
+  variantId        String       @db.Uuid
+  model            WmsOwnerType
+  /// RESERVATION · DISPATCH · DELIVERY · FULFILMENT (BL-10 default)
+  titleTrigger     String       @default("FULFILMENT") @db.VarChar(12)
+  /// SOR return window (BL-09: 180 days).
+  returnWindowDays Int          @default(180) @db.SmallInt
+  note             String?      @db.VarChar(500)
+  /// DRAFT · PENDING_APPROVAL · ACTIVE · SUPERSEDED · REJECTED
+  status           String       @default("DRAFT") @db.VarChar(16)
+  effectiveFrom    DateTime?
+  supersededAt     DateTime?
+  makerId          String       @db.Uuid
+  submittedAt      DateTime?
+  decidedBy        String?      @db.Uuid
+  decidedAt        DateTime?
+  decisionNote     String?      @db.VarChar(500)
+  version          Int          @default(0)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  @@index([vendorId, variantId, createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc), id])
+  @@map("warehouse_ownership_rules")
+}
+
+/// D-77 W19.03 title events of vendor-owned (SOR / JIT) stock. TRANSFER: the shipment reached the
+/// rule's trigger; REVERSAL: cancel / RTO / customer return after title; LOSS: FarmX-borne write-off
+/// or transit loss (the vendor is still paid, list price snapshot). One row per
+/// (sourceType, sourceId, eventKey) — retries and replays insert nothing.
+model WmsTitleEvent {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  /// TRANSFER · REVERSAL · LOSS
+  kind           String       @db.VarChar(8)
+  /// ALLOCATION · RETURN · WRITE_OFF · TRANSFER_CLAIM
+  sourceType     String       @db.VarChar(16)
+  sourceId       String       @db.Uuid
+  eventKey       String       @db.VarChar(40)
+  vendorId       String       @db.Uuid
+  ownerType      WmsOwnerType
+  warehouseId    String       @db.Uuid
+  variantId      String       @db.Uuid
+  batchId        String       @db.Uuid
+  qty            Int
+  shipmentId     String?      @db.Uuid
+  orderId        String?      @db.Uuid
+  orderLineNo    Int?
+  /// Realised unit price of the shipment line (TRANSFER / REVERSAL).
+  unitPricePaise BigInt?
+  /// LOSS: selling price, else MRP, at the loss.
+  listPricePaise BigInt?
+  ruleId         String?      @db.Uuid
+  titleTrigger   String?      @db.VarChar(12)
+  /// REVERSAL: the TRANSFER it reverses.
+  reversesId     String?      @db.Uuid
+  refNo          String?      @db.VarChar(20)
+  occurredAt     DateTime     @default(now())
+  reviewedBy     String?      @db.Uuid
+  reviewedAt     DateTime?
+  reviewRemarks  String?      @db.VarChar(500)
+
+  @@unique([sourceType, sourceId, eventKey])
+  @@index([vendorId, occurredAt(sort: Desc), id])
+  @@index([occurredAt(sort: Desc), id])
+  @@index([shipmentId])
+  @@index([batchId])
+  @@index([reversesId])
+  @@map("warehouse_title_events")
+}
+
+/// D-77 W19.01 "ownership reviewed" attestations (append-only).
+model WmsOwnershipReview {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  warehouseId String?  @db.Uuid
+  remarks     String   @db.VarChar(500)
+  reviewedBy  String   @db.Uuid
+  reviewedAt  DateTime @default(now())
+
+  @@index([reviewedAt(sort: Desc)])
+  @@map("warehouse_ownership_reviews")
+}
+
+/// D-77 W19.06 SOR ageing steps taken by the daily job (DUE = return-due alert 30 days before the
+/// window, RTV = return to vendor drafted at the window), once per warehouse × batch × vendor.
+model WmsSorFlag {
+  warehouseId String   @db.Uuid
+  batchId     String   @db.Uuid
+  vendorId    String   @db.Uuid
+  /// DUE · RTV
+  kind        String   @db.VarChar(4)
+  variantId   String   @db.Uuid
+  units       Int
+  windowDays  Int      @db.SmallInt
+  rtvId       String?  @db.Uuid
+  flaggedAt   DateTime @default(now())
+
+  @@id([warehouseId, batchId, vendorId, kind])
+  @@index([vendorId, flaggedAt(sort: Desc)])
+  @@map("warehouse_sor_flags")
+}

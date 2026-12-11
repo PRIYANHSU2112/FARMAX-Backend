@@ -9,6 +9,9 @@ export type SampleWhere = Prisma.QaSampleWhereInput;
 export class SamplesRepository {
   constructor(private readonly deps: { db: Database }) {}
 
+  count(where: SampleWhere) {
+    return this.deps.db.qaSample.count({ where });
+  }
   countByStatus(where: SampleWhere) {
     return this.deps.db.qaSample.groupBy({ by: ['status'], where, _count: { _all: true } });
   }

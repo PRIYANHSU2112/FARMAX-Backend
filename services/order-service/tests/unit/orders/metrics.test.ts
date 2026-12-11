@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  firstSaleDays,
   primaryNode,
   toCohorts,
   toFarms,
@@ -239,6 +240,32 @@ describe('D-76 Phase 3 builders', () => {
     );
     expect(byKey(l.metrics, 'liquidity')?.value).toBe(20);
     expect(l.byCategory[0]?.pct).toBe(25);
+    expect(byKey(l.metrics, 'daysToFirstSale')).toMatchObject({ value: null, numerator: 0 });
+
+    // #14: listing → first order; never sold and first orders over a year ago are left out.
+    const now = new Date('2026-12-10T00:00:00Z');
+    const d = (s: string) => new Date(s);
+    const days = firstSaleDays(
+      [
+        { variantId: 'a', listedAt: d('2026-12-01T00:00:00Z') },
+        { variantId: 'b', listedAt: d('2026-11-01T00:00:00Z') },
+        { variantId: 'c', listedAt: d('2026-11-01T00:00:00Z') },
+        { variantId: 'd', listedAt: d('2025-01-01T00:00:00Z') },
+        { variantId: 'e', listedAt: d('2026-12-05T00:00:00Z') },
+      ],
+      new Map([
+        ['a', d('2026-12-03T12:00:00Z')],
+        ['b', d('2026-11-11T00:00:00Z')],
+        ['d', d('2025-06-01T00:00:00Z')],
+        ['e', d('2026-12-04T00:00:00Z')],
+      ]),
+      now,
+    );
+    expect(days).toEqual([2.5, 10, 0]);
+    expect(byKey(toLiquidity([], 'now', days).metrics, 'daysToFirstSale')).toMatchObject({
+      value: 2.5,
+      numerator: 3,
+    });
 
     const r = toRx(
       { from: '2026-12-01', to: '2026-12-10' },

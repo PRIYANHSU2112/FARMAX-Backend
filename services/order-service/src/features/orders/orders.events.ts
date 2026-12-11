@@ -1,4 +1,5 @@
 import type {
+  AdsAttributionChangedV1,
   EventEnvelope,
   PaymentCapturedV1,
   PaymentExpiredV1,
@@ -71,6 +72,11 @@ export const createOrderEventHandlers = ({
       const d = e.data as SupportTicketCreatedV1;
       if (d.orderId != null)
         await metrics.linkTicket(tx, d.orderId, d.ticketId, new Date(e.occurredAt));
+    },
+    // D-76 #2: GMV by channel (AD_CLICK / SALES_CALL); the newest snapshot wins.
+    'ads.attribution_changed.v1': async (e, tx) => {
+      const d = e.data as AdsAttributionChangedV1;
+      await metrics.setAdLines(tx, d.orderId, d.lines, new Date(e.occurredAt));
     },
     // D-76 #64: a consult booked about a blocked prescription-only item routes that block.
     'vet.consultation_status_changed.v1': async (e, tx) => {

@@ -1,6 +1,13 @@
 import Joi from 'joi';
 
-import { istToday } from '../stats/index.js';
+import type { RouteDocs } from '../server/docs/index.js';
+import { type StatsRange, istRange, istToday } from '../stats/index.js';
+import {
+  type BusinessCalendar,
+  WORKING_DAY_MINUTES,
+  addBusinessMinutes,
+  approvalsCalendar,
+} from '../time/index.js';
 
 /**
  * D-76: one shape for every marketplace metric of farmX-matrix.pdf. Each metric is computed once,
@@ -182,3 +189,125 @@ export const monthQuery = (extra: Record<string, Joi.Schema> = {}): Joi.ObjectSc
       }),
     ...extra,
   });
+
+// ── #74 Approvals SLA ──
+
+/** One approval item: when it entered its queue and when it was decided (null = still open). */
+export interface SlaRow {
+  enteredAt: Date;
+  decidedAt: Date | null;
+  /** The due time the queue stored on the item (its own SLA); overrides enteredAt + slaMinutes. */
+  dueAt?: Date | null;
+}
+
+export interface ApprovalSla {
+  from: string;
+  to: string;
+  /** Working minutes allowed (Monday–Saturday 09:30–18:30 India time, minus holidays). */
+  slaMinutes: number;
+  /** Items that entered the queue in the dates. */
+  entered: number;
+  /** Of those: decided inside the SLA. */
+  inSla: number;
+  /** Of those: decided late, or still open past the SLA. */
+  missed: number;
+  /** inSla ÷ (inSla + missed); items still open inside the SLA are not judged yet. */
+  inSlaPct: number | null;
+  /** Open now, whenever they entered; and of those, past the SLA. */
+  open: number;
+  overdue: number;
+  oldestOpenAt: string | null;
+  asOf: string;
+}
+
+/**
+ * #74: rows = items that entered in the range plus every item still open. An item is late when it
+ * was decided (or is still open) after `slaMinutes` of working time from entry.
+ */
+export const approvalSla = (
+  range: StatsRange,
+  rows: readonly SlaRow[],
+  slaMinutes: number,
+  cal: BusinessCalendar | null,
+  now = new Date(),
+): ApprovalSla => {
+  const { gte, lt } = istRange(range);
+  let entered = 0;
+  let inSla = 0;
+  let missed = 0;
+  let open = 0;
+  let overdue = 0;
+  let oldest: Date | null = null;
+  for (const r of rows) {
+    // Walks the SLA length only, however old the item is.
+    const late =
+      (r.decidedAt ?? now) > (r.dueAt ?? addBusinessMinutes(r.enteredAt, slaMinutes, cal));
+    if (r.decidedAt === null) {
+      open += 1;
+      if (late) overdue += 1;
+      if (oldest === null || r.enteredAt < oldest) oldest = r.enteredAt;
+    }
+    if (r.enteredAt < gte || r.enteredAt >= lt) continue;
+    entered += 1;
+    if (late) missed += 1;
+    else if (r.decidedAt !== null) inSla += 1;
+  }
+  return {
+    from: range.from,
+    to: range.to,
+    slaMinutes,
+    entered,
+    inSla,
+    missed,
+    inSlaPct: pct(inSla, inSla + missed),
+    open,
+    overdue,
+    oldestOpenAt: oldest === null ? null : oldest.toISOString(),
+    asOf: now.toISOString(),
+  };
+};
+
+/** #74 for a queue read as rows (`SLA_HOLIDAYS` clock; SLA default one working day). */
+export const approvalSlaOf = async (
+  range: StatsRange,
+  rows: (gte: Date, lt: Date) => Promise<readonly SlaRow[]>,
+  holidays?: string,
+  slaMinutes = WORKING_DAY_MINUTES,
+): Promise<ApprovalSla> => {
+  const { gte, lt } = istRange(range);
+  return approvalSla(range, await rows(gte, lt), slaMinutes, approvalsCalendar(holidays));
+};
+
+export const approvalSlaSchema = Joi.object({
+  from: Joi.string().example('2026-11-11'),
+  to: Joi.string().example('2026-12-10'),
+  slaMinutes: Joi.number().integer().example(540),
+  entered: Joi.number().integer().example(40),
+  inSla: Joi.number().integer().example(33),
+  missed: Joi.number().integer().example(4),
+  inSlaPct: Joi.number().allow(null).example(89.2),
+  open: Joi.number().integer().example(6),
+  overdue: Joi.number().integer().example(1),
+  oldestOpenAt: Joi.string().isoDate().allow(null),
+  asOf: Joi.string().isoDate(),
+})
+  .description('Approvals SLA of one queue (D-76 #74)')
+  .meta({ className: 'ApprovalSla' });
+
+/** Swagger of one queue's `…/sla` route (D-76 #74). */
+export const approvalSlaDocs = (d: {
+  tag: string;
+  queue: string;
+  permission: string;
+  auth?: string;
+  /** How entry, decision and the SLA are read for this queue. */
+  rule: string;
+}): RouteDocs => ({
+  tag: d.tag,
+  summary: `Approvals SLA: ${d.queue}`,
+  description: `India days \`from\`..\`to\` (at most 92 apart) by the day an item entered the queue. ${d.rule} Working time = Monday–Saturday 09:30–18:30 India time minus \`SLA_HOLIDAYS\`. \`inSlaPct\` = decided inside the SLA ÷ (decided inside + decided late + still open past it); \`open\` / \`overdue\` count every open item, whenever it entered.`,
+  ...(d.auth === undefined ? {} : { auth: d.auth }),
+  permission: d.permission,
+  success: { status: 200, description: 'SLA', data: approvalSlaSchema },
+  errors: [422],
+});

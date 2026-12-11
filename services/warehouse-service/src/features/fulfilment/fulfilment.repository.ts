@@ -604,16 +604,26 @@ export class FulfilmentRepository {
 
   async openBinIds(binIds: readonly string[], tx?: Tx): Promise<string[]> {
     const rows = await (tx ?? this.db).wmsException.findMany({
-      where: { binId: { in: [...new Set(binIds)] }, status: { in: ['OPEN', 'IN_REVIEW'] } },
+      where: { binId: { in: [...new Set(binIds)] }, status: { in: ['OPEN', 'IN_REVIEW', 'PENDING_APPROVAL'] } },
       select: { binId: true },
       distinct: ['binId'],
     });
     return rows.flatMap((r) => (r.binId === null ? [] : [r.binId]));
   }
 
+  /** D-77 W20: open COMPLIANCE exception linked to (refType, refId), if any. */
+  async openComplianceFlag(refType: string, refId: string, tx?: Tx): Promise<string | null> {
+    const [r] = await (tx ?? this.db).$queryRaw<{ exNo: string }[]>`
+      SELECT e."exNo" FROM "warehouse_exception_links" l JOIN "warehouse_exceptions" e ON e."id" = l."exceptionId"
+      WHERE l."refType" = ${refType} AND l."refId" = ${refId} AND e."type" = 'COMPLIANCE'
+        AND e."status" IN ('OPEN', 'IN_REVIEW', 'PENDING_APPROVAL')
+      LIMIT 1`;
+    return r?.exNo ?? null;
+  }
+
   openByDedupe(tx: Tx, dedupeKey: string) {
     return tx.wmsException.findFirst({
-      where: { dedupeKey, status: { in: ['OPEN', 'IN_REVIEW'] } },
+      where: { dedupeKey, status: { in: ['OPEN', 'IN_REVIEW', 'PENDING_APPROVAL'] } },
     });
   }
 
@@ -623,6 +633,59 @@ export class FulfilmentRepository {
 
   updateException(tx: Tx, id: string, data: Prisma.WmsExceptionUncheckedUpdateInput) {
     return tx.wmsException.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
+  }
+
+  // ── D-77 W15 links + SLA rules ──
+
+  exceptionRule(type: ExceptionRow['type'], severity: ExceptionRow['severity'], tx?: Tx) {
+    return (tx ?? this.db).wmsExceptionRule.findUnique({ where: { type_severity: { type, severity } } });
+  }
+
+  exceptionRules() {
+    return withPrismaErrors(() => this.db.wmsExceptionRule.findMany({ orderBy: [{ type: 'asc' }, { severity: 'asc' }] }));
+  }
+
+  /** Insert when `expectedVersion` is absent, else update that version only; 0 = someone else won. */
+  async putExceptionRule(
+    tx: Tx,
+    type: ExceptionRow['type'],
+    severity: ExceptionRow['severity'],
+    data: { ownerPermission: string; slaMinutes: number; escalationPermission: string; active: boolean; updatedBy: string },
+    expectedVersion: number | undefined,
+  ): Promise<number> {
+    if (expectedVersion === undefined)
+      return (await tx.wmsExceptionRule.createMany({ data: [{ type, severity, ...data }], skipDuplicates: true })).count;
+    return (
+      await tx.wmsExceptionRule.updateMany({
+        where: { type, severity, version: expectedVersion },
+        data: { ...data, version: { increment: 1 } },
+      })
+    ).count;
+  }
+
+  addExceptionLinks(tx: Tx, exceptionId: string, links: readonly { refType: string; refId: string; label?: string | null }[]) {
+    return tx.wmsExceptionLink.createMany({
+      data: links.map((l) => ({ exceptionId, refType: l.refType, refId: l.refId, label: l.label ?? null })),
+      skipDuplicates: true,
+    });
+  }
+
+  exceptionLinks(exceptionId: string) {
+    return this.db.wmsExceptionLink.findMany({
+      where: { exceptionId },
+      orderBy: [{ refType: 'asc' }, { refId: 'asc' }],
+      select: { refType: true, refId: true, label: true },
+    });
+  }
+
+  /** Open exceptions past their SLA and not escalated yet (escalation sweep). */
+  overdueUnescalated(now: Date, limit: number) {
+    return this.db.wmsException.findMany({
+      where: { status: { in: ['OPEN', 'IN_REVIEW', 'PENDING_APPROVAL'] }, slaDueAt: { lt: now }, escalationLevel: 0 },
+      select: { id: true },
+      orderBy: { slaDueAt: 'asc' },
+      take: limit,
+    });
   }
 
   exceptionsOfOrder(orderId: string) {

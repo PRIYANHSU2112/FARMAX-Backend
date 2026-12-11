@@ -13,6 +13,9 @@ const POINT = {
 const GMV_RULE =
   'GMV (D-76) = published unit price (list, tier or member, before offers and coupons) × (qty − cancelled qty), without GST and freight, of orders that are paid and not rejected, cancelled or failed, by the India day the order was placed.';
 
+const CHANNEL_RULE =
+  'GMV of lines credited to an ad tap (≤ 7 days before) or a sales call (≤ 30 days) moves from the order channel to AD_CLICK / SALES_CALL (orders 0 there: each order stays in the channel it was placed through); a cancellation moves it back.';
+
 const doc = (
   d: Omit<RouteDocs, 'tag' | 'auth' | 'permission'> & { permission?: string },
 ): RouteDocs => ({
@@ -30,7 +33,7 @@ const RANGE =
 export const METRICS_DOCS = {
   marketplace: doc({
     summary: 'Marketplace metrics (GMV, orders, AOV, K1)',
-    description: `Between two India days (both inclusive, at most 92 apart), each against the period of the same length just before. ${GMV_RULE} \`k1\` = orders whose every line was charged its published price ÷ orders checked (target 99 %; state LEAF ≥ target, MAIZE up to 5 points short, else DANGER). Cached 60 s, or 1 h for a range wholly in the past.`,
+    description: `Between two India days (both inclusive, at most 92 apart), each against the period of the same length just before. ${GMV_RULE} \`byChannel\`: ${CHANNEL_RULE} \`k1\` = orders whose every line was charged its published price ÷ orders checked (target 99 %; state LEAF ≥ target, MAIZE up to 5 points short, else DANGER). Cached 60 s, or 1 h for a range wholly in the past.`,
     success: {
       status: 200,
       description: 'Metrics',
@@ -41,7 +44,7 @@ export const METRICS_DOCS = {
         metrics: Joi.array().items(metricValueSchema),
         byDay: Joi.array().items(Joi.object({ date: DAY, ...POINT })),
         byChannel: Joi.array().items(
-          Joi.object({ channel: Joi.string().valid('APP', 'WEB', 'ASSISTED'), ...POINT }),
+          Joi.object({ channel: Joi.string().valid('APP', 'WEB', 'ASSISTED', 'AD_CLICK', 'SALES_CALL'), ...POINT }),
         ),
         asOf: Joi.string().isoDate(),
       }).meta({ className: 'OrderMarketplaceMetrics' }),
@@ -99,7 +102,7 @@ export const METRICS_DOCS = {
   }),
   growth: doc({
     summary: 'GMV growth (MoM, YoY, channel mix)',
-    description: `One India month (default this month; at most 24 back). \`gmv\` against the month before (MoM) and \`gmvYoy\` against the same month a year before (YoY); this month compares month to date (\`throughDay\`). \`byMonth\` = the 13 months ending with it; \`byChannel\` = APP / WEB / ASSISTED of the month. ${GMV_RULE} Cached 60 s for this month, 1 h for a past one.`,
+    description: `One India month (default this month; at most 24 back). \`gmv\` against the month before (MoM) and \`gmvYoy\` against the same month a year before (YoY); this month compares month to date (\`throughDay\`). \`byMonth\` = the 13 months ending with it; \`byChannel\` = APP / WEB / ASSISTED of the month, plus AD_CLICK / SALES_CALL. ${CHANNEL_RULE} ${GMV_RULE} Cached 60 s for this month, 1 h for a past one.`,
     success: {
       status: 200,
       description: 'Growth',
@@ -212,9 +215,9 @@ export const METRICS_DOCS = {
   }),
   liquidity: doc({
     permission: 'catalogue.view',
-    summary: 'Supply liquidity (#9)',
+    summary: 'Supply liquidity (#9) and SKU time to first sale (#14)',
     description:
-      '% of active SKUs (variants) with at least one unit sold on a GMV order in the last 30 India days, overall and per root category (catalog id). Cached 1 h.',
+      '`liquidity` = % of active SKUs (variants) with at least one unit sold on a GMV order in the last 30 India days, overall and per root category (catalog id). `daysToFirstSale` = median days from listing (the first event that showed the SKU active) to its first GMV order, for SKUs listed since 2026-12-10 whose first order was in the last 365 days (`numerator` = SKUs counted). The vendor part of #14 is `GET /v1/admin/wms/metrics/vendors`. Cached 1 h.',
     success: {
       status: 200,
       description: 'Liquidity',

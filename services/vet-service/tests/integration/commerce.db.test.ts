@@ -1,3 +1,4 @@
+import { istToday } from '@farmx/common/stats';
 import { randomUUID } from 'node:crypto';
 
 import type { RunInTransaction, Tx } from '@farmx/database';
@@ -349,6 +350,14 @@ suite('vet-service phase 6: commerce (Postgres)', () => {
         })
       ).statusCode,
     ).toBe(200);
+
+    {
+      const day = istToday();
+      const sla = data<{ entered: number; inSla: number; open: number }>(
+        await call(app, 'GET', `/admin/vet/dispense-exceptions/sla?from=${day}&to=${day}`, admin),
+      );
+      expect(sla.inSla).toBeGreaterThanOrEqual(1);
+    }
   });
 
   it('sweep: expired + order absent → released; expired but the order is alive (unpaid) → kept', async () => {

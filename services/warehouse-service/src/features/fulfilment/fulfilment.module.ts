@@ -5,6 +5,7 @@ import type { EventHandlerMap } from '../../adapters/events.js';
 import { createFulfilmentEventHandlers } from './fulfilment.events.js';
 import { FulfilmentDelivery } from './fulfilment.delivery.js';
 import { customerShipmentRoutes, driverRoutes } from './fulfilment.delivery.routes.js';
+import { FulfilmentExceptionFlow } from './fulfilment.exception-flow.js';
 import { FulfilmentExceptions } from './fulfilment.exceptions.js';
 import { FulfilmentFefo } from './fulfilment.fefo.js';
 import { ShipmentFlow } from './fulfilment.flow.js';
@@ -47,6 +48,7 @@ declare module '@fastify/awilix' {
     fulfilmentFefo: FulfilmentFefo;
     fulfilmentFloor: FulfilmentFloor;
     fulfilmentExceptions: FulfilmentExceptions;
+    fulfilmentExceptionFlow: FulfilmentExceptionFlow;
     fulfilmentQueries: FulfilmentQueries;
     fulfilmentJobs: FulfilmentJobs;
     fulfilmentMetricsRepository: FulfilmentMetricsRepository;
@@ -85,6 +87,7 @@ export const fulfilmentModule = defineModule({
       fulfilmentFefo: asClass(FulfilmentFefo).singleton(),
       fulfilmentFloor: asClass(FulfilmentFloor).singleton(),
       fulfilmentExceptions: asClass(FulfilmentExceptions).singleton(),
+      fulfilmentExceptionFlow: asClass(FulfilmentExceptionFlow).singleton(),
       fulfilmentQueries: asClass(FulfilmentQueries).singleton(),
       fulfilmentJobs: asClass(FulfilmentJobs).singleton(),
       fulfilmentMetricsRepository: asClass(FulfilmentMetricsRepository).singleton(),

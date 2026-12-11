@@ -1,3 +1,7 @@
+import { ADMIN_STOCK_TAG, STOCK_DOCS } from './stock.docs.js';
+import { AUTH_ADMIN } from '../../docs/shared.js';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
+import { approvalSlaDocs } from '@farmx/common/metrics';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
@@ -5,7 +9,6 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { admin, adminWrite } from '../../middleware/guards.js';
 import { idempotencyKeyOf } from '../../middleware/http.js';
 import { actorOf } from '../audit/index.js';
-import { STOCK_DOCS } from './stock.docs.js';
 import type { OperationResult } from './stock.service.js';
 import type {
   AdjustmentInput,
@@ -141,6 +144,25 @@ export const stockRoutes: FastifyPluginAsync = async (app) => {
       preHandler: admin('inventory.view'),
     },
     async (req) => paginated(await svc(req).listOperations(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/operations/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: ADMIN_STOCK_TAG,
+            queue: 'stock operations to approve',
+            permission: 'inventory.view',
+            auth: AUTH_ADMIN,
+            rule: 'Entry = an adjustment is raised and waits for an approver; decision = applied or rejected. SLA one working day.',
+          }),
+        ),
+      },
+      preHandler: admin('inventory.view'),
+    },
+    async (req) => ok(await svc(req).adjustmentSla(req.query)),
   );
   app.get<{ Querystring: OperationStatsQuery }>(
     '/operations/stats',

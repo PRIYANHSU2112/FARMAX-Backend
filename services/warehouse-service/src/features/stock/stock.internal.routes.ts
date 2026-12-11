@@ -10,6 +10,7 @@ import type { StockSearchDocsQuery } from './stock.search.repository.js';
  * D-60 `/internal/wms/*` (service-to-service, never routed by the gateway): the shared token is
  * checked in onRequest, before validation. No routes when INTERNAL_SERVICE_TOKEN is unset.
  *   GET /units/:qrCode/trace  → quality-service QR scan (batch, unit n of m, receipt, shipment)
+ *   GET /batches/:batchId/stock → quality-service recall trace (D-77 W14.06: per warehouse + in transit)
  */
 export const stockInternalRoutes: FastifyPluginAsync = async (app) => {
   const token = app.diContainer.resolve('config').INTERNAL_SERVICE_TOKEN;
@@ -33,6 +34,14 @@ export const stockInternalRoutes: FastifyPluginAsync = async (app) => {
       if (trace === null) throw new NotFoundError('Unit');
       return ok(trace);
     },
+  );
+  app.get<{ Params: { batchId: string } }>(
+    '/batches/:batchId/stock',
+    {
+      schema: { hide: true, params: Joi.object({ batchId: Joi.string().uuid().required() }) },
+      onRequest: [internalAuth(token)],
+    },
+    async (req) => ok(await req.diScope.resolve('quarantineRepository').batchStock(req.params.batchId)),
   );
   // D-66 search-service hydration: stock totals per warehouse × variant (`<wh>:<variant>` ids).
   const KEY = Joi.string().pattern(/^[0-9a-fA-F-]{36}:[0-9a-fA-F-]{36}$/);

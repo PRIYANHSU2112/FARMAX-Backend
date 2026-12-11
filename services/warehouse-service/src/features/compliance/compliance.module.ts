@@ -1,6 +1,8 @@
 import { defineModule } from '@farmx/common/server';
 import { asClass } from 'awilix';
 
+import { EwayBills } from './compliance.eway.js';
+import { ComplianceRegistry } from './compliance.registry.js';
 import { ComplianceRepository } from './compliance.repository.js';
 import { complianceRoutes } from './compliance.routes.js';
 import { ComplianceService } from './compliance.service.js';
@@ -9,6 +11,8 @@ declare module '@fastify/awilix' {
   interface Cradle {
     complianceRepository: ComplianceRepository;
     complianceService: ComplianceService;
+    complianceRegistry: ComplianceRegistry;
+    ewayBills: EwayBills;
   }
 }
 
@@ -20,6 +24,8 @@ export const complianceModule = defineModule({
     container.register({
       complianceRepository: asClass(ComplianceRepository).singleton(),
       complianceService: asClass(ComplianceService).singleton(),
+      complianceRegistry: asClass(ComplianceRegistry).singleton(),
+      ewayBills: asClass(EwayBills).singleton(),
     });
   },
   routes: complianceRoutes('panel'),

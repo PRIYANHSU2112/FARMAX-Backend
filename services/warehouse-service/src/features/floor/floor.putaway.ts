@@ -1,3 +1,5 @@
+import type { StatsRange } from '@farmx/common/stats';
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import { ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
@@ -72,25 +74,41 @@ export class FloorPutaway {
   /**
    * Put-away tasks for a CN in the caller's tx. GRN → lines that get no labels; LABELS → labelled
    * lines; a line already holding a live task is skipped (partial unique). Returns tasks created.
+   * D-77 TRANSFER → dock lines of a transfer CN (serialized batches move by bin transfer: their unit
+   * labels belong to the source CN).
    */
-  async createForReceipt(tx: Tx, receiptId: string, mode: 'GRN' | 'LABELS', actorId: string | null, onlyLine?: number): Promise<number> {
+  async createForReceipt(
+    tx: Tx,
+    receiptId: string,
+    mode: 'GRN' | 'LABELS' | 'TRANSFER',
+    actorId: string | null,
+    onlyLine?: number,
+  ): Promise<number> {
     const d = this.deps;
     const [head] = await d.stockInbound.cnHeads([receiptId], tx);
     if (head?.voidedAt !== null) return 0;
-    const lines = (await d.stockInbound.cnLines([receiptId], tx)).filter((l) => onlyLine === undefined || l.lineNo === onlyLine);
+    const lines = (await d.stockInbound.cnLines([receiptId], tx)).filter(
+      (l) => onlyLine === undefined || l.lineNo === onlyLine,
+    );
     const [labelled, batches, variants] = await Promise.all([
       d.labelsService.labelledLines(receiptId, tx),
-      d.stockService.batchRows(lines.map((l) => l.batchId), tx),
-      d.stockService.variantRows(lines.map((l) => l.variantId), tx),
+      d.stockService.batchRows(
+        lines.map((l) => l.batchId),
+        tx,
+      ),
+      d.stockService.variantRows(
+        lines.map((l) => l.variantId),
+        tx,
+      ),
     ]);
     const serialized = new Set(batches.filter((b) => b.serialized).map((b) => b.id));
     const temp = new Map(variants.map((v) => [v.variantId, v.temperatureClass]));
     const rows: FloorTaskCreate[] = [];
     for (const l of lines) {
       const viaLabels = labelled.has(l.lineNo) || serialized.has(l.batchId);
-      if (mode === 'GRN' && viaLabels) continue;
+      if ((mode === 'GRN' || mode === 'TRANSFER') && viaLabels) continue;
       if (mode === 'LABELS' && !labelled.has(l.lineNo)) continue;
-      const qty = l.grnAcceptedQty ?? l.pendingGrnQty;
+      const qty = mode === 'TRANSFER' ? (l.binId === null ? l.qty : 0) : (l.grnAcceptedQty ?? l.pendingGrnQty);
       if (qty <= 0) continue;
       rows.push({
         id: uuidv7(),
@@ -119,15 +137,29 @@ export class FloorPutaway {
     if (head === undefined) throw new NotFoundError('Receipt');
     await this.deps.warehousesService.requireVisible(caller, head.warehouseId, 'putaway.assign');
     const id = await this.deps.runInTransaction(async (tx) => {
-      const n = await this.createForReceipt(tx, input.receiptId, 'GRN', caller.userId, input.lineNo);
+      const n = await this.createForReceipt(
+        tx,
+        input.receiptId,
+        'GRN',
+        caller.userId,
+        input.lineNo,
+      );
       const live = (await this.repo.tasksOfReceipt(input.receiptId, tx)).find(
         (t) => t.lineNo === input.lineNo && t.status !== 'CANCELLED',
       );
       if (n === 0 || live === undefined)
-        throw conflict('PUTAWAY_EXISTS', 'This CN line already has a put-away task (or nothing left to store)', {
-          taskNo: live?.taskNo ?? null,
-        });
-      await this.audit(tx, caller, 'putaway.created', live.id, { taskNo: live.taskNo, receiptId: input.receiptId, lineNo: input.lineNo });
+        throw conflict(
+          'PUTAWAY_EXISTS',
+          'This CN line already has a put-away task (or nothing left to store)',
+          {
+            taskNo: live?.taskNo ?? null,
+          },
+        );
+      await this.audit(tx, caller, 'putaway.created', live.id, {
+        taskNo: live.taskNo,
+        receiptId: input.receiptId,
+        lineNo: input.lineNo,
+      });
       return live.id;
     });
     return this.detail(caller, id);
@@ -150,8 +182,12 @@ export class FloorPutaway {
     },
   ) {
     if (f.warehouseId !== undefined) caller.access.require('inventory.view', f.warehouseId);
-    const batchIds = f.batchNo === undefined ? undefined : await this.deps.stockService.batchIdsByNo(f.batchNo.trim().toUpperCase());
-    const day = f.receiptDate === undefined ? undefined : new Date(`${f.receiptDate}T00:00:00+05:30`);
+    const batchIds =
+      f.batchNo === undefined
+        ? undefined
+        : await this.deps.stockService.batchIdsByNo(f.batchNo.trim().toUpperCase());
+    const day =
+      f.receiptDate === undefined ? undefined : new Date(`${f.receiptDate}T00:00:00+05:30`);
     const after = decodeCursor(f.cursor) as [string, string] | null;
     const rows = await this.repo.list(caller.access.scope('inventory.view'), {
       kind: 'PUTAWAY',
@@ -159,7 +195,10 @@ export class FloorPutaway {
       ...(f.warehouseId === undefined ? {} : { warehouseId: f.warehouseId }),
       ...(f.status === undefined
         ? {}
-        : { statuses: f.status === 'OPEN_ALL' ? OPEN_STATUSES : (f.status.split(',') as TaskStatus[]) }),
+        : {
+            statuses:
+              f.status === 'OPEN_ALL' ? OPEN_STATUSES : (f.status.split(',') as TaskStatus[]),
+          }),
       ...(f.storageClass === undefined ? {} : { storageClass: f.storageClass }),
       ...(f.receiptId === undefined ? {} : { receiptId: f.receiptId }),
       ...(batchIds === undefined ? {} : { batchIds }),
@@ -171,14 +210,21 @@ export class FloorPutaway {
     const last = page.at(-1);
     return {
       items: await this.views(page),
-      nextCursor: rows.length > f.limit && last !== undefined ? encodeCursor([last.createdAt.toISOString(), last.id]) : null,
+      nextCursor:
+        rows.length > f.limit && last !== undefined
+          ? encodeCursor([last.createdAt.toISOString(), last.id])
+          : null,
       limit: f.limit,
     };
   }
 
   async summary(caller: Caller, warehouseId?: string) {
     if (warehouseId !== undefined) caller.access.require('inventory.view', warehouseId);
-    const s = await this.repo.summary(caller.access.scope('inventory.view'), 'PUTAWAY', warehouseId);
+    const s = await this.repo.summary(
+      caller.access.scope('inventory.view'),
+      'PUTAWAY',
+      warehouseId,
+    );
     return {
       awaiting: s.awaiting,
       coldStorage: s.cold,
@@ -200,7 +246,10 @@ export class FloorPutaway {
     const step = stepOf(t);
     return {
       ...view,
-      temperature: { ...(TEMP_RANGE[t.storageClass] ?? { minC: null, maxC: null, label: t.storageClass }), liveC: null },
+      temperature: {
+        ...(TEMP_RANGE[t.storageClass] ?? { minC: null, maxC: null, label: t.storageClass }),
+        liveC: null,
+      },
       steps: [
         { step: 'SCAN_ITEMS', label: 'Scan items', done: t.scannedQty >= t.qty },
         { step: 'ALLOCATE_BIN', label: 'Choose bin', done: t.allocatedBinId !== null },
@@ -209,14 +258,26 @@ export class FloorPutaway {
       ],
       current: step,
       claimedUnits: claims.length,
-      scans: scans.map((s) => ({ at: s.createdAt.toISOString(), step: s.step, code: s.code, method: s.method, ok: s.ok, reason: s.reason, qty: s.qty })),
+      scans: scans.map((s) => ({
+        at: s.createdAt.toISOString(),
+        step: s.step,
+        code: s.code,
+        method: s.method,
+        ok: s.ok,
+        reason: s.reason,
+        qty: s.qty,
+      })),
       approvals: approvals.map(approvalView),
     };
   }
 
   // ── assign / start / cancel ──
 
-  async assign(caller: Caller, id: string, input: { assigneeId?: string; priority?: Priority; expectedVersion: number }) {
+  async assign(
+    caller: Caller,
+    id: string,
+    input: { assigneeId?: string; priority?: Priority; expectedVersion: number },
+  ) {
     const t0 = await this.mustTask(caller, id, 'putaway.assign');
     if (input.assigneeId !== undefined && !(await this.isMember(t0.warehouseId, input.assigneeId)))
       throw unprocessable('NOT_A_MEMBER', 'The assignee is not on this warehouse team');
@@ -224,9 +285,15 @@ export class FloorPutaway {
     await this.deps.runInTransaction(async (tx) => {
       const t = await this.lockOpen(tx, id, input.expectedVersion);
       const handover =
-        input.assigneeId !== undefined && t.assigneeId !== null && t.assigneeId !== input.assigneeId && t.status === 'IN_PROGRESS';
+        input.assigneeId !== undefined &&
+        t.assigneeId !== null &&
+        t.assigneeId !== input.assigneeId &&
+        t.status === 'IN_PROGRESS';
       if (handover && Date.now() - t.updatedAt.getTime() < stale * 60_000)
-        throw conflict('TASK_IN_PROGRESS', `${t.taskNo} is being worked on; it can be handed over after ${stale} idle minutes`);
+        throw conflict(
+          'TASK_IN_PROGRESS',
+          `${t.taskNo} is being worked on; it can be handed over after ${stale} idle minutes`,
+        );
       await this.repo.updateTask(tx, t.id, {
         ...(input.priority === undefined ? {} : { priority: input.priority }),
         ...(input.assigneeId === undefined
@@ -253,7 +320,10 @@ export class FloorPutaway {
           },
           caller.requestId,
         );
-      await this.audit(tx, caller, 'putaway.assigned', t.id, { assigneeId: input.assigneeId ?? t.assigneeId, priority: input.priority ?? t.priority });
+      await this.audit(tx, caller, 'putaway.assigned', t.id, {
+        assigneeId: input.assigneeId ?? t.assigneeId,
+        priority: input.priority ?? t.priority,
+      });
     });
     return this.detail(caller, id);
   }
@@ -262,8 +332,10 @@ export class FloorPutaway {
     await this.mustTask(caller, id, 'inventory.receive');
     await this.deps.runInTransaction(async (tx) => {
       const t = await this.lockOpen(tx, id);
-      if (t.assigneeId !== null && t.assigneeId !== caller.userId) throw conflict('TASK_TAKEN', `${t.taskNo} is assigned to another operator`);
-      if (t.status === 'PENDING_APPROVAL') throw conflict('APPROVAL_PENDING', `${t.taskNo} waits for an approval`);
+      if (t.assigneeId !== null && t.assigneeId !== caller.userId)
+        throw conflict('TASK_TAKEN', `${t.taskNo} is assigned to another operator`);
+      if (t.status === 'PENDING_APPROVAL')
+        throw conflict('APPROVAL_PENDING', `${t.taskNo} waits for an approval`);
       await this.repo.updateTask(tx, t.id, {
         status: 'IN_PROGRESS',
         assigneeId: caller.userId,
@@ -281,7 +353,11 @@ export class FloorPutaway {
       const t = await this.lockOpen(tx, id);
       await this.repo.releaseClaims(tx, t.id);
       const pending = await this.repo.pendingApprovalOf(t.id, tx);
-      if (pending !== null) await this.repo.updateApproval(tx, pending.id, { status: 'CANCELLED', decidedAt: new Date() });
+      if (pending !== null)
+        await this.repo.updateApproval(tx, pending.id, {
+          status: 'CANCELLED',
+          decidedAt: new Date(),
+        });
       await this.repo.updateTask(tx, t.id, {
         status: 'CANCELLED',
         cancelledAt: new Date(),
@@ -304,7 +380,16 @@ export class FloorPutaway {
     const [batch] = await this.deps.stockService.batchRows([t.batchId]);
     if (batch === undefined) throw new NotFoundError('Batch');
     const refuse = async (reason: string, message: string, extra: Record<string, unknown> = {}) => {
-      await this.repo.insertScan(null, { taskId: t.id, step: 'ITEM', code, method: input.method, reasonCode: input.reasonCode ?? null, ok: false, reason, userId: caller.userId });
+      await this.repo.insertScan(null, {
+        taskId: t.id,
+        step: 'ITEM',
+        code,
+        method: input.method,
+        reasonCode: input.reasonCode ?? null,
+        ok: false,
+        reason,
+        userId: caller.userId,
+      });
       return unprocessable('QR_MISMATCH', message, { mismatch: reason, ...extra });
     };
     let codes: string[] = [];
@@ -314,13 +399,17 @@ export class FloorPutaway {
       const units: UnitLabelRow[] = parent?.units ?? (await this.deps.stockUnits.byCodes([code]));
       if (units.length === 0) throw await refuse('UNKNOWN', `${code} is not a unit or carton QR`);
       kind = parent === null ? 'UNIT' : 'PARENT';
-      const receipts = await this.deps.labelsService.jobReceipts(units.flatMap((u) => (u.labelJobId === null ? [] : [u.labelJobId])));
+      const receipts = await this.deps.labelsService.jobReceipts(
+        units.flatMap((u) => (u.labelJobId === null ? [] : [u.labelJobId])),
+      );
       for (const u of units) {
-        if (u.batchId !== t.batchId) throw await refuse('WRONG_BATCH', `${u.qrCode} belongs to another batch`);
+        if (u.batchId !== t.batchId)
+          throw await refuse('WRONG_BATCH', `${u.qrCode} belongs to another batch`);
         if (u.warehouseId !== t.warehouseId || u.binId !== t.sourceBinId || !MOVABLE.has(u.status))
           throw await refuse('ALREADY_STORED', `${u.qrCode} is not waiting on the dock`);
         const rc = u.labelJobId === null ? undefined : receipts.get(u.labelJobId);
-        if (rc !== undefined && rc !== t.receiptId) throw await refuse('WRONG_RECEIPT', `${u.qrCode} came in on another consignment`);
+        if (rc !== undefined && rc !== t.receiptId)
+          throw await refuse('WRONG_RECEIPT', `${u.qrCode} came in on another consignment`);
       }
       codes = units.map((u) => u.qrCode);
     } else if (code !== batch.batchNo.toUpperCase()) {
@@ -328,7 +417,11 @@ export class FloorPutaway {
       if (hit === null) throw await refuse('UNKNOWN', `${code} is not a known label or barcode`);
       // GS1 carries the batch as text (batchId null): compare it too.
       const gs1Batch = 'batchNo' in hit ? (hit.batchNo ?? null) : null;
-      if (hit.variantId !== t.variantId || (hit.batchId !== null && hit.batchId !== t.batchId) || (gs1Batch !== null && gs1Batch.toUpperCase() !== batch.batchNo.toUpperCase()))
+      if (
+        hit.variantId !== t.variantId ||
+        (hit.batchId !== null && hit.batchId !== t.batchId) ||
+        (gs1Batch !== null && gs1Batch.toUpperCase() !== batch.batchNo.toUpperCase())
+      )
         throw await refuse('WRONG_BATCH', `${code} is another product or batch`);
     }
     const res = await this.deps.runInTransaction(async (tx) => {
@@ -340,17 +433,38 @@ export class FloorPutaway {
         const other = c.others[0];
         if (other !== undefined) {
           const owner = await this.repo.task(other.taskId, tx);
-          throw conflict('UNIT_CLAIMED', `${other.unitCode} is on ${owner?.taskNo ?? 'another task'}`, { unitCode: other.unitCode, taskNo: owner?.taskNo ?? null });
+          throw conflict(
+            'UNIT_CLAIMED',
+            `${other.unitCode} is on ${owner?.taskNo ?? 'another task'}`,
+            { unitCode: other.unitCode, taskNo: owner?.taskNo ?? null },
+          );
         }
         added = c.fresh.length;
-        if (x.scannedQty + added > left(x)) throw unprocessable('QR_MISMATCH', 'More units scanned than the task holds', { mismatch: 'EXCESS' });
+        if (x.scannedQty + added > left(x))
+          throw unprocessable('QR_MISMATCH', 'More units scanned than the task holds', {
+            mismatch: 'EXCESS',
+          });
       }
       const scannedQty = x.scannedQty + added;
       await this.repo.updateTask(tx, x.id, { scannedQty });
-      await this.repo.insertScan(tx, { taskId: x.id, step: 'ITEM', code, method: input.method, reasonCode: input.reasonCode ?? null, kind, qty: added, ok: true, userId: caller.userId });
+      await this.repo.insertScan(tx, {
+        taskId: x.id,
+        step: 'ITEM',
+        code,
+        method: input.method,
+        reasonCode: input.reasonCode ?? null,
+        kind,
+        qty: added,
+        ok: true,
+        userId: caller.userId,
+      });
       return { scannedQty, remaining: left(x) - scannedQty, added };
     });
-    return { ...res, kind, batch: { id: batch.id, no: batch.batchNo, expiry: ymd(batch.expiryDate) } };
+    return {
+      ...res,
+      kind,
+      batch: { id: batch.id, no: batch.batchNo, expiry: ymd(batch.expiryDate) },
+    };
   }
 
   // ── suggest / bins / allocate (02.15, 02.73) ──
@@ -358,7 +472,15 @@ export class FloorPutaway {
   private async ranked(t: TaskRow, tx?: Tx) {
     const [checked, rules] = await Promise.all([
       this.deps.floorCompat.check(
-        { warehouseId: t.warehouseId, variantId: t.variantId, batchId: t.batchId, qty: left(t), intent: 'STORE', binIds: null, exceptTaskId: t.id },
+        {
+          warehouseId: t.warehouseId,
+          variantId: t.variantId,
+          batchId: t.batchId,
+          qty: left(t),
+          intent: 'STORE',
+          binIds: null,
+          exceptTaskId: t.id,
+        },
         tx,
       ),
       this.deps.floorService.strategyRules(t.warehouseId),
@@ -378,34 +500,66 @@ export class FloorPutaway {
         batches: b.use.batches,
         checked: b,
       })),
-      { variantId: t.variantId, batchId: t.batchId, temperatureClass: checked.item.temperatureClass, categoryPath: checked.item.categoryPath },
+      {
+        variantId: t.variantId,
+        batchId: t.batchId,
+        temperatureClass: checked.item.temperatureClass,
+        categoryPath: checked.item.categoryPath,
+      },
       rules,
     );
-    return { item: checked.item, all: checked.bins, ranked: ranked.map((r) => ({ bin: r.bin.checked, decidedBy: r.decidedBy })) };
+    return {
+      item: checked.item,
+      all: checked.bins,
+      ranked: ranked.map((r) => ({ bin: r.bin.checked, decidedBy: r.decidedBy })),
+    };
   }
 
   async suggest(caller: Caller, id: string) {
     const t = await this.mustTask(caller, id, 'inventory.receive');
     const r = await this.ranked(t);
     const top = r.ranked[0];
-    if (top === undefined) throw conflict('NO_COMPATIBLE_BIN', 'No bin can take this stock now; raise a bin exception or free space');
+    if (top === undefined)
+      throw conflict(
+        'NO_COMPATIBLE_BIN',
+        'No bin can take this stock now; raise a bin exception or free space',
+      );
     return this.binOffer(t, top.bin, top.decidedBy, r.item.temperatureClass);
   }
 
   async bins(caller: Caller, id: string, limit: number) {
     const t = await this.mustTask(caller, id, 'inventory.receive');
     const r = await this.ranked(t);
-    return r.ranked.slice(0, limit).map((x, i) => ({ rank: i + 1, ...this.binOffer(t, x.bin, x.decidedBy, r.item.temperatureClass) }));
+    return r.ranked
+      .slice(0, limit)
+      .map((x, i) => ({
+        rank: i + 1,
+        ...this.binOffer(t, x.bin, x.decidedBy, r.item.temperatureClass),
+      }));
   }
 
   private binOffer(t: TaskRow, b: CheckedBin, decidedBy: StrategyType | null, temp: string) {
     const z = b.row.rack.zone;
     const max = b.result.max;
     return {
-      bin: { id: b.row.id, code: b.row.code, path: `${z.name} › ${b.row.rack.code} › ${b.row.code}`, binType: b.row.binType, zone: { id: z.id, code: z.code, name: z.name, temperatureClass: z.temperatureClass } },
+      bin: {
+        id: b.row.id,
+        code: b.row.code,
+        path: `${z.name} › ${b.row.rack.code} › ${b.row.code}`,
+        binType: b.row.binType,
+        zone: { id: z.id, code: z.code, name: z.name, temperatureClass: z.temperatureClass },
+      },
       checks: checksOf(b.result),
-      before: { units: b.compat.used.units, kg: round(b.compat.used.kg, 2), m3: round(b.compat.used.m3, 3) },
-      after: { units: b.result.after.units, kg: b.result.after.kg === null ? null : round(b.result.after.kg, 2), m3: b.result.after.m3 === null ? null : round(b.result.after.m3, 3) },
+      before: {
+        units: b.compat.used.units,
+        kg: round(b.compat.used.kg, 2),
+        m3: round(b.compat.used.m3, 3),
+      },
+      after: {
+        units: b.result.after.units,
+        kg: b.result.after.kg === null ? null : round(b.result.after.kg, 2),
+        m3: b.result.after.m3 === null ? null : round(b.result.after.m3, 3),
+      },
       max,
       occupiedPctAfter: b.fillPctAfter,
       strategy: decidedBy,
@@ -430,8 +584,17 @@ export class FloorPutaway {
       if (!target.result.ok) throw compatError(target);
       const top = r.ranked[0]?.bin.row.id;
       if (top !== binId)
-        throw conflict('APPROVAL_REQUIRED', 'This is not the suggested bin; request an override approval', { suggestedBinId: top ?? null });
-      await this.repo.updateTask(tx, t.id, { allocatedBinId: binId, allocatedQty: left(t), binVerifiedAt: null, usedAlternate: false });
+        throw conflict(
+          'APPROVAL_REQUIRED',
+          'This is not the suggested bin; request an override approval',
+          { suggestedBinId: top ?? null },
+        );
+      await this.repo.updateTask(tx, t.id, {
+        allocatedBinId: binId,
+        allocatedQty: left(t),
+        binVerifiedAt: null,
+        usedAlternate: false,
+      });
       await this.audit(tx, caller, 'putaway.allocated', t.id, { binId, qty: left(t) });
     });
     return this.detail(caller, id);
@@ -439,7 +602,11 @@ export class FloorPutaway {
 
   // ── override / deviation approvals (02.74–02.77) ──
 
-  async requestApproval(caller: Caller, id: string, input: { type: 'OVERRIDE' | 'DEVIATION'; binId: string; reasonCode: string; note?: string }) {
+  async requestApproval(
+    caller: Caller,
+    id: string,
+    input: { type: 'OVERRIDE' | 'DEVIATION'; binId: string; reasonCode: string; note?: string },
+  ) {
     const t0 = await this.mustTask(caller, id, 'inventory.receive');
     this.assertMine(caller, t0);
     const approvalId = await this.deps.runInTransaction(async (tx) => {
@@ -447,7 +614,15 @@ export class FloorPutaway {
       if (t.status !== 'IN_PROGRESS') throw conflict('TASK_NOT_STARTED', `Start ${t.taskNo} first`);
       await this.deps.storageService.lockBins(tx, [input.binId], 'UPDATE');
       await this.deps.floorCompat.require(
-        { warehouseId: t.warehouseId, variantId: t.variantId, batchId: t.batchId, qty: left(t), intent: 'STORE', binId: input.binId, exceptTaskId: t.id },
+        {
+          warehouseId: t.warehouseId,
+          variantId: t.variantId,
+          batchId: t.batchId,
+          qty: left(t),
+          intent: 'STORE',
+          binId: input.binId,
+          exceptTaskId: t.id,
+        },
         tx,
       );
       const a = await this.repo.createApproval(tx, {
@@ -461,13 +636,29 @@ export class FloorPutaway {
         requestedBy: caller.userId,
       });
       await this.repo.updateTask(tx, t.id, { status: 'PENDING_APPROVAL', approvalId: a.id });
-      await this.audit(tx, caller, 'putaway.approval_requested', t.id, { approvalNo: a.approvalNo, binId: input.binId, type: input.type }, input.note ?? null);
+      await this.audit(
+        tx,
+        caller,
+        'putaway.approval_requested',
+        t.id,
+        { approvalNo: a.approvalNo, binId: input.binId, type: input.type },
+        input.note ?? null,
+      );
       return a.id;
     });
     return this.approval(caller, approvalId);
   }
 
-  async approvals(caller: Caller, f: { warehouseId?: string; status?: string; cursor?: string; limit: number }) {
+  /** D-76 #74: put-away overrides waiting for a manager (one working day). */
+  approvalSla(caller: Caller, range: StatsRange, holidays?: string): Promise<ApprovalSla> {
+    const scope = caller.access.scope('inventory.view');
+    return approvalSlaOf(range, (gte, lt) => this.repo.approvalSlaRows(scope, gte, lt), holidays);
+  }
+
+  async approvals(
+    caller: Caller,
+    f: { warehouseId?: string; status?: string; cursor?: string; limit: number },
+  ) {
     if (f.warehouseId !== undefined) caller.access.require('inventory.view', f.warehouseId);
     const after = decodeCursor(f.cursor) as [string, string] | null;
     const rows = await this.repo.approvals(caller.access.scope('inventory.view'), {
@@ -480,38 +671,60 @@ export class FloorPutaway {
     const last = page.at(-1);
     return {
       items: await this.approvalViews(page),
-      nextCursor: rows.length > f.limit && last !== undefined ? encodeCursor([last.createdAt.toISOString(), last.id]) : null,
+      nextCursor:
+        rows.length > f.limit && last !== undefined
+          ? encodeCursor([last.createdAt.toISOString(), last.id])
+          : null,
       limit: f.limit,
     };
   }
 
   async approval(caller: Caller, id: string) {
     const a = await this.repo.approval(id);
-    if (a === null || !caller.access.can('inventory.view', a.warehouseId)) throw new NotFoundError('Approval');
+    if (a === null || !caller.access.can('inventory.view', a.warehouseId))
+      throw new NotFoundError('Approval');
     const [v] = await this.approvalViews([a]);
     return v;
   }
 
   async decide(caller: Caller, id: string, approve: boolean, note?: string) {
     const a0 = await this.repo.approval(id);
-    if (a0 === null || !caller.access.can('inventory.view', a0.warehouseId)) throw new NotFoundError('Approval');
+    if (a0 === null || !caller.access.can('inventory.view', a0.warehouseId))
+      throw new NotFoundError('Approval');
     caller.access.require('putaway.approve', a0.warehouseId);
     if (a0.requestedBy === caller.userId)
-      throw new ForbiddenError('The requester cannot decide their own override', { details: { reason: 'SOD_VIOLATION' } });
+      throw new ForbiddenError('The requester cannot decide their own override', {
+        details: { reason: 'SOD_VIOLATION' },
+      });
     await this.deps.runInTransaction(async (tx) => {
       const a = await this.repo.lockApproval(tx, id);
       if (a === null) throw new NotFoundError('Approval');
-      if (a.status !== 'PENDING') throw conflict('ALREADY_DECIDED', `${a.approvalNo} is ${a.status}`);
+      if (a.status !== 'PENDING')
+        throw conflict('ALREADY_DECIDED', `${a.approvalNo} is ${a.status}`);
       const t = await this.repo.lockTask(tx, a.taskId);
-      if (t?.status !== 'PENDING_APPROVAL') throw conflict('TASK_NOT_WAITING', 'The task no longer waits for this approval');
+      if (t?.status !== 'PENDING_APPROVAL')
+        throw conflict('TASK_NOT_WAITING', 'The task no longer waits for this approval');
       if (approve) {
         await this.deps.storageService.lockBins(tx, [a.binId], 'UPDATE');
         await this.deps.floorCompat.require(
-          { warehouseId: t.warehouseId, variantId: t.variantId, batchId: t.batchId, qty: left(t), intent: 'STORE', binId: a.binId, exceptTaskId: t.id },
+          {
+            warehouseId: t.warehouseId,
+            variantId: t.variantId,
+            batchId: t.batchId,
+            qty: left(t),
+            intent: 'STORE',
+            binId: a.binId,
+            exceptTaskId: t.id,
+          },
           tx,
         );
       }
-      await this.repo.updateApproval(tx, a.id, { status: approve ? 'APPROVED' : 'REJECTED', decidedBy: caller.userId, decidedAt: new Date(), decisionNote: note ?? null });
+      await this.repo.updateApproval(tx, a.id, {
+        status: approve ? 'APPROVED' : 'REJECTED',
+        decidedBy: caller.userId,
+        decidedAt: new Date(),
+        decisionNote: note ?? null,
+      });
       await this.repo.updateTask(tx, t.id, {
         status: 'IN_PROGRESS',
         allocatedBinId: approve ? a.binId : null,
@@ -528,40 +741,80 @@ export class FloorPutaway {
           kind: 'OVERRIDE_DECIDED',
           refNo: a.approvalNo,
           title: `${a.approvalNo} ${approve ? 'approved' : 'rejected'}`,
-          body: approve ? `Store ${t.taskNo} in the approved bin` : `Choose another bin for ${t.taskNo}${note === undefined ? '' : `: ${note}`}`,
+          body: approve
+            ? `Store ${t.taskNo} in the approved bin`
+            : `Choose another bin for ${t.taskNo}${note === undefined ? '' : `: ${note}`}`,
           deepLink: `/putaway/tasks/${t.id}`,
         },
         caller.requestId,
       );
-      await this.audit(tx, caller, approve ? 'putaway.approval_approved' : 'putaway.approval_rejected', t.id, { approvalNo: a.approvalNo, binId: a.binId }, note ?? null);
+      await this.audit(
+        tx,
+        caller,
+        approve ? 'putaway.approval_approved' : 'putaway.approval_rejected',
+        t.id,
+        { approvalNo: a.approvalNo, binId: a.binId },
+        note ?? null,
+      );
     });
     return this.approval(caller, id);
   }
 
   // ── verify bin / preview / confirm (02.16–02.18, 02.76–02.85) ──
 
-  async verifyBin(caller: Caller, id: string, input: { binCode: string; method: 'SCAN' | 'MANUAL'; reasonCode?: string }) {
+  async verifyBin(
+    caller: Caller,
+    id: string,
+    input: { binCode: string; method: 'SCAN' | 'MANUAL'; reasonCode?: string },
+  ) {
     const t = await this.mustTask(caller, id, 'inventory.receive');
     this.assertMine(caller, t);
     if (t.allocatedBinId === null) throw conflict('NO_BIN_ALLOCATED', 'Choose a bin first');
     const code = input.binCode.trim().toUpperCase();
     const actual = await this.deps.storageService.binByCode(t.warehouseId, code);
     const ok = actual === t.allocatedBinId;
-    const scan = { taskId: t.id, step: 'BIN', code, method: input.method, reasonCode: input.reasonCode ?? null, kind: 'BIN', ok, userId: caller.userId };
+    const scan = {
+      taskId: t.id,
+      step: 'BIN',
+      code,
+      method: input.method,
+      reasonCode: input.reasonCode ?? null,
+      kind: 'BIN',
+      ok,
+      userId: caller.userId,
+    };
     if (!ok) {
-      await this.repo.insertScan(null, { ...scan, reason: actual === null ? 'UNKNOWN_BIN' : 'BIN_MISMATCH' });
-      const [expected] = await this.deps.storageService.compatBins(t.warehouseId, [t.allocatedBinId]);
+      await this.repo.insertScan(null, {
+        ...scan,
+        reason: actual === null ? 'UNKNOWN_BIN' : 'BIN_MISMATCH',
+      });
+      const [expected] = await this.deps.storageService.compatBins(t.warehouseId, [
+        t.allocatedBinId,
+      ]);
       const reasons =
         actual === null
           ? []
           : ((
-              await this.deps.floorCompat.check({ warehouseId: t.warehouseId, variantId: t.variantId, batchId: t.batchId, qty: left(t), intent: 'STORE', binIds: [actual], exceptTaskId: t.id })
+              await this.deps.floorCompat.check({
+                warehouseId: t.warehouseId,
+                variantId: t.variantId,
+                batchId: t.batchId,
+                qty: left(t),
+                intent: 'STORE',
+                binIds: [actual],
+                exceptTaskId: t.id,
+              })
             ).bins[0]?.result.reasons ?? []);
-      throw unprocessable('BIN_MISMATCH', `Scanned ${code}; this task goes to ${expected?.code ?? 'another bin'}`, { expected: expected?.code ?? null, actual: code, reasons });
+      throw unprocessable(
+        'BIN_MISMATCH',
+        `Scanned ${code}; this task goes to ${expected?.code ?? 'another bin'}`,
+        { expected: expected?.code ?? null, actual: code, reasons },
+      );
     }
     await this.deps.runInTransaction(async (tx) => {
       const x = await this.lockOpen(tx, id);
-      if (x.allocatedBinId !== actual) throw conflict('BIN_CHANGED', 'The allocated bin changed; reload the task');
+      if (x.allocatedBinId !== actual)
+        throw conflict('BIN_CHANGED', 'The allocated bin changed; reload the task');
       await this.repo.updateTask(tx, x.id, { binVerifiedAt: new Date() });
       await this.repo.insertScan(tx, scan);
     });
@@ -578,7 +831,10 @@ export class FloorPutaway {
     ]);
     const use = (await this.deps.stockBins.use([t.allocatedBinId])).get(t.allocatedBinId);
     const own = src.filter((p) => p.ownerType === t.ownerType && p.vendorId === t.vendorId);
-    const qc = Math.min(left(t), own.reduce((s, p) => s + p.qcHold, 0));
+    const qc = Math.min(
+      left(t),
+      own.reduce((s, p) => s + p.qcHold, 0),
+    );
     const released = inBin.reduce((s, p) => s + p.available, 0);
     return {
       bin: { id: t.allocatedBinId, code: bins[0]?.code ?? null },
@@ -601,12 +857,24 @@ export class FloorPutaway {
     const failed = await this.deps.runInTransaction(async (tx) => {
       const t = await this.lockOpen(tx, id, input.expectedVersion);
       if (t.status !== 'IN_PROGRESS') throw conflict('TASK_NOT_STARTED', `Start ${t.taskNo} first`);
-      if (t.scannedQty < left(t)) throw conflict('ITEMS_NOT_SCANNED', `Scan all ${left(t)} units first`, { scannedQty: t.scannedQty });
+      if (t.scannedQty < left(t))
+        throw conflict('ITEMS_NOT_SCANNED', `Scan all ${left(t)} units first`, {
+          scannedQty: t.scannedQty,
+        });
       const binId = t.allocatedBinId;
-      if (binId === null || t.binVerifiedAt === null) throw conflict('BIN_NOT_VERIFIED', 'Scan the bin first');
+      if (binId === null || t.binVerifiedAt === null)
+        throw conflict('BIN_NOT_VERIFIED', 'Scan the bin first');
       await this.deps.storageService.lockBins(tx, [binId], 'UPDATE');
       const { bins } = await this.deps.floorCompat.check(
-        { warehouseId: t.warehouseId, variantId: t.variantId, batchId: t.batchId, qty: left(t), intent: 'STORE', binIds: [binId], exceptTaskId: t.id },
+        {
+          warehouseId: t.warehouseId,
+          variantId: t.variantId,
+          batchId: t.batchId,
+          qty: left(t),
+          intent: 'STORE',
+          binIds: [binId],
+          exceptTaskId: t.id,
+        },
         tx,
       );
       const b = bins[0];
@@ -626,8 +894,12 @@ export class FloorPutaway {
       });
       await this.repo.releaseClaims(tx, t.id);
       const doneAt = new Date();
-      const cn = t.receiptId === null ? undefined : (await this.deps.stockInbound.cnHeads([t.receiptId], tx))[0];
-      if (cn !== undefined) await this.deps.fulfilmentFloor.noteDockToStock(tx, t.warehouseId, cn.receivedAt, doneAt);
+      const cn =
+        t.receiptId === null
+          ? undefined
+          : (await this.deps.stockInbound.cnHeads([t.receiptId], tx))[0];
+      if (cn !== undefined)
+        await this.deps.fulfilmentFloor.noteDockToStock(tx, t.warehouseId, cn.receivedAt, doneAt);
       await this.repo.updateTask(tx, t.id, {
         status: 'DONE',
         movedQty: t.qty,
@@ -636,15 +908,27 @@ export class FloorPutaway {
         completedBy: caller.userId,
         confirmKey: key,
       });
-      await this.audit(tx, caller, 'putaway.confirmed', t.id, { taskNo: t.taskNo, binId, qty: left(t), moves: moves.map((m) => ({ status: m.from, qty: m.qty })) });
+      await this.audit(tx, caller, 'putaway.confirmed', t.id, {
+        taskNo: t.taskNo,
+        binId,
+        qty: left(t),
+        moves: moves.map((m) => ({ status: m.from, qty: m.qty })),
+      });
       return null;
     });
     if (failed !== null) {
       // The bin no longer fits (rules / space changed): free it so the operator picks another (422 / 409).
       await this.deps.runInTransaction(async (tx) => {
         const t = await this.lockOpen(tx, id);
-        await this.repo.updateTask(tx, t.id, { allocatedBinId: null, allocatedQty: 0, binVerifiedAt: null });
-        await this.audit(tx, caller, 'putaway.allocation_dropped', t.id, { binId: failed.row.id, reasons: failed.result.reasons });
+        await this.repo.updateTask(tx, t.id, {
+          allocatedBinId: null,
+          allocatedQty: 0,
+          binVerifiedAt: null,
+        });
+        await this.audit(tx, caller, 'putaway.allocation_dropped', t.id, {
+          binId: failed.row.id,
+          reasons: failed.result.reasons,
+        });
       });
       throw compatError(failed);
     }
@@ -656,11 +940,19 @@ export class FloorPutaway {
   /** Dock → bin moves: claimed unit QR by status (serialized), else QC_HOLD first then AVAILABLE. */
   private async moves(tx: Tx, t: TaskRow, binId: string): Promise<StockMove[]> {
     const qty = left(t);
-    const pos = (await this.deps.stockBins.lockAt(tx, t.warehouseId, t.batchId, t.sourceBinId)).find(
-      (p) => p.ownerType === t.ownerType && p.vendorId === t.vendorId,
-    );
-    if (pos === undefined) throw conflict('INSUFFICIENT_STOCK', 'The stock is no longer on the dock', { available: 0 });
-    const target = { warehouseId: t.warehouseId, variantId: t.variantId, batchId: t.batchId, binId, ownerType: t.ownerType, vendorId: t.vendorId };
+    const pos = (
+      await this.deps.stockBins.lockAt(tx, t.warehouseId, t.batchId, t.sourceBinId)
+    ).find((p) => p.ownerType === t.ownerType && p.vendorId === t.vendorId);
+    if (pos === undefined)
+      throw conflict('INSUFFICIENT_STOCK', 'The stock is no longer on the dock', { available: 0 });
+    const target = {
+      warehouseId: t.warehouseId,
+      variantId: t.variantId,
+      batchId: t.batchId,
+      binId,
+      ownerType: t.ownerType,
+      vendorId: t.vendorId,
+    };
     const base = { type: 'BIN_MOVE' as const, source: { id: pos.id }, target };
     const codes = await this.repo.claimsOf(t.id, tx);
     if (codes.length > 0) {
@@ -669,21 +961,41 @@ export class FloorPutaway {
       for (const u of units) by.set(u.status, [...(by.get(u.status) ?? []), u.qrCode]);
       if (units.length !== qty || [...by.keys()].some((s) => !MOVABLE.has(s)))
         throw conflict('UNIT_MISMATCH', 'Some scanned units moved meanwhile; rescan the task');
-      return [...by].map(([status, list]) => ({ ...base, from: status as 'QC_HOLD', to: status as 'QC_HOLD', qty: list.length, unitCodes: list }));
+      return [...by].map(([status, list]) => ({
+        ...base,
+        from: status as 'QC_HOLD',
+        to: status as 'QC_HOLD',
+        qty: list.length,
+        unitCodes: list,
+      }));
     }
     const qc = Math.min(qty, pos.qcHold);
     const av = qty - qc;
-    if (av > pos.available) throw conflict('INSUFFICIENT_STOCK', `Only ${pos.qcHold + pos.available} units are on the dock`, { available: pos.qcHold + pos.available });
+    if (av > pos.available)
+      throw conflict(
+        'INSUFFICIENT_STOCK',
+        `Only ${pos.qcHold + pos.available} units are on the dock`,
+        { available: pos.qcHold + pos.available },
+      );
     return [
       ...(qc > 0 ? [{ ...base, from: 'QC_HOLD' as const, to: 'QC_HOLD' as const, qty: qc }] : []),
-      ...(av > 0 ? [{ ...base, from: 'AVAILABLE' as const, to: 'AVAILABLE' as const, qty: av }] : []),
+      ...(av > 0
+        ? [{ ...base, from: 'AVAILABLE' as const, to: 'AVAILABLE' as const, qty: av }]
+        : []),
     ];
   }
 
   private async confirmView(caller: Caller, t: TaskRow) {
-    if (!caller.access.can('inventory.view', t.warehouseId)) throw new NotFoundError('Put-away task');
-    const [bin] = t.allocatedBinId === null ? [] : await this.deps.storageService.compatBins(t.warehouseId, [t.allocatedBinId]);
-    const pos = t.allocatedBinId === null ? [] : await this.deps.stockBins.at(t.warehouseId, t.batchId, t.allocatedBinId);
+    if (!caller.access.can('inventory.view', t.warehouseId))
+      throw new NotFoundError('Put-away task');
+    const [bin] =
+      t.allocatedBinId === null
+        ? []
+        : await this.deps.storageService.compatBins(t.warehouseId, [t.allocatedBinId]);
+    const pos =
+      t.allocatedBinId === null
+        ? []
+        : await this.deps.stockBins.at(t.warehouseId, t.batchId, t.allocatedBinId);
     const qc = pos.reduce((s, p) => s + p.qcHold, 0);
     const av = pos.reduce((s, p) => s + p.available, 0);
     return {
@@ -703,7 +1015,8 @@ export class FloorPutaway {
 
   private async mustTask(caller: Caller, id: string, key: string): Promise<TaskRow> {
     const t = await this.repo.task(id);
-    if (t?.kind !== 'PUTAWAY' || !caller.access.can('inventory.view', t.warehouseId)) throw new NotFoundError('Put-away task');
+    if (t?.kind !== 'PUTAWAY' || !caller.access.can('inventory.view', t.warehouseId))
+      throw new NotFoundError('Put-away task');
     caller.access.require(key, t.warehouseId);
     return t;
   }
@@ -712,13 +1025,17 @@ export class FloorPutaway {
     const t = await this.repo.lockTask(tx, id);
     if (t === null) throw new NotFoundError('Floor task');
     if (expectedVersion !== undefined && t.version !== expectedVersion)
-      throw conflict('VERSION_CONFLICT', `${t.taskNo} changed meanwhile; reload it`, { version: t.version });
-    if (t.status === 'DONE' || t.status === 'CANCELLED') throw conflict('TASK_CLOSED', `${t.taskNo} is ${t.status}`);
+      throw conflict('VERSION_CONFLICT', `${t.taskNo} changed meanwhile; reload it`, {
+        version: t.version,
+      });
+    if (t.status === 'DONE' || t.status === 'CANCELLED')
+      throw conflict('TASK_CLOSED', `${t.taskNo} is ${t.status}`);
     return t;
   }
 
   private assertMine(caller: Caller, t: TaskRow) {
-    if (t.assigneeId !== null && t.assigneeId !== caller.userId) throw conflict('TASK_TAKEN', `${t.taskNo} is assigned to another operator`);
+    if (t.assigneeId !== null && t.assigneeId !== caller.userId)
+      throw conflict('TASK_TAKEN', `${t.taskNo} is assigned to another operator`);
   }
 
   private async isMember(warehouseId: string, userId: string): Promise<boolean> {
@@ -727,16 +1044,21 @@ export class FloorPutaway {
 
   async views(rows: readonly TaskRow[]) {
     if (rows.length === 0) return [];
-    const binIds = rows.flatMap((r) => [r.allocatedBinId, r.sourceBinId, r.destBinId].filter((x): x is string => x !== null));
+    const binIds = rows.flatMap((r) =>
+      [r.allocatedBinId, r.sourceBinId, r.destBinId].filter((x): x is string => x !== null),
+    );
     const [variants, batches, bins, names] = await Promise.all([
       this.deps.stockService.variantRows(rows.map((r) => r.variantId)),
       this.deps.stockService.batchRows(rows.map((r) => r.batchId)),
       this.deps.storageService.binLocations([...new Set(binIds)]),
-      this.deps.authClient.contacts([...new Set(rows.flatMap((r) => (r.assigneeId === null ? [] : [r.assigneeId])))]).catch(() => new Map<string, { fullName: string }>()),
+      this.deps.authClient
+        .contacts([...new Set(rows.flatMap((r) => (r.assigneeId === null ? [] : [r.assigneeId])))])
+        .catch(() => new Map<string, { fullName: string }>()),
     ]);
     const v = new Map(variants.map((x) => [x.variantId, x]));
     const b = new Map(batches.map((x) => [x.id, x]));
-    const binOf = (id: string | null) => (id === null ? null : { id, code: bins.get(id)?.binCode ?? null });
+    const binOf = (id: string | null) =>
+      id === null ? null : { id, code: bins.get(id)?.binCode ?? null };
     return rows.map((r) => {
       const p = v.get(r.variantId);
       const bt = b.get(r.batchId);
@@ -748,7 +1070,13 @@ export class FloorPutaway {
         cnNo: r.cnNo,
         receiptId: r.receiptId,
         lineNo: r.lineNo,
-        product: { variantId: r.variantId, sku: p?.sku ?? null, name: p?.name ?? null, packLabel: p?.packLabel ?? null, imageUrl: p?.imageUrl ?? null },
+        product: {
+          variantId: r.variantId,
+          sku: p?.sku ?? null,
+          name: p?.name ?? null,
+          packLabel: p?.packLabel ?? null,
+          imageUrl: p?.imageUrl ?? null,
+        },
         batch: { id: r.batchId, batchNo: bt?.batchNo ?? null, expiry: ymd(bt?.expiryDate) },
         qty: r.qty,
         scannedQty: r.scannedQty,
@@ -758,7 +1086,10 @@ export class FloorPutaway {
         priority: r.priority,
         status: r.status,
         stepLabel: stepOf(r).label,
-        assignee: r.assigneeId === null ? null : { id: r.assigneeId, name: names.get(r.assigneeId)?.fullName ?? null },
+        assignee:
+          r.assigneeId === null
+            ? null
+            : { id: r.assigneeId, name: names.get(r.assigneeId)?.fullName ?? null },
         sourceBin: binOf(r.sourceBinId),
         destBin: binOf(r.destBinId),
         allocatedBin: binOf(r.allocatedBinId),
@@ -780,14 +1111,35 @@ export class FloorPutaway {
     const t = new Map(tasks.flatMap((x) => (x === null ? [] : [[x.id, x] as const])));
     return rows.map((a) => ({
       ...approvalView(a),
-      task: { id: a.taskId, taskNo: t.get(a.taskId)?.taskNo ?? null, qty: t.get(a.taskId)?.qty ?? null },
-      bin: { id: a.binId, code: bins.get(a.binId)?.binCode ?? null, zone: bins.get(a.binId)?.zoneName ?? null },
+      task: {
+        id: a.taskId,
+        taskNo: t.get(a.taskId)?.taskNo ?? null,
+        qty: t.get(a.taskId)?.qty ?? null,
+      },
+      bin: {
+        id: a.binId,
+        code: bins.get(a.binId)?.binCode ?? null,
+        zone: bins.get(a.binId)?.zoneName ?? null,
+      },
       approverPermission: 'putaway.approve',
     }));
   }
 
-  private audit(tx: Tx, caller: Caller, action: string, targetId: string, after: object | null, reason: string | null = null) {
-    return this.deps.auditService.record(tx, actorOf(caller), { action, targetType: 'floor_task', targetId, after, reason });
+  private audit(
+    tx: Tx,
+    caller: Caller,
+    action: string,
+    targetId: string,
+    after: object | null,
+    reason: string | null = null,
+  ) {
+    return this.deps.auditService.record(tx, actorOf(caller), {
+      action,
+      targetType: 'floor_task',
+      targetId,
+      after,
+      reason,
+    });
   }
 }
 

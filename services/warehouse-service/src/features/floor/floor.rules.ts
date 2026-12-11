@@ -8,11 +8,17 @@ import type { CompatResult } from '../storage/index.js';
 
 export const conflict = (reason: string, message: string, details: Record<string, unknown> = {}) =>
   new ConflictError(message, { details: { reason, ...details } });
-export const unprocessable = (reason: string, message: string, details: Record<string, unknown> = {}) =>
-  new AppError(ErrorCode.VALIDATION_ERROR, message, 422, { details: { reason, ...details } });
+export const unprocessable = (
+  reason: string,
+  message: string,
+  details: Record<string, unknown> = {},
+) => new AppError(ErrorCode.VALIDATION_ERROR, message, 422, { details: { reason, ...details } });
 
 /** Storage temperature by class (task detail; live readings are FUTURE, W10). */
-export const TEMP_RANGE: Record<string, { minC: number | null; maxC: number | null; label: string }> = {
+export const TEMP_RANGE: Record<
+  string,
+  { minC: number | null; maxC: number | null; label: string }
+> = {
   AMB: { minC: null, maxC: 30, label: 'Ambient (below 30 °C)' },
   AMB_CTL: { minC: 15, maxC: 25, label: 'Controlled ambient 15–25 °C' },
   CC_REF: { minC: 2, maxC: 8, label: 'Cold chain 2–8 °C' },
@@ -22,16 +28,39 @@ export const TEMP_RANGE: Record<string, { minC: number | null; maxC: number | nu
 
 export const TASK_KINDS = ['PUTAWAY', 'REPLENISH', 'BIN_TRANSFER'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
-export const TASK_STATUSES = ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'PENDING_APPROVAL', 'DONE', 'CANCELLED'] as const;
+export const TASK_STATUSES = [
+  'OPEN',
+  'ASSIGNED',
+  'IN_PROGRESS',
+  'PENDING_APPROVAL',
+  'DONE',
+  'CANCELLED',
+] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
-export const OPEN_STATUSES: readonly TaskStatus[] = ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'PENDING_APPROVAL'];
+export const OPEN_STATUSES: readonly TaskStatus[] = [
+  'OPEN',
+  'ASSIGNED',
+  'IN_PROGRESS',
+  'PENDING_APPROVAL',
+];
 export const PRIORITIES = ['LOW', 'NORMAL', 'HIGH', 'URGENT'] as const;
 export type Priority = (typeof PRIORITIES)[number];
-export const DOC_KIND: Record<TaskKind, 'PA' | 'RP' | 'BT'> = { PUTAWAY: 'PA', REPLENISH: 'RP', BIN_TRANSFER: 'BT' };
+export const DOC_KIND: Record<TaskKind, 'PA' | 'RP' | 'BT'> = {
+  PUTAWAY: 'PA',
+  REPLENISH: 'RP',
+  BIN_TRANSFER: 'BT',
+};
 
 export const MANUAL_REASONS = ['QR_DAMAGED', 'QR_MISSING', 'SCANNER_FAULT', 'OTHER'] as const;
 export const APPROVAL_TYPES = ['OVERRIDE', 'DEVIATION'] as const;
-export const OVERRIDE_REASONS = ['SUGGESTED_FULL', 'SUGGESTED_BLOCKED', 'CLOSER_BIN', 'CONSOLIDATE', 'DAMAGED_BIN', 'OTHER'] as const;
+export const OVERRIDE_REASONS = [
+  'SUGGESTED_FULL',
+  'SUGGESTED_BLOCKED',
+  'CLOSER_BIN',
+  'CONSOLIDATE',
+  'DAMAGED_BIN',
+  'OTHER',
+] as const;
 export const BIN_EXCEPTION_TYPES = ['CAPACITY', 'TEMPERATURE', 'LOCATION'] as const;
 export type BinExceptionType = (typeof BIN_EXCEPTION_TYPES)[number];
 
@@ -40,7 +69,13 @@ export const DEFAULT_STALE_MINUTES = 30;
 
 // ── strategy (02.98–02.102) ──
 
-export const STRATEGY_TYPES = ['FIXED_BIN', 'FEFO_CONSOLIDATION', 'SAME_CLASS_TEMP', 'ZONE_RULES', 'NEAREST_EMPTY'] as const;
+export const STRATEGY_TYPES = [
+  'FIXED_BIN',
+  'FEFO_CONSOLIDATION',
+  'SAME_CLASS_TEMP',
+  'ZONE_RULES',
+  'NEAREST_EMPTY',
+] as const;
 export type StrategyType = (typeof STRATEGY_TYPES)[number];
 export interface StrategyRule {
   type: StrategyType;
@@ -61,9 +96,15 @@ const LABEL: Record<StrategyType, { name: string; condition: string }> = {
     name: 'FEFO consolidation',
     condition: 'Prefer a bin that already holds this batch, then this SKU (expiry order kept)',
   },
-  SAME_CLASS_TEMP: { name: 'Same temperature class', condition: 'Prefer zones of the SKU\x27s own temperature class' },
+  SAME_CLASS_TEMP: {
+    name: 'Same temperature class',
+    condition: 'Prefer zones of the SKU\x27s own temperature class',
+  },
   ZONE_RULES: { name: 'Zone rules', condition: 'Prefer zones assigned to the SKU\x27s category' },
-  NEAREST_EMPTY: { name: 'Nearest empty', condition: 'Prefer an empty bin, lowest level and slot first' },
+  NEAREST_EMPTY: {
+    name: 'Nearest empty',
+    condition: 'Prefer an empty bin, lowest level and slot first',
+  },
 };
 
 export const strategyView = (rules: readonly StrategyRule[]) =>
@@ -162,11 +203,14 @@ export interface StepFacts {
 
 /** Next step of a task: drives the "Ready / Ready to scan" chips. */
 export function stepOf(t: StepFacts): { step: string; label: string } {
-  if (t.status === 'DONE') return { step: 'DONE', label: t.kind === 'PUTAWAY' ? 'Stored' : 'Moved' };
+  if (t.status === 'DONE')
+    return { step: 'DONE', label: t.kind === 'PUTAWAY' ? 'Stored' : 'Moved' };
   if (t.status === 'CANCELLED') return { step: 'CANCELLED', label: 'Cancelled' };
   if (t.status === 'PENDING_APPROVAL') return { step: 'APPROVAL', label: 'Awaiting approval' };
-  if (t.kind !== 'PUTAWAY' && t.sourceScannedAt === null) return { step: 'SCAN_SOURCE', label: 'Scan source bin' };
-  if (t.kind === 'PUTAWAY' && t.scannedQty < t.qty) return { step: 'SCAN_ITEMS', label: 'Ready to scan' };
+  if (t.kind !== 'PUTAWAY' && t.sourceScannedAt === null)
+    return { step: 'SCAN_SOURCE', label: 'Scan source bin' };
+  if (t.kind === 'PUTAWAY' && t.scannedQty < t.qty)
+    return { step: 'SCAN_ITEMS', label: 'Ready to scan' };
   if (t.allocatedBinId === null) return { step: 'ALLOCATE_BIN', label: 'Choose bin' };
   if (t.binVerifiedAt === null) return { step: 'VERIFY_BIN', label: 'Scan bin' };
   return { step: 'CONFIRM', label: 'Ready' };
@@ -208,6 +252,20 @@ export function binState(b: {
 
 /** Compatibility checks as screen rows (02.15 "Checks"). */
 export const checksOf = (r: CompatResult) =>
-  (['TEMPERATURE', 'CATEGORY_NOT_ALLOWED', 'SECURE_ZONE', 'FOOD_GRADE', 'HAZARD', 'SEGREGATION', 'PURPOSE', 'FIXED_BIN', 'UNITS', 'WEIGHT', 'VOLUME', 'FROZEN', 'BLOCKED'] as const).map(
-    (key) => ({ key, ok: !r.reasons.includes(key) }),
-  );
+  (
+    [
+      'TEMPERATURE',
+      'CATEGORY_NOT_ALLOWED',
+      'SECURE_ZONE',
+      'FOOD_GRADE',
+      'HAZARD',
+      'SEGREGATION',
+      'PURPOSE',
+      'FIXED_BIN',
+      'UNITS',
+      'WEIGHT',
+      'VOLUME',
+      'FROZEN',
+      'BLOCKED',
+    ] as const
+  ).map((key) => ({ key, ok: !r.reasons.includes(key) }));

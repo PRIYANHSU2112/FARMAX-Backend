@@ -1,5 +1,7 @@
+import { ok } from '@farmx/common/response';
+import { approvalSlaDocs, monthQuery } from '@farmx/common/metrics';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { lookupQuery, splitIds, type LookupQuery } from '@farmx/common/lookup';
-import { monthQuery } from '@farmx/common/metrics';
 import { internalAuth } from '@farmx/common/middleware';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -150,6 +152,25 @@ export const farmsAdminRoutes: FastifyPluginAsync = async (app) => {
       preHandler: admin('customers.view'),
     },
     (req) => req.diScope.resolve('farmsController').adminList(req),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/invoice-names/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: FARMS_DOCS.adminList.tag,
+            queue: 'invoice names',
+            permission: 'customers.view',
+            auth: FARMS_DOCS.adminList.auth,
+            rule: 'Entry = an owner asks for the farm name on invoices; decision = approved or rejected. SLA one working day.',
+          }),
+        ),
+      },
+      preHandler: admin('customers.view'),
+    },
+    async (req) => ok(await req.diScope.resolve('farmsService').invoiceNameSla(req.query)),
   );
   app.get(
     '/stats',

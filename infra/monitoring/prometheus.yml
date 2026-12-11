@@ -36,6 +36,7 @@ scrape_configs:
           - search-service:3017
           - logistics-service:3018
           - ads-service:3019
+          - vendor-service:3020
     relabel_configs:
       - source_labels: [__address__]
         regex: '([^:]+):\d+'

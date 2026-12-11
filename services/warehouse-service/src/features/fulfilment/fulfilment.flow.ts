@@ -45,7 +45,7 @@ export class ShipmentFlow {
   private readonly repo: Cradle['fulfilmentRepository'];
   private readonly lazy: Pick<
     Cradle,
-    'stockEngine' | 'fulfilmentInvoices' | 'fulfilmentControl' | 'fulfilmentWaves' | 'fulfilmentHandover'
+    'stockEngine' | 'fulfilmentInvoices' | 'fulfilmentControl' | 'fulfilmentWaves' | 'fulfilmentHandover' | 'titleEvents'
   >;
 
   constructor(
@@ -57,6 +57,7 @@ export class ShipmentFlow {
       | 'fulfilmentControl'
       | 'fulfilmentWaves'
       | 'fulfilmentHandover'
+      | 'titleEvents'
     >,
   ) {
     this.repo = deps.fulfilmentRepository;
@@ -106,6 +107,8 @@ export class ShipmentFlow {
     if (to === 'PACKING' || to === 'CANCELLED') this.lazy.fulfilmentWaves.afterMove(tx, s.id);
     // D-75 W11.13: the tracking link is created at dispatch; its expiry follows every later move.
     await this.lazy.fulfilmentHandover.onMove(tx, s, to, actor);
+    // D-77 W19.03: vendor title passes (or comes back) at the rule's trigger status, same tx.
+    await this.lazy.titleEvents.onShipmentMove(tx, s, to);
   }
 
   /** A new shipment (PENDING_RELEASE): timeline + event + "received" counter. */

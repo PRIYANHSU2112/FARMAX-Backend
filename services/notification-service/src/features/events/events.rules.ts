@@ -31,6 +31,7 @@ import { LOGISTICS_RULES } from './events.logistics.js';
 import { MEMBERSHIP_RULES } from './events.membership.js';
 import { QUALITY_RULES } from './events.quality.js';
 import { SUPPORT_RULES } from './events.support.js';
+import { VENDOR_RULES } from './events.vendor.js';
 import { VET_RULES } from './events.vet.js';
 import { WAREHOUSE_RULES } from './events.warehouse.js';
 
@@ -504,6 +505,7 @@ export const RULES: Readonly<Record<string, Rule>> = {
   ...LOGISTICS_RULES,
   ...ADS_RULES,
   ...WAREHOUSE_RULES,
+  ...VENDOR_RULES,
 };
 
 /** Routing keys the consumer queue binds. */

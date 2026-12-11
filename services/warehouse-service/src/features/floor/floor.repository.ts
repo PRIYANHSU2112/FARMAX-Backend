@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import { ConflictError } from '@farmx/common/errors';
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
@@ -38,6 +39,20 @@ export class FloorRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-76 #74: put-away overrides (entered = asked, decided = approved or rejected; cancelled ones are left out). */
+  async approvalSlaRows(scope: 'ALL' | readonly string[], gte: Date, lt: Date): Promise<SlaRow[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsFloorApproval.findMany({
+        where: {
+          ...(scope === 'ALL' ? {} : { warehouseId: { in: [...scope] } }),
+          OR: [{ status: 'PENDING' }, { createdAt: { gte, lt }, decidedAt: { not: null } }],
+        },
+        select: { createdAt: true, decidedAt: true },
+      }),
+    );
+    return rows.map((r) => ({ enteredAt: r.createdAt, decidedAt: r.decidedAt }));
   }
 
   // ── tasks ──
@@ -88,7 +103,9 @@ export class FloorRepository {
           ...(f.receiptId === undefined ? {} : { receiptId: f.receiptId }),
           ...(f.batchIds === undefined ? {} : { batchId: { in: [...f.batchIds] } }),
           ...(f.assigneeId === undefined ? {} : { assigneeId: f.assigneeId }),
-          ...(f.from === undefined ? {} : { createdAt: { gte: f.from, ...(f.to === undefined ? {} : { lt: f.to }) } }),
+          ...(f.from === undefined
+            ? {}
+            : { createdAt: { gte: f.from, ...(f.to === undefined ? {} : { lt: f.to }) } }),
           ...(f.after === undefined
             ? {}
             : {
@@ -106,7 +123,14 @@ export class FloorRepository {
 
   async summary(scope: Scope, kind: TaskKind, warehouseId?: string) {
     const rows = await this.db.$queryRaw<
-      { awaiting: number; cold: number; assigned: number; ready: number; inProgress: number; pendingApproval: number }[]
+      {
+        awaiting: number;
+        cold: number;
+        assigned: number;
+        ready: number;
+        inProgress: number;
+        pendingApproval: number;
+      }[]
     >`
       SELECT count(*) FILTER (WHERE "status" = 'OPEN')::int AS "awaiting",
         count(*) FILTER (WHERE "storageClass" LIKE 'CC%')::int AS "cold",
@@ -117,7 +141,9 @@ export class FloorRepository {
       FROM "warehouse_floor_tasks"
       WHERE "kind" = ${kind}::"WmsFloorTaskKind" AND "status"::text = ANY(${OPEN}::text[])
       ${warehouseId !== undefined ? Prisma.sql`AND "warehouseId" = ${warehouseId}::uuid` : scope === 'ALL' ? Prisma.empty : Prisma.sql`AND "warehouseId" = ANY(${[...scope]}::uuid[])`}`;
-    return rows[0] ?? { awaiting: 0, cold: 0, assigned: 0, ready: 0, inProgress: 0, pendingApproval: 0 };
+    return (
+      rows[0] ?? { awaiting: 0, cold: 0, assigned: 0, ready: 0, inProgress: 0, pendingApproval: 0 }
+    );
   }
 
   /** D-74 dashboards: open tasks per kind and tasks done since `since`. */
@@ -128,7 +154,11 @@ export class FloorRepository {
       FROM "warehouse_floor_tasks"
       WHERE ("status"::text = ANY(${OPEN}::text[]) OR "completedAt" >= ${since}) ${warehouseId !== undefined ? Prisma.sql`AND "warehouseId" = ${warehouseId}::uuid` : scope === 'ALL' ? Prisma.empty : Prisma.sql`AND "warehouseId" = ANY(${[...scope]}::uuid[])`}
       GROUP BY 1`;
-    const out: Record<TaskKind, { open: number; done: number }> = { PUTAWAY: { open: 0, done: 0 }, REPLENISH: { open: 0, done: 0 }, BIN_TRANSFER: { open: 0, done: 0 } };
+    const out: Record<TaskKind, { open: number; done: number }> = {
+      PUTAWAY: { open: 0, done: 0 },
+      REPLENISH: { open: 0, done: 0 },
+      BIN_TRANSFER: { open: 0, done: 0 },
+    };
     for (const r of rows) out[r.kind] = { open: r.open, done: r.done };
     return out;
   }
@@ -141,7 +171,11 @@ export class FloorRepository {
     return this.db.wmsFloorTask.count({
       where: {
         status: { in: [...OPEN] },
-        OR: [{ allocatedBinId: { in: ids } }, { destBinId: { in: ids } }, { sourceBinId: { in: ids } }],
+        OR: [
+          { allocatedBinId: { in: ids } },
+          { destBinId: { in: ids } },
+          { sourceBinId: { in: ids } },
+        ],
       },
     });
   }
@@ -203,7 +237,10 @@ export class FloorRepository {
     const held =
       rest.length === 0
         ? []
-        : await tx.wmsUnitClaim.findMany({ where: { unitCode: { in: rest } }, select: { unitCode: true, taskId: true } });
+        : await tx.wmsUnitClaim.findMany({
+            where: { unitCode: { in: rest } },
+            select: { unitCode: true, taskId: true },
+          });
     return {
       fresh: [...got],
       own: held.filter((h) => h.taskId === taskId).map((h) => h.unitCode),
@@ -212,7 +249,11 @@ export class FloorRepository {
   }
 
   async claimsOf(taskId: string, tx?: Tx): Promise<string[]> {
-    const rows = await (tx ?? this.db).wmsUnitClaim.findMany({ where: { taskId }, select: { unitCode: true }, orderBy: { unitCode: 'asc' } });
+    const rows = await (tx ?? this.db).wmsUnitClaim.findMany({
+      where: { taskId },
+      select: { unitCode: true },
+      orderBy: { unitCode: 'asc' },
+    });
     return rows.map((r) => r.unitCode);
   }
 
@@ -227,7 +268,11 @@ export class FloorRepository {
   }
 
   scans(taskId: string, limit = 100) {
-    return this.db.wmsFloorScan.findMany({ where: { taskId }, orderBy: { createdAt: 'desc' }, take: limit });
+    return this.db.wmsFloorScan.findMany({
+      where: { taskId },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+    });
   }
 
   // ── approvals (OVR) ──
@@ -245,8 +290,15 @@ export class FloorRepository {
     return tx.wmsFloorApproval.findUnique({ where: { id } });
   }
 
-  updateApproval(tx: Tx, id: string, data: Prisma.WmsFloorApprovalUncheckedUpdateInput): Promise<ApprovalRow> {
-    return tx.wmsFloorApproval.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
+  updateApproval(
+    tx: Tx,
+    id: string,
+    data: Prisma.WmsFloorApprovalUncheckedUpdateInput,
+  ): Promise<ApprovalRow> {
+    return tx.wmsFloorApproval.update({
+      where: { id },
+      data: { ...data, version: { increment: 1 } },
+    });
   }
 
   pendingApprovalOf(taskId: string, tx: Tx): Promise<ApprovalRow | null> {
@@ -279,7 +331,10 @@ export class FloorRepository {
 
   approvalsOf(taskIds: readonly string[]): Promise<ApprovalRow[]> {
     if (taskIds.length === 0) return Promise.resolve([]);
-    return this.db.wmsFloorApproval.findMany({ where: { taskId: { in: [...taskIds] } }, orderBy: { createdAt: 'desc' } });
+    return this.db.wmsFloorApproval.findMany({
+      where: { taskId: { in: [...taskIds] } },
+      orderBy: { createdAt: 'desc' },
+    });
   }
 
   // ── strategy ──
@@ -303,13 +358,17 @@ export class FloorRepository {
         details: { reason: 'VERSION_CONFLICT', version: current?.version ?? 0 },
       });
     if (current === null)
-      return tx.wmsPutawayStrategy.create({ data: { warehouseId, rules: rules, auditNo, version: 1, updatedBy: userId } });
+      return tx.wmsPutawayStrategy.create({
+        data: { warehouseId, rules: rules, auditNo, version: 1, updatedBy: userId },
+      });
     const n = await tx.wmsPutawayStrategy.updateMany({
       where: { warehouseId, version: expectedVersion },
       data: { rules: rules, auditNo, updatedBy: userId, version: { increment: 1 } },
     });
     if (n.count === 0)
-      throw new ConflictError('The strategy changed meanwhile; reload it', { details: { reason: 'VERSION_CONFLICT' } });
+      throw new ConflictError('The strategy changed meanwhile; reload it', {
+        details: { reason: 'VERSION_CONFLICT' },
+      });
     return tx.wmsPutawayStrategy.findUniqueOrThrow({ where: { warehouseId } });
   }
 }

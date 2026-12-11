@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import { type Tx, prismaErrorCode } from '@farmx/database';
 import { type Database, Prisma } from '@farmx/database/client';
 
@@ -14,6 +15,14 @@ const ISSUED = { not: 'DRAFT' } as const;
 /** Prescriptions, items, flocks, warnings, templates, outside Rx, outcomes and share tokens. */
 export class PrescriptionsRepository {
   constructor(private readonly deps: { db: Database }) {}
+
+  /** D-76 #74: outside prescriptions (entered = uploaded, decided = countersigned or rejected by a vet). */
+  outsideSlaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return this.deps.db.$queryRaw<SlaRow[]>`
+      SELECT "createdAt" AS "enteredAt", "reviewedAt" AS "decidedAt" FROM "vet_outside_prescriptions"
+      WHERE "status" IN ('UPLOADED', 'UNDER_REVIEW')
+         OR ("createdAt" >= ${gte} AND "createdAt" < ${lt})`;
+  }
 
   private client(tx?: Tx) {
     return tx ?? this.deps.db;

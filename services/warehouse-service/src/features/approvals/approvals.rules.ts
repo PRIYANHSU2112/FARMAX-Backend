@@ -9,6 +9,7 @@ export const APPROVAL_SUBJECTS = [
   'DEBIT_NOTE',
   'RESTOCK',
   'WRITE_OFF',
+  'TRANSFER_CLAIM',
 ] as const;
 export type ApprovalSubject = (typeof APPROVAL_SUBJECTS)[number];
 
@@ -99,6 +100,17 @@ export const DEFAULT_TIERS: Record<ApprovalSubject, readonly Tier[]> = {
       minValue: null,
       permission: 'inventory.write_off',
       label: 'Super Admin',
+    },
+  ],
+  // D-77 W12.10: transit loss / damage moves stock out of IN_TRANSIT.
+  TRANSFER_CLAIM: [
+    {
+      tier: 1,
+      minUnits: null,
+      minPct: null,
+      minValue: null,
+      permission: 'inventory.restock_approve',
+      label: 'Procurement admin',
     },
   ],
 };

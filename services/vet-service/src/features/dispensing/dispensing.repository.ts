@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import { type Tx, prismaErrorCode } from '@farmx/database';
 import type { Database, Prisma } from '@farmx/database/client';
 
@@ -8,6 +9,13 @@ export type DispenseRow = Awaited<ReturnType<DispensingRepository['byCheckoutRef
 /** `vet_rx_dispenses`, reversals, exceptions, substitutions. */
 export class DispensingRepository {
   constructor(private readonly deps: { db: Database }) {}
+
+  /** D-76 #74: dispense exceptions (entered = raised, decided = resolved by a person). */
+  exceptionSlaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return this.deps.db.$queryRaw<SlaRow[]>`
+      SELECT "createdAt" AS "enteredAt", "resolvedAt" AS "decidedAt" FROM "vet_rx_dispense_exceptions"
+      WHERE "resolvedAt" IS NULL OR ("createdAt" >= ${gte} AND "createdAt" < ${lt})`;
+  }
 
   byCheckoutRef(checkoutRef: string, tx?: Tx) {
     return (tx ?? this.deps.db).rxDispense.findMany({

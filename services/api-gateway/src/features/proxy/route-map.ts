@@ -49,6 +49,7 @@ export const createRouteMap = (config: ServiceUrls): ProxyRoute[] => [
       '/admin/catalog/diseases',
       '/admin/catalog/product-attributes',
       '/admin/catalog/compliance-profiles',
+      '/admin/catalog/metrics',
     ] as const
   ).map((path) => ({
     prefix: '/v1' + path,
@@ -205,6 +206,14 @@ export const createRouteMap = (config: ServiceUrls): ProxyRoute[] => [
     rewritePrefix: '/public/track',
     forwardPeer: true,
   },
+  // D-77 W10.08 cold-chain readings from IoT gateways: no JWT, a per-gateway device key
+  // (`kid.secret`). Own prefix, never under /v1/wms, so no staff guard is bypassed by path.
+  {
+    prefix: '/v1/iot/coldchain',
+    upstream: config.WAREHOUSE_SERVICE_URL,
+    rewritePrefix: '/iot/coldchain',
+    forwardPeer: true,
+  },
   // quality-service (D-60, W16 Sampling & COA): /quality = warehouse panel (scoped),
   // /admin/quality = admin panel (GLOBAL), /certificates = customer app, /verify = public.
   ...(['/admin/quality', '/quality', '/certificates', '/verify'] as const).map((path) => ({
@@ -281,6 +290,18 @@ export const createRouteMap = (config: ServiceUrls): ProxyRoute[] => [
   {
     prefix: '/v1/ads-service/health',
     upstream: config.ADS_SERVICE_URL,
+    rewritePrefix: '/health',
+  },
+  // vendor-service (D-77): /admin/settlements = vendor payables, runs and payouts (admin panel,
+  // GLOBAL). Distinct from /v1/admin/wms/vendors (warehouse) and /v1/vendor/ads (ads).
+  {
+    prefix: '/v1/admin/settlements',
+    upstream: config.VENDOR_SERVICE_URL,
+    rewritePrefix: '/admin/settlements',
+  },
+  {
+    prefix: '/v1/vendor-service/health',
+    upstream: config.VENDOR_SERVICE_URL,
     rewritePrefix: '/health',
   },
 ];

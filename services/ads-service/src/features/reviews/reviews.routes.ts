@@ -1,3 +1,6 @@
+import { approvalSlaDocs } from '@farmx/common/metrics';
+import Joi from 'joi';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -48,6 +51,30 @@ export const reviewsRoutes: FastifyPluginAsync = async (app) => {
       const { items, nextCursor, counts } = await svc(req).queue(staffActorOf(req), gate, page);
       const body = paginated({ items, nextCursor, limit: page.limit });
       return { ...body, meta: { ...body.meta, counts } };
+    },
+  );
+  app.get<{ Querystring: StatsRange & { gate: Gate } }>(
+    '/review-queue/sla',
+    {
+      schema: {
+        querystring: statsQuery({
+          gate: Joi.string().valid('AUTHORIZATION', 'VALIDATION', 'CLINICAL').required(),
+        }),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: REVIEW_DOCS.queue.tag,
+            queue: 'ad review gate (`gate`)',
+            permission: 'ads.view',
+            auth: REVIEW_DOCS.queue.auth,
+            rule: 'One gate: AUTHORIZATION, VALIDATION or CLINICAL. Entry = the booking reaches the gate; decision = it leaves it (passed, returned, rejected, released or cancelled). SLA = the gate minutes and review calendar of the rate card in force (no card: 4 h / 9 h / 9 h).',
+          }),
+        ),
+      },
+      preHandler: admin('ads.view'),
+    },
+    async (req) => {
+      const { gate, ...range } = req.query;
+      return ok(await svc(req).gateSla(gate, range));
     },
   );
   app.get<Id>(

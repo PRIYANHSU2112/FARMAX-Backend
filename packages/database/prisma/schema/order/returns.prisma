@@ -1,0 +1,140 @@
+// order-service feature: returns (D-77 W17). Customer returns and RTO (a failed delivery that came
+// back) of one shipment, plus credit-note requests (W17.09 = W20.04): every staff credit note starts
+// as a request a second person approves; approval issues the GST credit note and the refund in one
+// transaction. The warehouse owns pickup, receiving and grading and reports them back with
+// `warehouse.return_updated.v1` snapshots (a newer `whVersion` wins).
+
+enum OrderReturnType {
+  CUSTOMER_RETURN
+  /// Return to origin: created from the warehouse event when a failed delivery comes back.
+  RTO
+}
+
+enum OrderReturnStatus {
+  REQUESTED
+  APPROVED
+  PICKUP_SCHEDULED
+  PICKED_UP
+  RECEIVED
+  INSPECTED
+  /// A credit-note request waits for approval.
+  SETTLEMENT_PENDING
+  SETTLED
+  CLOSED
+  REJECTED
+  CANCELLED
+}
+
+enum CreditNoteRequestStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum CreditNoteMode {
+  /// Credit note + refund of the same amount to the original payment.
+  REFUND
+  /// Credit note only (the money was settled another way).
+  CREDIT_ONLY
+}
+
+model OrderReturn {
+  id            String            @id @default(uuid(7)) @db.Uuid
+  /// RET-yy-nnnnnnn
+  returnNo      String            @unique @db.VarChar(20)
+  type          OrderReturnType
+  status        OrderReturnStatus @default(REQUESTED)
+  orderId       String            @db.Uuid
+  orderNo       String            @db.VarChar(20)
+  shipmentId    String            @db.Uuid
+  userId        String            @db.Uuid
+  /// The warehouse return record (RTO: known at creation; customer return: from the first snapshot).
+  expectId      String?           @unique @db.Uuid
+  /// Last warehouse snapshot applied; older or repeated snapshots are ignored.
+  whVersion     Int               @default(-1)
+  whStatus      String?           @db.VarChar(20)
+  reasonCode    String            @db.VarChar(30)
+  remarks       String?           @db.VarChar(500)
+  /// A line is cold chain (CC_REF / CC_FRZ): approval needs returns.biological_approve.
+  biological    Boolean           @default(false)
+  /// Cold-chain integrity assessment recorded at approval (§20.3).
+  integrityNote String?           @db.VarChar(500)
+  requestedBy   String?           @db.Uuid
+  /// <staff id>:<Idempotency-Key> of the create (a retry returns the same return).
+  idemKey       String?           @unique @db.VarChar(110)
+  decidedBy     String?           @db.Uuid
+  decidedAt     DateTime?
+  decisionNote  String?           @db.VarChar(500)
+  settledAt     DateTime?
+  closedAt      DateTime?
+  closedBy      String?           @db.Uuid
+  version       Int               @default(0)
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  lines OrderReturnLine[]
+
+  @@index([status, createdAt(sort: Desc), id])
+  @@index([createdAt(sort: Desc), id])
+  @@index([orderId])
+  @@map("order_returns")
+}
+
+model OrderReturnLine {
+  returnId    String      @db.Uuid
+  orderLineNo Int
+  variantId   String      @db.Uuid
+  sku         String      @db.VarChar(40)
+  name        String      @db.VarChar(250)
+  qty         Int
+  /// From warehouse snapshots.
+  receivedQty Int         @default(0)
+  /// Received units graded eligible for credit.
+  acceptedQty Int         @default(0)
+  ret         OrderReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+
+  @@id([returnId, orderLineNo])
+  @@map("order_return_lines")
+}
+
+/// One open (DRAFT / PENDING_APPROVAL) request per return: partial unique index in SQL.
+model CreditNoteRequest {
+  id              String                  @id @default(uuid(7)) @db.Uuid
+  /// CNR-yy-nnnnnnn
+  requestNo       String                  @unique @db.VarChar(20)
+  status          CreditNoteRequestStatus @default(DRAFT)
+  mode            CreditNoteMode
+  orderId         String                  @db.Uuid
+  orderNo         String                  @db.VarChar(20)
+  shipmentId      String                  @db.Uuid
+  returnId        String?                 @db.Uuid
+  reasonCode      String                  @db.VarChar(30)
+  reason          String                  @db.VarChar(500)
+  /// [{ orderLineNo, qty }]
+  lines           Json
+  /// Line shares of what was paid (preview); the credit note decides the final amount.
+  estimatePaise   BigInt
+  /// ISSUED · NO_INVOICE · TIME_BARRED (set at approval).
+  creditOutcome   String?                 @db.VarChar(12)
+  creditNoteNo    String?                 @db.VarChar(16)
+  creditNotePaise BigInt?
+  refundPaise     BigInt?
+  makerId         String                  @db.Uuid
+  /// <staff id>:<Idempotency-Key> of the create (a retry returns the same request).
+  idemKey         String?                 @unique @db.VarChar(110)
+  submittedAt     DateTime?
+  decidedBy       String?                 @db.Uuid
+  decidedAt       DateTime?
+  decisionNote    String?                 @db.VarChar(500)
+  version         Int                     @default(0)
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+
+  @@index([status, createdAt(sort: Desc), id])
+  @@index([createdAt(sort: Desc), id])
+  @@index([orderId])
+  @@index([returnId])
+  @@map("order_credit_note_requests")
+}

@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import { OPERATION_STATUSES, OPERATION_TYPES } from './stock.validation.js';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, isUniqueViolation, toPage, withPrismaErrors } from '@farmx/database';
@@ -64,6 +65,16 @@ export class StockRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-76 #74: adjustments that waited for an approver (entered = raised, decided = approved or rejected). */
+  adjustmentSlaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<SlaRow[]>`
+      SELECT "createdAt" AS "enteredAt", "decidedAt" FROM "inventory_stock_operations"
+      WHERE "status" = 'PENDING'
+         OR ("createdAt" >= ${gte} AND "createdAt" < ${lt} AND "decidedAt" IS NOT NULL)`,
+    );
   }
 
   // ── Quantity changes (all inside the caller's transaction) ──

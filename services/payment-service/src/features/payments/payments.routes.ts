@@ -1,4 +1,4 @@
-import type { StatsRange } from '@farmx/common/stats';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { UnauthorizedError, ValidationError } from '@farmx/common/errors';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
@@ -114,6 +114,14 @@ export const paymentsAdminRoutes: FastifyPluginAsync = async (app) => {
       preHandler: admin('payments.view'),
     },
     async (req) => ok(await svc(req).stats(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/metrics',
+    {
+      schema: { querystring: statsQuery(), ...routeDocs(PAYMENT_DOCS.adminMetrics) },
+      preHandler: admin('payments.view'),
+    },
+    async (req) => ok(await req.diScope.resolve('paymentMetrics').rails(req.query)),
   );
   app.get<{ Params: IdParams }>(
     '/:id',

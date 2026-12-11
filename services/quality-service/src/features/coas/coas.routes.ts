@@ -1,4 +1,5 @@
-import type { StatsRange } from '@farmx/common/stats';
+import { approvalSlaDocs } from '@farmx/common/metrics';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -10,7 +11,8 @@ import {
   callerOf,
   globalWrite,
 } from '../../middleware/guards.js';
-import { coasDocs } from './coas.docs.js';
+import { AUTH_STAFF, tagOf } from '../../docs/shared.js';
+import { COAS_AREA, coasDocs } from './coas.docs.js';
 import type {
   CoaListQuery,
   ResultsInput,
@@ -40,6 +42,26 @@ export const coasRoutes =
         '/coas/stats',
         { schema: { ...V.statsSchema, ...routeDocs(D.stats) }, preHandler: read },
         async (req) => ok(await svc(req).stats(req.query)),
+      );
+    if (aud === 'admin')
+      app.get<{ Querystring: StatsRange }>(
+        '/coas/sla',
+        {
+          schema: {
+            querystring: statsQuery(),
+            ...routeDocs(
+              approvalSlaDocs({
+                tag: tagOf('admin', COAS_AREA),
+                queue: 'certificates to review',
+                permission: 'quality.view',
+                auth: AUTH_STAFF('admin'),
+                rule: 'Entry = lab results entered; decision = approved or rejected by a reviewer. SLA one working day.',
+              }),
+            ),
+          },
+          preHandler: read,
+        },
+        async (req) => ok(await svc(req).reviewSla(req.query)),
       );
     app.get<{ Params: { id: string } }>(
       '/coas/:id',

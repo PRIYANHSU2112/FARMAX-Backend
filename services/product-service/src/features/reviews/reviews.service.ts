@@ -1,3 +1,5 @@
+import type { StatsRange } from '@farmx/common/stats';
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import { createHash } from 'node:crypto';
 
 import {
@@ -116,6 +118,24 @@ export class ReviewsService {
 
   constructor(private readonly deps: Deps) {
     this.banned = compileBannedWords(deps.config.REVIEW_BANNED_WORDS.split(','));
+  }
+
+  /** D-76 #74: reviews held by the filter (one working day). */
+  moderationSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.reviewsRepository.moderationSlaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
+  }
+
+  /** D-76 #74: reported reviews (one working day). */
+  reportSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.reviewsRepository.reportSlaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
   }
 
   private get repo() {

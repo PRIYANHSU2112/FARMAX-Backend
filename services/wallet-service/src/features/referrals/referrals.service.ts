@@ -1,3 +1,5 @@
+import { type StatsRange, istRange, sumCounts, toCounts } from '@farmx/common/stats';
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import {
   AppError,
   ErrorCode,
@@ -5,7 +7,6 @@ import {
   NotFoundError,
   ServiceUnavailableError,
 } from '@farmx/common/errors';
-import { type StatsRange, istRange, sumCounts, toCounts } from '@farmx/common/stats';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, isUniqueViolation } from '@farmx/database';
 import { type OrderDeliveredV1, type RefundProcessedV1, WALLET_EVENTS } from '@farmx/infra/events';
@@ -288,6 +289,7 @@ export class ReferralsService {
         !(await repo.transition(tx, ref.id, ref.version, ['ATTACHED'], {
           status: 'ON_HOLD',
           flags,
+          heldAt: new Date(),
           qualifyingOrderId: fact.orderId,
         }))
       )
@@ -484,6 +486,15 @@ export class ReferralsService {
   }
 
   // ── Admin ──
+
+  /** D-76 #74: referrals on hold waiting for a decision (one working day). */
+  holdSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.referralsRepository.holdSlaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
+  }
 
   async adminList(
     f: AdminReferralFilter,

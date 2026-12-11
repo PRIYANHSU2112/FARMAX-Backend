@@ -1,0 +1,100 @@
+import { type BaseConfig, Joi, createConfig } from '@farmx/common/config';
+
+/** Infrastructure settings and the few settlement limits finance sets per environment. */
+export interface VendorConfig extends BaseConfig {
+  /** The ONE shared FarmX database URL (root .env). */
+  DATABASE_URL: string;
+  DB_POOL_SIZE: number;
+  /** redis-cache: revocation flags + RBAC cache (auth), rate limits, idempotency, KPI cache. */
+  REDIS_CACHE_URL: string;
+  DOCS_ENABLED?: boolean;
+  JWT_PUBLIC_KEY?: string;
+  JWT_KEY_ID: string;
+  JWT_ISSUER: string;
+  JWT_AUDIENCE: string;
+  AUTH_SERVICE_URL: string;
+  /** Shared service-to-service token (≥ 32 chars). Unset → warehouse reads are off. */
+  INTERNAL_SERVICE_TOKEN?: string;
+  WAREHOUSE_SERVICE_URL: string;
+  /** redis-queue (BullMQ): payable pricing, the daily run, the 15-min sweep. */
+  REDIS_QUEUE_URL: string;
+  RABBITMQ_URL: string;
+  EVENTS_ENABLED: boolean;
+  JOBS_ENABLED: boolean;
+  /** Payee account keys `kid:base64(32 bytes)[,…]`: every key decrypts, VENDOR_PAYEE_KID encrypts. */
+  VENDOR_PAYEE_KEYS: string;
+  VENDOR_PAYEE_KID: string;
+  /** Daily run cut-off (IST HH:mm): payables accrued after it wait for the next working day. */
+  SETTLEMENT_CUTOFF_IST: string;
+  /** A run at or above this net (paise) needs a second, Super Admin approval (§20.3). */
+  SETTLEMENT_DUAL_CONTROL_PAISE: number;
+  /** Unpaid vendor money (paise) above which finance is alerted once a day. */
+  SETTLEMENT_EXPOSURE_CEILING_PAISE: number;
+}
+
+const offInTests = (parent: { NODE_ENV?: string }) => parent.NODE_ENV !== 'test';
+const HTTP_URL = Joi.string().uri({ scheme: ['http', 'https'] });
+const KEYS = /^[A-Za-z0-9_-]{1,16}:[A-Za-z0-9+/]{43}=(,[A-Za-z0-9_-]{1,16}:[A-Za-z0-9+/]{43}=)*$/;
+
+const schema = Joi.object<VendorConfig>({
+  DATABASE_URL: Joi.string()
+    .uri({ scheme: ['postgres', 'postgresql'] })
+    .required(),
+  // Small pool: vendor-service runs under mem_limit 384m (runtime limits rule).
+  DB_POOL_SIZE: Joi.number().integer().min(1).max(50).default(5),
+  REDIS_CACHE_URL: Joi.string()
+    .uri({ scheme: ['redis', 'rediss'] })
+    .default('redis://localhost:6379'),
+  DOCS_ENABLED: Joi.boolean().truthy('1').falsy('0'),
+  JWT_PUBLIC_KEY: Joi.string()
+    .base64()
+    .when('APP_ENV', { is: Joi.valid('dev', 'prod'), then: Joi.required() }),
+  JWT_KEY_ID: Joi.string().default('dev'),
+  JWT_ISSUER: Joi.string().default('farmx-auth'),
+  JWT_AUDIENCE: Joi.string().default('farmx'),
+  AUTH_SERVICE_URL: HTTP_URL.default('http://localhost:3001'),
+  INTERNAL_SERVICE_TOKEN: Joi.string().min(32),
+  WAREHOUSE_SERVICE_URL: HTTP_URL.default('http://localhost:3014'),
+  REDIS_QUEUE_URL: Joi.string()
+    .uri({ scheme: ['redis', 'rediss'] })
+    .default('redis://localhost:6380'),
+  RABBITMQ_URL: Joi.string()
+    .uri({ scheme: ['amqp', 'amqps'] })
+    .default('amqp://farmx:farmx@localhost:5672'),
+  EVENTS_ENABLED: Joi.boolean().truthy('1').falsy('0').default(offInTests),
+  JOBS_ENABLED: Joi.boolean().truthy('1').falsy('0').default(offInTests),
+  VENDOR_PAYEE_KEYS: Joi.string()
+    .pattern(KEYS)
+    .messages({
+      'string.pattern.base':
+        'VENDOR_PAYEE_KEYS must be "kid:base64[,kid:base64]" (kid 1–16 of A-Z a-z 0-9 _ -, key = 32 bytes base64)',
+    })
+    .when('APP_ENV', {
+      is: 'prod',
+      then: Joi.required(),
+      otherwise: Joi.string().default('dev:ZGV2LW9ubHktcGF5ZWUta2V5LW5vdC1mb3ItcHJvZCE='),
+    }),
+  VENDOR_PAYEE_KID: Joi.string()
+    .pattern(/^[A-Za-z0-9_-]{1,16}$/)
+    .when('APP_ENV', { is: 'prod', then: Joi.required(), otherwise: Joi.string().default('dev') }),
+  SETTLEMENT_CUTOFF_IST: Joi.string()
+    .pattern(/^([01]\d|2[0-3]):[0-5]\d$/)
+    .default('17:00'),
+  SETTLEMENT_DUAL_CONTROL_PAISE: Joi.number().integer().min(1).default(50_000_000),
+  SETTLEMENT_EXPOSURE_CEILING_PAISE: Joi.number().integer().min(1).default(500_000_000),
+}).custom((config: VendorConfig) => {
+  const kids = config.VENDOR_PAYEE_KEYS.split(',').map((pair) => pair.slice(0, pair.indexOf(':')));
+  if (new Set(kids).size !== kids.length) throw new Error('VENDOR_PAYEE_KEYS repeats a kid');
+  if (!kids.includes(config.VENDOR_PAYEE_KID))
+    throw new Error(`VENDOR_PAYEE_KID "${config.VENDOR_PAYEE_KID}" is not one of the VENDOR_PAYEE_KEYS kids`);
+  return config;
+});
+
+/** The root `.env` sets a generic PORT for the gateway; this service reads VENDOR_SERVICE_PORT. */
+export const loadConfig = (env: NodeJS.ProcessEnv = process.env): Readonly<VendorConfig> =>
+  createConfig<VendorConfig>(schema, {
+    env: { ...env, PORT: env.VENDOR_SERVICE_PORT ?? '3020', SERVICE_NAME: 'vendor-service' },
+  });
+
+export const docsEnabled = (config: Pick<VendorConfig, 'DOCS_ENABLED' | 'APP_ENV'>): boolean =>
+  config.DOCS_ENABLED ?? config.APP_ENV !== 'prod';

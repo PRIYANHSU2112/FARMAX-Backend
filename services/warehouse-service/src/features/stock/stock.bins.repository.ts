@@ -55,7 +55,10 @@ export class StockBinsRepository {
     this.db = db;
   }
 
-  use(where: { binIds: readonly string[] } | { warehouseId: string }, tx?: Tx): Promise<BinUseRow[]> {
+  use(
+    where: { binIds: readonly string[] } | { warehouseId: string },
+    tx?: Tx,
+  ): Promise<BinUseRow[]> {
     const filter =
       'binIds' in where
         ? Prisma.sql`p."binId" = ANY(${[...new Set(where.binIds)]}::uuid[])`
@@ -92,7 +95,13 @@ export class StockBinsRepository {
   }
 
   /** Inserts one open freeze per bin; returns the bins another count already froze. */
-  async freeze(tx: Tx, warehouseId: string, binIds: readonly string[], countTaskId: string, userId: string): Promise<string[]> {
+  async freeze(
+    tx: Tx,
+    warehouseId: string,
+    binIds: readonly string[],
+    countTaskId: string,
+    userId: string,
+  ): Promise<string[]> {
     const bins = [...new Set(binIds)];
     const got = await tx.$queryRaw<{ binId: string }[]>`
       INSERT INTO "warehouse_bin_freezes" ("id", "warehouseId", "binId", "countTaskId", "frozenBy", "frozenAt")
@@ -104,9 +113,19 @@ export class StockBinsRepository {
     return binIds.filter((b) => !ok.has(b));
   }
 
-  async releaseFreezes(tx: Tx, countTaskId: string, binIds: readonly string[] | null, reason: string, userId: string | null): Promise<number> {
+  async releaseFreezes(
+    tx: Tx,
+    countTaskId: string,
+    binIds: readonly string[] | null,
+    reason: string,
+    userId: string | null,
+  ): Promise<number> {
     const r = await tx.wmsBinFreeze.updateMany({
-      where: { countTaskId, releasedAt: null, ...(binIds === null ? {} : { binId: { in: [...binIds] } }) },
+      where: {
+        countTaskId,
+        releasedAt: null,
+        ...(binIds === null ? {} : { binId: { in: [...binIds] } }),
+      },
       data: { releasedAt: new Date(), releasedBy: userId, releaseReason: reason },
     });
     return r.count;
@@ -114,13 +133,20 @@ export class StockBinsRepository {
 
   /** Open freezes of a count (bins still frozen). */
   async frozenOf(countTaskId: string, tx?: Tx): Promise<string[]> {
-    const rows = await (tx ?? this.db).wmsBinFreeze.findMany({ where: { countTaskId, releasedAt: null }, select: { binId: true } });
+    const rows = await (tx ?? this.db).wmsBinFreeze.findMany({
+      where: { countTaskId, releasedAt: null },
+      select: { binId: true },
+    });
     return rows.map((r) => r.binId);
   }
 
   /** Open freezes per count (alerts: bins frozen too long). */
   async openFreezeCounts(): Promise<Map<string, number>> {
-    const rows = await this.db.wmsBinFreeze.groupBy({ by: ['countTaskId'], where: { releasedAt: null }, _count: { _all: true } });
+    const rows = await this.db.wmsBinFreeze.groupBy({
+      by: ['countTaskId'],
+      where: { releasedAt: null },
+      _count: { _all: true },
+    });
     return new Map(rows.map((r) => [r.countTaskId, r._count._all]));
   }
 
@@ -137,7 +163,11 @@ export class StockBinsRepository {
 
   /** SKUs of an ABC class at a warehouse (class set by the nightly velocity job). */
   async variantsOfAbc(warehouseId: string, abcClass: string): Promise<string[]> {
-    const rows = await this.db.wmsStockSummary.findMany({ where: { warehouseId, abcClass }, select: { variantId: true }, take: 5000 });
+    const rows = await this.db.wmsStockSummary.findMany({
+      where: { warehouseId, abcClass },
+      select: { variantId: true },
+      take: 5000,
+    });
     return rows.map((r) => r.variantId);
   }
 
@@ -167,7 +197,9 @@ export class StockBinsRepository {
    * PICK_FACE bins under their min: AVAILABLE of the bin's fixed SKU (replenishment job). `bins`
    * come from storage (id, fixed variant, min / max).
    */
-  async availableOf(pairs: readonly { binId: string; variantId: string }[]): Promise<Map<string, number>> {
+  async availableOf(
+    pairs: readonly { binId: string; variantId: string }[],
+  ): Promise<Map<string, number>> {
     if (pairs.length === 0) return new Map();
     const rows = await this.db.$queryRaw<{ binId: string; variantId: string; qty: number }[]>`
       SELECT p."binId", p."variantId", sum(p."available")::int AS "qty"
@@ -179,7 +211,15 @@ export class StockBinsRepository {
 
   /** AVAILABLE, released stock of a SKU in storage bins of a warehouse, FEFO (replenishment source). */
   sources(warehouseId: string, variantId: string, excludeBinId: string) {
-    return this.db.$queryRaw<{ positionId: string; binId: string; batchId: string; available: number; expiryDate: Date | null }[]>`
+    return this.db.$queryRaw<
+      {
+        positionId: string;
+        binId: string;
+        batchId: string;
+        available: number;
+        expiryDate: Date | null;
+      }[]
+    >`
       SELECT p."id" AS "positionId", p."binId", p."batchId", p."available", p."expiryDate"
       FROM "warehouse_stock_positions" p
       WHERE p."warehouseId" = ${warehouseId}::uuid AND p."variantId" = ${variantId}::uuid

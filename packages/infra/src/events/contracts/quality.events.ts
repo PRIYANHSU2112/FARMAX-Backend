@@ -74,6 +74,11 @@ export interface QualityBatchStateChangedV1 {
   certificateStatus: QualityCertificateStatusV1;
   coaRef: string | null;
   version: number;
+  /**
+   * D-76 (additive): bumped on every emit of this batch; keep the certificate copy of the
+   * highest value. Absent on events written before the field existed.
+   */
+  certSeq?: number;
 }
 
 /** An independent COA was approved (published to customers). */
@@ -100,6 +105,8 @@ export interface QualityBatchRecalledV1 {
   cnNos: string[];
   /** Buyers known so far; later buyers get their own event (deduped per decision × user). */
   buyers: { userId: string; orderId: string; orderNo: string }[];
+  /** D-77 W14.11: re-send round (> 0 = a reminder to buyers who have not acknowledged). */
+  resend?: number;
 }
 
 export interface QualityEventMap {

@@ -2,4 +2,4 @@
 export { approvalsModule } from './approvals.module.js';
 export { APPROVALS_AREA } from './approvals.docs.js';
 export type { ApprovalsService, TierDecision } from './approvals.service.js';
-export { APPROVAL_SUBJECTS, type ApprovalSubject, type Measure } from './approvals.rules.js';
+export { APPROVAL_SUBJECTS, APPROVER_PERMISSIONS, type ApprovalSubject, type Measure } from './approvals.rules.js';

@@ -87,32 +87,116 @@ export const waiverSchema = {
     note: NOTE,
   }),
 };
-export const ruleSchema = {
-  params: Joi.object({
-    key: Joi.string()
-      .trim()
-      .pattern(/^[A-Z][A-Z0-9_]{1,39}$/)
-      .required(),
+const RULE_KEY = Joi.string()
+  .trim()
+  .pattern(/^[A-Z][A-Z0-9_]{1,39}$/);
+const APPLIES = Joi.object({
+  drugSchedules: Joi.array().items(Joi.string().trim().max(4)).max(10),
+  antimicrobial: Joi.boolean(),
+  vetConsult: Joi.boolean(),
+  hazardous: Joi.boolean(),
+  hazardClasses: Joi.array().items(Joi.string().trim().max(40)).max(20),
+}).min(1);
+const CHECKS = Joi.array()
+  .items(Joi.string().valid(...CHECK_TYPES))
+  .min(1)
+  .unique();
+const RULE_FIELDS = {
+  name: Joi.string().trim().min(3).max(120),
+  appliesWhen: APPLIES,
+  requiredChecks: CHECKS,
+  legalBasis: Joi.string().trim().max(200).allow(null),
+  periodLimitQty: Joi.number().integer().min(1).allow(null),
+  isActive: Joi.boolean(),
+  effectiveFrom: Joi.date().iso().raw(),
+};
+const REASON = Joi.string().trim().min(5).max(500);
+const versionOnly = { params: caseParams.params, body: Joi.object({ expectedVersion: VERSION.required() }) };
+
+/** D-77 W20.06 rule versions. */
+export const rulesQuery = {
+  querystring: Joi.object({
+    ruleKey: RULE_KEY,
+    status: Joi.string().pattern(/^(DRAFT|PENDING_APPROVAL|APPROVED|REJECTED)(,(DRAFT|PENDING_APPROVAL|APPROVED|REJECTED))*$/),
+    ...PAGING,
   }),
+};
+export const ruleCreateSchema = {
   body: Joi.object({
-    name: Joi.string().trim().min(3).max(120).required(),
-    appliesWhen: Joi.object({
-      drugSchedules: Joi.array().items(Joi.string().trim().max(4)).max(10),
-      antimicrobial: Joi.boolean(),
-      vetConsult: Joi.boolean(),
-      hazardous: Joi.boolean(),
-      hazardClasses: Joi.array().items(Joi.string().trim().max(40)).max(20),
-    })
-      .min(1)
-      .required(),
-    requiredChecks: Joi.array()
-      .items(Joi.string().valid(...CHECK_TYPES))
-      .min(1)
-      .unique()
-      .required(),
-    legalBasis: Joi.string().trim().max(200).allow(null),
-    periodLimitQty: Joi.number().integer().min(1).allow(null),
-    isActive: Joi.boolean(),
+    ruleKey: RULE_KEY.required(),
+    ...RULE_FIELDS,
+    name: RULE_FIELDS.name.required(),
+    appliesWhen: APPLIES.required(),
+    requiredChecks: CHECKS.required(),
+    effectiveFrom: RULE_FIELDS.effectiveFrom.required(),
+  }),
+};
+export const rulePatchSchema = {
+  params: caseParams.params,
+  body: Joi.object({ expectedVersion: VERSION.required(), ...RULE_FIELDS }).min(2),
+};
+export const ruleSubmitSchema = versionOnly;
+export const ruleApproveSchema = {
+  params: caseParams.params,
+  body: Joi.object({ expectedVersion: VERSION.required(), note: NOTE }),
+};
+export const ruleRejectSchema = {
+  params: caseParams.params,
+  body: Joi.object({ expectedVersion: VERSION.required(), reason: REASON.required() }),
+};
+
+/** D-77 W20.07 buyer licence register. */
+export const licencesQuery = {
+  querystring: Joi.object({ customerUserId: ID, q: Joi.string().trim().min(2).max(60), ...PAGING }),
+};
+
+/** D-77 W20.01 queue + review marks. */
+export const queueQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    type: Joi.string().valid('ORD', 'EWB', 'TRF', 'RTV'),
+    q: Joi.string().trim().min(1).max(40),
+    ...PAGING,
+  }),
+};
+export const reviewSchema = {
+  body: Joi.object({
+    targetType: Joi.string().valid('CASE', 'EWAY_BILL', 'TRANSFER_DOC', 'VENDOR_RETURN').required(),
+    targetId: ID.required(),
+    remarks: REASON.required(),
+  }),
+};
+
+/** D-77 W20.03 e-way bill register. */
+export const ewayQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    status: Joi.string().valid('ACTIVE', 'EXPIRING', 'EXPIRED', 'CANCELLED'),
+    subjectType: Joi.string().valid('SHIPMENT', 'TRANSFER', 'RTV'),
+    q: Joi.string().trim().min(2).max(40),
+    ...PAGING,
+  }),
+};
+export const ewayPartBSchema = {
+  params: caseParams.params,
+  body: Joi.object({
+    expectedVersion: VERSION.required(),
+    vehicleNo: Joi.string()
+      .trim()
+      .pattern(/^[A-Za-z]{2}\s?\d{1,2}\s?[A-Za-z]{0,3}\s?\d{1,4}$/)
+      .required()
+      .messages({ 'string.pattern.base': 'must be a vehicle registration number, e.g. AP39TB1234' }),
+    reason: REASON.required(),
+  }),
+};
+export const ewayExtendSchema = {
+  params: caseParams.params,
+  body: Joi.object({
+    expectedVersion: VERSION.required(),
+    validUntil: Joi.date().iso().raw().required(),
+    reason: REASON.required(),
+    remainingKm: Joi.number().integer().min(1).max(4000).required(),
+    currentPlace: Joi.string().trim().min(2).max(120).required(),
   }),
 };
 export const inspectorPutSchema = {

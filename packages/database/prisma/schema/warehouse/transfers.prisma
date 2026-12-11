@@ -1,0 +1,153 @@
+/// D-77 W12: transfer scans, documents, claims, lanes and replenishment suggestions.
+
+/// One scan at the source (OUT) or destination (IN). A unit / carton unit is counted once per stage.
+model WmsTransferScan {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  transferId String   @db.Uuid
+  /// OUT · IN
+  stage      String   @db.VarChar(3)
+  lineNo     Int
+  code       String   @db.VarChar(80)
+  /// Unit QR code (units, carton units) or a random key for a batch-level quantity scan.
+  unitKey    String   @db.VarChar(80)
+  qty        Int
+  scannedBy  String   @db.Uuid
+  scannedAt  DateTime @default(now())
+
+  @@unique([transferId, stage, unitKey])
+  @@index([transferId, stage, lineNo])
+  @@map("warehouse_transfer_scans")
+}
+
+/// W12.08 delivery challan (same GSTIN) or stock-transfer invoice (different GSTIN). Immutable once
+/// issued except the cancel columns (trigger); one ISSUED document per transfer (partial unique).
+model WmsTransferDoc {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  transferId    String    @db.Uuid
+  /// DC · STI
+  kind          String    @db.VarChar(3)
+  docNo         String    @unique @db.VarChar(20)
+  sourceGstin   String    @db.VarChar(15)
+  destGstin     String    @db.VarChar(15)
+  /// SAME_GSTIN · INTER_GSTIN
+  treatment     String    @db.VarChar(12)
+  valuePaise    BigInt
+  taxPaise      BigInt    @default(0)
+  /// Line snapshot: variant, sku, hsn, batch, qty, unit cost, value, gst rate.
+  lines         Json
+  ewayRequired  Boolean
+  /// 12-digit NIC e-way bill number (entered from the portal; required when ewayRequired).
+  ewayNo        String?   @db.VarChar(12)
+  /// ISSUED · CANCELLED
+  status        String    @default("ISSUED") @db.VarChar(10)
+  issuedBy      String    @db.Uuid
+  issuedAt      DateTime  @default(now())
+  cancelReason  String?   @db.VarChar(500)
+  cancelledBy   String?   @db.Uuid
+  cancelledAt   DateTime?
+
+  @@index([transferId, issuedAt])
+  @@map("warehouse_transfer_docs")
+}
+
+enum WmsTransferClaimStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+/// W12.10 variance claim (TCL-): short / damaged quantity of a received transfer. Approval moves stock.
+model WmsTransferClaim {
+  id           String                 @id @default(uuid(7)) @db.Uuid
+  claimNo      String                 @unique @db.VarChar(20)
+  transferId   String                 @db.Uuid
+  status       WmsTransferClaimStatus @default(DRAFT)
+  /// CARRIER · SOURCE · DESTINATION (BL-17 point of loss; carrier recovery is Future).
+  liableParty  String                 @db.VarChar(12)
+  reason       String                 @db.VarChar(500)
+  evidenceKeys String[]               @default([])
+  /// true = drafted by the receipt itself (short receipt).
+  auto         Boolean                @default(false)
+  createdBy    String?                @db.Uuid
+  submittedBy  String?                @db.Uuid
+  submittedAt  DateTime?
+  decidedBy    String?                @db.Uuid
+  decidedAt    DateTime?
+  decisionNote String?                @db.VarChar(500)
+  version      Int                    @default(0)
+  createdAt    DateTime               @default(now())
+  updatedAt    DateTime               @updatedAt
+
+  lines WmsTransferClaimLine[]
+
+  @@index([status, createdAt])
+  @@index([transferId])
+  @@map("warehouse_transfer_claims")
+}
+
+model WmsTransferClaimLine {
+  claimId String @db.Uuid
+  /// Transfer line number.
+  lineNo  Int
+  /// SHORT (never arrived) · DAMAGED (arrived unusable)
+  type    String @db.VarChar(8)
+  qty     Int
+
+  claim WmsTransferClaim @relation(fields: [claimId], references: [id], onDelete: Cascade)
+
+  @@id([claimId, lineNo, type])
+  @@map("warehouse_transfer_claim_lines")
+}
+
+/// W12.09 inter-node replenishment rule: keep the destination above its reorder point from the source,
+/// never taking the source below its minimum.
+model WmsTransferLane {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  sourceWarehouseId String   @db.Uuid
+  destWarehouseId   String   @db.Uuid
+  variantId         String   @db.Uuid
+  sourceMinQty      Int
+  destReorderPoint  Int
+  /// Order-up-to level (default 2 × reorder point).
+  destTargetQty     Int
+  /// REORDER_POINT · DEMAND (target = max(target, 30-day issues / 30 × coverDays))
+  ruleType          String   @db.VarChar(14)
+  coverDays         Int      @default(14)
+  active            Boolean  @default(true)
+  version           Int      @default(0)
+  updatedBy         String?  @db.Uuid
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([sourceWarehouseId, destWarehouseId, variantId])
+  @@index([destWarehouseId, active])
+  @@map("warehouse_transfer_lanes")
+}
+
+/// W21.08 engine suggestion: one per lane and IST run day.
+model WmsReplenishmentSuggestion {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  laneId            String    @db.Uuid
+  runDate           DateTime  @db.Date
+  sourceWarehouseId String    @db.Uuid
+  destWarehouseId   String    @db.Uuid
+  variantId         String    @db.Uuid
+  destAvailable     Int
+  inboundQty        Int
+  sourceAvailable   Int
+  targetQty         Int
+  suggestedQty      Int
+  /// OPEN · APPROVED · FLAGGED · DISMISSED
+  status            String    @default("OPEN") @db.VarChar(10)
+  flagReason        String?   @db.VarChar(500)
+  restockRequestId  String?   @unique @db.Uuid
+  decidedBy         String?   @db.Uuid
+  decidedAt         DateTime?
+  createdAt         DateTime  @default(now())
+
+  @@unique([laneId, runDate])
+  @@index([destWarehouseId, status, runDate])
+  @@map("warehouse_replenishment_suggestions")
+}

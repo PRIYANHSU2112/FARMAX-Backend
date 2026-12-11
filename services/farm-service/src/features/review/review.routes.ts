@@ -1,3 +1,5 @@
+import { approvalSlaDocs } from '@farmx/common/metrics';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync } from 'fastify';
@@ -48,6 +50,24 @@ export const reviewAdminRoutes: FastifyPluginAsync = async (app) => {
     { schema: { ...queueSchema, ...routeDocs(REVIEW_DOCS.queue) }, preHandler: guard },
     async (req) =>
       paginated(await req.diScope.resolve('reviewService').queue(req.query, actorOf(req).userId)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/review-queue/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: REVIEW_DOCS.queue.tag,
+            queue: 'duplicate-farm review',
+            permission: 'customers.verify',
+            rule: 'Entry = a farm that looks like another farm is submitted; decision = the case is resolved. SLA = the review hours each case is opened with (clock hours, REVIEW_SLA_HOURS).',
+          }),
+        ),
+      },
+      preHandler: guard,
+    },
+    async (req) => ok(await req.diScope.resolve('reviewService').duplicateSla(req.query)),
   );
   app.get<{ Params: { caseId: string } }>(
     '/review-cases/:caseId',

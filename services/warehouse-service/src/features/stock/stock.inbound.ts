@@ -65,7 +65,8 @@ const ctx = (
 
 /** Same owner dims as the CN line (FARMX stock carries no vendor). */
 const sameOwner = (p: PositionRow, l: CnLineRow) =>
-  p.ownerType === l.ownerType && (p.vendorId ?? null) === (l.ownerType === 'FARMX' ? null : l.vendorId);
+  p.ownerType === l.ownerType &&
+  (p.vendorId ?? null) === (l.ownerType === 'FARMX' ? null : l.vendorId);
 
 /**
  * D-74 decision 1 (CN at unload, GRN later), stock side. Every method runs INSIDE the caller's
@@ -124,7 +125,12 @@ export class StockInbound {
         sup?.requiresUnitQr === true || v.categoryPath.some((c) => serializedCats.has(c));
       const batch = await stockService.upsertBatch(
         tx,
-        { variantId: l.variantId, batchNo: l.batchNo, mfgDate: l.mfgDate, expiryDate: l.expiryDate },
+        {
+          variantId: l.variantId,
+          batchNo: l.batchNo,
+          mfgDate: l.mfgDate,
+          expiryDate: l.expiryDate,
+        },
         vendorId,
         serialize,
         i,
@@ -176,11 +182,7 @@ export class StockInbound {
       receivedBy: caller.userId,
       lines,
     });
-    await stockEngine.apply(
-      tx,
-      moves,
-      ctx(caller, 'RECEIPT', cnNo, receiptId, null, 'system'),
-    );
+    await stockEngine.apply(tx, moves, ctx(caller, 'RECEIPT', cnNo, receiptId, null, 'system'));
     for (const [variantId, u] of unposted)
       await this.repo.bumpSummary(tx, input.warehouseId, variantId, u.p, u.r);
     if (input.restockRequestId !== null)
@@ -227,9 +229,13 @@ export class StockInbound {
       if (h.qty <= 0) continue;
       const l = this.line(cn.lines, h.lineNo);
       if (h.qty > l.pendingGrnQty)
-        throw conflict('HOLD_EXCEEDS_PENDING', `Line ${h.lineNo} has ${l.pendingGrnQty} units waiting`, {
-          lineNo: h.lineNo,
-        });
+        throw conflict(
+          'HOLD_EXCEEDS_PENDING',
+          `Line ${h.lineNo} has ${l.pendingGrnQty} units waiting`,
+          {
+            lineNo: h.lineNo,
+          },
+        );
       await this.take(tx, caller, cn.head.warehouseId, l, h.qty, 'QC_HOLD', 'QUARANTINED', {
         type: 'QUARANTINE',
         kind: 'QC',
@@ -255,7 +261,13 @@ export class StockInbound {
       await this.repo.setLine(tx, receiptId, l.lineNo, { pending: -acc, grnAcceptedQty: acc });
       await this.repo.bumpSummary(tx, wh, l.variantId, -acc, 0);
       accepted.set(l.variantId, (accepted.get(l.variantId) ?? 0) + acc);
-      out.push({ lineNo: l.lineNo, variantId: l.variantId, batchId: l.batchId, accepted: acc, autoReleased: 0 });
+      out.push({
+        lineNo: l.lineNo,
+        variantId: l.variantId,
+        batchId: l.batchId,
+        accepted: acc,
+        autoReleased: 0,
+      });
     }
     await this.repo.setHead(tx, receiptId, {
       grnNo,
@@ -263,15 +275,26 @@ export class StockInbound {
       grnPostedBy: caller.userId,
     });
     if (cn.head.restockRequestId !== null)
-      await this.deps.restockService.applyGrn(tx, cn.head.restockRequestId, [...accepted].map(([variantId, qty]) => ({ variantId, qty })));
+      await this.deps.restockService.applyGrn(
+        tx,
+        cn.head.restockRequestId,
+        [...accepted].map(([variantId, qty]) => ({ variantId, qty })),
+      );
     const states = new Map(
-      (await this.deps.stockRepository.batches(cn.lines.map((l) => l.batchId), tx)).map((b) => [b.id, b]),
+      (
+        await this.deps.stockRepository.batches(
+          cn.lines.map((l) => l.batchId),
+          tx,
+        )
+      ).map((b) => [b.id, b]),
     );
     for (const o of out) {
       const b = states.get(o.batchId);
       if (o.accepted === 0 || b?.qualityState !== 'RELEASED' || b.qualityBlocked) continue;
       o.autoReleased = (
-        await this.releaseInTx(tx, caller, wh, o.batchId, o.accepted, grnNo, 'system', { strict: false })
+        await this.releaseInTx(tx, caller, wh, o.batchId, o.accepted, grnNo, 'system', {
+          strict: false,
+        })
       ).qty;
     }
     return { grnNo, lines: out };
@@ -292,7 +315,11 @@ export class StockInbound {
     if (cn === null) throw new NotFoundError('Receipt');
     const l = this.line(cn.lines, lineNo);
     if (qty > l.rejectedUnpostedQty)
-      throw conflict('EXCEEDS_REJECTED', `Line ${lineNo} has ${l.rejectedUnpostedQty} rejected units`, { lineNo });
+      throw conflict(
+        'EXCEEDS_REJECTED',
+        `Line ${lineNo} has ${l.rejectedUnpostedQty} rejected units`,
+        { lineNo },
+      );
     await this.take(tx, caller, cn.head.warehouseId, l, qty, 'QUARANTINED', 'WRITTEN_OFF', {
       type: 'WRITE_OFF',
       kind: 'DSP',
@@ -319,11 +346,28 @@ export class StockInbound {
           cnNo: cn.head.cnNo,
           lineNo: l.lineNo,
         });
-      const base = { type: 'RECEIPT_VOID' as const, kind: 'RECEIPT_VOID', refNo: cn.head.cnNo, refId: receiptId, reason, enforce: 'none' as const };
+      const base = {
+        type: 'RECEIPT_VOID' as const,
+        kind: 'RECEIPT_VOID',
+        refNo: cn.head.cnNo,
+        refId: receiptId,
+        reason,
+        enforce: 'none' as const,
+      };
       if (l.pendingGrnQty > 0)
         await this.take(tx, caller, wh, l, l.pendingGrnQty, 'QC_HOLD', 'RECEIVED', base, true);
       if (l.rejectedUnpostedQty > 0)
-        await this.take(tx, caller, wh, l, l.rejectedUnpostedQty, 'QUARANTINED', 'RECEIVED', base, true);
+        await this.take(
+          tx,
+          caller,
+          wh,
+          l,
+          l.rejectedUnpostedQty,
+          'QUARANTINED',
+          'RECEIVED',
+          base,
+          true,
+        );
       await this.repo.setLine(tx, receiptId, l.lineNo, {
         pending: -l.pendingGrnQty,
         rejected: -l.rejectedUnpostedQty,
@@ -390,7 +434,13 @@ export class StockInbound {
     for (const p of src) {
       const n = Math.min(left, p.qcHold);
       if (n <= 0) continue;
-      moves.push({ type: 'QC_RELEASE', from: 'QC_HOLD', to: 'AVAILABLE', qty: n, source: { id: p.id } });
+      moves.push({
+        type: 'QC_RELEASE',
+        from: 'QC_HOLD',
+        to: 'AVAILABLE',
+        qty: n,
+        source: { id: p.id },
+      });
       left -= n;
       if (left === 0) break;
     }
@@ -408,7 +458,12 @@ export class StockInbound {
    */
   async localReleaseBlockers(
     warehouseId: string,
-    b: { id: string; qualityBlocked: boolean; qualityState: string | null; certificateStatus: string },
+    b: {
+      id: string;
+      qualityBlocked: boolean;
+      qualityState: string | null;
+      certificateStatus: string;
+    },
   ): Promise<string[]> {
     const blockers: string[] = [];
     if ((await this.repo.postedAccepted(warehouseId, b.id)) === 0) blockers.push('GRN_NOT_POSTED');
@@ -429,7 +484,11 @@ export class StockInbound {
     const inBins = all
       .filter((p) => binId === undefined || p.binId === binId)
       .reduce((s, p) => s + p.qcHold, 0);
-    return { qcHold: inBins, pendingGrn: pending, releasable: Math.max(0, Math.min(inBins, total - pending)) };
+    return {
+      qcHold: inBins,
+      pendingGrn: pending,
+      releasable: Math.max(0, Math.min(inBins, total - pending)),
+    };
   }
 
   // ── reads for the receiving / labels screens ──
@@ -500,9 +559,13 @@ export class StockInbound {
       if (left === 0) break;
     }
     if (left > 0)
-      throw conflict('STOCK_ALREADY_MOVED', `Only ${qty - left} of ${qty} units are still ${from}`, {
-        lineNo: l.lineNo,
-      });
+      throw conflict(
+        'STOCK_ALREADY_MOVED',
+        `Only ${qty - left} of ${qty} units are still ${from}`,
+        {
+          lineNo: l.lineNo,
+        },
+      );
     await this.deps.stockEngine.apply(
       tx,
       moves,

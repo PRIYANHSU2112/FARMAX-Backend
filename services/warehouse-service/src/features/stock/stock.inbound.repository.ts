@@ -62,8 +62,9 @@ export class StockInboundRepository {
   /** CN lines of several receipts (no lock): inspection / verification / labels screens. */
   linesOf(receiptIds: readonly string[], tx?: Tx): Promise<CnLineRow[]> {
     if (receiptIds.length === 0) return Promise.resolve([]);
-    return withPrismaErrors(() =>
-      (tx ?? this.db).$queryRaw<CnLineRow[]>`
+    return withPrismaErrors(
+      () =>
+        (tx ?? this.db).$queryRaw<CnLineRow[]>`
         SELECT "receiptId", "lineNo", "variantId", "batchId", "binId", "qty", "ownerType"::text AS "ownerType",
                "vendorId", "pendingGrnQty", "rejectedUnpostedQty", "grnAcceptedQty"
         FROM "warehouse_receipt_lines" WHERE "receiptId" = ANY(${[...receiptIds]}::uuid[])
@@ -83,8 +84,9 @@ export class StockInboundRepository {
 
   headsOf(receiptIds: readonly string[], tx?: Tx): Promise<CnHeadRow[]> {
     if (receiptIds.length === 0) return Promise.resolve([]);
-    return withPrismaErrors(() =>
-      (tx ?? this.db).$queryRaw<CnHeadRow[]>`
+    return withPrismaErrors(
+      () =>
+        (tx ?? this.db).$queryRaw<CnHeadRow[]>`
         SELECT "id", "cnNo", "warehouseId", "vendorId", "restockRequestId", "receivingId", "grnNo", "voidedAt", "receivedAt"
         FROM "warehouse_receipts" WHERE "id" = ANY(${[...receiptIds]}::uuid[]) ORDER BY "cnNo"`,
     );
@@ -199,7 +201,7 @@ export class StockInboundRepository {
     const rows = await this.db.$queryRaw<{ inbound: bigint; outbound: bigint; adjust: bigint }[]>(
       Prisma.sql`
       SELECT COALESCE(SUM("qty") FILTER (WHERE "type" IN ('RECEIPT','TRANSFER_IN','RETURN','OPENING')), 0) AS "inbound",
-             COALESCE(SUM("qty") FILTER (WHERE "type" IN ('ISSUE','TRANSFER_OUT','WRITE_OFF','RECEIPT_VOID')), 0) AS "outbound",
+             COALESCE(SUM("qty") FILTER (WHERE "type" IN ('ISSUE','TRANSFER_OUT','WRITE_OFF','RECEIPT_VOID','VENDOR_RETURN')), 0) AS "outbound",
              COALESCE(SUM(CASE WHEN "type" = 'ADJUSTMENT' THEN
                (CASE WHEN "toStatus" IS NULL THEN -"qty" WHEN "fromStatus" IS NULL THEN "qty" ELSE 0 END) END), 0) AS "adjust"
       FROM "warehouse_stock_movements"

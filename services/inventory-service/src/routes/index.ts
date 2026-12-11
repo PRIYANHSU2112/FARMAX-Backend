@@ -4,8 +4,10 @@ import type { InventoryConfig } from '../config/index.js';
 import { auditModule } from '../features/audit/index.js';
 import { projectionsModule } from '../features/projections/index.js';
 import {
+  ADMIN_INVENTORY_METRICS_TAG,
   ADMIN_RESERVATIONS_TAG,
   reservationsInternalModule,
+  reservationsMetricsModule,
   reservationsModule,
 } from '../features/reservations/index.js';
 import { ADMIN_SETTINGS_TAG, settingsModule } from '../features/settings/index.js';
@@ -26,6 +28,7 @@ export const features: readonly ServiceModule[] = [
   stockInternalModule,
   reservationsModule,
   reservationsInternalModule,
+  reservationsMetricsModule,
 ];
 
 /** Spec only (`/api-docs.json`); the gateway merges it into the single FarmX Swagger UI. */
@@ -45,6 +48,10 @@ export const createDocsOptions = (config: InventoryConfig): DocsOptions => ({
       name: ADMIN_RESERVATIONS_TAG,
       description:
         'Order stock reservations (ACTIVE → COMMITTED → ISSUED / RELEASED / EXPIRED / REJECTED) and force release.',
+    },
+    {
+      name: ADMIN_INVENTORY_METRICS_TAG,
+      description: 'D-76 marketplace metrics owned by inventory: match rate (#12).',
     },
     {
       name: ADMIN_SETTINGS_TAG,

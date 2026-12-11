@@ -53,18 +53,26 @@ export class FloorStorage {
 
   // ── grid (02.88) ──
 
-  async grid(caller: Caller, warehouseId: string, f: { zoneId?: string; purpose?: string; q?: string; fresh?: boolean }) {
+  async grid(
+    caller: Caller,
+    warehouseId: string,
+    f: { zoneId?: string; purpose?: string; q?: string; fresh?: boolean },
+  ) {
     await this.deps.warehousesService.requireVisible(caller, warehouseId, 'inventory.view');
     const key = JSON.stringify([warehouseId, f.zoneId, f.purpose, f.q?.trim().toUpperCase()]);
     const hit = this.memo.get(key);
-    if (f.fresh !== true && hit !== undefined && Date.now() - hit.at < GRID_TTL_MS) return hit.value;
+    if (f.fresh !== true && hit !== undefined && Date.now() - hit.at < GRID_TTL_MS)
+      return hit.value;
     const value = await this.buildGrid(warehouseId, f);
     if (this.memo.size > 500) this.memo.clear();
     this.memo.set(key, { at: Date.now(), value });
     return value;
   }
 
-  private async buildGrid(warehouseId: string, f: { zoneId?: string; purpose?: string; q?: string }) {
+  private async buildGrid(
+    warehouseId: string,
+    f: { zoneId?: string; purpose?: string; q?: string },
+  ) {
     const d = this.deps;
     const all = await d.storageService.compatBins(warehouseId, null);
     const ids = all.map((b) => b.id);
@@ -79,20 +87,34 @@ export class FloorStorage {
     const q = f.q?.trim().toUpperCase();
     let match: ((b: BinFacts) => boolean) | null = null;
     if (q !== undefined && q !== '') {
-      const [variants, batches] = await Promise.all([d.stockService.searchVariants(q, 50), d.stockService.batchIdsByNo(q)]);
+      const [variants, batches] = await Promise.all([
+        d.stockService.searchVariants(q, 50),
+        d.stockService.batchIdsByNo(q),
+      ]);
       const vs = new Set(variants.map((v) => v.variantId));
       const bs = new Set(batches);
       match = (b) => {
         const u = use.get(b.id);
-        return b.code.startsWith(q) || (u?.variants.some((v) => vs.has(v)) ?? false) || (u?.batches.some((x) => bs.has(x)) ?? false);
+        return (
+          b.code.startsWith(q) ||
+          (u?.variants.some((v) => vs.has(v)) ?? false) ||
+          (u?.batches.some((x) => bs.has(x)) ?? false)
+        );
       };
     }
     const cells = all
-      .filter((b) => (f.zoneId === undefined || b.zoneId === f.zoneId) && (f.purpose === undefined || b.rack.zone.purpose === f.purpose))
+      .filter(
+        (b) =>
+          (f.zoneId === undefined || b.zoneId === f.zoneId) &&
+          (f.purpose === undefined || b.rack.zone.purpose === f.purpose),
+      )
       .filter((b) => match === null || match(b))
       .map((b) => {
         const u = use.get(b.id) ?? StockBins.EMPTY;
-        const fill = fillPct({ units: u.units, kg: u.kg, m3: u.m3 }, { units: b.maxUnits, kg: Number(b.maxWeightKg), m3: Number(b.volumeM3) });
+        const fill = fillPct(
+          { units: u.units, kg: u.kg, m3: u.m3 },
+          { units: b.maxUnits, kg: Number(b.maxWeightKg), m3: Number(b.volumeM3) },
+        );
         return {
           b,
           cell: {
@@ -116,7 +138,11 @@ export class FloorStorage {
           },
         };
       });
-    interface Rack { id: string; code: string; bins: (typeof cells)[number]['cell'][] }
+    interface Rack {
+      id: string;
+      code: string;
+      bins: (typeof cells)[number]['cell'][];
+    }
     const zones = new Map<string, { zone: Zone; racks: Map<string, Rack> }>();
     for (const { b, cell } of cells) {
       const z = zones.get(b.zoneId) ?? { zone: b.rack.zone, racks: new Map<string, Rack>() };
@@ -138,7 +164,9 @@ export class FloorStorage {
         frozen: states.filter((s) => s === 'FROZEN').length,
       },
       zones: [...zones.values()]
-        .sort((a, b) => a.zone.sortOrder - b.zone.sortOrder || a.zone.code.localeCompare(b.zone.code))
+        .sort(
+          (a, b) => a.zone.sortOrder - b.zone.sortOrder || a.zone.code.localeCompare(b.zone.code),
+        )
         .map(({ zone, racks }) => ({
           id: zone.id,
           code: zone.code,
@@ -157,7 +185,8 @@ export class FloorStorage {
 
   private async mustBin(caller: Caller, binId: string, key = 'inventory.view'): Promise<BinFacts> {
     const facts = (await this.deps.storageService.binFacts([binId])).get(binId);
-    if (facts === undefined || !caller.access.can('inventory.view', facts.warehouseId)) throw new NotFoundError('Bin');
+    if (facts === undefined || !caller.access.can('inventory.view', facts.warehouseId))
+      throw new NotFoundError('Bin');
     caller.access.require(key, facts.warehouseId);
     const [b] = await this.deps.storageService.compatBins(facts.warehouseId, [binId]);
     if (b === undefined) throw new NotFoundError('Bin');
@@ -174,13 +203,22 @@ export class FloorStorage {
       this.deps.floorRepository.allocations([binId], null),
     ]);
     const u = use.get(binId) ?? StockBins.EMPTY;
-    const fill = fillPct({ units: u.units, kg: u.kg, m3: u.m3 }, { units: b.maxUnits, kg: Number(b.maxWeightKg), m3: Number(b.volumeM3) });
+    const fill = fillPct(
+      { units: u.units, kg: u.kg, m3: u.m3 },
+      { units: b.maxUnits, kg: Number(b.maxWeightKg), m3: Number(b.volumeM3) },
+    );
     const z = b.rack.zone;
     return {
       id: b.id,
       code: b.code,
       path: `${z.name} › ${b.rack.code} › ${b.code}`,
-      zone: { id: z.id, code: z.code, name: z.name, chip: chipOf(z), temperatureClass: z.temperatureClass },
+      zone: {
+        id: z.id,
+        code: z.code,
+        name: z.name,
+        chip: chipOf(z),
+        temperatureClass: z.temperatureClass,
+      },
       rack: { id: b.rackId, code: b.rack.code },
       binType: b.binType,
       status: b.status,
@@ -209,10 +247,23 @@ export class FloorStorage {
         return {
           positionId: r.positionId,
           product: { variantId: r.variantId, sku: r.sku, name: r.name },
-          batch: { id: r.batchId, batchNo: r.batchNo, expiry: r.expiryDate?.toISOString().slice(0, 10) ?? null },
+          batch: {
+            id: r.batchId,
+            batchNo: r.batchNo,
+            expiry: r.expiryDate?.toISOString().slice(0, 10) ?? null,
+          },
           ownerType: r.ownerType,
           qty: {
-            total: r.qcHold + r.available + r.reserved + r.picked + r.packed + r.quarantined + r.damaged + r.expired + r.returned,
+            total:
+              r.qcHold +
+              r.available +
+              r.reserved +
+              r.picked +
+              r.packed +
+              r.quarantined +
+              r.damaged +
+              r.expired +
+              r.returned,
             available: r.available,
             reserved: r.reserved + r.picked + r.packed,
             qcHold: r.qcHold,
@@ -221,7 +272,12 @@ export class FloorStorage {
             expired: r.expired,
             returned: r.returned,
           },
-          quality: onHold === 0 ? { status: 'RELEASED', label: 'Released' } : r.available + r.reserved > 0 ? { status: 'PARTIALLY_HELD', label: 'Partly on hold' } : { status: 'ON_HOLD', label: 'On hold' },
+          quality:
+            onHold === 0
+              ? { status: 'RELEASED', label: 'Released' }
+              : r.available + r.reserved > 0
+                ? { status: 'PARTIALLY_HELD', label: 'Partly on hold' }
+                : { status: 'ON_HOLD', label: 'On hold' },
           receivedAt: r.receivedAt.toISOString(),
         };
       }),
@@ -234,8 +290,17 @@ export class FloorStorage {
     const warehouseId = b.warehouseId;
     return this.deps.stockQueries.movements(
       caller,
-      { warehouseId, binId, ...(f.from === undefined ? {} : { from: f.from }), ...(f.to === undefined ? {} : { to: f.to }) },
-      { limit: f.limit, ...(f.cursor === undefined ? {} : { cursor: f.cursor }), ...(f.page === undefined ? {} : { page: f.page }) },
+      {
+        warehouseId,
+        binId,
+        ...(f.from === undefined ? {} : { from: f.from }),
+        ...(f.to === undefined ? {} : { to: f.to }),
+      },
+      {
+        limit: f.limit,
+        ...(f.cursor === undefined ? {} : { cursor: f.cursor }),
+        ...(f.page === undefined ? {} : { page: f.page }),
+      },
     );
   }
 
@@ -259,11 +324,20 @@ export class FloorStorage {
       binId,
       code: b.code,
       version: b.version,
-      units: { max: b.maxUnits, used: u.units, incoming: held, free: b.maxUnits === null ? null : b.maxUnits - u.units - held },
+      units: {
+        max: b.maxUnits,
+        used: u.units,
+        incoming: held,
+        free: b.maxUnits === null ? null : b.maxUnits - u.units - held,
+      },
       weightKg: { max: maxKg, used: round(u.kg, 2), free: round(maxKg - u.kg, 2) },
       volumeM3: { max: maxM3, used: round(u.m3, 3), free: round(maxM3 - u.m3, 3) },
-      capacityKnownPct: u.units === 0 ? 100 : Math.round((1 - Math.max(u.unknownKg, u.unknownM3) / u.units) * 100),
-      fillPct: fillPct({ units: u.units, kg: u.kg, m3: u.m3 }, { units: b.maxUnits, kg: maxKg, m3: maxM3 }),
+      capacityKnownPct:
+        u.units === 0 ? 100 : Math.round((1 - Math.max(u.unknownKg, u.unknownM3) / u.units) * 100),
+      fillPct: fillPct(
+        { units: u.units, kg: u.kg, m3: u.m3 },
+        { units: b.maxUnits, kg: maxKg, m3: maxM3 },
+      ),
       allowed: {
         temperatureClasses: allowedTemps,
         categoryIds: z.productCategoryIds,
@@ -282,7 +356,12 @@ export class FloorStorage {
   async setCapacity(
     caller: Caller,
     binId: string,
-    input: { maxUnits?: number | null; maxWeightKg?: number; volumeM3?: number; expectedVersion: number },
+    input: {
+      maxUnits?: number | null;
+      maxWeightKg?: number;
+      volumeM3?: number;
+      expectedVersion: number;
+    },
   ) {
     const b = await this.mustBin(caller, binId, 'warehouse.configure');
     await this.deps.storageService.setCapacity(caller, b.warehouseId, binId, input);
@@ -292,7 +371,11 @@ export class FloorStorage {
 
   // ── bin exceptions (02.90 / 02.91) ──
 
-  async raiseException(caller: Caller, binId: string, input: { type: BinExceptionType; note: string; mediaIds?: string[] }) {
+  async raiseException(
+    caller: Caller,
+    binId: string,
+    input: { type: BinExceptionType; note: string; mediaIds?: string[] },
+  ) {
     const b = await this.mustBin(caller, binId, 'inventory.exception_raise');
     const warehouseId = b.warehouseId;
     const ex = await this.deps.runInTransaction(async (tx) => {
@@ -307,13 +390,17 @@ export class FloorStorage {
         dedupeKey: `bin:${binId}:${input.type}`,
         reportedBy: caller.userId,
       });
-      await this.deps.auditService.record(tx, { userId: caller.userId, ip: caller.ip, requestId: caller.requestId }, {
-        action: 'bin.exception_raised',
-        targetType: 'bin',
-        targetId: binId,
-        after: { exNo: row.exNo, type: row.type },
-        reason: input.note,
-      });
+      await this.deps.auditService.record(
+        tx,
+        { userId: caller.userId, ip: caller.ip, requestId: caller.requestId },
+        {
+          action: 'bin.exception_raised',
+          targetType: 'bin',
+          targetId: binId,
+          after: { exNo: row.exNo, type: row.type },
+          reason: input.note,
+        },
+      );
       return row;
     });
     this.memo.clear();

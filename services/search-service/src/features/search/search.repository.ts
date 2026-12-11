@@ -75,6 +75,69 @@ export class SearchRepository {
     }
   }
 
+  /** D-76 #10: order.placed.v1 (the event time is the placing time). */
+  async orderPlaced(tx: Tx, orderId: string, userId: string, placedAt: Date): Promise<void> {
+    await tx.$executeRaw`
+      INSERT INTO search_user_orders ("orderId", "userId", "placedAt")
+      VALUES (${orderId}::uuid, ${userId}::uuid, ${placedAt})
+      ON CONFLICT ("orderId") DO UPDATE
+      SET "userId" = EXCLUDED."userId", "placedAt" = EXCLUDED."placedAt"`;
+  }
+
+  /** D-76 #10: order.paid.v1 (may arrive before order.placed.v1). */
+  async orderPaid(tx: Tx, orderId: string): Promise<void> {
+    await tx.$executeRaw`
+      INSERT INTO search_user_orders ("orderId", "paid") VALUES (${orderId}::uuid, true)
+      ON CONFLICT ("orderId") DO UPDATE SET "paid" = true`;
+  }
+
+  /** One-time backfill page; never turns a paid order back to unpaid. */
+  async upsertUserOrders(
+    rows: readonly { orderId: string; userId: string; placedAt: Date; paid: boolean }[],
+  ): Promise<number> {
+    if (rows.length === 0) return 0;
+    return await this.db.$executeRaw`
+      INSERT INTO search_user_orders ("orderId", "userId", "placedAt", "paid")
+      SELECT * FROM unnest(
+        ${rows.map((r) => r.orderId)}::uuid[], ${rows.map((r) => r.userId)}::uuid[],
+        ${rows.map((r) => r.placedAt.toISOString())}::timestamp[], ${rows.map((r) => r.paid)}::boolean[])
+      ON CONFLICT ("orderId") DO UPDATE
+      SET "userId" = EXCLUDED."userId", "placedAt" = EXCLUDED."placedAt",
+        "paid" = search_user_orders."paid" OR EXCLUDED."paid"`;
+  }
+
+  /** Retention of the order projection (rows waiting for order.placed.v1 have no placedAt and stay). */
+  async purgeUserOrders(days: number): Promise<number> {
+    return await this.db.$executeRaw`
+      DELETE FROM search_user_orders WHERE "placedAt" < now() - make_interval(days => ${days})`;
+  }
+
+  /**
+   * D-76 #10 / #11 over signed-in customer searches in [gte, lt): searches, those followed by a
+   * paid order of the same customer placed within 24 h, and zero-result searches with top terms.
+   */
+  async liquidity(gte: Date, lt: Date) {
+    const [totals, zero] = await Promise.all([
+      this.db.$queryRaw<{ searches: number; filled: number; zeroResults: number }[]>`
+        SELECT count(*)::int AS searches,
+          count(*) FILTER (WHERE EXISTS (
+            SELECT 1 FROM search_user_orders o
+            WHERE o."userId" = l."userId" AND o."paid"
+              AND o."placedAt" >= l."createdAt" AND o."placedAt" < l."createdAt" + interval '24 hours'
+          ))::int AS filled,
+          count(*) FILTER (WHERE l."resultCount" = 0)::int AS "zeroResults"
+        FROM search_query_logs l
+        WHERE l."createdAt" >= ${gte} AND l."createdAt" < ${lt}
+          AND l."callerType" = 'CUSTOMER' AND l."userId" IS NOT NULL`,
+      this.db.$queryRaw<{ query: string; n: number }[]>`
+        SELECT query, count(*)::int AS n FROM search_query_logs
+        WHERE "createdAt" >= ${gte} AND "createdAt" < ${lt} AND "resultCount" = 0
+          AND "callerType" = 'CUSTOMER' AND "userId" IS NOT NULL
+        GROUP BY query ORDER BY n DESC, query LIMIT 20`,
+    ]);
+    return { ...(totals[0] ?? { searches: 0, filled: 0, zeroResults: 0 }), zero };
+  }
+
   /** Volume, zero-result rate, latency percentiles, degraded rate, top / zero-result queries. */
   async analytics(from: Date, to: Date) {
     const [totals, byMode, top, zero] = await Promise.all([

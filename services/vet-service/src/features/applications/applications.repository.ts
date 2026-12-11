@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import type { Tx } from '@farmx/database';
 import type { Database, Prisma } from '@farmx/database/client';
 
@@ -6,6 +7,13 @@ import type { ApplicationStatus } from './applications.types.js';
 /** `vet_applications`. */
 export class ApplicationsRepository {
   constructor(private readonly deps: { db: Database }) {}
+
+  /** D-76 #74: vet applications (entered = submitted, decided = approved or rejected). */
+  slaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return this.deps.db.$queryRaw<SlaRow[]>`
+      SELECT "createdAt" AS "enteredAt", "decidedAt" FROM "vet_applications"
+      WHERE "status" = 'SUBMITTED' OR ("createdAt" >= ${gte} AND "createdAt" < ${lt})`;
+  }
 
   byId(id: string, tx?: Tx) {
     return (tx ?? this.deps.db).vetApplication.findUnique({ where: { id } });

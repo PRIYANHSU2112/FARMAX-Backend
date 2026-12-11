@@ -450,6 +450,37 @@ Future: move PDF rendering off the API event loop (worker thread pool or a separ
 process): each invoice costs ~15–20 ms CPU, which raises API latency during bulk dispatch or load.
 See D-61.
 
+## 8f. Marketplace metrics + approvals SLA (D-76, farmX-matrix.pdf) — ✅ built (local 5434; Neon after owner OK)
+
+All admin-only (`AUTH_ADMIN` + the persona's view permission), aggregates only, `MetricValue` contract from `@farmx/common/metrics`, IST days (`from`/`to` ≤ 92 days) or `month=YYYY-MM` (≤ 24 back). Live reads cached 60 s, past periods 1 h, rollups nightly.
+
+| Service   | Endpoint                                                           | Permission                               | Metrics (PDF #)                                                                     |
+| --------- | ------------------------------------------------------------------ | ---------------------------------------- | ----------------------------------------------------------------------------------- |
+| order     | `GET /v1/admin/orders/metrics/marketplace`                         | reports.view                             | #1 GMV, #3 orders + AOV, K1 (#46), GMV by day / channel                             |
+| order     | `GET /v1/admin/orders/metrics/growth?month`                        | reports.view                             | #2 MoM / YoY, channel mix (APP · WEB · ASSISTED + AD_CLICK · SALES_CALL GMV)        |
+| order     | `GET /v1/admin/orders/metrics/farms` · `…/farms/rows`              | customers.view                           | #23–#29 (active farms, spend, repeat, GMV retention, concentration, cross-category) |
+| order     | `GET /v1/admin/orders/metrics/cohorts`                             | customers.view                           | #32–#35 cohort grids, retention by territory                                        |
+| order     | `GET /v1/admin/orders/metrics/liquidity`                           | catalogue.view                           | #9 supply liquidity, #14 time to first sale                                         |
+| order     | `GET /v1/admin/orders/metrics/rx`                                  | prescriptions.view                       | K4 (#61), #64 blocked Rx                                                            |
+| order     | `GET /v1/admin/orders/metrics/self-service`                        | support.view                             | K9 (#72)                                                                            |
+| farm      | `GET /v1/admin/farms/metrics`                                      | customers.view                           | #23 registered / verified, #24 growth by persona                                    |
+| vet       | `GET /v1/admin/vet/metrics`                                        | prescriptions.view                       | #62 consult → Rx, Rx → cart                                                         |
+| support   | `GET /v1/support/admin/tickets/metrics`                            | support.view                             | #73 support load, response / resolution in working hours                            |
+| warehouse | `GET /v1/admin/wms/metrics/fulfilment` · `nodes` · `delivery-cost` | reports.view                             | K6 (#36), #37–#43, #45 node health, #44 (with logistics)                            |
+| warehouse | `GET /v1/admin/wms/metrics/coa`                                    | traceability.coa_view                    | K3 (#59)                                                                            |
+| warehouse | `GET /v1/admin/wms/metrics/stock-risk` · `write-off`               | inventory.view · reports.view            | #52–#58, K14 (#55); K5 (#50)                                                        |
+| warehouse | `GET /v1/admin/wms/metrics/vendors` · `depth`                      | vendors.view · catalogue.view            | #15, #17–#19; #13 market depth                                                      |
+| logistics | `GET /v1/admin/logistics/metrics/cold-chain` · `delivery-cost`     | cold_chain.view · reports.view           | #63; driver pay per node for #44                                                    |
+| payment   | `GET /v1/admin/payments/metrics`                                   | payments.view                            | #49 payment success by rail, UPI limit failures                                     |
+| inventory | `GET /v1/admin/inventory/metrics/matching`                         | inventory.view                           | #12 match rate                                                                      |
+| product   | `GET /v1/admin/catalog/metrics` · `GET/PUT …/metrics/targets`      | catalogue.view; targets catalogue.manage | #16 SKUs / brands vs target, #22 verification time                                  |
+| search    | `GET /v1/admin/search/metrics`                                     | catalogue.view                           | #10 search-to-fill, #11 zero results                                                |
+| ads       | `GET /v1/admin/ads/metrics` · `…/metrics/revenue`                  | ads.view · reports.view                  | K13 (#68), #69–#71; ad revenue for #4                                               |
+
+**Approvals SLA (#74)** — one `GET …/sla?from&to` per queue (`approvalSlaOf`, `@farmx/common/metrics`): `inSlaPct` = closed inside SLA ÷ closed (by the IST day the item entered), `open`, `overdue` now. Clock Mon–Sat 09:30–18:30 IST minus `SLA_HOLIDAYS`, 1 working day, unless the queue has its own SLA (order review window, duplicate farms and compliance `slaDueAt`, ad gates from the rate card). Routes: orders `review-queue`, `refunds`, `refunds/failed`; farms `review-queue`, `kyc`, `invoice-names`, `content`; catalog `products`, `reviews`, `reviews/reports`; quality `coas`; inventory `operations`; support `applications`; vet `applications`, `dispense-exceptions`, `outside-prescriptions`; wallet `adjustments`, membership `programs`, `referrals`; ads `adjustments`, `review-queue?gate=`; wms `stock/adjustments`, `stock/lifecycle/proposals`, `receiving/variances`, `receiving/debit-notes`, `receiving/disposals`, `putaway/approvals`, `stock/restock-requests`, `compliance/cases`.
+
+New tables (D-76): order `order_daily_facts`, `order_farm_month_facts`, `order_farm_firsts`, `order_support_links`, `order_pin_nodes`, `cart_rx_blocks`, `order_ad_lines`; warehouse `warehouse_order_daily`, `warehouse_vendor_month_facts`, `warehouse_stockout_days`, `warehouse_market_depth_daily`; search `search_user_orders`; support `support_order_days`. Columns: product `approvedAt`, quality `certSeq`, warehouse `certSeq` / `coaComplete`, search `inStockCount`, wallet referrals `heldAt`.
+
 ## 9. DB models and relations
 
 - **✅ Built (`packages/database/prisma/schema/auth/`):**

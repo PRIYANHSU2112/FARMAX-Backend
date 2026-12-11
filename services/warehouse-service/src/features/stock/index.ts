@@ -1,5 +1,10 @@
 // Public API of the stock feature. Other features import ONLY from here.
-export { stockAdminModule, stockInternalModule, stockModule } from './stock.module.js';
+export {
+  stockAdminModule,
+  stockInternalModule,
+  stockMetricsModule,
+  stockModule,
+} from './stock.module.js';
 export type { StockEngine, StockMove, ApplyContext } from './stock.engine.js';
 export type { StockService } from './stock.service.js';
 export type { AdjustmentLine, AdjustmentPlan } from './stock.types.js';

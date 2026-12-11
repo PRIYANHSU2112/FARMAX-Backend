@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import type { Tx } from '@farmx/database';
 import type { Database, Prisma } from '@farmx/database/client';
 
@@ -57,6 +58,14 @@ export class CoasRepository {
     });
   }
   /** Certificates created in a range per status and verdict (index: createdAt, status). */
+  /** D-76 #74: certificates with results waiting for review (entered = results in, decided = reviewed). */
+  slaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return this.deps.db.$queryRaw<SlaRow[]>`
+      SELECT "enteredAt", "reviewedAt" AS "decidedAt" FROM "quality_coas"
+      WHERE "enteredAt" IS NOT NULL
+        AND ("status" = 'RESULTS_ENTERED'
+             OR ("enteredAt" >= ${gte} AND "enteredAt" < ${lt} AND "reviewedAt" IS NOT NULL))`;
+  }
   async stats(createdAt: { gte: Date; lt: Date }) {
     const rows = await this.deps.db.qaCoa.groupBy({
       by: ['status', 'verdict'],

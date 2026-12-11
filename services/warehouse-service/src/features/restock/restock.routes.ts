@@ -1,3 +1,6 @@
+import { AUTH_ADMIN } from '../../docs/shared.js';
+import { approvalSlaDocs } from '@farmx/common/metrics';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { ok } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -51,6 +54,33 @@ export const restockRoutes =
       async (req, reply) =>
         reply.code(201).send(ok(await svc(req).create(callerOf(req), req.body))),
     );
+    if (aud === 'admin')
+      app.get<{ Querystring: StatsRange }>(
+        '/stock/restock-requests/sla',
+        {
+          schema: {
+            querystring: statsQuery(),
+            ...routeDocs(
+              approvalSlaDocs({
+                tag: D.list.tag,
+                queue: 'restock requests',
+                permission: 'inventory.view',
+                auth: AUTH_ADMIN,
+                rule: 'Entry = a restock request is submitted; decision = approved, rejected or cancelled. SLA one working day.',
+              }),
+            ),
+          },
+          preHandler: r('inventory.view'),
+        },
+        async (req) =>
+          ok(
+            await svc(req).approvalSla(
+              callerOf(req),
+              req.query,
+              req.diScope.resolve('config').SLA_HOLIDAYS,
+            ),
+          ),
+      );
     app.get(
       '/stock/restock-requests',
       { schema: { ...V.listQuery, ...routeDocs(D.list) }, preHandler: r('inventory.view') },
@@ -112,7 +142,15 @@ export const restockRoutes =
       },
       async (req) => {
         const q = req.query as Q;
-        const f = pick(q, ['status', 'warehouseId'] as const);
+        const f = pick(q, [
+          'status',
+          'warehouseId',
+          'sourceWarehouseId',
+          'destWarehouseId',
+          'q',
+          'from',
+          'to',
+        ] as const);
         const direction = q.direction === 'in' || q.direction === 'out' ? q.direction : undefined;
         return pageBody(
           await svc(req).transfers(

@@ -1,0 +1,60 @@
+import { ok } from '@farmx/common/response';
+import { routeDocs } from '@farmx/common/server';
+import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
+
+import { type Audience, audRead, audWrite, audWriteAny, callerOf } from '../../middleware/guards.js';
+import { type Paging, pageBody } from '../../middleware/paging.js';
+import { returnsDocs } from './returns.docs.js';
+import * as V from './returns.validation.js';
+
+type Q = Record<string, string | number | undefined>;
+const q = (req: FastifyRequest) => req.query as Q;
+const id = (req: FastifyRequest) => (req.params as { id: string }).id;
+// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- typed view of the validated body
+const b = <T>(req: FastifyRequest) => req.body as T;
+const paging = (x: Q): Paging => ({
+  limit: Number(x.limit ?? 20),
+  ...(x.cursor === undefined ? {} : { cursor: String(x.cursor) }),
+});
+const pick = (x: Q, ...keys: string[]) =>
+  Object.fromEntries(keys.flatMap((k) => (x[k] === undefined ? [] : [[k, String(x[k])]]))) as Record<string, string>;
+const svc = (req: FastifyRequest) => req.diScope.resolve('wmsReturns');
+
+/** D-77 W17 warehouse side on both audiences (`/wms/returns/*`, admin = GLOBAL). */
+export const returnsRoutes =
+  (aud: Audience): FastifyPluginAsync =>
+  async (app) => {
+    const D = returnsDocs(aud);
+    const R = audRead(aud, 'returns.view');
+    const M = audWrite(aud, 'returns.manage');
+    const RCV = audWrite(aud, 'inventory.receive');
+    const DISP = audWriteAny(aud, ['inventory.receive', 'quality.hold_release', 'quality.hold_create']);
+
+    app.get('/returns', { schema: { ...V.listQuery, ...routeDocs(D.list) }, preHandler: R }, async (req) =>
+      pageBody(await svc(req).list(callerOf(req), pick(q(req), 'warehouseId', 'status', 'type', 'q'), paging(q(req)))),
+    );
+    app.get('/returns/:id', { schema: { ...V.idParam, ...routeDocs(D.detail) }, preHandler: R }, async (req) =>
+      ok(await svc(req).get(callerOf(req), id(req))),
+    );
+    app.post('/returns/:id/pickup', { schema: { ...V.pickupSchedule, ...routeDocs(D.pickup) }, preHandler: M }, async (req) =>
+      ok(await svc(req).schedulePickup(callerOf(req), id(req), b(req))),
+    );
+    app.post('/returns/:id/picked-up', { schema: { ...V.versioned, ...routeDocs(D.pickedUp) }, preHandler: M }, async (req) =>
+      ok(await svc(req).pickedUp(callerOf(req), id(req), b(req))),
+    );
+    app.post('/returns/:id/pickup-failed', { schema: { ...V.withReason, ...routeDocs(D.pickupFail) }, preHandler: M }, async (req) =>
+      ok(await svc(req).pickupFailed(callerOf(req), id(req), b(req))),
+    );
+    app.post('/returns/:id/cancel', { schema: { ...V.withReason, ...routeDocs(D.cancel) }, preHandler: M }, async (req) =>
+      ok(await svc(req).cancel(callerOf(req), id(req), b(req))),
+    );
+    app.post('/returns/:id/receive', { schema: { ...V.receive, ...routeDocs(D.receive) }, preHandler: RCV }, async (req) =>
+      ok(await svc(req).receive(callerOf(req), id(req), b(req))),
+    );
+    app.post('/returns/:id/inspect', { schema: { ...V.inspect, ...routeDocs(D.inspect) }, preHandler: RCV }, async (req) =>
+      ok(await svc(req).inspect(callerOf(req), id(req), b(req))),
+    );
+    app.post('/returns/:id/disposition', { schema: { ...V.disposition, ...routeDocs(D.disposition) }, preHandler: DISP }, async (req) =>
+      ok(await svc(req).disposition(callerOf(req), id(req), b(req))),
+    );
+  };

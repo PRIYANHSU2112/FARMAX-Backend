@@ -25,6 +25,24 @@ export type AuditTarget =
   | 'vendor'
   | 'restock_request'
   | 'transfer'
+  // D-77 W12 / W21.08
+  | 'transfer_claim'
+  | 'transfer_doc'
+  | 'transfer_lane'
+  | 'replenishment'
+  // D-77 W14
+  | 'quality_hold'
+  | 'investigation'
+  | 'write_off'
+  | 'vendor_return'
+  // D-77 W17
+  | 'return'
+  // D-77 W10
+  | 'cold_device'
+  | 'cold_excursion'
+  | 'cold_policy'
+  | 'stability_policy'
+  | 'cold_qualification'
   // D-67 cold-chain assets
   | 'asset'
   // D-57b fulfilment
@@ -33,10 +51,16 @@ export type AuditTarget =
   | 'shipment'
   | 'task'
   | 'exception'
+  | 'exception_rule'
   | 'reallocation'
   | 'shelf_life_rule'
   | 'fulfilment_settings'
   | 'compliance_case'
+  // D-77 W20
+  | 'compliance_rule'
+  | 'eway_bill'
+  | 'ownership_rule'
+  | 'valuation_period'
   // D-57b dispatch
   | 'trip'
   // D-57b routing / planning

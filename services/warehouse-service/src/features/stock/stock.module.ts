@@ -27,6 +27,9 @@ import { StockBinsRepository } from './stock.bins.repository.js';
 import { StockVendors } from './stock.vendors.js';
 import { StockRollups } from './stock.rollups.js';
 import { StockRollupsRepository } from './stock.rollups.repository.js';
+import { StockMetrics } from './stock.metrics.js';
+import { StockMetricsRepository } from './stock.metrics.repository.js';
+import { stockMetricsRoutes } from './stock.metrics.routes.js';
 
 /** Commands + W4 reads for one audience. */
 const routesFor =
@@ -63,6 +66,9 @@ declare module '@fastify/awilix' {
     /** D-74 W1 read models (movement-daily, snapshot, velocity / ABC). */
     stockRollupsRepository: StockRollupsRepository;
     stockRollups: StockRollups;
+    /** D-76 stock / vendor / depth metrics (admin, aggregates only). */
+    stockMetricsRepository: StockMetricsRepository;
+    stockMetrics: StockMetrics;
   }
 }
 
@@ -93,6 +99,8 @@ export const stockModule = defineModule({
       stockUnits: asClass(StockUnits).singleton(),
       stockRollupsRepository: asClass(StockRollupsRepository).singleton(),
       stockRollups: asClass(StockRollups).singleton(),
+      stockMetricsRepository: asClass(StockMetricsRepository).singleton(),
+      stockMetrics: asClass(StockMetrics).singleton(),
     });
   },
   routes: routesFor('panel'),
@@ -110,4 +118,11 @@ export const stockAdminModule = defineModule({
   name: 'stock-admin',
   prefix: '/admin/wms',
   routes: routesFor('admin'),
+});
+
+/** D-76 admin metrics: `/admin/wms/metrics/{stock-risk,write-off,vendors,depth}`. */
+export const stockMetricsModule = defineModule({
+  name: 'stock-metrics',
+  prefix: '/admin/wms/metrics',
+  routes: stockMetricsRoutes,
 });

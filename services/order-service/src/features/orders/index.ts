@@ -85,3 +85,5 @@ export const ordersInternalModule = defineModule({
 
 export { ORDERS_TAG } from './orders.docs.js';
 export { ADMIN_ORDERS_TAG } from './orders.admin.routes.js';
+export { shareOf } from './orders.cancellation.js';
+export type { OrderWithLines, ShipmentStates } from './orders.types.js';

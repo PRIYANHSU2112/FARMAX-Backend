@@ -528,6 +528,15 @@ describe.skipIf(DB_URL === undefined)('ads serving and tracking (Postgres)', () 
     await tracking.attributeOrder(o1);
     const a1 = await db().adAttribution.findMany({ where: { orderId: o1 } });
     expect(a1.map((a) => [a.kind, a.bookingId, a.amountPaise])).toEqual([['AD', b.id, 168000n]]);
+    const snapshots = async (orderId: string) =>
+      (
+        await db().$queryRaw<{ lines: unknown }[]>`
+        SELECT "payload"->'data'->'lines' AS "lines" FROM "outbox_events"
+        WHERE "type" = 'ads.attribution_changed.v1' AND "payload"->'data'->>'orderId' = ${orderId}
+        ORDER BY "createdAt", "id"`
+      ).map((r) => r.lines);
+    // The second run adds nothing, so one snapshot only.
+    expect(await snapshots(o1)).toEqual([[{ variantId, kind: 'AD', quantity: 4, reversed: false }]]);
 
     await handle('order.cancelled.v1', {
       orderId: o1,
@@ -539,6 +548,7 @@ describe.skipIf(DB_URL === undefined)('ads serving and tracking (Postgres)', () 
     });
     const part = await db().adAttribution.findFirst({ where: { orderId: o1 } });
     expect([part?.quantity, part?.amountPaise, part?.reversedAt]).toEqual([3, 126000n, null]);
+    expect((await snapshots(o1)).at(-1)).toEqual([{ variantId, kind: 'AD', quantity: 3, reversed: false }]);
 
     await handle('call.booking_created.v1', {
       bookingId: randomUUID(),
@@ -562,6 +572,13 @@ describe.skipIf(DB_URL === undefined)('ads serving and tracking (Postgres)', () 
     expect(
       (await db().adAttribution.findFirst({ where: { orderId: o2 } }))?.reversedAt,
     ).not.toBeNull();
+    expect(await snapshots(o2)).toEqual([
+      [{ variantId, kind: 'LEAD', quantity: 4, reversed: false }],
+      [{ variantId, kind: 'LEAD', quantity: 4, reversed: true }],
+    ]);
+    // Launch backfill: one more snapshot per attributed order.
+    expect(await tracking.republishAttributions()).toBeGreaterThanOrEqual(2);
+    expect((await snapshots(o1)).length).toBe(3);
 
     await handle('user.deleted.v1', { userId: user, deletedByUserId: null });
     expect(await db().adFarmReachDaily.count({ where: { userId: user } })).toBe(0);

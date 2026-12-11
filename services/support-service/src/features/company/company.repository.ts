@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import type { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
@@ -180,6 +181,15 @@ export class CompanyRepository {
   }
 
   /** Review queue: oldest first (first come, first reviewed); cursor = last id seen. */
+  /** D-76 #74: partner applications (entered = submitted, decided = approved or rejected). */
+  slaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return withPrismaErrors(
+      () => this.deps.db.$queryRaw<SlaRow[]>`
+      SELECT "createdAt" AS "enteredAt", "reviewedAt" AS "decidedAt" FROM "company_applications"
+      WHERE "status" = 'SUBMITTED' OR ("createdAt" >= ${gte} AND "createdAt" < ${lt})`,
+    );
+  }
+
   async queue(query: ApplicationQueueQuery, take: number): Promise<ApplicationRow[]> {
     const rows = await withPrismaErrors(() =>
       this.deps.db.companyApplication.findMany({

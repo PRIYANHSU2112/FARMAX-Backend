@@ -19,7 +19,8 @@
     "./gst": "./src/gst/index.ts",
     "./stats": "./src/stats/index.ts",
     "./metrics": "./src/metrics/index.ts",
-    "./lookup": "./src/lookup/index.ts"
+    "./lookup": "./src/lookup/index.ts",
+    "./time": "./src/time/index.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -39,12 +40,14 @@
     "joi-to-swagger": "catalog:",
     "pino": "catalog:",
     "pino-pretty": "catalog:",
-    "prom-client": "catalog:"
+    "prom-client": "catalog:",
+    "luxon": "^3.7.2"
   },
   "devDependencies": {
     "@farmx/tsconfig": "workspace:*",
     "@types/node": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "@types/luxon": "^3.7.1"
   }
 }

@@ -24,7 +24,10 @@ const summary = Joi.object({
   products: Joi.number().integer(),
   requestedPacks: Joi.number().integer(),
   poNo: Joi.string().allow(null).example('PO-2612-0004'),
-  subtotal: Joi.string().allow(null).example('48250.00').description('₹ excl. GST; before approval the priced-request estimate'),
+  subtotal: Joi.string()
+    .allow(null)
+    .example('48250.00')
+    .description('₹ excl. GST; before approval the priced-request estimate'),
   taxTotal: Joi.string().allow(null).description('GST ₹ (set at approval from the SKU GST rate)'),
   total: Joi.string().allow(null),
   createdAt: Joi.string(),
@@ -60,7 +63,9 @@ const request = summary
       poNo: Joi.string(),
       issuedAt: Joi.string().allow(null),
       total: Joi.string().allow(null),
-      pdfPath: Joi.string().example('stock/restock-requests/0193…/po.pdf').description('Relative to /v1/wms or /v1/admin/wms'),
+      pdfPath: Joi.string()
+        .example('stock/restock-requests/0193…/po.pdf')
+        .description('Relative to /v1/wms or /v1/admin/wms'),
     }).allow(null),
     closedAt: Joi.string().allow(null),
     closeReason: Joi.string().allow(null),
@@ -80,12 +85,33 @@ const transferSummary = Joi.object({
   restockRequestId: Joi.string().allow(null),
   source: named,
   destination: named,
-  status: Joi.string().valid('IN_TRANSIT', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CANCELLED'),
+  status: Joi.string().valid(
+    'PICKING',
+    'READY',
+    'IN_TRANSIT',
+    'PARTIALLY_RECEIVED',
+    'RECEIVED',
+    'COMPLETED',
+    'CANCELLED',
+  ),
+  statusLabel: Joi.string().example('Ready to ship'),
+  origin: Joi.string().valid('MANUAL', 'RULE', 'ENGINE'),
+  reason: Joi.string().allow(null),
+  tripId: Joi.string().allow(null),
+  createdAt: Joi.string(),
   dispatchedAt: Joi.string(),
+  departedAt: Joi.string().allow(null),
   etaAt: Joi.string().allow(null),
   receivedAt: Joi.string().allow(null),
+  completedAt: Joi.string().allow(null),
+  cancelledAt: Joi.string().allow(null),
+  cancelReason: Joi.string().allow(null),
   units: Joi.number().integer(),
+  scannedOutUnits: Joi.number().integer(),
+  scannedInUnits: Joi.number().integer(),
   receivedUnits: Joi.number().integer(),
+  claimedUnits: Joi.number().integer(),
+  version: Joi.number().integer(),
 }).meta({ className: 'TransferSummary' });
 
 const transfer = transferSummary
@@ -99,10 +125,17 @@ const transfer = transferSummary
         batchId: Joi.string(),
         batchNo: Joi.string().allow(null),
         ownerType: Joi.string(),
+        vendorId: Joi.string().allow(null),
         qty: Joi.number().integer(),
         receivedQty: Joi.number().integer(),
+        scannedOutQty: Joi.number().integer(),
+        scannedInQty: Joi.number().integer(),
+        shortOutQty: Joi.number().integer().description('Picked but not scanned out (back in its bin)'),
+        claimedQty: Joi.number().integer().description('Short / damaged under a claim'),
+        openQty: Joi.number().integer().description('Neither received nor claimed'),
       }),
     ),
+    sorNote: Joi.string().allow(null).description('FR-WMS-16 note when vendor-owned stock moves'),
   })
   .meta({ className: 'Transfer' });
 
@@ -200,26 +233,26 @@ export const restockDocs = (aud: 'panel' | 'admin') => {
       data: transfer,
       errors: [404, 409, 422],
       description:
-        'FEFO picks from binned, unexpired AVAILABLE lots at the source; stock moves AVAILABLE → IN_TRANSIT (inventory sellable −qty at the source). Creates transfer `TR-YYMM-####`; request → IN_TRANSIT. `lines` may ship less than approved. 409 `INSUFFICIENT_STOCK` / `UNBINNED_STOCK`.',
+        'W12.04 pick list. FEFO picks from binned, unexpired AVAILABLE lots at the source; stock moves AVAILABLE → IN_TRANSIT at once (inventory sellable −qty at the source, so nothing picked is sold). Creates transfer `TR-YYMM-####` in PICKING; request → IN_TRANSIT. Next: scan, scan-out (READY), document, trip. `lines` may ship less than approved. 409 `INSUFFICIENT_STOCK` / `UNBINNED_STOCK`.',
     }),
     transfers: d('Transfers (in / out)', 'inventory.view', {
       paginated: true,
       data: Joi.array().items(transferSummary),
       description:
-        "Transfers from or to the caller's warehouses, newest first. `direction` with `warehouseId`: `in` (to it) or `out` (from it). Keyset paging (`cursor`).",
+        "W12.01. Transfers from or to the caller's warehouses, newest first. `direction` with `warehouseId`: `in` (to it) or `out` (from it); `sourceWarehouseId` / `destWarehouseId`, `q` (TR number prefix), `from` / `to` (IST days, created). Keyset paging (`cursor`).",
     }),
     transfer: d('Transfer detail', 'inventory.view', { data: transfer }),
     pack: d('Pack a transfer into boxes (source)', 'inventory.transfer', {
       data: transfer,
       errors: [404, 409, 422],
       description:
-        'D-67 Phase 7: boxes / shippers (with loggers and seals) of a dispatched transfer, before its TRANSFER trip leaves. Shippers and loggers must be AVAILABLE at the source (loggers calibrated); repacking replaces the boxes and frees the old assets. The driver scans these boxes at pickup and at the node drop.',
+        'D-67 Phase 7: boxes / shippers (with loggers and seals) of a transfer (PICKING / READY), before its TRANSFER trip leaves. Shippers and loggers must be AVAILABLE at the source (loggers calibrated); repacking replaces the boxes and frees the old assets. The driver scans these boxes at pickup and at the node drop.',
     }),
     receive: d('Receive a transfer (destination)', 'inventory.receive', {
       data: transfer,
       errors: [404, 409, 422],
       description:
-        'Per transfer line: received qty (≤ remaining) and put-away bin. Same batch and owner land in QC hold at the destination with a CN; request lines get the received qty. `close: true` closes the transfer even if short (the shortfall stays on the transfer as a transit loss, audited). Empty `lines` is allowed only with `close`. D-67: a transfer on a FarmX app-driver trip needs the node drop confirmed first (409 `DROP_CUSTODY_REQUIRED`); its shippers / loggers move to this warehouse (cleaning) with the first receipt.',
+        'W12.06. Per transfer line: received qty, damaged qty (arrived unusable) and put-away bin; received + damaged ≤ open (neither received nor claimed). Empty `lines` = receive what was scanned in (with neither, only `close`). Same batch and owner land in QC hold at the destination with a CN; dock lines get put-away tasks. Damaged units, and on `close: true` every unit still open (short), go on an auto-drafted variance claim (`TCL-`, `liableParty` default CARRIER) whose approval moves that stock (W12.10). A transfer sent without a FarmX trip is received from READY; 409 while it has not left. D-67: a transfer on a FarmX app-driver trip needs the node drop confirmed first (409 `DROP_CUSTODY_REQUIRED`); its shippers / loggers move to this warehouse (cleaning) with the first receipt.',
     }),
   };
 };

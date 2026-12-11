@@ -8,6 +8,7 @@ import {
 } from '../features/attributes/index.js';
 import { auditModule } from '../features/audit/index.js';
 import {
+  ADMIN_CATALOG_METRICS_TAG,
   ADMIN_DISEASES_TAG,
   ADMIN_LOOKUPS_TAG,
   ADMIN_PRODUCTS_TAG,
@@ -20,6 +21,7 @@ import {
   lookupsModule,
   productsAdminModule,
   productsInternalModule,
+  productsMetricsModule,
   productsModule,
 } from '../features/products/index.js';
 import {
@@ -53,6 +55,7 @@ export const features: readonly ServiceModule[] = [
   productsModule,
   productsAdminModule,
   productsInternalModule,
+  productsMetricsModule,
   lookupsModule,
   lookupsAdminModule,
   diseasesModule,
@@ -86,6 +89,10 @@ export const createDocsOptions = (config: ProductConfig): DocsOptions => ({
       name: ADMIN_PRODUCTS_TAG,
       description:
         'Admin: products, variants, media, review/publish workflow (`catalogue.manage`, `catalogue.publish`).',
+    },
+    {
+      name: ADMIN_CATALOG_METRICS_TAG,
+      description: 'Admin: D-76 catalogue metrics (#16, #22) and onboarding targets.',
     },
     { name: ADMIN_LOOKUPS_TAG, description: 'Admin: dynamic master values (`catalogue.manage`).' },
     {

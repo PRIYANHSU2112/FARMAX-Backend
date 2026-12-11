@@ -40,6 +40,8 @@ const PHYS = `(${COLS9.map((c) => `"${c}"`).join('+')})`;
 /** Physical on-hand expression for a table alias: (p."qcHold"+p."available"+…). */
 /** Unit value: selling price, else MRP (D-74 decision 2); needs projection alias `v`. */
 const PRICE = 'COALESCE(v."sellingPrice", v."mrp", 0)';
+/** D-77 W19.01: key of the "FarmX Central" row (stock with no supplier on record). */
+export const NO_VENDOR = '00000000-0000-0000-0000-000000000000';
 const phys = (alias: string): string => `(${COLS9.map((c) => `${alias}."${c}"`).join('+')})`;
 
 const EMPTY: Totals = {
@@ -550,21 +552,28 @@ export class StockReadRepository {
         value: string;
         ageingOver60: number;
         returnDue: number;
+        dueWithin30: number;
       }[]
     >`
-      SELECT wv."id" AS "vendorId", wv."code", wv."name", wv."gstin",
+      SELECT COALESCE(wv."id", ${NO_VENDOR}::uuid) AS "vendorId",
+        COALESCE(max(wv."code"), 'FARMX') AS "code", COALESCE(max(wv."name"), 'FarmX Central') AS "name",
+        max(wv."gstin") AS "gstin",
         count(DISTINCT p."variantId")::int AS "activeSkus", sum(${P})::int AS units,
         COALESCE(sum(${P} * ${Prisma.raw(PRICE)}), 0)::text AS value,
-        COALESCE(sum(${P}) FILTER (WHERE p."receivedAt" < now() - interval '60 days'), 0)::int AS "ageingOver60",
-        COALESCE(sum(${P}) FILTER (WHERE p."receivedAt" < now() - interval '90 days'), 0)::int AS "returnDue"
+        COALESCE(sum(${P}) FILTER (WHERE p."firstReceivedAt" < (now() AT TIME ZONE 'UTC') - interval '60 days'), 0)::int AS "ageingOver60",
+        COALESCE(sum(${P}) FILTER (WHERE p."firstReceivedAt" < (now() AT TIME ZONE 'UTC') - make_interval(days => COALESCE(r."returnWindowDays", 180))), 0)::int AS "returnDue",
+        COALESCE(sum(${P}) FILTER (WHERE p."firstReceivedAt" < (now() AT TIME ZONE 'UTC') - make_interval(days => COALESCE(r."returnWindowDays", 180) - 30)), 0)::int AS "dueWithin30"
       FROM "warehouse_stock_positions" p
       JOIN "warehouse_batches" b ON b."id" = p."batchId"
-      JOIN "warehouse_vendors" wv ON wv."id" = COALESCE(p."vendorId", b."vendorId")
+      LEFT JOIN "warehouse_vendors" wv ON wv."id" = COALESCE(p."vendorId", b."vendorId")
+      -- D-77 W19.06: SOR return window of the active ownership rule (BL-09 default 180 days)
+      LEFT JOIN "warehouse_ownership_rules" r
+        ON r."status" = 'ACTIVE' AND r."vendorId" = wv."id" AND r."variantId" = p."variantId"
       LEFT JOIN "warehouse_variant_projection" v ON v."variantId" = p."variantId"
       WHERE p."ownerType" = ${f.owner}::"WmsOwnerType" AND ${P} > 0 ${inScope('p."warehouseId"', scope, f.warehouseId)}
       ${f.q === undefined ? Prisma.empty : Prisma.sql`AND (wv."name" ILIKE ${`%${f.q}%`} OR wv."code" ILIKE ${`%${f.q}%`})`}
-      ${page.after === null ? Prisma.empty : Prisma.sql`AND wv."id" > ${page.after}::uuid`}
-      GROUP BY wv."id" ORDER BY wv."id" LIMIT ${page.limit + 1}`;
+      ${page.after === null ? Prisma.empty : Prisma.sql`AND COALESCE(wv."id", ${NO_VENDOR}::uuid) > ${page.after}::uuid`}
+      GROUP BY 1 ORDER BY 1 LIMIT ${page.limit + 1}`;
   }
 
   /** D-74 donut / explorer: in-stock SKUs + physical per root category or brand. */

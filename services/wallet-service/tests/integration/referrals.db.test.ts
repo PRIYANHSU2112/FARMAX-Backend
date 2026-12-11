@@ -1,3 +1,4 @@
+import { istToday } from '@farmx/common/stats';
 import { randomUUID } from 'node:crypto';
 
 import type { FastifyInstance } from 'fastify';
@@ -491,6 +492,9 @@ describe.skipIf(DB_URL === undefined)('D-71 Refer & Earn (real Postgres)', () =>
     await order(referee);
     const held = await ref(referee);
     expect(held.status).toBe('ON_HOLD');
+    expect(
+      (await db().referral.findUniqueOrThrow({ where: { id: held.id } })).heldAt,
+    ).toBeInstanceOf(Date);
     const res = await Promise.all(
       Array.from({ length: 10 }, () =>
         call(app, 'POST', `/admin/referrals/${held.id}/approve`, {
@@ -505,6 +509,13 @@ describe.skipIf(DB_URL === undefined)('D-71 Refer & Earn (real Postgres)', () =>
     expect(data(won[0]!)).toMatchObject({ status: 'REWARDED', code, codeStatus: 'ACTIVE' });
     expect((await journals(held.id)).map((j) => j.kind)).toEqual(['REFERRAL']);
     expect(await points(referrer)).toMatchObject({ pendingPts: REWARD });
+    const day = istToday();
+    const sla = data<{ inSla: number }>(
+      await call(app, 'GET', `/admin/referrals/sla?from=${day}&to=${day}`, {
+        user: staff('wallet.view'),
+      }),
+    );
+    expect(sla.inSla).toBeGreaterThanOrEqual(1);
   });
 
   it('disable a code vs 10 claims in parallel → no ATTACHED referral left on the disabled code', async () => {

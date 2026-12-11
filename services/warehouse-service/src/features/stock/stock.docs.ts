@@ -54,7 +54,9 @@ const adjustment = Joi.object({
   warehouseId: Joi.string().guid(),
   lines: Joi.array().items(
     Joi.object({
-      positionId: Joi.string().allow(null).description('null = unexpected count find (position created on apply)'),
+      positionId: Joi.string()
+        .allow(null)
+        .description('null = unexpected count find (position created on apply)'),
       status: Joi.string(),
       delta: Joi.number(),
       variantId: Joi.string(),
@@ -195,7 +197,10 @@ export const stockDocs = (aud: 'panel' | 'admin') => {
         binId: Joi.string().allow(null),
         decision: Joi.string().example('KEEP_ON_HOLD'),
         reasonCode: Joi.string().example('AWAITING_COA'),
-        exception: Joi.object({ id: Joi.string(), exNo: Joi.string().example('EX-2612-0007') }).allow(null),
+        exception: Joi.object({
+          id: Joi.string(),
+          exNo: Joi.string().example('EX-2612-0007'),
+        }).allow(null),
       }),
       errors: [404, 422],
       description:
@@ -225,15 +230,21 @@ export const stockDocs = (aud: 'panel' | 'admin') => {
       errors: [404, 409, 422],
       description: `The approver must not be the requester and needs the tier's \`requiredPermission\` (re-checked now: a raised matrix needs the higher admin). A count adjustment that would take a position below zero → 409 \`COUNT_STALE\` (recount); approving completes the count and unfreezes its bins. ${IF_VERSION}`,
     }),
-    approvalPreview: d(STOCK_AREA, 'Approval tier preview (03.30 "Approval: Super Admin")', 'inventory.view', {
-      data: Joi.object({
-        subject: Joi.string().example('STOCK_ADJUSTMENT'),
-        tier: Joi.number().integer().example(2),
-        approverLabel: Joi.string().example('Super Admin'),
-        permission: Joi.string().example('inventory.adjust_major'),
-      }),
-      description: 'The tier the approval matrix gives a request of this size (highest matching tier wins).',
-    }),
+    approvalPreview: d(
+      STOCK_AREA,
+      'Approval tier preview (03.30 "Approval: Super Admin")',
+      'inventory.view',
+      {
+        data: Joi.object({
+          subject: Joi.string().example('STOCK_ADJUSTMENT'),
+          tier: Joi.number().integer().example(2),
+          approverLabel: Joi.string().example('Super Admin'),
+          permission: Joi.string().example('inventory.adjust_major'),
+        }),
+        description:
+          'The tier the approval matrix gives a request of this size (highest matching tier wins).',
+      },
+    ),
     rejectAdjustment: d(STOCK_AREA, 'Reject adjustment', 'inventory.adjust', {
       data: adjustment,
       description: `A rejected count adjustment sends the count back to VARIANCE. ${IF_VERSION}`,

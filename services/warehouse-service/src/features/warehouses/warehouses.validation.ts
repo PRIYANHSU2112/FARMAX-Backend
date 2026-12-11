@@ -48,6 +48,7 @@ const fields = {
   landmark: Joi.string().trim().max(120).allow(null, ''),
   city: Joi.string().trim().min(2).max(80),
   stateCode: STATE_CODE,
+  gstin: Joi.string().trim().uppercase().length(15).allow(null).description('D-77: GSTIN of this warehouse (state code must match)'),
   pinCode: PIN_CODE,
   latitude: Joi.number().min(-90).max(90).precision(6).allow(null),
   longitude: Joi.number().min(-180).max(180).precision(6).allow(null),

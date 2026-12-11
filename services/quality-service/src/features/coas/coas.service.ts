@@ -1,3 +1,4 @@
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import { type StatsRange, istRange, sumCounts, toCounts } from '@farmx/common/stats';
 import { NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { RunInTransaction, Tx } from '@farmx/database';
@@ -76,6 +77,7 @@ export class CoasService {
       labsService: LabsService;
       releaseService: ReleaseService;
       certificatesService: CertificatesService;
+      config: { SLA_HOLIDAYS?: string };
     },
   ) {}
 
@@ -672,6 +674,15 @@ export class CoasService {
       nextCursor: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null,
       limit: q.limit,
     };
+  }
+
+  /** D-76 #74: certificates waiting for review (one working day). */
+  reviewSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.repo.slaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
   }
 
   /** Certificates created on India days `from` … `to` (admin panel, GLOBAL). */

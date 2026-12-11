@@ -1,15 +1,17 @@
-import type {
-  CallBookingCreatedV1,
-  EventEnvelope,
-  OrderConfirmedV1,
-  OrderStockReleaseV1,
-  UserDeletedV1,
+import type { Tx } from '@farmx/database';
+import {
+  ADS_EVENTS,
+  type CallBookingCreatedV1,
+  type EventEnvelope,
+  type OrderConfirmedV1,
+  type OrderStockReleaseV1,
+  type UserDeletedV1,
 } from '@farmx/infra/events';
 import { adsKeys } from '@farmx/infra/redis';
 import type { Cradle } from '@fastify/awilix';
 
 import { istDay } from '../../adapters/clock.js';
-import type { EventHandlerMap } from '../../adapters/events.js';
+import { emitAdsEvent, type EventHandlerMap } from '../../adapters/events.js';
 import { toPaise } from '../../adapters/money.js';
 import { FREQUENCY_TTL_SECONDS } from '../serving/index.js';
 import type { AdEventType, IngestRow, ReportKey, ReportScope } from './tracking.repository.js';
@@ -148,6 +150,10 @@ export class TrackingService {
     return this.deps.trackingRepository.outcomes(scope, by);
   }
 
+  adOrders(from: Date, to: Date) {
+    return this.deps.trackingRepository.adOrders(from, to);
+  }
+
   // ── Attribution (BL-23, FR-LEAD-07) ──
 
   /** A confirmed order's lines → AD (last tap ≤ 7 days) or LEAD (call ≤ 30 days). Idempotent. */
@@ -185,7 +191,38 @@ export class TrackingService {
         orderedAt,
       });
     }
-    await this.deps.runInTransaction((tx) => repo.attribute(tx, rows));
+    if (rows.length === 0) return;
+    await this.deps.runInTransaction(async (tx) => {
+      await repo.lockOrder(tx, order.id);
+      // A repeat run adds nothing: its snapshot already went out with the first.
+      if ((await repo.attribute(tx, rows)) > 0) await this.publishAttribution(tx, order.id, order.id);
+    });
+  }
+
+  /** D-76 #2: order-service splits GMV by channel from this snapshot (newest wins there). */
+  private async publishAttribution(tx: Tx, orderId: string, correlationId: string): Promise<void> {
+    const lines = await this.deps.trackingRepository.snapshot(tx, orderId);
+    if (lines.length === 0) return;
+    await emitAdsEvent(tx, ADS_EVENTS.attributionChanged, { orderId, lines }, correlationId);
+  }
+
+  /** Launch backfill: every attributed order's snapshot once (pages of 200, one transaction each). */
+  async republishAttributions(): Promise<number> {
+    const repo = this.deps.trackingRepository;
+    let after: string | null = null;
+    let total = 0;
+    for (;;) {
+      const ids = await repo.attributedOrders(after, 200);
+      if (ids.length === 0) return total;
+      await this.deps.runInTransaction(async (tx) => {
+        for (const id of ids) {
+          await repo.lockOrder(tx, id);
+          await this.publishAttribution(tx, id, id);
+        }
+      });
+      total += ids.length;
+      after = ids[ids.length - 1] ?? null;
+    }
   }
 
   /** Daily (02:30 IST): raw events after 30 days, farm rows after 180 (cells kept). */
@@ -201,7 +238,9 @@ export class TrackingService {
     const repo = this.deps.trackingRepository;
     const reverse = async (event: EventEnvelope, tx: Parameters<typeof repo.reverse>[0]) => {
       const d = event.data as OrderStockReleaseV1;
+      await repo.lockOrder(tx, d.orderId);
       await repo.reverse(tx, d.orderId, d.scope === 'FULL' ? null : d.lines);
+      await this.publishAttribution(tx, d.orderId, event.correlationId);
     };
     return {
       // The order is read over HTTP, so never inside the inbox transaction: a job does it.

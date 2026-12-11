@@ -99,6 +99,14 @@ enum WmsExceptionType {
   BIN_CAPACITY
   BIN_TEMPERATURE
   BIN_LOCATION
+  /// D-77 W15 / shared register (W12, W17, W19, W20 flags).
+  DAMAGE
+  TEMPERATURE
+  SCAN_MISMATCH
+  TRANSFER_VARIANCE
+  RETURN
+  COMPLIANCE
+  OWNERSHIP
 }
 
 enum WmsExceptionCause {
@@ -127,6 +135,10 @@ enum WmsExceptionStatus {
   IN_REVIEW
   RESOLVED
   CLOSED
+  /// D-77 W15.05: investigation submitted, waiting for the manager's approval.
+  PENDING_APPROVAL
+  /// D-77: raised in error (terminal, reason required).
+  CANCELLED
 }
 
 enum WmsReallocationStatus {
@@ -292,6 +304,8 @@ model WmsShipment {
   /// D-75 W11.10 REATTEMPT on a later day: the agreed slot (cleared when that leg fails again).
   rescheduledFor       DateTime?
   rescheduledUntil     DateTime?
+  /// D-76 K3 at delivery: every batch that needs a COA (active quality policy) was VALID; null = none needs one.
+  coaComplete          Boolean?
   version              Int                 @default(0)
   createdAt            DateTime            @default(now())
   updatedAt            DateTime            @updatedAt
@@ -560,6 +574,21 @@ model WmsException {
   resolvedAt       DateTime?
   /// One open exception per dedupe key (job-raised exceptions never duplicate).
   dedupeKey        String?            @db.VarChar(120)
+  /// D-77 W15/W19: vendor-level flags (ownership, settlement discrepancies).
+  vendorId         String?            @db.Uuid
+  /// D-77 W15.04 investigation.
+  rootCauseCode    String?            @db.VarChar(40)
+  correctiveAction String?            @db.VarChar(1000)
+  inventoryImpactQty Int?
+  costImpactPaise  BigInt?
+  investigatedBy   String?            @db.Uuid
+  investigatedAt   DateTime?
+  /// D-77 W15.05 approval (approver ≠ raiser / investigator).
+  approvedBy       String?            @db.Uuid
+  approvedAt       DateTime?
+  /// D-77 escalation (manual or the SLA job): 0 = none.
+  escalationLevel  Int                @default(0)
+  escalatedAt      DateTime?
   version          Int                @default(0)
   createdAt        DateTime           @default(now())
   updatedAt        DateTime           @updatedAt
@@ -572,6 +601,34 @@ model WmsException {
   /// D-75 exceptions of one shipment (filters, "open SHORTAGE?" before pick complete).
   @@index([shipmentId])
   @@map("warehouse_exceptions")
+}
+
+/// D-77 W15: records an exception is about (transfer, return, RTV, sample, COA, invoice, …).
+model WmsExceptionLink {
+  exceptionId String @db.Uuid
+  refType     String @db.VarChar(30)
+  refId       String @db.VarChar(60)
+  label       String? @db.VarChar(120)
+
+  @@id([exceptionId, refType, refId])
+  @@index([refType, refId])
+  @@map("warehouse_exception_links")
+}
+
+/// D-77 W15.07: SLA per type × severity (GLOBAL). SLA minutes are WORKING minutes (W2.09 calendar).
+model WmsExceptionRule {
+  type                 WmsExceptionType
+  severity             WmsSeverity
+  ownerPermission      String           @db.VarChar(60)
+  slaMinutes           Int
+  escalationPermission String           @db.VarChar(60)
+  active               Boolean          @default(true)
+  version              Int              @default(0)
+  updatedBy            String?          @db.Uuid
+  updatedAt            DateTime         @updatedAt
+
+  @@id([type, severity])
+  @@map("warehouse_exception_rules")
 }
 
 /// Cross-warehouse reallocation saga (§2a.4): local PENDING first, then inventory.

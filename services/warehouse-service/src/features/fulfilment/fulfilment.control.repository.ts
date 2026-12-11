@@ -9,7 +9,7 @@ const INVOICEABLE_SQL = Prisma.sql`('ALLOCATED','ASSIGNED','PICKING','PACKING','
 const ACTIVE_SQL = Prisma.sql`('RELEASED','ALLOCATED','ASSIGNED','PICKING','PACKING','QC','READY_TO_DISPATCH')`;
 const SHORTAGE_OPEN = (s: string) =>
   Prisma.sql`EXISTS (SELECT 1 FROM "warehouse_exceptions" e WHERE e."orderId" = ${Prisma.raw(s)}."orderId"
-    AND e."shipmentId" = ${Prisma.raw(s)}."id" AND e."type" = 'SHORTAGE' AND e."status" IN ('OPEN','IN_REVIEW'))`;
+    AND e."shipmentId" = ${Prisma.raw(s)}."id" AND e."type" = 'SHORTAGE' AND e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL'))`;
 
 const inScope = (col: string, scope: WarehouseScope, warehouseId?: string): Prisma.Sql => {
   if (warehouseId !== undefined) return Prisma.sql`AND ${Prisma.raw(col)} = ${warehouseId}::uuid`;
@@ -94,7 +94,7 @@ export class FulfilmentControlRepository {
       this.db.$queryRaw<{ id: string }[]>`
         SELECT DISTINCT "shipmentId"::text AS id FROM "warehouse_exceptions"
         WHERE "orderId" = ${orderId}::uuid AND "shipmentId" IS NOT NULL
-          AND "type" = 'SHORTAGE' AND "status" IN ('OPEN','IN_REVIEW')`,
+          AND "type" = 'SHORTAGE' AND "status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL')`,
     );
     return new Set(rows.map((r) => r.id));
   }

@@ -86,6 +86,15 @@ export class FulfilmentHandoverRepository {
     return r.count;
   }
 
+  /** D-77 W20.03: e-way bill extended from the compliance register. */
+  async setEwayValidity(tx: Tx, shipmentId: string, validUntil: Date): Promise<number> {
+    const r = await tx.wmsShipmentDocument.updateMany({
+      where: { shipmentId, docType: 'EWAY_BILL', status: 'ACTIVE' },
+      data: { validUntil },
+    });
+    return r.count;
+  }
+
   async cancelDocument(tx: Tx, id: string, by: string, reason: string): Promise<number> {
     const r = await tx.wmsShipmentDocument.updateMany({
       where: { id, status: 'ACTIVE' },

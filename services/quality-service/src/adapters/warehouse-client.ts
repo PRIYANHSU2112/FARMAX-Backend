@@ -35,6 +35,23 @@ export interface UnitTrace {
   } | null;
 }
 
+/** warehouse-service `GET /internal/wms/batches/:batchId/stock` (D-77 recall trace). */
+export interface BatchStock {
+  batchId: string;
+  warehouses: {
+    warehouseId: string;
+    available: number;
+    qcHold: number;
+    reserved: number;
+    quarantined: number;
+    damaged: number;
+    expired: number;
+    returned: number;
+    onHand: number;
+  }[];
+  inTransit: number;
+}
+
 /** Unit trace for the customer QR scan. `null` = unknown code (not a FarmX unit). */
 export class WarehouseClient {
   constructor(private readonly deps: { config: QualityConfig; logger: Logger }) {}
@@ -65,5 +82,25 @@ export class WarehouseClient {
     }
     const body = (await res.json()) as { data?: UnitTrace };
     return body.data ?? null;
+  }
+
+  /** Recall trace: stock of a batch per warehouse. Null when warehouse-service is unreachable (3 s). */
+  async batchStock(batchId: string): Promise<BatchStock | null> {
+    const { config, logger } = this.deps;
+    if (config.INTERNAL_SERVICE_TOKEN === undefined) return null;
+    try {
+      const res = await fetch(`${config.WAREHOUSE_SERVICE_URL}/internal/wms/batches/${encodeURIComponent(batchId)}/stock`, {
+        headers: { [INTERNAL_TOKEN_HEADER]: config.INTERNAL_SERVICE_TOKEN },
+        signal: AbortSignal.timeout(3_000),
+      });
+      if (!res.ok) {
+        logger.warn({ status: res.status }, 'warehouse-service batch stock failed');
+        return null;
+      }
+      return ((await res.json()) as { data?: BatchStock }).data ?? null;
+    } catch (err) {
+      logger.warn({ err }, 'warehouse-service batch stock unavailable');
+      return null;
+    }
   }
 }

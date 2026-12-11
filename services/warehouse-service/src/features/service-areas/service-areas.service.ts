@@ -192,6 +192,11 @@ export class ServiceAreasService {
       );
   }
 
+  /** D-76 market depth: PINs grouped by the set of nodes serving them. */
+  pinNodeSets() {
+    return this.repo.pinNodeSets();
+  }
+
   /** District suggestions for a state: names already used by areas and warehouse addresses. */
   async districts(stateCode: string): Promise<string[]> {
     const [fromAreas, fromWarehouses] = await Promise.all([

@@ -22,6 +22,11 @@ export class ProjectionsService {
     return this.repo.liquidity(sold);
   }
 
+  /** D-76 #14: variants with a known listing time. */
+  listed() {
+    return this.repo.listed();
+  }
+
   farmLabels(farmIds: readonly string[]) {
     return farmIds.length === 0 ? Promise.resolve([]) : this.repo.farmLabels(farmIds);
   }

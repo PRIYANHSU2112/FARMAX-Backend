@@ -1,3 +1,6 @@
+import { AUTH_ADMIN } from '../../docs/shared.js';
+import { approvalSlaDocs } from '@farmx/common/metrics';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { ValidationError } from '@farmx/common/errors';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
@@ -113,7 +116,10 @@ export const stockRoutes =
     );
     app.get<{ Querystring: { warehouseId: string; batchId: string; binId?: string } }>(
       '/stock/quality/release-check',
-      { schema: { ...V.releaseCheckSchema, ...routeDocs(D.releaseCheck) }, preHandler: r('inventory.view') },
+      {
+        schema: { ...V.releaseCheckSchema, ...routeDocs(D.releaseCheck) },
+        preHandler: r('inventory.view'),
+      },
       async (req) => ok(await svc(req).releaseCheck(callerOf(req), req.query)),
     );
     app.post<{ Body: QualityReviewInput }>(
@@ -151,11 +157,43 @@ export const stockRoutes =
       async (req, reply) =>
         reply.code(201).send(ok(await svc(req).adjust(callerOf(req), req.body, idem(req)))),
     );
-    app.get<{ Querystring: { subject: ApprovalSubject; units: number; pct?: number; value?: number } }>(
+    app.get<{
+      Querystring: { subject: ApprovalSubject; units: number; pct?: number; value?: number };
+    }>(
       '/stock/adjustments/approval-preview',
-      { schema: { ...V.approvalPreviewQuery, ...routeDocs(D.approvalPreview) }, preHandler: r('inventory.view') },
+      {
+        schema: { ...V.approvalPreviewQuery, ...routeDocs(D.approvalPreview) },
+        preHandler: r('inventory.view'),
+      },
       async (req) => ok(await svc(req).approvalPreview(req.query)),
     );
+    if (aud === 'admin')
+      app.get<{ Querystring: StatsRange }>(
+        '/stock/adjustments/sla',
+        {
+          schema: {
+            querystring: statsQuery(),
+            ...routeDocs(
+              approvalSlaDocs({
+                tag: D.adjustments.tag,
+                queue: 'warehouse stock adjustments',
+                permission: 'inventory.view',
+                auth: AUTH_ADMIN,
+                rule: 'Entry = a stock adjustment is requested; decision = another person applies or rejects it. SLA one working day.',
+              }),
+            ),
+          },
+          preHandler: r('inventory.view'),
+        },
+        async (req) =>
+          ok(
+            await svc(req).adjustmentSla(
+              callerOf(req),
+              req.query,
+              req.diScope.resolve('config').SLA_HOLIDAYS,
+            ),
+          ),
+      );
     app.get<{ Querystring: Page & { warehouseId?: string; status?: string } }>(
       '/stock/adjustments',
       {
@@ -250,6 +288,27 @@ export const stockRoutes =
       { schema: { ...routeDocs(D.transitions) }, preHandler: r('inventory.view') },
       async (req) => ok(await svc(req).transitions()),
     );
+    if (aud === 'admin')
+      app.get<{ Querystring: StatsRange }>(
+        '/stock/lifecycle/proposals/sla',
+        {
+          schema: {
+            querystring: statsQuery(),
+            ...routeDocs(
+              approvalSlaDocs({
+                tag: D.proposals.tag,
+                queue: 'status rule changes',
+                permission: 'inventory.view',
+                auth: AUTH_ADMIN,
+                rule: 'Entry = a status-rule change is proposed; decision = a second admin approves or rejects it. SLA one working day.',
+              }),
+            ),
+          },
+          preHandler: r('inventory.view'),
+        },
+        async (req) =>
+          ok(await svc(req).proposalSla(req.query, req.diScope.resolve('config').SLA_HOLIDAYS)),
+      );
     app.get<{ Querystring: Page & { status?: string } }>(
       '/stock/lifecycle/proposals',
       {

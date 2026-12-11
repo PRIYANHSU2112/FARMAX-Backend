@@ -13,7 +13,9 @@ import { Access } from './access.js';
  *   traceability.coa_publish  upload COAs, enter results
  *   traceability.coa_verify   approve / reject a COA (four-eyes, GLOBAL)
  *   quality.hold_release      release a batch (GLOBAL)
- *   quality.recall_initiate   recall a batch (GLOBAL)
+ *   quality.recall_initiate   open a recall case (GLOBAL)
+ *   quality.recall_approve    approve / reject a recall case (GLOBAL, Super Admin; D-77)
+ *   inventory.quarantine_release  RELEASE a QUARANTINED batch (GLOBAL, Super Admin; D-77)
  *   quality.spec_manage       SKU specification limits (GLOBAL)
  *   quality.lab_manage        laboratory list (GLOBAL)
  */
@@ -23,6 +25,8 @@ export const QUALITY_PERMISSIONS = new Set([
   'quality.hold_create',
   'quality.hold_release',
   'quality.recall_initiate',
+  'quality.recall_approve',
+  'inventory.quarantine_release',
   'quality.spec_manage',
   'quality.lab_manage',
   'traceability.coa_view',

@@ -1,3 +1,4 @@
+import { istToday } from '@farmx/common/stats';
 import { randomUUID } from 'node:crypto';
 
 import type { FastifyInstance } from 'fastify';
@@ -370,6 +371,13 @@ describe.skipIf(DB_URL === undefined)('ads bookings and money (Postgres)', () =>
       }),
     ]);
     expect([a.statusCode, r.statusCode].sort()).toEqual([200, 409]);
+    const today = istToday();
+    const sla = data<{ inSla: number }>(
+      await call(app, 'GET', `/admin/ads/adjustments/sla?from=${today}&to=${today}`, {
+        user: adOps,
+      }),
+    );
+    expect(sla.inSla).toBeGreaterThanOrEqual(1);
   });
 
   it('pay and hold expiry at once: paid with the seat sold, or a draft with the wallet untouched', async () => {

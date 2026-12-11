@@ -1,3 +1,4 @@
+import type { StatsRange } from '@farmx/common/stats';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -7,7 +8,13 @@ import {
   ValidationError,
 } from '@farmx/common/errors';
 import { toGstStateCode } from '@farmx/common/gst';
-import { istMonth, istMonthRange, shiftMonth } from '@farmx/common/metrics';
+import {
+  type ApprovalSla,
+  approvalSlaOf,
+  istMonth,
+  istMonthRange,
+  shiftMonth,
+} from '@farmx/common/metrics';
 import type { Paginated } from '@farmx/common/types';
 import type { Tx } from '@farmx/database';
 import { FARM_EVENTS, type FarmFactsV1 } from '@farmx/infra/events';
@@ -109,6 +116,15 @@ const titleCase = (s: string): string =>
  */
 export class FarmsService {
   constructor(private readonly deps: Deps) {}
+
+  /** D-76 #74: invoice names waiting for a check (one working day). */
+  invoiceNameSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.farmsRepository.invoiceNameSlaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
+  }
 
   // ── Reads (cache-first, ownership-checked) ──
 

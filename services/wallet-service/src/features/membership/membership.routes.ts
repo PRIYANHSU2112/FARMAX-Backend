@@ -1,3 +1,5 @@
+import { approvalSlaDocs } from '@farmx/common/metrics';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { UnauthorizedError } from '@farmx/common/errors';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
@@ -104,6 +106,25 @@ export const membershipAdminRoutes: FastifyPluginAsync = async (app) => {
       preHandler: admin('wallet.view'),
     },
     async (req) => ok(await programs(req).list(req.query.status)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/programs/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: ADMIN_MEMBERSHIP_DOCS.programs.tag,
+            queue: 'membership programme drafts',
+            permission: 'wallet.view',
+            auth: ADMIN_MEMBERSHIP_DOCS.programs.auth,
+            rule: 'Entry = a draft programme version is created; decision = a second admin publishes it, or it is discarded. SLA one working day.',
+          }),
+        ),
+      },
+      preHandler: admin('wallet.view'),
+    },
+    async (req) => ok(await programs(req).publishSla(req.query)),
   );
   app.get<{ Params: { id: string } }>(
     '/programs/:id',

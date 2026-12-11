@@ -11,7 +11,8 @@
     "lint": "eslint .",
     "test": "vitest run --passWithNoTests",
     "load": "node --import tsx scripts/load.ts",
-    "seed:local": "node --import tsx --env-file-if-exists=../../.env scripts/seed-local.ts"
+    "seed:local": "node --import tsx --env-file-if-exists=../../.env scripts/seed-local.ts",
+    "republish:attributions": "node --import tsx --env-file-if-exists=../../.env scripts/attributions-republish.ts"
   },
   "dependencies": {
     "@farmx/common": "workspace:*",

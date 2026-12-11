@@ -156,6 +156,8 @@ model Product {
   submittedAt            DateTime?
   publishedByUserId      String?                  @db.Uuid
   publishedAt            DateTime?
+  /// D-76 #22: set only by approve (reinstate also moves publishedAt); backfilled from the audit log.
+  approvedAt             DateTime?
   /// Service-maintained: name, generic, ingredients, brand, tags, code (rebuilt in the write tx).
   searchText             String                   @default("")
   /// GENERATED ALWAYS AS to_tsvector('simple', searchText) STORED (migration SQL).
@@ -402,4 +404,16 @@ model ProductReferenceBlock {
 
   @@unique([refType, refId])
   @@map("product_reference_blocks")
+}
+
+/// D-76 #16: catalogue onboarding targets, one row (id 1, CHECK in SQL). Null = no target set.
+model ProductSetting {
+  id              Int      @id @default(1) @db.SmallInt
+  skuTarget       Int?
+  brandTarget     Int?
+  version         Int      @default(0)
+  updatedByUserId String?  @db.Uuid
+  updatedAt       DateTime @default(now()) @updatedAt
+
+  @@map("product_settings")
 }

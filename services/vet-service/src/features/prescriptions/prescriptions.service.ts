@@ -1,3 +1,5 @@
+import type { StatsRange } from '@farmx/common/stats';
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import { NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Logger } from '@farmx/common/logger';
 import type { RunInTransaction, Tx } from '@farmx/database';
@@ -741,6 +743,15 @@ export class PrescriptionsService {
       });
     });
     return outsideView((await this.repo.outsideById(id)) ?? o);
+  }
+
+  /** D-76 #74: outside prescriptions waiting for a vet (one working day). */
+  outsideSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.prescriptionsRepository.outsideSlaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
   }
 
   async listOutsideForStaff(q: {

@@ -69,6 +69,7 @@ export const CACHE_VERSIONS = {
   search: 'v1',
   logistics: 'v1',
   ads: 'v1',
+  vendor: 'v1',
 } as const;
 
 const authKeyspace = createKeyspace({ service: 'auth', version: CACHE_VERSIONS.auth });
@@ -179,6 +180,8 @@ const productKeyspace = createKeyspace({ service: 'product', version: CACHE_VERS
 
 export const productKeys = {
   keyspace: productKeyspace,
+  /** D-76 admin metrics answer, e.g. ('catalogue', from, to). TTL 60 s (today) / 1 h. */
+  metrics: (...parts: string[]) => productKeyspace.key('metrics', ...parts),
   /** Bumped (INCR) on every product write: list-cache keys embed it, so no key scans. */
   listVersion: () => productKeyspace.key('list-version'),
   /** One storefront list page (hash of the normalised query + listVersion). TTL 60 s. */
@@ -284,6 +287,8 @@ export const inventoryKeys = {
     inventoryKeyspace.key('coverage', version, pinCode),
   /** INCR on every warehouse / coverage write, so every cached coverage key is skipped at once. */
   coverageVersion: () => inventoryKeyspace.key('coverage-version'),
+  /** D-76 admin metrics answer, e.g. ('matching', from, to). TTL 1 h. */
+  metrics: (...parts: string[]) => inventoryKeyspace.key('metrics', ...parts),
 };
 
 const paymentKeyspace = createKeyspace({ service: 'payment', version: CACHE_VERSIONS.payment });
@@ -299,6 +304,8 @@ export const paymentKeys = {
   /** Mock gateway refunds of one payment (dev / test only). */
   mockRefunds: (providerPaymentId: string) =>
     paymentKeyspace.key('mock', 'refunds', providerPaymentId),
+  /** D-76 admin metrics answer, e.g. ('rails', from, to). TTL 60 s (today) / 1 h. */
+  metrics: (...parts: string[]) => paymentKeyspace.key('metrics', ...parts),
 };
 
 const notificationKeyspace = createKeyspace({
@@ -472,6 +479,8 @@ const searchKeyspace = createKeyspace({ service: 'search', version: CACHE_VERSIO
 /** search-service (D-66). OpenSearch + Postgres hold the data; Redis holds limits and caches. */
 export const searchKeys = {
   keyspace: searchKeyspace,
+  /** D-76 admin metrics answer, e.g. ('liquidity', from, to). TTL 1 h. */
+  metrics: (...parts: string[]) => searchKeyspace.key('metrics', ...parts),
   rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
     searchKeyspace.key('rl', action, dimension, value),
   /** Query embedding, keyed by sha256(model:dims:maskedQuery) hex. TTL 7 days. */
@@ -550,4 +559,21 @@ export const adsKeys = {
   event: (eventId: string) => adsKeyspace.key('evt', eventId),
   /** One admin insights answer (revenue / health) for one query. TTL 60 s. */
   insights: (page: string, hash: string) => adsKeyspace.key('ins', page, hash),
+};
+
+const vendorKeyspace = createKeyspace({ service: 'vendor', version: CACHE_VERSIONS.vendor });
+
+/**
+ * vendor-service (D-77 settlement). Money lives in Postgres; Redis only holds limits, the
+ * idempotency store and the 30 s KPI cache. On a Redis error the service reads Postgres.
+ */
+export const vendorKeys = {
+  keyspace: vendorKeyspace,
+  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+    vendorKeyspace.key('rl', action, dimension, value),
+  /** Stored response of an idempotent write, per user + route + Idempotency-Key. TTL 24 h. */
+  idempotency: (userId: string, routeId: string, key: string) =>
+    vendorKeyspace.key('idem', userId, routeId, key),
+  /** Settlement KPIs (JSON). TTL 30 s. */
+  kpis: () => vendorKeyspace.key('kpis'),
 };

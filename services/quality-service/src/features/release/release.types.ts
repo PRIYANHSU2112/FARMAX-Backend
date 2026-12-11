@@ -17,6 +17,8 @@ export interface DecisionInput {
   /** media-service upload receipts (photos / PDFs). */
   evidence?: string[];
   expectedVersion: number;
+  /** D-77: RELEASE of a QUARANTINED batch names the investigation that cleared it (QI-…). */
+  investigationRef?: string;
 }
 
 export type ItemState = 'REVIEWED' | 'PENDING' | 'FAILED';

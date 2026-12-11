@@ -59,7 +59,12 @@ export class FloorCompat {
     >,
   ) {}
 
-  async item(variantId: string, qty: number, intent: CompatItem['intent'], tx?: Tx): Promise<CompatItem> {
+  async item(
+    variantId: string,
+    qty: number,
+    intent: CompatItem['intent'],
+    tx?: Tx,
+  ): Promise<CompatItem> {
     const [v] = await this.deps.stockService.variantRows([variantId], tx);
     if (v === undefined) throw new NotFoundError('SKU');
     return {
@@ -75,11 +80,16 @@ export class FloorCompat {
     };
   }
 
-  async check(i: CompatInput, tx?: Tx): Promise<{ item: CompatItem; bins: CheckedBin[]; rules: CompatRule[] }> {
+  async check(
+    i: CompatInput,
+    tx?: Tx,
+  ): Promise<{ item: CompatItem; bins: CheckedBin[]; rules: CompatRule[] }> {
     const d = this.deps;
     // Rejected / damaged stock goes to a quarantine bin only when the warehouse has one (plan §5).
     const intent =
-      i.intent === 'QUARANTINE' && !(await d.storageService.hasQuarantineBins(i.warehouseId, tx)) ? 'STORE' : i.intent;
+      i.intent === 'QUARANTINE' && !(await d.storageService.hasQuarantineBins(i.warehouseId, tx))
+        ? 'STORE'
+        : i.intent;
     const [item, rows, rules] = await Promise.all([
       this.item(i.variantId, i.qty, intent, tx),
       d.storageService.compatBins(i.warehouseId, i.binIds, tx),
@@ -90,16 +100,20 @@ export class FloorCompat {
     // Segregation needs what each candidate's zone already holds (only when such rules exist).
     const zoneIds = new Set(rows.map((b) => b.zoneId));
     const zoneBins = rules.some((r) => SEGREGATING.has(r.type))
-      ? (i.binIds === null ? rows : await d.storageService.compatBins(i.warehouseId, null, tx)).filter((b) =>
-          zoneIds.has(b.zoneId),
-        )
+      ? (i.binIds === null
+          ? rows
+          : await d.storageService.compatBins(i.warehouseId, null, tx)
+        ).filter((b) => zoneIds.has(b.zoneId))
       : [];
     const [use, frozen, blocked, alloc, cats] = await Promise.all([
       d.stockBins.use(ids, tx),
       d.stockBins.frozen(ids, tx),
       d.fulfilmentExceptions.openBinIds(ids, tx),
       d.floorRepository.allocations(ids, i.exceptTaskId ?? null, tx),
-      d.stockBins.categories(zoneBins.map((b) => b.id), tx),
+      d.stockBins.categories(
+        zoneBins.map((b) => b.id),
+        tx,
+      ),
     ]);
     const zoneCats = new Map<string, Set<string>>();
     for (const b of zoneBins) {
@@ -109,7 +123,9 @@ export class FloorCompat {
     }
     const allocVariants = [...new Set(alloc.map((a) => a.variantId))];
     const facts = new Map(
-      (allocVariants.length === 0 ? [] : await d.stockService.variantRows(allocVariants, tx)).map((v) => [v.variantId, v]),
+      (allocVariants.length === 0 ? [] : await d.stockService.variantRows(allocVariants, tx)).map(
+        (v) => [v.variantId, v],
+      ),
     );
     const held = new Map<string, { units: number; kg: number; m3: number }>();
     for (const a of alloc) {
@@ -155,7 +171,11 @@ export class FloorCompat {
         use: u,
         allocated: h.units,
         fillPctAfter: fillPct(
-          { units: result.after.units, kg: result.after.kg ?? compat.used.kg, m3: result.after.m3 ?? compat.used.m3 },
+          {
+            units: result.after.units,
+            kg: result.after.kg ?? compat.used.kg,
+            m3: result.after.m3 ?? compat.used.m3,
+          },
           result.max,
         ),
         zoneCategoryIds: z.productCategoryIds,
@@ -165,7 +185,11 @@ export class FloorCompat {
   }
 
   /** Checks one bin; throws 422 INCOMPATIBLE_BIN / 409 INSUFFICIENT_CAPACITY with `reasons[]`. */
-  async require(i: Omit<CompatInput, 'binIds'> & { binId: string }, tx?: Tx, code?: string): Promise<CheckedBin> {
+  async require(
+    i: Omit<CompatInput, 'binIds'> & { binId: string },
+    tx?: Tx,
+    code?: string,
+  ): Promise<CheckedBin> {
     const { bins } = await this.check({ ...i, binIds: [i.binId] }, tx);
     const b = bins[0];
     if (b === undefined) throw new NotFoundError('Bin');
@@ -178,7 +202,9 @@ export const compatError = (b: CheckedBin, code?: string) => {
   const f = compatFailure(b.result.reasons);
   return new AppError(
     f.status === 409 ? ErrorCode.CONFLICT : ErrorCode.VALIDATION_ERROR,
-    f.status === 409 ? `Bin ${b.row.code} has no room for this` : `Bin ${b.row.code} cannot take this stock`,
+    f.status === 409
+      ? `Bin ${b.row.code} has no room for this`
+      : `Bin ${b.row.code} cannot take this stock`,
     f.status,
     {
       details: {

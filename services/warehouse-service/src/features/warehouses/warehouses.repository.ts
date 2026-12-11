@@ -21,6 +21,7 @@ const SELECT = {
   city: true,
   district: true,
   stateCode: true,
+  gstin: true,
   pinCode: true,
   latitude: true,
   longitude: true,

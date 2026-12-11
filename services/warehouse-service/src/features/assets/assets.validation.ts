@@ -34,6 +34,7 @@ export const assetsCreate = {
     kind: Joi.string().valid('SHIPPER', 'LOGGER', 'COOLANT').required(),
     tags: Joi.array().items(TAG.required()).min(1).max(100).unique().required(),
     reuseLimit: Joi.number().integer().min(1).max(10_000).allow(null),
+    model: Joi.string().trim().max(60).allow(null),
   }),
 };
 

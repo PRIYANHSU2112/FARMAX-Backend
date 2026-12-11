@@ -99,6 +99,14 @@ export interface AdminPaymentView extends PaymentView {
   userId: string;
 }
 
+/** D-76 #49: gateway attempts of one method (`unknown` = none recorded). */
+export interface RailRow {
+  method: string;
+  ok: number;
+  failed: number;
+  limitFailures: number;
+}
+
 /** One group of GET /admin/payments/stats. */
 export interface PaymentGroup {
   status: PaymentStatus;

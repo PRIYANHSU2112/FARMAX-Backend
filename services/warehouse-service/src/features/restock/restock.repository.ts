@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
@@ -50,6 +51,14 @@ const TRANSFER = {
   appDriverTrip: true,
   departedAt: true,
   dropCustodyStatus: true,
+  reason: true,
+  origin: true,
+  completedAt: true,
+  completedBy: true,
+  cancelledAt: true,
+  cancelledBy: true,
+  cancelReason: true,
+  createdAt: true,
   version: true,
   lines: { orderBy: { lineNo: 'asc' } },
   packages: { orderBy: { boxNo: 'asc' } },
@@ -62,6 +71,31 @@ export class RestockRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-76 #74: restock requests (entered = submitted, decided = approved, rejected or cancelled). */
+  async slaRows(scope: 'ALL' | readonly string[], gte: Date, lt: Date): Promise<SlaRow[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsRestockRequest.findMany({
+        where: {
+          ...(scope === 'ALL' ? {} : { destWarehouseId: { in: [...scope] } }),
+          submittedAt: { not: null },
+          OR: [{ status: 'PENDING_APPROVAL' }, { submittedAt: { gte, lt } }],
+        },
+        select: {
+          submittedAt: true,
+          decidedAt: true,
+          closedAt: true,
+          updatedAt: true,
+          status: true,
+        },
+      }),
+    );
+    return rows.map((r) => ({
+      enteredAt: r.submittedAt ?? r.updatedAt,
+      decidedAt:
+        r.status === 'PENDING_APPROVAL' ? null : (r.decidedAt ?? r.closedAt ?? r.updatedAt),
+    }));
   }
 
   request(id: string, tx?: Tx): Promise<RequestRow | null> {
@@ -107,7 +141,14 @@ export class RestockRepository {
   /** D-74 dashboards: requests waiting for an approver. */
   pendingApproval(scope: 'ALL' | readonly string[], warehouseId?: string) {
     return this.db.wmsRestockRequest.count({
-      where: { status: 'PENDING_APPROVAL', ...(warehouseId !== undefined ? { destWarehouseId: warehouseId } : scope === 'ALL' ? {} : { destWarehouseId: { in: [...scope] } }) },
+      where: {
+        status: 'PENDING_APPROVAL',
+        ...(warehouseId !== undefined
+          ? { destWarehouseId: warehouseId }
+          : scope === 'ALL'
+            ? {}
+            : { destWarehouseId: { in: [...scope] } }),
+      },
     });
   }
 
@@ -121,6 +162,26 @@ export class RestockRepository {
         AND l."variantId" = ANY(${[...variantIds]}::uuid[])
       ORDER BY l."variantId", r."poIssuedAt" DESC NULLS LAST`);
     return new Map(rows.map((r) => [r.variantId, r]));
+  }
+
+  /**
+   * D-76 K5 cost: last accepted PO rate (ex-GST) per node × SKU. Key `${warehouseId}:${variantId}`
+   * → rupees as text.
+   */
+  async lastCosts(
+    warehouseIds: readonly string[],
+    variantIds: readonly string[],
+  ): Promise<Map<string, string>> {
+    if (warehouseIds.length === 0 || variantIds.length === 0) return new Map();
+    const rows = await this.db.$queryRaw<
+      { warehouseId: string; variantId: string; unitPrice: string }[]
+    >(Prisma.sql`
+      SELECT DISTINCT ON (r."destWarehouseId", l."variantId") r."destWarehouseId" AS "warehouseId", l."variantId", l."unitPrice"::text AS "unitPrice"
+      FROM "warehouse_restock_lines" l JOIN "warehouse_restock_requests" r ON r."id" = l."requestId"
+      WHERE r."type" = 'PROCUREMENT' AND r."poNo" IS NOT NULL AND l."unitPrice" IS NOT NULL AND l."acceptedQty" > 0
+        AND r."destWarehouseId" = ANY(${[...warehouseIds]}::uuid[]) AND l."variantId" = ANY(${[...variantIds]}::uuid[])
+      ORDER BY r."destWarehouseId", l."variantId", r."poIssuedAt" DESC NULLS LAST, r."createdAt" DESC`);
+    return new Map(rows.map((r) => [`${r.warehouseId}:${r.variantId}`, r.unitPrice]));
   }
 
   /** D-74: PO numbers of requests (gate lists). */
@@ -270,8 +331,26 @@ export class RestockRepository {
     await tx.wmsTransfer.updateMany({ where: { tripId }, data: { appDriverTrip } });
   }
 
+  /** D-77: the trip leaves — READY transfers go IN_TRANSIT (legacy rows already are). */
   async markDeparted(tx: Tx, tripId: string) {
-    await tx.wmsTransfer.updateMany({ where: { tripId }, data: { departedAt: new Date() } });
+    await tx.wmsTransfer.updateMany({
+      where: { tripId },
+      data: { departedAt: new Date(), status: 'IN_TRANSIT', version: { increment: 1 } },
+    });
+  }
+
+  /** D-77: issued document (with e-way state) of each transfer. */
+  async issuedDocs(tx: Tx, transferIds: readonly string[]) {
+    return tx.wmsTransferDoc.findMany({
+      where: { transferId: { in: [...transferIds] }, status: 'ISSUED' },
+      select: { transferId: true, docNo: true, ewayRequired: true, ewayNo: true },
+    });
+  }
+
+  /** D-77: request created from an engine suggestion (transfer origin). */
+  async fromSuggestion(tx: Tx, restockRequestId: string): Promise<boolean> {
+    const n = await tx.wmsReplenishmentSuggestion.count({ where: { restockRequestId } });
+    return n > 0;
   }
 
   async setDropCustody(
@@ -328,6 +407,20 @@ export class RestockRepository {
     });
   }
 
+  /** D-77: units the scan / claim flows account for (guarded in the caller under the row lock). */
+  async updateTransferLine(
+    tx: Tx,
+    transferId: string,
+    lineNo: number,
+    data: Prisma.WmsTransferLineUncheckedUpdateInput,
+  ) {
+    await tx.wmsTransferLine.update({
+      where: { transferId_lineNo: { transferId, lineNo } },
+      data,
+      select: { transferId: true },
+    });
+  }
+
   async receiveTransferLine(tx: Tx, transferId: string, lineNo: number, qty: number) {
     await tx.wmsTransferLine.update({
       where: { transferId_lineNo: { transferId, lineNo } },
@@ -342,6 +435,11 @@ export class RestockRepository {
       status?: string;
       warehouseId?: string;
       direction?: 'in' | 'out';
+      sourceWarehouseId?: string;
+      destWarehouseId?: string;
+      q?: string;
+      from?: Date;
+      to?: Date;
       cursor?: string;
       limit: number;
     },
@@ -364,7 +462,14 @@ export class RestockRepository {
     return withPrismaErrors(() =>
       this.db.wmsTransfer.findMany({
         where: {
-          ...own,
+          AND: [
+            own,
+            q.sourceWarehouseId === undefined ? {} : { sourceWarehouseId: q.sourceWarehouseId },
+            q.destWarehouseId === undefined ? {} : { destWarehouseId: q.destWarehouseId },
+            q.q === undefined ? {} : { trNo: { startsWith: q.q.toUpperCase() } },
+            q.from === undefined ? {} : { createdAt: { gte: q.from } },
+            q.to === undefined ? {} : { createdAt: { lt: q.to } },
+          ],
           ...(q.status === undefined ? {} : { status: q.status as TransferRow['status'] }),
           ...(q.cursor === undefined ? {} : { id: { lt: q.cursor } }),
         },
@@ -380,7 +485,7 @@ export class RestockRepository {
     return this.db.$queryRaw<{ destWarehouseId: string; variantId: string; qty: number }[]>`
       SELECT t."destWarehouseId", l."variantId", sum(l."qty" - l."receivedQty")::int AS qty
       FROM "warehouse_transfer_lines" l JOIN "warehouse_transfers" t ON t."id" = l."transferId"
-      WHERE t."status" IN ('IN_TRANSIT', 'PARTIALLY_RECEIVED') AND COALESCE(t."etaAt", now()) <= ${until}
+      WHERE t."status" IN ('PICKING', 'READY', 'IN_TRANSIT', 'PARTIALLY_RECEIVED') AND COALESCE(t."etaAt", now()) <= ${until}
       ${warehouseIds === 'ALL' ? Prisma.empty : Prisma.sql`AND t."destWarehouseId" = ANY(${[...warehouseIds]}::uuid[])`}
       GROUP BY 1, 2`;
   }

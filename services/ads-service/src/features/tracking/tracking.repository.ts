@@ -256,6 +256,19 @@ export class TrackingRepository {
     );
   }
 
+  /** D-76 #71: orders placed in [from, to) credited to an ad tap (≤ 7 days before), not reversed. */
+  async adOrders(from: Date, to: Date): Promise<{ orders: number; gmvPaise: bigint }> {
+    const rows = await withPrismaErrors(
+      () => this.db.$queryRaw<{ orders: number; gmvPaise: bigint }[]>`
+      SELECT count(DISTINCT "orderId")::int AS "orders",
+             coalesce(sum("amountPaise"), 0)::bigint AS "gmvPaise"
+      FROM "ad_attributions"
+      WHERE "orderedAt" >= ${from} AND "orderedAt" < ${to}
+        AND "kind" = 'AD' AND "reversedAt" IS NULL`,
+    );
+    return rows[0] ?? { orders: 0, gmvPaise: 0n };
+  }
+
   /** The user's last ad tap on a pack (or product) in [from, to] (index userId, type, at). */
   lastClick(
     userId: string,
@@ -301,8 +314,10 @@ export class TrackingRepository {
     return row?.productId ?? null;
   }
 
-  async attribute(tx: Tx, rows: Prisma.AdAttributionCreateManyInput[]): Promise<void> {
-    if (rows.length > 0) await tx.adAttribution.createMany({ data: rows, skipDuplicates: true });
+  /** Returns the rows added (0 = already attributed). */
+  async attribute(tx: Tx, rows: Prisma.AdAttributionCreateManyInput[]): Promise<number> {
+    if (rows.length === 0) return 0;
+    return (await tx.adAttribution.createMany({ data: rows, skipDuplicates: true })).count;
   }
 
   /** Order cancelled / rejected: all lines (null) or the cancelled quantities only. */
@@ -337,6 +352,37 @@ export class TrackingRepository {
               },
       });
     }
+  }
+
+  /** One writer per order: attribution, reversal and republish serialise, so snapshots go out in commit order. */
+  async lockOrder(tx: Tx, orderId: string): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${orderId}, 73))`;
+  }
+
+  /** D-76 #2: the order's attributions as ads.attribution_changed.v1 lines. */
+  async snapshot(tx: Tx, orderId: string) {
+    const rows = await tx.adAttribution.findMany({
+      where: { orderId },
+      select: { variantId: true, kind: true, quantity: true, reversedAt: true },
+      orderBy: { variantId: 'asc' },
+    });
+    return rows.map((r) => ({
+      variantId: r.variantId,
+      kind: r.kind,
+      quantity: r.quantity,
+      reversed: r.reversedAt !== null,
+    }));
+  }
+
+  /** Attributed order ids after `after`, in id order (republish pages; unique index orderId, variantId). */
+  async attributedOrders(after: string | null, limit: number): Promise<string[]> {
+    const rows = await withPrismaErrors(
+      () => this.db.$queryRaw<{ orderId: string }[]>`
+      SELECT DISTINCT "orderId" FROM "ad_attributions"
+      ${after === null ? Prisma.empty : Prisma.sql`WHERE "orderId" > ${after}::uuid`}
+      ORDER BY 1 LIMIT ${limit}`,
+    );
+    return rows.map((r) => r.orderId);
   }
 
   async addLead(tx: Tx, row: Prisma.AdLeadCreateManyInput): Promise<void> {

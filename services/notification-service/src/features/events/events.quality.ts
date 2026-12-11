@@ -26,7 +26,7 @@ export const QUALITY_RULES: Readonly<Record<string, Rule>> = {
           {
             source: 'event',
             sourceEventId: event.id,
-            dedupeKey: `quality.recall:${d.decisionId}:${b.userId}`,
+            dedupeKey: `quality.recall:${d.decisionId}:${b.userId}${(d.resend ?? 0) > 0 ? `:r${String(d.resend)}` : ''}`,
             category: 'SECURITY',
             priority: 'CRITICAL',
             app: 'CUSTOMER',

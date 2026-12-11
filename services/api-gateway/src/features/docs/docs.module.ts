@@ -137,6 +137,13 @@ export const createDocsSources = (config: GatewayConfig): DocsSource[] => [
     summary:
       'Ad & campaign management (D-73): placements P1–P7, effective-dated rate cards approved by a second person, advertiser profiles, seat-map fares',
   },
+  {
+    service: 'vendor-service',
+    baseUrl: config.VENDOR_SERVICE_URL,
+    publicPrefix: '/v1',
+    summary:
+      'Vendor settlement (D-77): vendor terms, payables from title events, deductions, daily settlement runs with maker-checker and dual control, manual payouts with UTR, reversals, statements',
+  },
 ];
 
 /**

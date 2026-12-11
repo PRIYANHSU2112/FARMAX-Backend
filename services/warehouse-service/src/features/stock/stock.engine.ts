@@ -96,11 +96,22 @@ const binFrozen = (binIds: readonly string[]) =>
  */
 export class StockEngine {
   private readonly repo: Cradle['stockRepository'];
-  private readonly lazy: Pick<Cradle, 'stockSettings' | 'storageService' | 'labelsService' | 'floorService' | 'stockRollups'>;
+  private readonly lazy: Pick<
+    Cradle,
+    'stockSettings' | 'storageService' | 'labelsService' | 'floorService' | 'stockRollups'
+  >;
   private transitionCache: { at: number; rows: Map<string, TransitionRow> } | undefined;
 
   constructor(
-    deps: Pick<Cradle, 'stockRepository' | 'stockSettings' | 'storageService' | 'labelsService' | 'floorService' | 'stockRollups'>,
+    deps: Pick<
+      Cradle,
+      | 'stockRepository'
+      | 'stockSettings'
+      | 'storageService'
+      | 'labelsService'
+      | 'floorService'
+      | 'stockRollups'
+    >,
   ) {
     this.repo = deps.stockRepository;
     this.lazy = deps;
@@ -299,7 +310,8 @@ export class StockEngine {
       );
     }
     // D-74 W1: movement-daily read model (debounced rebuild per warehouse).
-    for (const wid of new Set(ledger.map((l) => l.warehouseId))) this.lazy.stockRollups.noteMovement(wid);
+    for (const wid of new Set(ledger.map((l) => l.warehouseId)))
+      this.lazy.stockRollups.noteMovement(wid);
     // D-74 W8: released stock left a bin → one debounced replenishment scan for that warehouse.
     for (const m of moves) {
       const src = m.source === undefined ? undefined : pos.get(resolved.get(m.source) ?? '');

@@ -43,7 +43,56 @@ const NOVEMBER = {
   lt: new Date('2026-11-30T18:30:00.000Z'),
 };
 
+// D-76 #74: Mon 2 Nov 10:00 IST in, decided 2 h later; a second one still open (overdue now).
+const SLA_ROWS = [
+  { enteredAt: new Date('2026-11-02T04:30:00Z'), decidedAt: new Date('2026-11-02T06:30:00Z') },
+  { enteredAt: new Date('2026-11-02T04:30:00Z'), decidedAt: null },
+];
+const SLA_DATA = {
+  from: '2026-11-01',
+  to: '2026-11-30',
+  slaMinutes: 540,
+  entered: 2,
+  inSla: 1,
+  missed: 1,
+  inSlaPct: 50,
+  open: 1,
+  overdue: 1,
+  oldestOpenAt: '2026-11-02T04:30:00.000Z',
+  asOf: expect.any(String) as unknown,
+};
+
 const CASES: Case[] = [
+  {
+    url: `/admin/catalog/products/sla?${RANGE}`,
+    permission: 'catalogue.manage',
+    repo: 'productsRepository',
+    method: 'reviewSlaRows',
+    returns: SLA_ROWS,
+    data: SLA_DATA,
+    args: [NOVEMBER.gte, NOVEMBER.lt],
+    range: true,
+  },
+  {
+    url: `/admin/catalog/reviews/sla?${RANGE}`,
+    permission: 'reviews.view',
+    repo: 'reviewsRepository',
+    method: 'moderationSlaRows',
+    returns: SLA_ROWS,
+    data: SLA_DATA,
+    args: [NOVEMBER.gte, NOVEMBER.lt],
+    range: true,
+  },
+  {
+    url: `/admin/catalog/reviews/reports/sla?${RANGE}`,
+    permission: 'reviews.view',
+    repo: 'reviewsRepository',
+    method: 'reportSlaRows',
+    returns: SLA_ROWS,
+    data: SLA_DATA,
+    args: [NOVEMBER.gte, NOVEMBER.lt],
+    range: true,
+  },
   {
     url: '/admin/catalog/products/stats',
     permission: 'catalogue.manage',

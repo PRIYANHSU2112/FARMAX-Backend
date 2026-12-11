@@ -64,6 +64,11 @@ export interface OrderConfig extends BaseConfig {
   /** PDFs rendered in parallel per replica; attempts before FAILED (admin retry). */
   INVOICE_PDF_CONCURRENCY: number;
   INVOICE_PDF_MAX_ATTEMPTS: number;
+  /**
+   * D-77 W20.02 e-invoice (IRN) provider: `off` (no IRP / GSP connection: submit → 409 PROVIDER_OFF)
+   * or `mock` (deterministic IRN for dev / tests; refused when APP_ENV=prod).
+   */
+  EINVOICE_PROVIDER: 'off' | 'mock';
   /** Cold-chain freight & packaging (₹) when any line is CC_REF / CC_FRZ. */
   FREIGHT_COLD_CHAIN: string;
   /** Freight (₹) otherwise. */
@@ -168,6 +173,13 @@ const schema = Joi.object<OrderConfig>({
   INVOICE_LOGO_PATH: Joi.string(),
   INVOICE_PDF_CONCURRENCY: Joi.number().integer().min(1).max(16).default(2),
   INVOICE_PDF_MAX_ATTEMPTS: Joi.number().integer().min(1).max(20).default(6),
+  EINVOICE_PROVIDER: Joi.string()
+    .valid('off', 'mock')
+    .default('off')
+    .when('APP_ENV', {
+      is: 'prod',
+      then: Joi.valid(Joi.override, 'off').messages({ 'any.only': 'EINVOICE_PROVIDER=mock is not allowed when APP_ENV=prod' }),
+    }),
   FREIGHT_COLD_CHAIN: RUPEES.default('495.00'),
   FREIGHT_STANDARD: RUPEES.default('0.00'),
   FREIGHT_GST_RATE: Joi.string()

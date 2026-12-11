@@ -14,7 +14,7 @@ export const SYSTEM: Actor = { userId: null, type: 'SYSTEM' };
 
 export interface AuditEntry {
   action: string;
-  targetType: 'sample' | 'coa' | 'batch' | 'decision' | 'spec' | 'lab';
+  targetType: 'sample' | 'coa' | 'batch' | 'decision' | 'spec' | 'lab' | 'recall';
   targetId: string;
   warehouseId?: string | null;
   before?: unknown;

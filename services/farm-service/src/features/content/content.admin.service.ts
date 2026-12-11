@@ -1,3 +1,4 @@
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import { istRange, sumCounts, toCounts, type StatsRange } from '@farmx/common/stats';
 import {
   ConflictError,
@@ -133,6 +134,15 @@ export interface AdminDetail {
  */
 export class ContentAdminService {
   constructor(private readonly deps: Deps) {}
+
+  /** D-76 #74: news and guides waiting for a reviewer (one working day). */
+  reviewSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.contentRepository.reviewSlaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
+  }
 
   // ── Read ──
 

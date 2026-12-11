@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import { sumCounts, toCounts } from '@farmx/common/stats';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, toPage, withPrismaErrors } from '@farmx/database';
@@ -78,6 +79,17 @@ export class MembershipRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-76 #74: programme drafts (entered = drafted, decided = published, or discarded: terminal, so updatedAt). */
+  programSlaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<SlaRow[]>`
+      SELECT "createdAt" AS "enteredAt",
+        CASE WHEN "status" = 'DRAFT' THEN NULL ELSE COALESCE("publishedAt", "updatedAt") END AS "decidedAt"
+      FROM "membership_program_versions"
+      WHERE "status" = 'DRAFT' OR ("createdAt" >= ${gte} AND "createdAt" < ${lt})`,
+    );
   }
 
   // ── Program versions ──

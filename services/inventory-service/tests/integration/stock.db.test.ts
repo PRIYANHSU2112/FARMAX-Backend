@@ -115,6 +115,11 @@ describe.skipIf(DB_URL === undefined)('stock operations against Postgres', () =>
   });
 
   it('adjustments wait for a DIFFERENT approver (SoD) and never go below reserved', async () => {
+    // D-76 #74: the queue's SLA counts this adjustment by the day it was raised.
+    const day = new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
+    const sla = async (user = viewer) =>
+      call(app, 'GET', `/admin/inventory/operations/sla?from=${day}&to=${day}`, { user });
+    const s0 = data<{ entered: number; inSla: number; open: number }>(await sla());
     const req = await op('adjustments', boss, `adj-${randomUUID()}`, {
       warehouseId: w,
       lines: [{ variantId: v, qty: -6 }],
@@ -135,6 +140,11 @@ describe.skipIf(DB_URL === undefined)('stock operations against Postgres', () =>
       payload: { reason: 'IT: verified the count sheet' },
     });
     expect(okRes.statusCode, okRes.body).toBe(200);
+    const s1 = data<{ entered: number; inSla: number; open: number }>(await sla());
+    expect(s1.entered - s0.entered).toBe(1);
+    expect(s1.inSla - s0.inSla).toBe(1);
+    expect(s1.open - s0.open).toBe(0);
+    expect((await sla(staff())).statusCode).toBe(403);
     expect((await levelOf(app, w, v)).onHand).toBe(90);
     expect(await ledgerOnHand(app, w, v)).toBe(90);
 

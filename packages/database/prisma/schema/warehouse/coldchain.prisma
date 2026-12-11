@@ -1,0 +1,254 @@
+// warehouse-service feature: coldchain (D-77 W10). Cold-room sensors and IoT gateways, readings
+// (monthly partitions + hourly rollup for charts and MKT), excursions with timed escalation
+// (alert → warning → critical → stock hold), alarm / stability policies (maker ≠ activator),
+// room qualifications and sensor calibrations, batch exposure.
+
+enum WmsColdDeviceKind {
+  SENSOR
+  GATEWAY
+}
+
+enum WmsColdExcursionStatus {
+  OPEN
+  RECOVERED
+  UNDER_INVESTIGATION
+  CLOSED
+  DISMISSED
+}
+
+enum WmsColdPolicyStatus {
+  DRAFT
+  ACTIVE
+  SUPERSEDED
+  RETIRED
+}
+
+model WmsColdDevice {
+  id              String            @id @default(uuid(7)) @db.Uuid
+  warehouseId     String            @db.Uuid
+  /// Cold room (zone) the sensor watches; null for a gateway.
+  zoneId          String?           @db.Uuid
+  kind            WmsColdDeviceKind
+  /// Sensor id as the gateway reports it, or the gateway's own code. Unique per warehouse.
+  code            String            @db.VarChar(40)
+  name            String            @db.VarChar(80)
+  /// Sensors: the gateway that may send their readings.
+  gatewayId       String?           @db.Uuid
+  model           String?           @db.VarChar(60)
+  serialNo        String?           @db.VarChar(60)
+  /// Expected reading interval (sync % and offline detection).
+  intervalSeconds Int               @default(300)
+  calibratedUntil DateTime?         @db.Date
+  /// ACTIVE | RETIRED
+  status          String            @default("ACTIVE") @db.VarChar(10)
+  lastReadingAt   DateTime?
+  lastTempC       Decimal?          @db.Decimal(5, 2)
+  /// Set by the sweep when no reading came for the policy's offline minutes; cleared by a reading.
+  offlineSince    DateTime?
+  version         Int               @default(0)
+  createdBy       String?           @db.Uuid
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  @@unique([warehouseId, code])
+  @@index([gatewayId])
+  @@index([zoneId])
+  @@map("warehouse_cold_devices")
+}
+
+/// Gateway keys `kid.secret`: only the SHA-256 of the secret is stored; shown once at creation.
+model WmsColdGatewayKey {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  gatewayId  String    @db.Uuid
+  kid        String    @unique @db.VarChar(24)
+  keyHash    String    @db.Char(64)
+  createdBy  String    @db.Uuid
+  createdAt  DateTime  @default(now())
+  revokedAt  DateTime?
+  revokedBy  String?   @db.Uuid
+  lastUsedAt DateTime?
+
+  @@index([gatewayId])
+  @@map("warehouse_cold_gateway_keys")
+}
+
+/// One reading per device and instant (replays are no-ops). Monthly range partitions on "at"
+/// (migration SQL); kept as the GDP temperature record (never dropped by a job).
+model WmsColdReading {
+  deviceId   String   @db.Uuid
+  at         DateTime
+  tempC      Decimal  @db.Decimal(5, 2)
+  humidity   Decimal? @db.Decimal(5, 2)
+  /// GATEWAY | MANUAL (logger failure fallback, with a reason)
+  source     String   @default("GATEWAY") @db.VarChar(8)
+  enteredBy  String?  @db.Uuid
+  reason     String?  @db.VarChar(300)
+  receivedAt DateTime @default(now())
+
+  @@id([deviceId, at])
+  @@map("warehouse_cold_readings")
+}
+
+/// Hourly rollup, fed only by readings actually inserted (a replayed batch adds nothing).
+model WmsColdReadingHour {
+  deviceId String   @db.Uuid
+  hour     DateTime
+  minC     Decimal  @db.Decimal(5, 2)
+  maxC     Decimal  @db.Decimal(5, 2)
+  sumC     Decimal  @db.Decimal(14, 2)
+  count    Int
+  /// Σ exp(−ΔH / R·T) of the readings (MKT with ΔH/R = 10 000 K).
+  arrSum   Float
+
+  @@id([deviceId, hour])
+  @@map("warehouse_cold_reading_hours")
+}
+
+/// EXC-. One OPEN excursion per device (partial unique in the migration SQL).
+model WmsColdExcursion {
+  id              String                 @id @default(uuid(7)) @db.Uuid
+  excNo           String                 @unique @db.VarChar(30)
+  warehouseId     String                 @db.Uuid
+  zoneId          String?                @db.Uuid
+  deviceId        String                 @db.Uuid
+  policyId        String?                @db.Uuid
+  /// HIGH | LOW | SPIKE | MANUAL
+  kind            String                 @db.VarChar(8)
+  status          WmsColdExcursionStatus @default(OPEN)
+  /// 0 alert · 1 warning · 2 critical · 3 stock on hold
+  level           Int                    @default(0)
+  /// [{ level, at }]
+  levels          Json                   @default("[]")
+  startedAt       DateTime
+  endedAt         DateTime?
+  peakC           Decimal                @db.Decimal(5, 2)
+  lastC           Decimal                @db.Decimal(5, 2)
+  holdIds         String[]               @db.Uuid
+  investigationId String?                @db.Uuid
+  acknowledgedBy  String?                @db.Uuid
+  acknowledgedAt  DateTime?
+  raisedBy        String?                @db.Uuid
+  reason          String?                @db.VarChar(500)
+  closedBy        String?                @db.Uuid
+  closedAt        DateTime?
+  closeReason     String?                @db.VarChar(500)
+  version         Int                    @default(0)
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+
+  @@index([warehouseId, status, startedAt])
+  @@index([deviceId, startedAt])
+  @@map("warehouse_cold_excursions")
+}
+
+/// W10.09 alarm limits and escalation timing. scopeKey = a cold-room zone id or 'ALL'. One ACTIVE
+/// per scope (partial unique); activation by another person than the maker.
+model WmsColdAlarmPolicy {
+  id              String              @id @default(uuid(7)) @db.Uuid
+  name            String              @db.VarChar(80)
+  scopeKey        String              @db.VarChar(36)
+  minC            Decimal             @db.Decimal(5, 2)
+  maxC            Decimal             @db.Decimal(5, 2)
+  /// Beyond these: straight to stock hold.
+  hardMinC        Decimal             @db.Decimal(5, 2)
+  hardMaxC        Decimal             @db.Decimal(5, 2)
+  warnAfterMin    Int
+  criticalAfterMin Int
+  holdAfterMin    Int
+  /// Spike: a rise of at least this within spikeWithinSec → stock hold. null = off.
+  spikeDeltaC     Decimal?            @db.Decimal(4, 1)
+  spikeWithinSec  Int?
+  offlineAfterMin Int                 @default(30)
+  status          WmsColdPolicyStatus @default(DRAFT)
+  reference       String?             @db.VarChar(80)
+  remarks         String?             @db.VarChar(500)
+  createdBy       String              @db.Uuid
+  createdAt       DateTime            @default(now())
+  activatedBy     String?             @db.Uuid
+  activatedAt     DateTime?
+  endedAt         DateTime?
+  version         Int                 @default(0)
+
+  @@index([scopeKey, status])
+  @@map("warehouse_cold_alarm_policies")
+}
+
+/// W10.12 product stability: scopeKey = a variant id or a temperature class (CC_REF …).
+model WmsStabilityPolicy {
+  id                   String              @id @default(uuid(7)) @db.Uuid
+  name                 String              @db.VarChar(80)
+  scopeKey             String              @db.VarChar(36)
+  minC                 Decimal             @db.Decimal(5, 2)
+  maxC                 Decimal             @db.Decimal(5, 2)
+  /// Cumulative minutes outside [minC, maxC] a batch may take over its life.
+  maxExcursionMinutes  Int
+  maxMktC              Decimal?            @db.Decimal(5, 2)
+  /// Cold packing: logger required, coolant kind, longest transit.
+  requiresLogger       Boolean             @default(true)
+  coolant              String?             @db.VarChar(40)
+  maxTransitHours      Int?
+  status               WmsColdPolicyStatus @default(DRAFT)
+  reference            String?             @db.VarChar(80)
+  createdBy            String              @db.Uuid
+  createdAt            DateTime            @default(now())
+  activatedBy          String?             @db.Uuid
+  activatedAt          DateTime?
+  endedAt              DateTime?
+  version              Int                 @default(0)
+
+  @@index([scopeKey, status])
+  @@map("warehouse_stability_policies")
+}
+
+/// W10.10 room qualification / temperature mapping (IQ · OQ · PQ · MAPPING).
+model WmsColdQualification {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  warehouseId String   @db.Uuid
+  zoneId      String   @db.Uuid
+  kind        String   @db.VarChar(10)
+  performedAt DateTime @db.Date
+  validUntil  DateTime @db.Date
+  /// PASS | FAIL
+  result      String   @db.VarChar(4)
+  reportKey   String?  @db.VarChar(300)
+  notes       String?  @db.VarChar(500)
+  createdBy   String   @db.Uuid
+  createdAt   DateTime @default(now())
+
+  @@index([zoneId, validUntil])
+  @@index([warehouseId, validUntil])
+  @@map("warehouse_cold_qualifications")
+}
+
+/// W10.10 sensor calibration certificates (append-only; the device keeps the latest validity).
+model WmsColdCalibration {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  deviceId      String   @db.Uuid
+  calibratedAt  DateTime @db.Date
+  validUntil    DateTime @db.Date
+  certificateNo String?  @db.VarChar(60)
+  mediaKey      String?  @db.VarChar(300)
+  createdBy     String   @db.Uuid
+  createdAt     DateTime @default(now())
+
+  @@index([deviceId, validUntil])
+  @@map("warehouse_cold_calibrations")
+}
+
+/// Minutes a batch spent outside range in a room excursion (one row per excursion × batch).
+model WmsBatchExposure {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  batchId     String   @db.Uuid
+  warehouseId String   @db.Uuid
+  excursionId String   @db.Uuid
+  minutes     Int
+  peakC       Decimal  @db.Decimal(5, 2)
+  /// MKT inputs over the excursion window (from the hourly rollup).
+  arrSum      Float
+  readings    Int
+  at          DateTime @default(now())
+
+  @@unique([excursionId, batchId])
+  @@index([batchId])
+  @@map("warehouse_batch_exposures")
+}

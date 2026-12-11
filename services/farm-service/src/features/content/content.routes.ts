@@ -1,4 +1,5 @@
-import type { StatsRange } from '@farmx/common/stats';
+import { approvalSlaDocs } from '@farmx/common/metrics';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { createHash } from 'node:crypto';
 
 import { ok, paginated } from '@farmx/common/response';
@@ -183,6 +184,25 @@ export const contentAdminRoutes: FastifyPluginAsync = async (app) => {
     '/stats',
     { schema: { ...V.statsSchema, ...routeDocs(D.overview) }, preHandler: admin('content.view') },
     async (req) => ok(await svc(req).overview(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: D.list.tag,
+            queue: 'content in review',
+            permission: 'content.view',
+            auth: D.list.auth,
+            rule: 'Entry = an editor submits news or a guide; decision = it leaves review (approved, scheduled or sent back). SLA one working day.',
+          }),
+        ),
+      },
+      preHandler: admin('content.view'),
+    },
+    async (req) => ok(await svc(req).reviewSla(req.query)),
   );
   app.get<{ Querystring: AdminListQuery }>(
     '/',

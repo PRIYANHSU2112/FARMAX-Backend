@@ -368,21 +368,50 @@ export const toCohorts = (
 };
 
 export interface LiquidityMetrics {
-  /** liquidity: % of active SKUs (variants) with a unit sold in the last 30 days. */
+  /**
+   * liquidity: % of active SKUs (variants) with a unit sold in the last 30 days.
+   * daysToFirstSale (#14): median days from listing to the first order, for SKUs listed since
+   * 2026-12-10 whose first order was in the last 365 days (`numerator` = SKUs counted).
+   */
   metrics: MetricValue[];
   /** Per root category (catalog id; the panel shows its name). */
   byCategory: { categoryId: string | null; active: number; sold: number; pct: number | null }[];
   asOf: string;
 }
 
+/** #14: listing → first order in days, first orders within the last 365 days only. */
+export const firstSaleDays = (
+  listed: readonly { variantId: string; listedAt: Date }[],
+  firsts: ReadonlyMap<string, Date>,
+  now: Date,
+): number[] =>
+  listed.flatMap((l) => {
+    const at = firsts.get(l.variantId);
+    if (at === undefined || at.getTime() < now.getTime() - 365 * DAY_MS) return [];
+    return [Math.max(0, Math.round(((at.getTime() - l.listedAt.getTime()) / DAY_MS) * 10) / 10)];
+  });
+
+const medianOf = (xs: readonly number[]): number | null => {
+  if (xs.length === 0) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 === 1
+    ? (s[mid] ?? null)
+    : Math.round((((s[mid - 1] ?? 0) + (s[mid] ?? 0)) / 2) * 10) / 10;
+};
+
 export const toLiquidity = (
   rows: readonly { categoryId: string | null; active: number; sold: number }[],
   asOf: string,
+  firstSale: readonly number[] = [],
 ): LiquidityMetrics => {
   const active = rows.reduce((n, r) => n + r.active, 0);
   const sold = rows.reduce((n, r) => n + r.sold, 0);
   return {
-    metrics: [metric('liquidity', 'PCT', pct(sold, active))],
+    metrics: [
+      metric('liquidity', 'PCT', pct(sold, active)),
+      { ...metric('daysToFirstSale', 'DAYS', medianOf(firstSale)), numerator: firstSale.length },
+    ],
     byCategory: rows.map((r) => ({ ...r, pct: pct(r.sold, r.active) })),
     asOf,
   };
@@ -527,13 +556,18 @@ export class OrdersMetricsService {
   /** #9 supply liquidity: active variants with a unit sold in the last 30 days. */
   liquidity(): Promise<LiquidityMetrics> {
     return this.cached(['liquidity', istToday()], '', async () => {
-      const sold = await this.deps.ordersMetricsRepository.soldVariants(
-        istRange({ from: shiftDay(istToday(), -29), to: istToday() }).gte,
-      );
-      return toLiquidity(
-        await this.deps.projectionsService.liquidity(sold),
-        new Date().toISOString(),
-      );
+      const [sold, listed] = await Promise.all([
+        this.deps.ordersMetricsRepository.soldVariants(
+          istRange({ from: shiftDay(istToday(), -29), to: istToday() }).gte,
+        ),
+        this.deps.projectionsService.listed(),
+      ]);
+      const [rows, firsts] = await Promise.all([
+        this.deps.projectionsService.liquidity(sold),
+        this.deps.ordersMetricsRepository.firstSales(listed.map((l) => l.variantId)),
+      ]);
+      const now = new Date();
+      return toLiquidity(rows, now.toISOString(), firstSaleDays(listed, firsts, now));
     });
   }
 

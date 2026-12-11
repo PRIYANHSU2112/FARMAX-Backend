@@ -5,6 +5,7 @@ import { asClass, asFunction } from 'awilix';
 import type { EventHandlerMap } from '../../adapters/events.js';
 import { createPaymentEventHandlers } from './payments.events.js';
 import { PaymentsRepository } from './payments.repository.js';
+import { PaymentMetrics } from './payments.metrics.js';
 import { paymentsAdminRoutes, paymentsInternalRoutes, paymentsRoutes } from './payments.routes.js';
 import { PaymentsService } from './payments.service.js';
 
@@ -12,6 +13,7 @@ declare module '@fastify/awilix' {
   interface Cradle {
     paymentsRepository: PaymentsRepository;
     paymentsService: PaymentsService;
+    paymentMetrics: PaymentMetrics;
     paymentEventHandlers: EventHandlerMap;
   }
 }
@@ -23,6 +25,7 @@ export const paymentsModule = defineModule({
     container.register({
       paymentsRepository: asClass(PaymentsRepository).singleton(),
       paymentsService: asClass(PaymentsService).singleton(),
+      paymentMetrics: asClass(PaymentMetrics).singleton(),
       paymentEventHandlers: asFunction(createPaymentEventHandlers).singleton(),
     });
   },

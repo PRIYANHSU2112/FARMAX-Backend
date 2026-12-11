@@ -19,6 +19,12 @@ import {
   ordersModule,
 } from '../features/orders/index.js';
 import { projectionsModule } from '../features/projections/index.js';
+import {
+  ADMIN_CREDIT_NOTES_TAG,
+  ADMIN_RETURNS_TAG,
+  creditNoteRequestsModule,
+  returnsAdminModule,
+} from '../features/returns/index.js';
 import { ADMIN_PROMOTIONS_TAG, promotionsModule } from '../features/promotions/index.js';
 import { settingsModule } from '../features/settings/index.js';
 import { transactionsModule } from '../features/transactions/index.js';
@@ -30,7 +36,8 @@ import { transactionsModule } from '../features/transactions/index.js';
  *   /v1/orders/*            → /orders/*            checkout, my orders, ledger, offers + price preview
  *   /v1/admin/orders/*      → /admin/orders/*      manager console, ledger + reconciliation (staff)
  *   /v1/admin/promotions/*  → /admin/promotions/*  promotions admin (staff)
- *   /v1/admin/invoices/*    → /admin/invoices/*    invoice register, downloads, GST export (staff, D-61)
+ *   /v1/admin/invoices/*    → /admin/invoices/*    invoice register, downloads, GST export (staff, D-61),
+ *                                                  credit-note requests (D-77); /admin/orders/returns (W17)
  * `/internal/orders/*` and `/internal/invoices/*` are service-to-service only.
  */
 export const features: readonly ServiceModule[] = [
@@ -48,6 +55,8 @@ export const features: readonly ServiceModule[] = [
   ordersModule,
   ordersAdminModule,
   ordersInternalModule,
+  returnsAdminModule,
+  creditNoteRequestsModule,
 ];
 
 /** Spec only (`/api-docs.json`); the gateway merges it into the single FarmX Swagger UI. */
@@ -82,6 +91,16 @@ export const createDocsOptions = (config: OrderConfig): DocsOptions => ({
       name: ADMIN_INVOICES_TAG,
       description:
         'Invoice register: search, detail with snapshot, audited download, PDF retry, GST register CSV export (`invoices.view`, `invoices.export`).',
+    },
+    {
+      name: ADMIN_RETURNS_TAG,
+      description:
+        'W17 returns (D-77): customer returns and RTOs, approval (biologicals: returns.biological_approve), warehouse progress, settlement into a credit-note request.',
+    },
+    {
+      name: ADMIN_CREDIT_NOTES_TAG,
+      description:
+        'W20.04 credit-note requests: maker → approver; approval issues the GST credit note and the refund in one transaction (`invoices.manage`, `invoices.approve`).',
     },
     {
       name: OFFERS_TAG,

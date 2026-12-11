@@ -1,6 +1,7 @@
+import { approvalSlaDocs } from '@farmx/common/metrics';
 import { UnauthorizedError } from '@farmx/common/errors';
 import { ok, paginated } from '@farmx/common/response';
-import type { StatsRange } from '@farmx/common/stats';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
@@ -79,6 +80,25 @@ export const referralsAdminRoutes: FastifyPluginAsync = async (app) => {
       preHandler: admin('wallet.view'),
     },
     async (req) => ok(await svc(req).adminStats(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: ADMIN_REFERRALS_DOCS.list.tag,
+            queue: 'referrals on hold',
+            permission: 'wallet.view',
+            auth: ADMIN_REFERRALS_DOCS.list.auth,
+            rule: 'Entry = a qualifying order arrives but the referral is flagged or over the monthly cap; decision = approved, rejected or closed. Holds from before this report existed are not counted. SLA one working day.',
+          }),
+        ),
+      },
+      preHandler: admin('wallet.view'),
+    },
+    async (req) => ok(await svc(req).holdSla(req.query)),
   );
   app.get<{ Params: { id: string } }>(
     '/:id',

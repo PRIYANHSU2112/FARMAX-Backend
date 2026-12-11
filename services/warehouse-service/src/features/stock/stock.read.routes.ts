@@ -29,7 +29,9 @@ const filters = <T>(req: FastifyRequest): T => {
 };
 /** "30,60,90" → [30, 60, 90] (unique, ascending, > 0). */
 const edges = (req: FastifyRequest) => {
-  const e = [...new Set(String(q(req).buckets).split(',').map(Number))].filter((n) => n > 0).sort((a, b) => a - b);
+  const e = [...new Set(String(q(req).buckets).split(',').map(Number))]
+    .filter((n) => n > 0)
+    .sort((a, b) => a - b);
   return e.length === 0 ? [30, 90] : e;
 };
 const csv = (reply: FastifyReply, name: string, rows: AsyncIterable<string>) =>
@@ -61,14 +63,26 @@ export const stockReadRoutes =
     );
     get('/stock/landing/by-category', V.byCategoryQuery, D.landingByCategory, async (req) =>
       ok(
-        await svc(req).landingByCategory(callerOf(req), wh(req), Number(q(req).top), fresh(req), q(req).groupBy as 'category' | 'brand'),
+        await svc(req).landingByCategory(
+          callerOf(req),
+          wh(req),
+          Number(q(req).top),
+          fresh(req),
+          q(req).groupBy as 'category' | 'brand',
+        ),
       ),
     );
     get('/stock/landing/status-mix', V.whQuery, D.landingStatusMix, async (req) =>
       ok(await svc(req).landingStatusMix(callerOf(req), wh(req), fresh(req))),
     );
     get('/stock/category-matrix', V.matrixQuery, D.categoryMatrix, async (req) =>
-      ok(await svc(req).categoryMatrix(callerOf(req), fresh(req), q(req).groupBy as 'category' | 'brandCategory')),
+      ok(
+        await svc(req).categoryMatrix(
+          callerOf(req),
+          fresh(req),
+          q(req).groupBy as 'category' | 'brandCategory',
+        ),
+      ),
     );
     // D-74 03.49 product KPIs, slow movers, export; 03.01 ageing; lookups
     get('/stock/products/kpis', V.whQuery, D.productsKpis, async (req) =>
@@ -77,7 +91,8 @@ export const stockReadRoutes =
     app.get(
       '/stock/products/export.csv',
       { schema: { ...V.productsQuery, ...routeDocs(D.productsCsv) }, preHandler: exportGuard },
-      async (req, reply) => csv(reply, 'stock-products', svc(req).productsCsv(callerOf(req), filters(req))),
+      async (req, reply) =>
+        csv(reply, 'stock-products', svc(req).productsCsv(callerOf(req), filters(req))),
     );
     get('/stock/slow-moving', V.slowMovingQuery, D.slowMoving, async (req) =>
       ok(await svc(req).slowMoving(callerOf(req), wh(req), Number(q(req).days), q(req).limit)),
@@ -101,7 +116,14 @@ export const stockReadRoutes =
       ok(await svc(req).accountingKpis(callerOf(req), wh(req), fresh(req))),
     );
     get('/stock/accounting/reconciliation', V.reconciliationQuery, D.reconciliation, async (req) =>
-      ok(await svc(req).reconciliation(callerOf(req), wh(req), q(req).date as string | undefined, fresh(req))),
+      ok(
+        await svc(req).reconciliation(
+          callerOf(req),
+          wh(req),
+          q(req).date as string | undefined,
+          fresh(req),
+        ),
+      ),
     );
     get('/stock/accounting/unposted', V.unpostedQuery, D.unposted, async (req) =>
       pageBody(await svc(req).unposted(callerOf(req), wh(req), paging(req))),
@@ -231,13 +253,19 @@ export const stockReadRoutes =
       ok(await svc(req).ownershipKpis(callerOf(req), wh(req), fresh(req))),
     );
     get('/stock/ownership/ageing', V.ownershipAgeingQuery, D.ownershipAgeing, async (req) =>
-      ok(await svc(req).ageing(callerOf(req), wh(req), edges(req), fresh(req), String(q(req).owner))),
+      ok(
+        await svc(req).ageing(callerOf(req), wh(req), edges(req), fresh(req), String(q(req).owner)),
+      ),
     );
     get('/stock/ownership/vendors', V.ownershipVendorsQuery, D.ownershipVendors, async (req) =>
       pageBody(
         await svc(req).ownershipVendors(
           callerOf(req),
-          { owner: String(q(req).owner), ...(q(req).q === undefined ? {} : { q: String(q(req).q) }), ...(wh(req) === undefined ? {} : { warehouseId: wh(req) }) },
+          {
+            owner: String(q(req).owner),
+            ...(q(req).q === undefined ? {} : { q: String(q(req).q) }),
+            ...(wh(req) === undefined ? {} : { warehouseId: wh(req) }),
+          },
           paging(req),
         ),
       ),

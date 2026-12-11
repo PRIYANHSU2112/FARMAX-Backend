@@ -1,3 +1,7 @@
+import { ADMIN_PRODUCTS_TAG, PRODUCT_DOCS } from './products.docs.js';
+import { AUTH_ADMIN } from '../../docs/shared.js';
+import { approvalSlaDocs } from '@farmx/common/metrics';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { splitIds } from '@farmx/common/lookup';
 import { internalAuth } from '@farmx/common/middleware';
 import { ok } from '@farmx/common/response';
@@ -7,7 +11,6 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { admin, rateLimit } from '../../middleware/guards.js';
 import { idParams, reasonQuery } from '../../middleware/http.js';
 import type { BrandCardsQuery } from './products.controller.js';
-import { PRODUCT_DOCS } from './products.docs.js';
 import type { SearchDocsQuery } from './products.search.repository.js';
 import type { StatusAction } from './products.status.js';
 import { TRANSITIONS } from './products.status.js';
@@ -89,6 +92,25 @@ export const productsRoutes: FastifyPluginAsync = async (app) => {
 export const productsAdminRoutes: FastifyPluginAsync = async (app) => {
   const manage = admin('catalogue.manage');
 
+  app.get<{ Querystring: StatsRange }>(
+    '/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: ADMIN_PRODUCTS_TAG,
+            queue: 'products to publish',
+            permission: 'catalogue.manage',
+            auth: AUTH_ADMIN,
+            rule: 'Entry = a product is submitted for review; decision = approved, or sent back. SLA one working day.',
+          }),
+        ),
+      },
+      preHandler: manage,
+    },
+    async (req) => ok(await req.diScope.resolve('productsService').reviewSla(req.query)),
+  );
   app.get('/stats', { schema: routeDocs(PRODUCT_DOCS.stats), preHandler: manage }, (req) =>
     c(req).stats(),
   );

@@ -43,7 +43,38 @@ const NOVEMBER = {
   lt: new Date('2026-11-30T18:30:00.000Z'),
 };
 
+const SLA_ROWS = [
+  { enteredAt: new Date('2026-11-02T04:30:00Z'), decidedAt: new Date('2026-11-02T06:30:00Z') },
+  { enteredAt: new Date('2026-11-02T04:30:00Z'), decidedAt: null },
+];
+const SLA_DATA = {
+  from: '2026-11-01',
+  to: '2026-11-30',
+  slaMinutes: 540,
+  entered: 2,
+  inSla: 1,
+  missed: 1,
+  inSlaPct: 50,
+  open: 1,
+  overdue: 1,
+  oldestOpenAt: '2026-11-02T04:30:00.000Z',
+  asOf: expect.any(String) as unknown,
+};
+const sla = (url: string, repo: string, method: string): Case => ({
+  url: `${url}?${RANGE}`,
+  permission: 'wallet.view',
+  repo,
+  method,
+  returns: SLA_ROWS,
+  data: SLA_DATA,
+  args: [NOVEMBER.gte, NOVEMBER.lt],
+  range: true,
+});
+
 const CASES: Case[] = [
+  sla('/admin/wallet/adjustments/sla', 'adjustmentsRepository', 'slaRows'),
+  sla('/admin/membership/programs/sla', 'membershipRepository', 'programSlaRows'),
+  sla('/admin/referrals/sla', 'referralsRepository', 'holdSlaRows'),
   {
     url: `/admin/wallet/adjustments/stats?${RANGE}`,
     permission: 'wallet.view',

@@ -1,3 +1,5 @@
+import type { StatsRange } from '@farmx/common/stats';
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import { NotFoundError } from '@farmx/common/errors';
 import { type RunInTransaction, isUniqueViolation } from '@farmx/database';
 
@@ -68,6 +70,7 @@ const view = (a: ApplicationRow, urls: Record<string, string> | null) => {
 export class ApplicationsService {
   constructor(
     private readonly deps: {
+      config: { SLA_HOLIDAYS?: string };
       applicationsRepository: ApplicationsRepository;
       runInTransaction: RunInTransaction;
       auditService: AuditService;
@@ -143,6 +146,15 @@ export class ApplicationsService {
 
   async mine(farmer: Farmer) {
     return (await this.repo.mine(farmer.userId)).map((a) => view(a, null));
+  }
+
+  /** D-76 #74: vet applications waiting for a decision (one working day). */
+  reviewSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.applicationsRepository.slaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
   }
 
   async list(q: { status?: ApplicationStatus; cursor?: string; limit: number }) {

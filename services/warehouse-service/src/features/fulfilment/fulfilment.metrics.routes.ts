@@ -25,4 +25,12 @@ export const fulfilmentMetricsRoutes: FastifyPluginAsync = async (app) => {
   app.get('/nodes', { schema: { ...range, ...routeDocs(D.nodes) }, preHandler: r }, async (req) =>
     ok(await svc(req).nodes(req.query as StatsRange)),
   );
+  app.get(
+    '/coa',
+    {
+      schema: { ...range, ...routeDocs(D.coa) },
+      preHandler: audRead('admin', 'traceability.coa_view'),
+    },
+    async (req) => ok(await svc(req).coa(req.query as StatsRange)),
+  );
 };

@@ -496,13 +496,24 @@ describe('ProductsService — workflow', () => {
       expect.anything(),
       'p1',
       'PUBLISHED',
-      expect.objectContaining({ publishedByUserId: actor.userId }),
+      expect.objectContaining({
+        publishedByUserId: actor.userId,
+        approvedAt: expect.any(Date) as unknown,
+      }),
       actor.userId,
     );
     const types = tx.outboxEvent.create.mock.calls.map(
       (call) => (call as unknown as [{ data: { type: string } }])[0].data.type,
     );
     expect(types).toContain('product.published.v1');
+  });
+
+  it('reinstate publishes again but keeps approvedAt (D-76 #22 verification time)', async () => {
+    const { service, repo } = setup(product({ status: 'SUSPENDED' }));
+    await service.transition('p1', 'reinstate', 'issue resolved now', undefined, actor);
+    const extra = (repo.setStatus.mock.calls[0] as unknown[])[3] as Record<string, unknown>;
+    expect(extra).toMatchObject({ publishedByUserId: actor.userId });
+    expect(extra).not.toHaveProperty('approvedAt');
   });
 
   it('published products cannot be deleted', async () => {

@@ -47,6 +47,7 @@ describe('route map', () => {
         SEARCH_SERVICE_URL: 'http://search:3017',
         LOGISTICS_SERVICE_URL: 'http://logistics:3018',
         ADS_SERVICE_URL: 'http://ads:3019',
+        VENDOR_SERVICE_URL: 'http://vendor:3020',
       }),
     ).toEqual([
       { prefix: '/v1/auth', upstream: 'http://auth:3001', rewritePrefix: '' },
@@ -66,6 +67,7 @@ describe('route map', () => {
         '/admin/catalog/diseases',
         '/admin/catalog/product-attributes',
         '/admin/catalog/compliance-profiles',
+        '/admin/catalog/metrics',
       ].map((path) => ({
         prefix: '/v1' + path,
         upstream: 'http://product:3005',
@@ -215,6 +217,12 @@ describe('route map', () => {
         forwardPeer: true,
       },
       {
+        prefix: '/v1/iot/coldchain',
+        upstream: 'http://warehouse:3014',
+        rewritePrefix: '/iot/coldchain',
+        forwardPeer: true,
+      },
+      {
         prefix: '/v1/admin/quality',
         upstream: 'http://quality:3015',
         rewritePrefix: '/admin/quality',
@@ -282,6 +290,8 @@ describe('route map', () => {
         rewritePrefix: path,
       })),
       { prefix: '/v1/ads-service/health', upstream: 'http://ads:3019', rewritePrefix: '/health' },
+      { prefix: '/v1/admin/settlements', upstream: 'http://vendor:3020', rewritePrefix: '/admin/settlements' },
+      { prefix: '/v1/vendor-service/health', upstream: 'http://vendor:3020', rewritePrefix: '/health' },
     ]);
   });
 

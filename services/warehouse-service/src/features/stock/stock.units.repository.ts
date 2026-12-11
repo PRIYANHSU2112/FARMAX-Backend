@@ -45,7 +45,14 @@ export class StockUnitsRepository {
    */
   claim(
     tx: Tx,
-    c: { jobId: string; batchId: string; warehouseId: string; qty: number; parentPrefix: string | null; leafPer: number },
+    c: {
+      jobId: string;
+      batchId: string;
+      warehouseId: string;
+      qty: number;
+      parentPrefix: string | null;
+      leafPer: number;
+    },
   ): Promise<number> {
     return tx.$executeRaw`
       WITH locked AS (
@@ -87,9 +94,15 @@ export class StockUnitsRepository {
   }
 
   /** Units of some jobs, keyset by qrCode. */
-  list(
-    f: { jobIds: readonly string[]; printStatus?: string; scanStatus?: string; q?: string; after?: string; unsent?: boolean; limit: number },
-  ): Promise<UnitLabelRow[]> {
+  list(f: {
+    jobIds: readonly string[];
+    printStatus?: string;
+    scanStatus?: string;
+    q?: string;
+    after?: string;
+    unsent?: boolean;
+    limit: number;
+  }): Promise<UnitLabelRow[]> {
     if (f.jobIds.length === 0) return Promise.resolve([]);
     return withPrismaErrors(
       () => this.db.$queryRaw<UnitLabelRow[]>`
@@ -105,7 +118,9 @@ export class StockUnitsRepository {
   }
 
   /** Facet counts of some jobs' units (print / scan status). */
-  facets(jobIds: readonly string[]): Promise<{ printStatus: string | null; scanStatus: string | null; n: number }[]> {
+  facets(
+    jobIds: readonly string[],
+  ): Promise<{ printStatus: string | null; scanStatus: string | null; n: number }[]> {
     if (jobIds.length === 0) return Promise.resolve([]);
     return this.db.$queryRaw`
       SELECT "printStatus", "scanStatus", count(*)::int AS n FROM "warehouse_stock_units"
@@ -140,7 +155,10 @@ export class StockUnitsRepository {
   }
 
   /** Per leaf parent: distinct unit locations (warehouse | bin | status) and unit count. */
-  locations(tx: Tx | undefined, parentCodes: readonly string[]): Promise<{ parentCode: string; locs: string[]; units: number }[]> {
+  locations(
+    tx: Tx | undefined,
+    parentCodes: readonly string[],
+  ): Promise<{ parentCode: string; locs: string[]; units: number }[]> {
     if (parentCodes.length === 0) return Promise.resolve([]);
     return (tx ?? this.db).$queryRaw`
       SELECT "parentCode", array_agg(DISTINCT concat_ws('|', "warehouseId"::text, coalesce("binId"::text, '-'), "status"::text)) AS "locs",
@@ -176,7 +194,9 @@ export class StockUnitsRepository {
   }
 
   /** Units / printed / verified per job (queue + job progress). */
-  jobStats(jobIds: readonly string[]): Promise<{ labelJobId: string; total: number; printed: number; verified: number }[]> {
+  jobStats(
+    jobIds: readonly string[],
+  ): Promise<{ labelJobId: string; total: number; printed: number; verified: number }[]> {
     if (jobIds.length === 0) return Promise.resolve([]);
     return this.db.$queryRaw`
       SELECT "labelJobId", count(*)::int AS "total",
@@ -188,7 +208,16 @@ export class StockUnitsRepository {
   /** D-75 pick scan: unit rows by code with owner + shipment, locked (code order). */
   lockForPick(tx: Tx, codes: readonly string[]) {
     return tx.$queryRaw<
-      { qrCode: string; batchId: string; warehouseId: string | null; binId: string | null; ownerType: string; status: string; shipmentId: string | null; parentCode: string | null }[]
+      {
+        qrCode: string;
+        batchId: string;
+        warehouseId: string | null;
+        binId: string | null;
+        ownerType: string;
+        status: string;
+        shipmentId: string | null;
+        parentCode: string | null;
+      }[]
     >`SELECT "qrCode", "batchId"::text AS "batchId", "warehouseId"::text AS "warehouseId", "binId"::text AS "binId",
         "ownerType"::text AS "ownerType", "status"::text AS "status", "shipmentId"::text AS "shipmentId", "parentCode"
       FROM "warehouse_stock_units" WHERE "qrCode" = ANY(${[...new Set(codes)]}::text[]) ORDER BY "qrCode" FOR UPDATE`;
@@ -217,6 +246,9 @@ export class StockUnitsRepository {
       WHERE "qrCode" = ANY(${[...codes]}::text[])`;
     await tx.$executeRaw`UPDATE "warehouse_stock_units" SET "status" = 'AVAILABLE', "shipmentId" = NULL, "lastEventAt" = ${at}
       WHERE "qrCode" = ANY(${others.map((o) => o.qrCode)}::text[])`;
-    return { ok: true, parents: others.flatMap((o) => (o.parentCode === null ? [] : [o.parentCode])) };
+    return {
+      ok: true,
+      parents: others.flatMap((o) => (o.parentCode === null ? [] : [o.parentCode])),
+    };
   }
 }

@@ -72,11 +72,28 @@ export class StockQualityRepository {
     batchId: string,
     certificateStatus: string,
     coaRef: string | null,
+    certSeq?: number,
   ): Promise<void> {
+    // D-76: with certSeq only a newer copy applies; without it (older events) apply as before.
     await tx.$executeRaw`
       UPDATE "warehouse_batches"
-      SET "certificateStatus" = ${certificateStatus}::"WmsCertificateStatus", "coaRef" = ${coaRef}, "updatedAt" = now()
-      WHERE "id" = ${batchId}::uuid`;
+      SET "certificateStatus" = ${certificateStatus}::"WmsCertificateStatus", "coaRef" = ${coaRef},
+          "certSeq" = GREATEST("certSeq", ${certSeq ?? 0}), "updatedAt" = now()
+      WHERE "id" = ${batchId}::uuid AND (${certSeq ?? null}::int IS NULL OR "certSeq" < ${certSeq ?? null}::int)`;
+  }
+
+  /**
+   * D-76 K3: true = every given batch that needs a COA (active quality policy) is VALID now;
+   * false = one is not; null = none needs one.
+   */
+  async coaComplete(tx: Tx, batchIds: readonly string[]): Promise<boolean | null> {
+    if (batchIds.length === 0) return null;
+    const [r] = await tx.$queryRaw<{ ok: boolean | null }[]>`
+      SELECT bool_and(b."certificateStatus" = 'VALID') AS "ok"
+      FROM "warehouse_batches" b
+      JOIN "warehouse_quality_policies" p ON p."variantId" = b."variantId" AND p."isActive"
+      WHERE b."id" = ANY(${[...batchIds]}::uuid[])`;
+    return r?.ok ?? null;
   }
 
   /** D-74: quality-service batch state, only when newer than the stored one (events can reorder). */

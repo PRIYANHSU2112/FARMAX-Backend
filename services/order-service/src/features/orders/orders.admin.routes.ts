@@ -1,4 +1,4 @@
-import { istMonth } from '@farmx/common/metrics';
+import { approvalSlaDocs, istMonth } from '@farmx/common/metrics';
 import { type StatsRange, countsSchema } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { type RouteDocs, routeDocs } from '@farmx/common/server';
@@ -260,6 +260,25 @@ export const ordersAdminRoutes: FastifyPluginAsync = async (app) => {
     '/review-queue',
     { schema: routeDocs(DOCS.queue), preHandler: admin('orders.view') },
     async (req) => ok(await svc(req).reviewQueue()),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/review-queue/sla',
+    {
+      schema: {
+        ...salesReportSchema,
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: ADMIN_ORDERS_TAG,
+            queue: 'orders to review',
+            permission: 'orders.view',
+            auth: AUTH_ADMIN,
+            rule: 'Entry = payment of an order placed in the dates; decision = confirmed, rejected or cancelled. SLA = the review window in order settings (\`adminReviewSlaHours\`, clock hours, not working time). Open = paid orders with stock held, waiting for review.',
+          }),
+        ),
+      },
+      preHandler: admin('orders.view'),
+    },
+    async (req) => ok(await svc(req).reviewSlaReport(req.query)),
   );
   app.get(
     '/stats',

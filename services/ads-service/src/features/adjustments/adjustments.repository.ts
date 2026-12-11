@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, toPage, withPrismaErrors } from '@farmx/database';
 import type { AdAdjustmentKind, AdAdjustmentStatus, Prisma } from '@farmx/database/client';
@@ -46,6 +47,15 @@ export class AdjustmentsRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-76 #74: ad credits and refunds (entered = raised, decided = approved or rejected). */
+  slaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<SlaRow[]>`
+      SELECT "createdAt" AS "enteredAt", "decidedAt" FROM "ad_adjustments"
+      WHERE "status" = 'PENDING_APPROVAL' OR ("createdAt" >= ${gte} AND "createdAt" < ${lt})`,
+    );
   }
 
   /** ADJ-26-0041: year of the request + the adjustment sequence. */

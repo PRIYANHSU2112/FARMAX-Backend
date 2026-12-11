@@ -255,6 +255,38 @@ export interface NodeHealth {
   asOf: string;
 }
 
+export interface CoaReport {
+  from: string;
+  to: string;
+  /** k3: consignments whose every COA-needing batch was VALID at delivery ÷ those with one. */
+  metrics: MetricValue[];
+  byNode: { warehouseId: string; consignments: number; complete: number; pct: number | null }[];
+  asOf: string;
+}
+
+/** #59 K3 per delivered consignment (`coaComplete` snapshot taken at delivery). */
+export const toCoa = (
+  range: StatsRange,
+  cur: readonly NodeCount[],
+  prev: readonly NodeCount[],
+  asOf: string,
+): CoaReport => {
+  const t = sumOf(cur);
+  const p = sumOf(prev);
+  return {
+    from: range.from,
+    to: range.to,
+    metrics: [{ ...kpiMetric('k3', 'K3', t.hits, t.total), previous: pct(p.hits, p.total) }],
+    byNode: cur.map((r) => ({
+      warehouseId: r.warehouseId,
+      consignments: r.total,
+      complete: r.hits,
+      pct: pct(r.hits, r.total),
+    })),
+    asOf,
+  };
+};
+
 /**
  * D-76 fulfilment metrics (farmX-matrix #36–#45): per-order facts from the nightly rows + today
  * live, trip costs from dispatch, node status from warehouses. Cached 60 s (today) / 1 h.
@@ -363,6 +395,21 @@ export class FulfilmentMetrics {
         asOf: new Date().toISOString(),
       };
     });
+  }
+
+  coa(range: StatsRange): Promise<CoaReport> {
+    return this.cached(['coa', range.from, range.to], range.to, async () => {
+      const r = this.deps.fulfilmentMetricsRepository;
+      const now = istRange(range);
+      const was = istRange(previousRange(range));
+      const [cur, prev] = await Promise.all([r.coa(now.gte, now.lt), r.coa(was.gte, was.lt)]);
+      return toCoa(range, cur, prev, new Date().toISOString());
+    });
+  }
+
+  /** Vendor facts input (stock nightly job): issued units + GMV per batch × IST month. */
+  issuedByBatch(fromMonth: string) {
+    return this.deps.fulfilmentMetricsRepository.issuedByBatch(fromMonth);
   }
 
   /** Nightly (daily-rollup job): rebuild the completed-order rows of the last 35 IST days. */

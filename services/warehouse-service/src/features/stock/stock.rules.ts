@@ -169,7 +169,21 @@ export type DocKind =
   | 'RC'
   | 'RULE'
   | 'PO'
-  | 'DSP';
+  | 'DSP'
+  // D-77 W12: transfer claim, delivery challan, stock-transfer invoice.
+  | 'TCL'
+  | 'DC'
+  | 'STI'
+  // D-77 W14: quality hold, investigation, write-off, return to vendor.
+  | 'QH'
+  | 'QI'
+  | 'EXC'
+  | 'WO'
+  | 'RTV'
+  // D-77 W17: customer return / RTO record.
+  | 'RX'
+  // D-77 W19.02: ownership rule version.
+  | 'OWR';
 export const docNo = (kind: DocKind, period: number, n: number): string =>
   `${kind}-${String(period).padStart(4, '0')}-${String(n).padStart(4, '0')}`;
 

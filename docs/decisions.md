@@ -929,6 +929,58 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
 - **Deviations from the plan (phases 4–8):** cycle orders are created at Pay, not 3 days ahead by a job; one pack size per Rx line; a post-confirm return is seen only as `order.cancelled` (there is no return event yet); PDFs are rendered on request from immutable snapshots instead of stored; OTP-style masked call and video stay as planned (VOICE mock in dev, off in prod; VIDEO Future). Future / null until a source exists: vet reply time, consignment number, product images in the order context, shed history, follow-up reminders, cycle delivery notes, WhatsApp.
 - **Deviations from the plan text:** no VET role is seeded (auth seeds only `super_admin`; roles are made in the admin panel, and doctors get `vet.consult` there); permissions, settings, the realtime outbox and the doc-number counters arrive with the phases that first use them (no placeholder code). Migration `20261226100000_vet_service_flocks` is applied to the local DB (5433) only, not Neon.
 
+### D-77 · Warehouse Figma v4: transfers, quality & compliance, returns, vendor settlement (new vendor-service :3020)
+
+- **Scope (owner, 2026-12-10/11):** Figma sections 08 Transfers (W12, W21.08), 09 Quality & Compliance (W10 cold chain, W14 quarantine / recall / write-off / RTV, W15 exceptions, W16 sampling, W20 compliance), 10 Returns (W17), 11 Vendor & Settlement (W19, W21.09). The plan was approved after two pasted review rounds. The owner then said to run P0–P9 back to back with no stops (the three planned stops are waived). Built 2026-12-11. Migrations are on the private 5434 DB only.
+- **Service ownership:**
+  - Everything stays in its owner: warehouse (stock, transfers, cold chain, quarantine, exceptions, warehouse returns, compliance documents, ownership, valuation), quality (recalls), order (returns, credit-note requests, e-invoice).
+  - **New vendor-service :3020** with feature `settlement`, the owner's choice over a settlement-only service: money isolation, finance owners, its own failure domain, and the home for later vendor work (master, agreements, `/v1/vendor/*`). It owns no stock: facts come by events + internal reads.
+- **Bank data rule (owner, 2026-12-10):** the CLAUDE.md exception for driver payout accounts (D-67) extends to vendor payout accounts. Encrypted (AES-256-GCM, `kid` key set `VENDOR_PAYEE_KEYS`), last 4 + IFSC in clear, masked in lists. The full read is finance-only, audited, and never by the run's approver. Cards and full Aadhaar stay forbidden.
+- **Who pays (one fixed map, `quarantine.rules.ts`):**
+  - Expiry, ageing and vendor-caused loss of SOR/JIT stock → vendor charge → deduction.
+  - Damage or loss in FarmX custody (handling, storage, cold room, transit) → FarmX. For SOR/JIT a **LOSS title event** pays the vendor at the term rate (the list-price snapshot for commission terms).
+  - K5 (#50) = FARMX-owned write-offs at cost + SOR/JIT loss at the LOSS payable ₹ (`sorLossValue`, federated from vendor-service).
+- **One cost:** `valuationService.unitCosts` (latest monthly WAC, else last accepted PO price, ex-GST) values write-offs, RTV debit notes, transfer documents and K5. Valuation snapshots compute WAC and FIFO monthly; review → lock by another finance user.
+- **Title (W19.03):** ownership rules are versioned (maker `vendors.manage` → checker `vendors.approve`) and take effect at approval (future-dated rules are Future). The trigger is RESERVATION / DISPATCH / DELIVERY / FULFILMENT (default FULFILMENT, BL-10).
+  - `ShipmentFlow.move` writes TRANSFER title events in the same transaction.
+  - Cancel, RTO and return receipt write REVERSAL.
+  - Unique (sourceType, sourceId, eventKey).
+  - SOR ageing anchors on `firstReceivedAt`.
+- **Settlement (`docs/vendor/README.md`):**
+  - Payables per title event. Terms are versioned (variant beats ALL), with RATE or COMMISSION basis and GST on the net. Prices are snapshotted.
+  - Daily run per vendor at the IST cut-off: advisory lock + unique (vendor, day); net ≤ 0 skipped.
+  - Approval: approver ≠ submitter. Dual control (Super Admin) at or above `SETTLEMENT_DUAL_CONTROL_PAISE`.
+  - **Manual payout** recorded with a unique UTR; payer ≠ approvers.
+  - Reversals: Super Admin, netted in the next run. Statements are immutable (PDF / CSV).
+  - Exposure alert once per day. TDS / TCS `NOT_AVAILABLE` until CA sign-off.
+  - W19.09 vendor portal = admin preview only.
+- **One release path:** quarantine release needs a decided investigation and non-assignable `inventory.quarantine_release` (Super Admin). The quality-service RELEASE of QUARANTINED takes the same key plus an investigation ref (`quality.deviation_close` is not enough). The generic stock release from QUARANTINED is Super Admin with no open hold (409 `RELEASE_VIA_HOLD`). RECALLED stays terminal.
+- **Recall (BL-20):** opening REC- quarantines at once. Super Admin approve (≠ initiator) applies RECALL and sends notices; reject keeps quarantine. A manual RECALL decision gets 409 `RECALL_VIA_CASE`.
+- **Exceptions:** one register (EX-) for W3.11, W9.04, W12, W15, W17 and W19 flags. The SLA counts working minutes on the W2.09 warehouse calendar (fallback Mon–Sat 09:30–18:30 IST). Escalation rides the existing 5-min alerts sweep, not per-case jobs (deviation). An open COMPLIANCE exception blocks the linked document (409 `COMPLIANCE_FLAG`).
+- **Transfers:** dispatch = PICKING, and stock leaves AVAILABLE at pick. It does not go to RESERVED (deviation: RESERVED is sellable for ATP).
+  - Trip depart needs READY + an issued document + an e-way no. when above the threshold.
+  - Same GSTIN → delivery challan; different → stock-transfer invoice (CA sign-off on value); missing → 409.
+  - Claims move transit loss in stock (FarmX-borne).
+- **Cold chain:** our own IoT ingest on its own gateway prefix `/v1/iot/coldchain` (device key `kid.secret`, sha256, rotatable). Readings are partitioned monthly; the hourly rollup is fed only from inserted rows, so a replayed batch adds nothing (MKT stays exact). Excursions escalate with delayed jobs; HOLD opens W14 holds. Coolant packs are counted, not tagged, so verify cannot refuse one stale pack: the packing spec shows conditioned stock instead (coolant tags are Future).
+- **Returns:** RET- by staff (the customer-app request is Future).
+  - The warehouse publishes one versioned snapshot `warehouse.return_updated.v1` instead of the planned received / inspected pair (deviation: newest wins, no ordering issue).
+  - One credit-note path: CNR approve issues `creditForShipment` + a refund (source RETURN) in one transaction.
+  - Biological restock = Super Admin.
+- **Compliance:** licence / Rx rules become versions (the old registry table was dropped after backfill; `PUT /compliance/registry/:key` was removed). There is a buyer licence register and an e-way register (Part-B, extend). E-invoice provider is `off` (prod) or `mock`; real IRP / NIC is Future.
+- **Notifications:** exception, cold excursion, SOR return due (warehouse app) and exposure alert (admin app) reuse the `warehouse.alert_raised` template, so there is no template migration.
+- **Panel:** new defs `coldChain`, `quarantine`, `returns`, `compliance`, `vendorStock`, `settlement`, plus `ColdRoomPage`; 22 new Approvals Inbox queues. D-76 tiles #21, #47 (K2), #48 and #51 are live from vendor-service (12 Future metrics remain); #50 adds `sorLossValue`. `check:api` has 0 unbound ops.
+- **Speed:** in-process p95 on 5434: 36 warehouse D-77 reads ≤ 47 ms one at a time; settlement reads ≤ 23 ms (`d77.p95.db.test.ts`, `settlement.p95.db.test.ts`).
+- **Lessons:**
+  - Never read through the pool while holding a row lock (10 parallel transactions starve the pool).
+  - Raw SQL against `timestamp(3)` must compare with `now() AT TIME ZONE 'UTC'` (Prisma Date params are already UTC wall time).
+  - `withPrismaErrors` hides P2002, so code that returns a specific 409 must see the raw unique violation.
+- **Open:**
+  - Neon migrations `20261231430000` … `20261231500000` + `db:seed` (need an OK).
+  - CA sign-off: STI value, commission GST, TDS / TCS.
+  - Live browser check and load run.
+  - The admin guide coverage backlog (pre-existing).
+  - Future items are listed in `docs/warehouse/README.md` D-77 and `docs/vendor/README.md`.
+
 ### D-76 · Marketplace metrics (farmX-matrix.pdf): federated, one definition, K tiles
 
 - **Scope (owner, 2026-12-10):** all 75 metrics and 11 platform KPIs of `Documents/farmX-matrix.pdf` in the admin panel, each in its own section, the dashboard as the K-tile console home. Plan approved after two review rounds; P1–P2 then Stop B (browser check), then P3–P9 back to back.
@@ -944,7 +996,7 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
   - K4 pharma = lines with `rxRequired` or under `order_settings.pharmaCategoryIds` (`categoryPath` copied onto the line at checkout); K9 links a ticket through `support.ticket_created.v1` `orderId` → `order_support_links` (earliest ticket kept).
   - #64 blocked Rx: `cart_rx_blocks` (one row per user × variant × IST day), routed when `vet.consultation_status_changed.v1` carries the variant (BOOKED / WAITING within 7 days). Aggregate only: no list drill.
   - #73 support load reads the order count over an internal HTTP route (`/internal/orders/metrics/order-count`); failure → null, never a wrong ratio. One-off cross-service backfills (`orders.nodeId`, ticket links) ran inside the migration's guarded DO block.
-  - Channel split / ads attribution (#2) moved to P7 with the ads metrics.
+  - Channel split / ads attribution (#2) moved to P7 with the ads metrics (built in P9).
   - Panel: Customers › Farm Metrics, Retention (heat grids drill to Farms by Spend), Farms by Spend; Prescriptions › Rx Metrics; Support › Service Overview; Products › Liquidity. Dashboard K row: K1, K4, K9.
 - **P4 (2026-12-10):** fulfilment (#36–45, K6) in warehouse-service; cold chain (#63) and driver pay in logistics-service.
   - Per-order facts in `warehouse_order_daily` (one row per complete order, grouped from shipment rows), rebuilt for the last 35 days by the existing daily rollup job under an advisory lock; today is computed live. No columns on `warehouse_orders` (delivery locks the shipment first, so writing the order there could deadlock).
@@ -954,6 +1006,66 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
   - Delivery cost (#44) = warehouse trip costs + logistics driver pay from statements (not REJECTED) per node, joined in the panel registry (`deliveryCostPerOrder`, unit-tested). Pack / weight bands split each trip's cost equally over its shipments and use trip cost only.
   - Node health (#45) = LIMITED days from the status history + the new `WEATHER` hold reason (own migration). Cold chain (#63) = handover temperature readings only (IoT feed is Future).
   - Panel: Reports › Delivery is now a metrics page; the old shipment-counter board moved to Reports › Shipment Counters. Traceability › Compliance (cold chain). Dashboard K row adds K6.
+- **P5 (2026-12-10):** COA copy fix + K3, stock risk (#52–58, K14), K5 (#50), vendors (#14–19), market depth (#13).
+  - COA copy fix: quality `qa_batch_states.certSeq` is bumped (row lock) on every `quality.batch_state_changed.v1` and sent as an additive field; warehouse `setCertificate` applies an event only when its `certSeq` is newer. Events without `certSeq` apply as before and never lower the stored value. `version` stays the decision lock.
+  - K3: `warehouse_shipments.coaComplete` is set at delivery under the shipment lock (all picked batches of SKUs with an active quality policy VALID; null when none needs a COA). Delivered shipments before the migration are backfilled from the current batch copy (deviation: not the status at delivery).
+  - K5 = FARMX-owned write-offs of any reason + SOR / JIT write-offs that left DAMAGED or were ADJUSTMENT losses; expired SOR and receiving rejections (`refType 'DSP'`) are out. ₹ at the last accepted PO price per node + SKU; units without one show as "not valued yet". K5 also shows on Clearance.
+  - Stock-outs (#58): nightly `warehouse_stockout_days` snapshot (01:00 India time); "stocked" = the SKU moved at that node in the last 90 days (deviation: no stocking plan exists).
+  - Vendors: `warehouse_vendor_month_facts` (issued qty × line unit price, by IST month of dispatch), rebuilt for the last 35 days by the nightly job (full history when empty) under an advisory lock. Bars are monthly, not weekly (deviation). Vendor time to first sale = vendor `createdAt` → first issue.
+  - #14 SKU part: `order_variant_projections.listedAt` = first active event; counted from deploy (no backfill).
+  - Market depth (#13): computed live from service-area PINs × node stock by root category and cached 1 h (deviation: no `warehouse_market_depth_daily` table).
+  - Panel: Clearance & Expiry › Expiring & Slow Stock and Vendors › Performance un-hidden; Compliance adds K3 + failed COAs; Liquidity adds depth + #14; dashboard K row adds K3, K5, K14.
+- **P6 (2026-12-10):** payment rails (#49), match rate (#12), SKUs / brands + targets + verification time (#16, #22), search-to-fill + zero results (#10, #11).
+  - #49 `GET /v1/admin/payments/metrics` (payments.view, cached 60 s): one try = one `providerPaymentId`; success = captured / refunded; wallet-only payments are out; UPI limit failures = failed tries whose error code or reason says "limit". NEFT / RTGS stay Future. Index `payment_attempts (createdAt)`.
+  - #12 `GET /v1/admin/inventory/metrics/matching` (inventory.view, cached 1 h): reservations created in the range, any status; primary node = the node holding most lines; a line matches when its whole qty sits at that node. Reads the current lines, so a reallocation counts as its result (deviation). No new index: the query lists every status so the existing `(status, createdAt)` index serves it (deviation).
+  - #16 / #22 `GET /v1/admin/catalog/metrics` (catalogue.view) + `GET/PUT …/targets` (catalogue.manage; If-Match version, Idempotency-Key, reason, audit `product.metrics_targets`; single row `product_settings`). Growth compares the SKUs active now that were already listed before the period (deviation: no history of deactivations). `products.approvedAt` is written only by approve (reinstate keeps it), backfilled from the `product.approve` audit rows.
+  - #10 / #11 `GET /v1/admin/search/metrics` (catalogue.view, cached 1 h): customer searches only; filled = the same user has a paid order placed within 24 h. New projection `search_user_orders` (from `order.placed.v1` / `order.paid.v1`, 92-day retention in the hourly log job) plus a one-time `backfill:user-orders` script. "Zero results with stock in hand" is NOT_AVAILABLE: the product search index has no stock (deviation, Future). #10 / #11 have no list to drill into.
+  - Panel: Reports › Finance is now the #47–#51 page (rails + K5); the old counter board moved to Reports › Finance Counters. Liquidity adds search + match rate; Vendors › Performance adds #16 / #22 and the targets form.
+- **P7 (2026-12-10):** ads (#68–#71, K13) and net revenue (#4).
+  - `GET /v1/admin/ads/metrics` (ads.view, cached 60 s) reads the Ad Revenue build (one cache entry, key bumped to `revenue.v2` for its new `delivery` totals). K13 = seat-days sold ÷ on offer for all priced placements (P1–P6; P7 messaging has no seats). Fare vs base = realised yield in %, shown against the rate-card clamp (floor / ceiling). Impressions and clicks = capped views / taps of the bookings sold in the dates. Ad orders = `ad_attributions` kind AD, not reversed, by `orderedAt` (new CONCURRENTLY index); ad-to-order = ad orders ÷ taps in the same dates (deviation: not a per-click cohort).
+  - `GET /v1/admin/ads/metrics/revenue` (reports.view, added to the ads guard list): net revenue = the ad part only; vendor and lead fees are NOT_AVAILABLE until a fee model exists.
+  - Panel: Ads › Overview (first tab), #4 on Reports › Marketplace, K13 on the dashboard.
+- **P8 (2026-12-10):** Approvals SLA (#74) for all 31 queues of the Approvals page.
+  - **Per-queue routes (deviation from the plan's one `/approvals/sla` per service):** `GET …/<queue list>/sla?from&to`, in the feature that owns the queue, guarded by that list's own permission. One route per service would have needed one permission for unrelated queues (wallet adjustments vs referrals, KYC vs content).
+  - **Rule (`@farmx/common/metrics` `approvalSla`):** items are judged by the IST day they entered the queue. Late = decided after the due time, or still open past it. `inSlaPct = inSla ÷ (inSla + missed)`; open items that are not yet due are not judged. `open` / `overdue` count every open item, whatever its entry day. Rows = items that entered in the dates + items still open.
+  - **Clock (`@farmx/common/time`, moved from ads; support's copy re-exports it):** Mon–Sat 09:30–18:30 IST minus `SLA_HOLIDAYS` (optional env, comma-separated YYYY-MM-DD; empty today = Future, a business input). Default SLA = one working day (540 min).
+  - **A queue's own SLA wins:**
+    - order review uses `adminReviewSlaHours` (clock hours, counted in SQL);
+    - duplicate farms and compliance cases use the stored `slaDueAt` (new optional `SlaRow.dueAt`);
+    - ad review gates use the gate minutes and calendar of the rate card in force (no card: 4 h / 9 h / 9 h clock).
+  - **Entry / decision times:**
+    - ad gates come from the booking timeline (into the gate status → first move out of it);
+    - content: `submittedAt` → first status event out of IN_REVIEW;
+    - referrals get a new `heldAt` column (migration `20261231410000_referrals_held_at`, backfilled from `updatedAt` for rows still ON_HOLD; older decided holds are not counted).
+  - **Shortcuts (commented in code):**
+    - product send-back and failed-refund decisions use `updatedAt`;
+    - variances, debit notes and restock requests use `updatedAt` when sent back without a decision time;
+    - a later review take-down is not a queue decision;
+    - several small tables scan their entry-time range without an index (comment names the row count at which to add one).
+  - **Warehouse:** routes are registered for the admin audience only (the warehouse portal has no SLA screen), with the caller's warehouse scope.
+  - **Panel:** `Queue.sla` (+ `slaQuery` for the ad gate). The Approvals page shows a strip (closed inside SLA over the last 30 days + waiting past SLA now) and an "x% in SLA · n past SLA" line per queue, for the queues the user can list and whose SLA route they may call.
+- **P9 (2026-12-11):** #2 channel split, final dashboard, role test, docs, perf.
+  - **#2 ad-click / sales-call channel (moved from P3, missed in P7, built here):** ads-service publishes `ads.attribution_changed.v1` (the order's full attribution snapshot) after attributing an order and after each cancellation reversal. Both take a per-order advisory lock first, so snapshots leave in commit order (this also closes an old race where a reversal could miss rows being attributed at the same time). A repeat attribution run adds no rows and sends nothing. Launch backfill: `republish:attributions`.
+  - order-service `order_ad_lines` (migration `20261231420000_order_ad_lines`) keeps the newest snapshot (advisory lock; an older `occurredAt` is ignored). On write it stores the line GMV credited (min(attributed qty, qty − cancelled) × published unit price), plus the order's `placedAt` and channel. `gmvDays` therefore moves that GMV from the order's channel to AD_CLICK / SALES_CALL without joins.
+  - **Orders are not split:** each order stays in the channel it was placed through, and AD_CLICK / SALES_CALL rows carry GMV with orders 0. Totals are always exact. The split catches up when the ads snapshot lands, seconds after a cancellation.
+  - Sales-call GMV fills only once call-service publishes `call.booking_created.v1` (its lead desk is not built).
+  - **Dashboard:** pulse row adds active farms (#23), active vendors (#15) and payment success today (#49).
+  - **Role matrix test:** `admin-panel/src/features/metrics/__tests__/roles.test.ts`. It checks that Super Admin sees all 75; Support sees platform only; Ad Ops sees 68–71; Category never sees money or platform tiles; Finance sees 1 and 49 but not 61; and #51 shows only with `settlements.reverse`.
+  - **Perf on volume** (5434, 200k orders over 13 months, 1M lines, 20k ad lines; committed + VACUUM, then removed; EXPLAIN ANALYZE p95 of 10–20 runs on a loaded laptop):
+
+    | Query                                  | p95                                                                                  |
+    | -------------------------------------- | ------------------------------------------------------------------------------------ |
+    | GMV today                              | 3 ms                                                                                 |
+    | marketplace, 92 days + previous        | 185 ms                                                                               |
+    | growth, 13 months                      | 410 ms (base scan alone 320 ms)                                                      |
+    | ad split, before the stored-GMV change | +400 ms                                                                              |
+    | ad split, after                        | +35–60 ms                                                                            |
+    | K9, 92 days                            | 90 ms median                                                                         |
+    | active farms, 30 days                  | 26 ms                                                                                |
+    | K4 pharma, 92 days                     | 1.3 s                                                                                |
+    | liquidity sold variants, 30 days       | 515 ms (150 ms with a covering `order_lines (orderId) INCLUDE (…)` index, not added) |
+
+  - **Open:** the cold reads above 200 ms come from P2/P3's live, exact design (no `order_daily_facts`). All are cached 60 s, or 1 h for past periods. The fix is a nightly rollup for closed days with today live, which is the plan's original design, plus the covering index. It is left for the owner to decide, because past days would then lag up to one night.
 
 ### D-74 · Warehouse Figma v2 (186 screens) → API alignment
 

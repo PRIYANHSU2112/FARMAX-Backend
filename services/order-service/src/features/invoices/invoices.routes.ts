@@ -11,10 +11,14 @@ import { admin, rateLimit, requireAuth } from '../../middleware/guards.js';
 import { actorOf } from '../audit/index.js';
 import { fromBasisPoints, fromPaise } from '../pricing/index.js';
 import { ADMIN_DOCS, CUSTOMER_DOCS } from './invoices.docs.js';
+import type { EInvoiceRow } from './invoices.repository.js';
 import type { DownloadResult } from './invoices.service.js';
 import type { InvoiceSearch } from './invoices.types.js';
 import {
   docParams,
+  einvoiceCancelSchema,
+  einvoiceListSchema,
+  einvoiceVersionSchema,
   exportSchema,
   lookupSchema,
   orderDocParams,
@@ -26,6 +30,7 @@ import {
 import { toDocumentView, toRegisterView } from './invoices.views.js';
 
 const svc = (req: FastifyRequest) => req.diScope.resolve('invoicesService');
+const einv = (req: FastifyRequest) => req.diScope.resolve('eInvoices');
 const buyerId = (req: FastifyRequest): string => {
   if (req.user === null) throw new UnauthorizedError();
   return req.user.id;
@@ -101,6 +106,37 @@ const money = (p: bigint | number) => fromPaise(Number(p));
 
 /** Mounted at `/admin/invoices` (gateway: `/v1/admin/invoices`). INTERNAL staff + MFA + permission. */
 export const invoicesAdminRoutes: FastifyPluginAsync = async (app) => {
+  // D-77 W20.02 e-invoices (static paths win over /:id).
+  app.get<{ Querystring: { status?: EInvoiceRow['status']; q?: string; cursor?: string; limit: number } }>(
+    '/einvoices',
+    { schema: { ...einvoiceListSchema, ...routeDocs(ADMIN_DOCS.einvoices) }, preHandler: admin('invoices.view') },
+    async (req) => paginated(await einv(req).list(req.query)),
+  );
+  app.get(
+    '/einvoices/kpis',
+    { schema: routeDocs(ADMIN_DOCS.einvoiceKpis), preHandler: admin('invoices.view') },
+    async (req) => ok(await einv(req).kpis()),
+  );
+  app.get<{ Params: { id: string } }>(
+    '/einvoices/:id',
+    { schema: { ...docParams, ...routeDocs(ADMIN_DOCS.einvoice) }, preHandler: admin('invoices.view') },
+    async (req) => ok(await einv(req).get(req.params.id)),
+  );
+  app.post<{ Params: { id: string }; Body: { expectedVersion: number } }>(
+    '/einvoices/:id/submit',
+    { schema: { ...einvoiceVersionSchema, ...routeDocs(ADMIN_DOCS.einvoiceSubmit) }, preHandler: write('invoices.manage') },
+    async (req) => ok(await einv(req).submit(actorOf(req), req.params.id, req.body.expectedVersion)),
+  );
+  app.post<{ Params: { id: string }; Body: { expectedVersion: number } }>(
+    '/einvoices/:id/retry',
+    { schema: { ...einvoiceVersionSchema, ...routeDocs(ADMIN_DOCS.einvoiceRetry) }, preHandler: write('invoices.manage') },
+    async (req) => ok(await einv(req).submit(actorOf(req), req.params.id, req.body.expectedVersion, true)),
+  );
+  app.post<{ Params: { id: string }; Body: { expectedVersion: number; reason: string } }>(
+    '/einvoices/:id/cancel',
+    { schema: { ...einvoiceCancelSchema, ...routeDocs(ADMIN_DOCS.einvoiceCancel) }, preHandler: write('invoices.manage') },
+    async (req) => ok(await einv(req).cancel(actorOf(req), req.params.id, req.body)),
+  );
   app.get<{ Querystring: InvoiceSearch }>(
     '/',
     {

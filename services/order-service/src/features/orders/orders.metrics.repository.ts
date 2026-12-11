@@ -248,6 +248,19 @@ export class OrdersMetricsRepository {
     return rows.map((r) => r.variantId);
   }
 
+  /** D-76 #14: first GMV order time per variant (variants never sold are left out). */
+  async firstSales(variantIds: readonly string[]): Promise<Map<string, Date>> {
+    if (variantIds.length === 0) return new Map();
+    const rows = await withPrismaErrors(
+      () => this.db.$queryRaw<{ variantId: string; at: Date }[]>`
+        SELECT l."variantId", min(o."placedAt") AS "at"
+        FROM "order_lines" l JOIN "orders" o ON o."id" = l."orderId"
+        WHERE l."variantId" = ANY(${[...variantIds]}::uuid[]) AND ${IN_GMV} AND l."qty" > l."cancelledQty"
+        GROUP BY 1`,
+    );
+    return new Map(rows.map((r) => [r.variantId, r.at]));
+  }
+
   /** GMV orders placed in [gte, lt) (support load denominator). */
   async orderCount(gte: Date, lt: Date): Promise<number> {
     const [r] = await withPrismaErrors(
@@ -265,5 +278,31 @@ export class OrdersMetricsRepository {
       VALUES (${orderId}::uuid, ${ticketId}::uuid, ${at})
       ON CONFLICT ("orderId") DO UPDATE SET "ticketId" = EXCLUDED."ticketId", "ticketAt" = EXCLUDED."ticketAt"
       WHERE EXCLUDED."ticketAt" < "order_support_links"."ticketAt"`;
+  }
+
+  /** D-76 #2: replace the order's attributed lines unless a newer snapshot is already stored. */
+  async setAdLines(
+    tx: Tx,
+    orderId: string,
+    lines: readonly { variantId: string; kind: string; quantity: number; reversed: boolean }[],
+    at: Date,
+  ): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${orderId}, 76))`;
+    const newest = await tx.orderAdLine.findFirst({
+      where: { orderId },
+      select: { at: true },
+      orderBy: { at: 'desc' },
+    });
+    if (newest !== null && newest.at > at) return;
+    await tx.orderAdLine.deleteMany({ where: { orderId } });
+    // Line GMV now: the snapshot follows the order's own cancel, so cancelledQty is already in.
+    await tx.$executeRaw`
+      INSERT INTO "order_ad_lines" ("orderId", "variantId", "kind", "quantity", "reversed", "at", "placedAt", "channel", "gmv")
+      SELECT o."id", x."variantId", x."kind", x."quantity", x."reversed", ${at}, o."placedAt", o."channel",
+        COALESCE((SELECT SUM(LEAST(x."quantity", l."qty" - l."cancelledQty") * l."unitPrice")
+                  FROM "order_lines" l WHERE l."orderId" = o."id" AND l."variantId" = x."variantId"), 0)
+      FROM "orders" o,
+        jsonb_to_recordset(${JSON.stringify(lines)}::jsonb) AS x("variantId" uuid, "kind" text, "quantity" int, "reversed" boolean)
+      WHERE o."id" = ${orderId}::uuid`;
   }
 }

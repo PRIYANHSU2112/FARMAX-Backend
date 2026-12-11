@@ -1,9 +1,11 @@
+import { type StatsRange, istRange } from '@farmx/common/stats';
+import { type ApprovalSla, approvalSla } from '@farmx/common/metrics';
 import { ConflictError, NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Paginated } from '@farmx/common/types';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
-import { addBusinessMinutes, calendarOf } from '../../adapters/business-time.js';
+import { addBusinessMinutes, calendarOf } from '@farmx/common/time';
 import type { BrandProduct } from '../../adapters/catalog-clients.js';
 import { fromDateColumn, istDay, toDateColumn } from '../../adapters/clock.js';
 import { emitAdsEvent } from '../../adapters/events.js';
@@ -1688,6 +1690,23 @@ export class BookingsService {
   async reviewQueue(query: ReviewQueueQuery): Promise<Paginated<BookingView>> {
     const page = await this.deps.bookingsRepository.reviewQueue(query);
     return { ...page, items: page.items.map(toBookingView) };
+  }
+
+  /** D-76 #74: one review gate against the gate's SLA on the rate card in force (as slaDue). */
+  async gateSla(gate: Gate, range: StatsRange): Promise<ApprovalSla> {
+    const { gte, lt } = istRange(range);
+    const [rows, card] = await Promise.all([
+      this.deps.bookingsRepository.gateSlaRows(GATE_STATUS[gate], gte, lt),
+      this.deps.placementsService.cardInForce(),
+    ]);
+    return card === null
+      ? approvalSla(range, rows, DEFAULT_SLA[gate], null)
+      : approvalSla(
+          range,
+          rows,
+          card.config.reviewSlaMinutes[SLA_KEY[gate]],
+          calendarOf(card.config),
+        );
   }
 
   async queueCounts(): Promise<Record<Gate, { waiting: number; overdue: number }>> {

@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
@@ -9,7 +10,9 @@ const CASE = {
 } as const satisfies Prisma.WmsComplianceCaseInclude;
 export type CaseRow = Prisma.WmsComplianceCaseGetPayload<{ include: typeof CASE }>;
 export type CheckRow = Prisma.WmsComplianceCheckGetPayload<object>;
-export type RuleRow = Prisma.WmsComplianceRuleGetPayload<object>;
+export type RuleRow = Prisma.WmsComplianceRuleVersionGetPayload<object>;
+export type LicenceRow = Prisma.WmsBuyerLicenceGetPayload<object>;
+export type EwayRow = Prisma.WmsEwayBillGetPayload<object>;
 export type JsonInput = Prisma.InputJsonValue;
 
 const scoped = (scope: WarehouseScope, warehouseId?: string) =>
@@ -27,22 +30,249 @@ export class ComplianceRepository {
     this.db = db;
   }
 
-  rules(tx?: Tx): Promise<RuleRow[]> {
+  /** D-76 #74: compliance cases (open = PENDING or FLAGGED; due = the stored slaDueAt; NOT_REQUIRED never queued). */
+  async slaRows(scope: 'ALL' | readonly string[], gte: Date, lt: Date): Promise<SlaRow[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsComplianceCase.findMany({
+        where: {
+          ...(scope === 'ALL' ? {} : { warehouseId: { in: [...scope] } }),
+          OR: [
+            { status: { in: ['PENDING', 'FLAGGED'] } },
+            { createdAt: { gte, lt }, status: { not: 'NOT_REQUIRED' } },
+          ],
+        },
+        select: { createdAt: true, decidedAt: true, updatedAt: true, status: true, slaDueAt: true },
+      }),
+    );
+    return rows.map((r) => ({
+      enteredAt: r.createdAt,
+      decidedAt:
+        r.status === 'PENDING' || r.status === 'FLAGGED' ? null : (r.decidedAt ?? r.updatedAt),
+      dueAt: r.slaDueAt,
+    }));
+  }
+
+  // ── D-77 W20.06 rule versions ──
+
+  /** Versions in force at `at`: per key the APPROVED one with the latest effectiveFrom ≤ at. */
+  async rulesInForce(at: Date, tx?: Tx): Promise<RuleRow[]> {
+    const rows = await withPrismaErrors(() =>
+      (tx ?? this.db).wmsComplianceRuleVersion.findMany({
+        where: { status: 'APPROVED', effectiveFrom: { lte: at } },
+        orderBy: [{ ruleKey: 'asc' }, { effectiveFrom: 'desc' }, { versionNo: 'desc' }],
+      }),
+    );
+    return rows.filter((r, i) => i === 0 || rows[i - 1]?.ruleKey !== r.ruleKey);
+  }
+
+  ruleVersions(f: { ruleKey?: string; status?: string }, limit: number, after: { at: Date; id: string } | null) {
     return withPrismaErrors(() =>
-      (tx ?? this.db).wmsComplianceRule.findMany({ orderBy: { key: 'asc' } }),
+      this.db.wmsComplianceRuleVersion.findMany({
+        where: {
+          ...(f.ruleKey === undefined ? {} : { ruleKey: f.ruleKey }),
+          ...(f.status === undefined ? {} : { status: { in: f.status.split(',') } }),
+          ...(after === null
+            ? {}
+            : { OR: [{ createdAt: { lt: after.at } }, { createdAt: after.at, id: { lt: after.id } }] }),
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: limit + 1,
+      }),
     );
   }
 
-  rule(key: string) {
-    return withPrismaErrors(() => this.db.wmsComplianceRule.findUnique({ where: { key } }));
+  ruleVersion(id: string) {
+    return withPrismaErrors(() => this.db.wmsComplianceRuleVersion.findUnique({ where: { id } }));
   }
 
-  upsertRule(tx: Tx, key: string, data: Omit<Prisma.WmsComplianceRuleUncheckedCreateInput, 'key'>) {
-    return tx.wmsComplianceRule.upsert({
-      where: { key },
-      create: { key, ...data },
-      update: { ...data, version: { increment: 1 } },
+  async lockRuleVersion(tx: Tx, id: string): Promise<RuleRow | null> {
+    await tx.$queryRaw`SELECT 1 FROM "warehouse_compliance_rule_versions" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    return tx.wmsComplianceRuleVersion.findUnique({ where: { id } });
+  }
+
+  async lastVersionNo(tx: Tx, ruleKey: string): Promise<number> {
+    const r = await tx.wmsComplianceRuleVersion.aggregate({ where: { ruleKey }, _max: { versionNo: true } });
+    return r._max.versionNo ?? 0;
+  }
+
+  createRuleVersion(tx: Tx, data: Prisma.WmsComplianceRuleVersionUncheckedCreateInput) {
+    return tx.wmsComplianceRuleVersion.create({ data });
+  }
+
+  updateRuleVersion(tx: Tx, id: string, data: Prisma.WmsComplianceRuleVersionUncheckedUpdateInput) {
+    return tx.wmsComplianceRuleVersion.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
+  }
+
+  // ── D-77 W20.07 buyer licences ──
+
+  /** Licences of the buyer valid on `day` (YYYY-MM-DD start, UTC date column). */
+  validLicences(tx: Tx, customerUserId: string, day: Date): Promise<LicenceRow[]> {
+    return tx.wmsBuyerLicence.findMany({
+      where: { customerUserId, validUntil: { gte: day } },
+      orderBy: { validUntil: 'desc' },
     });
+  }
+
+  upsertLicence(
+    tx: Tx,
+    key: { customerUserId: string; type: LicenceRow['type']; licenceNo: string },
+    data: Omit<Prisma.WmsBuyerLicenceUncheckedCreateInput, 'customerUserId' | 'type' | 'licenceNo'>,
+  ) {
+    return tx.wmsBuyerLicence.upsert({
+      where: { customerUserId_type_licenceNo: key },
+      create: { ...key, ...data },
+      update: data,
+    });
+  }
+
+  licences(f: { customerUserId?: string; q?: string }, limit: number, after: { at: Date; id: string } | null) {
+    return withPrismaErrors(() =>
+      this.db.wmsBuyerLicence.findMany({
+        where: {
+          ...(f.customerUserId === undefined ? {} : { customerUserId: f.customerUserId }),
+          ...(f.q === undefined ? {} : { licenceNo: { contains: f.q, mode: 'insensitive' } }),
+          ...(after === null
+            ? {}
+            : { OR: [{ verifiedAt: { lt: after.at } }, { verifiedAt: after.at, id: { lt: after.id } }] }),
+        },
+        orderBy: [{ verifiedAt: 'desc' }, { id: 'desc' }],
+        take: limit + 1,
+      }),
+    );
+  }
+
+  // ── D-77 W20.01 review marks ──
+
+  addReview(tx: Tx, data: Prisma.WmsComplianceReviewUncheckedCreateInput) {
+    return tx.wmsComplianceReview.create({ data });
+  }
+
+  /** Latest review per target (≤ 100 targets). */
+  async lastReviews(targetIds: readonly string[]) {
+    if (targetIds.length === 0) return new Map<string, { reviewedAt: Date; reviewedBy: string }>();
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsComplianceReview.findMany({
+        where: { targetId: { in: [...targetIds] } },
+        orderBy: { reviewedAt: 'desc' },
+        select: { targetId: true, reviewedAt: true, reviewedBy: true },
+      }),
+    );
+    const out = new Map<string, { reviewedAt: Date; reviewedBy: string }>();
+    for (const r of rows) if (!out.has(r.targetId)) out.set(r.targetId, r);
+    return out;
+  }
+
+  /** Open cases for the compliance queue (keyset on createdAt, id). */
+  queueCases(scope: WarehouseScope, f: { warehouseId?: string; q?: string }, limit: number, after: { at: Date; id: string } | null) {
+    return withPrismaErrors(() =>
+      this.db.wmsComplianceCase.findMany({
+        where: {
+          ...scoped(scope, f.warehouseId),
+          status: { in: ['PENDING', 'FLAGGED', 'ON_HOLD'] },
+          ...(f.q === undefined ? {} : { caseNo: { contains: f.q, mode: 'insensitive' } }),
+          ...(after === null
+            ? {}
+            : { OR: [{ createdAt: { lt: after.at } }, { createdAt: after.at, id: { lt: after.id } }] }),
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: limit + 1,
+        select: { id: true, caseNo: true, orderId: true, warehouseId: true, status: true, slaDueAt: true, createdAt: true },
+      }),
+    );
+  }
+
+  // ── D-77 W20.03 e-way bill register ──
+
+  /** Cancels the subject's ACTIVE bill (if any); returns it. */
+  async cancelEwayOfSubject(tx: Tx, subjectType: string, subjectId: string, by: string | null, reason: string) {
+    const [row] = await tx.$queryRaw<{ id: string }[]>`
+      UPDATE "warehouse_eway_bills"
+      SET "status" = 'CANCELLED', "cancelledBy" = ${by}::uuid, "cancelledAt" = now() AT TIME ZONE 'UTC',
+          "cancelReason" = ${reason}, "version" = "version" + 1
+      WHERE "subjectType" = ${subjectType} AND "subjectId" = ${subjectId}::uuid AND "status" = 'ACTIVE'
+      RETURNING "id"`;
+    return row?.id ?? null;
+  }
+
+  createEway(tx: Tx, data: Prisma.WmsEwayBillUncheckedCreateInput) {
+    return tx.wmsEwayBill.create({ data });
+  }
+
+  addEwayEvent(tx: Tx, data: Prisma.WmsEwayEventUncheckedCreateInput) {
+    return tx.wmsEwayEvent.create({ data, select: { id: true } });
+  }
+
+  eway(id: string) {
+    return withPrismaErrors(() => this.db.wmsEwayBill.findUnique({ where: { id } }));
+  }
+
+  async lockEway(tx: Tx, id: string): Promise<EwayRow | null> {
+    await tx.$queryRaw`SELECT 1 FROM "warehouse_eway_bills" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    return tx.wmsEwayBill.findUnique({ where: { id } });
+  }
+
+  updateEway(tx: Tx, id: string, data: Prisma.WmsEwayBillUncheckedUpdateInput) {
+    return tx.wmsEwayBill.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
+  }
+
+  ewayEvents(ewbId: string) {
+    return withPrismaErrors(() =>
+      this.db.wmsEwayEvent.findMany({ where: { ewbId }, orderBy: { at: 'asc' }, take: 100 }),
+    );
+  }
+
+  /** status: ACTIVE (valid or no validity) · EXPIRING (≤ 24 h) · EXPIRED · CANCELLED. */
+  ewayBills(
+    scope: WarehouseScope,
+    f: { warehouseId?: string; status?: string; subjectType?: string; q?: string },
+    limit: number,
+    after: { at: Date; id: string } | null,
+  ) {
+    const now = new Date();
+    const soon = new Date(now.getTime() + 86_400_000);
+    const status: Prisma.WmsEwayBillWhereInput =
+      f.status === 'CANCELLED'
+        ? { status: 'CANCELLED' }
+        : f.status === 'EXPIRED'
+          ? { status: 'ACTIVE', validUntil: { lt: now } }
+          : f.status === 'EXPIRING'
+            ? { status: 'ACTIVE', validUntil: { gte: now, lt: soon } }
+            : f.status === 'ACTIVE'
+              ? { status: 'ACTIVE', OR: [{ validUntil: null }, { validUntil: { gte: now } }] }
+              : {};
+    return withPrismaErrors(() =>
+      this.db.wmsEwayBill.findMany({
+        where: {
+          AND: [
+            scoped(scope, f.warehouseId),
+            status,
+            f.subjectType === undefined ? {} : { subjectType: f.subjectType },
+            f.q === undefined
+              ? {}
+              : { OR: [{ ewbNo: { startsWith: f.q } }, { subjectNo: { contains: f.q, mode: 'insensitive' } }] },
+            after === null
+              ? {}
+              : { OR: [{ createdAt: { lt: after.at } }, { createdAt: after.at, id: { lt: after.id } }] },
+          ],
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: limit + 1,
+      }),
+    );
+  }
+
+  /** KPI: active bills expiring within 24 h. */
+  ewayExpiringCount(scope: WarehouseScope, warehouseId?: string) {
+    const now = new Date();
+    return withPrismaErrors(() =>
+      this.db.wmsEwayBill.count({
+        where: {
+          ...scoped(scope, warehouseId),
+          status: 'ACTIVE',
+          validUntil: { gte: now, lt: new Date(now.getTime() + 86_400_000) },
+        },
+      }),
+    );
   }
 
   byOrder(orderId: string, tx?: Tx): Promise<CaseRow | null> {

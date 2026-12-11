@@ -225,6 +225,20 @@ export const certificatesDocs = {
       example: { success: true, data: { cnNo: 'CN-26-104761', watching: true, batches: 1 } },
     },
   },
+  recallAck: {
+    tag: CUSTOMER_TAG,
+    summary: 'Acknowledge a recall notice',
+    description:
+      'W14.11: the buyer taps "I have seen this" on a recall notice (`decisionId` from the push / in-app payload). Idempotent; 404 when the caller had no notice of that recall.',
+    auth: AUTH_CUSTOMER,
+    rateLimit: '30 per user per minute',
+    errors: [404],
+    success: {
+      status: 200,
+      description: 'Acknowledged',
+      example: { success: true, data: { decisionId: '0193a5f2-7c1e-7b2a-9f00-1a2b3c4d8b07', acknowledged: true } },
+    },
+  },
   verify: {
     tag: PUBLIC_TAG,
     summary: 'Verify a unit QR or consignment number',

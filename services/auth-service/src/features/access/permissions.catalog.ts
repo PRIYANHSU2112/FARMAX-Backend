@@ -303,6 +303,12 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
         scopes: GW,
       },
       {
+        key: 'inventory.exception_approve',
+        description: 'Approve an exception resolution (not the raiser or investigator)',
+        sensitive: true,
+        scopes: GW,
+      },
+      {
         key: 'inventory.adjust',
         description: 'Adjust stock quantity against an exception',
         sensitive: true,
@@ -602,7 +608,25 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
         sensitive: true,
         scopes: G,
       },
+      {
+        key: 'invoices.manage',
+        description: 'Submit e-invoices for validation and draft credit-note requests',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'invoices.approve',
+        description: 'Approve credit-note requests (issues the credit note and refund)',
+        sensitive: true,
+        scopes: G,
+      },
       { key: 'settlements.view', description: 'View vendor settlements and payouts', scopes: GV },
+      {
+        key: 'settlements.manage',
+        description: 'Vendor terms, payees, deductions, settlement runs and manual payouts',
+        sensitive: true,
+        scopes: G,
+      },
       {
         key: 'settlements.approve',
         description: 'Release the vendor payout batch',
@@ -679,6 +703,12 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
       {
         key: 'compliance.review',
         description: 'Approve, hold or reject regulated orders (Rx, licence, restricted items)',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'compliance.rule_approve',
+        description: 'Approve licence & prescription rule versions (not the author)',
         sensitive: true,
         scopes: G,
       },

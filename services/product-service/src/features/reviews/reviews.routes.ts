@@ -1,10 +1,13 @@
-import type { StatsRange } from '@farmx/common/stats';
+import { ADMIN_REVIEWS_TAG, REVIEW_DOCS } from './reviews.docs.js';
+import { AUTH_ADMIN } from '../../docs/shared.js';
+import { approvalSlaDocs } from '@farmx/common/metrics';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { routeDocs } from '@farmx/common/server';
+import { ok } from '@farmx/common/response';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
 import { admin, rateLimit, requireAuth } from '../../middleware/guards.js';
 import { idParams } from '../../middleware/http.js';
-import { REVIEW_DOCS } from './reviews.docs.js';
 import type {
   AdminReviewQuery,
   AnalyticsQuery,
@@ -144,6 +147,44 @@ export const reviewsAdminRoutes: FastifyPluginAsync = async (app) => {
     (req) => c(req).adminList(req),
   );
   // Static segments before `/:id`.
+  app.get<{ Querystring: StatsRange }>(
+    '/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: ADMIN_REVIEWS_TAG,
+            queue: 'product reviews held by the filter',
+            permission: 'reviews.view',
+            auth: AUTH_ADMIN,
+            rule: 'Entry = a review is written and held by the filter; decision = published or rejected by a moderator. SLA one working day.',
+          }),
+        ),
+      },
+      preHandler: view,
+    },
+    async (req) => ok(await req.diScope.resolve('reviewsService').moderationSla(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/reports/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: ADMIN_REVIEWS_TAG,
+            queue: 'reported reviews',
+            permission: 'reviews.view',
+            auth: AUTH_ADMIN,
+            rule: 'Entry = a customer reports a review; decision = upheld or dismissed. SLA one working day.',
+          }),
+        ),
+      },
+      preHandler: view,
+    },
+    async (req) => ok(await req.diScope.resolve('reviewsService').reportSla(req.query)),
+  );
   app.get<{ Querystring: ReportListQuery }>(
     '/reports',
     { schema: { ...reportListSchema, ...routeDocs(REVIEW_DOCS.reports) }, preHandler: view },

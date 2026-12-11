@@ -1,3 +1,4 @@
+import { istToday } from '@farmx/common/stats';
 import { randomUUID } from 'node:crypto';
 
 import type { Database } from '@farmx/database/client';
@@ -443,6 +444,19 @@ suite('vet-service phase 5: clinical + prescriptions (Postgres)', () => {
     expect(
       (await db.prescription.findUniqueOrThrow({ where: { id: signed.rxId ?? '' } })).source,
     ).toBe('OUTSIDE_COUNTERSIGNED');
+
+    {
+      const day = istToday();
+      const sla = data<{ entered: number; inSla: number; open: number }>(
+        await call(
+          app,
+          'GET',
+          `/admin/vet/outside-prescriptions/sla?from=${day}&to=${day}`,
+          kit.admin,
+        ),
+      );
+      expect(sla.inSla).toBeGreaterThanOrEqual(1);
+    }
     const o2 = data<{ outsideRxId: string }>(
       await call(app, 'POST', '/vet/outside-prescriptions', c.f, {
         farmId: c.farmId,

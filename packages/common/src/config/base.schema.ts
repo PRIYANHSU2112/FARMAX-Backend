@@ -26,6 +26,8 @@ export interface BaseConfig {
   METRICS_ENABLED?: boolean;
   /** When set, `/metrics` needs `Authorization: Bearer <token>` (Prometheus sends it). */
   METRICS_TOKEN?: string;
+  /** D-76 #74: holidays of the approvals clock, comma-separated YYYY-MM-DD (India time). */
+  SLA_HOLIDAYS?: string;
 }
 
 export const baseEnvSchema = Joi.object<BaseConfig>({
@@ -48,4 +50,8 @@ export const baseEnvSchema = Joi.object<BaseConfig>({
   SLOW_REQUEST_MS: Joi.number().integer().min(1).max(60_000).default(300),
   METRICS_ENABLED: Joi.boolean().truthy('1').falsy('0').default(true),
   METRICS_TOKEN: Joi.string().min(32).empty(''),
+  SLA_HOLIDAYS: Joi.string()
+    .allow('')
+    .pattern(/^\d{4}-\d{2}-\d{2}(,\d{4}-\d{2}-\d{2})*$/)
+    .default(''),
 });

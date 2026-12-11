@@ -5,8 +5,9 @@ import type { Cradle } from '@fastify/awilix';
 const NIL = '00000000-0000-0000-0000-000000000000';
 /** Same in / out sets as the end-of-day reconciliation (`StockInboundRepository.dayFlows`). */
 const IN = Prisma.sql`('RECEIPT','TRANSFER_IN','RETURN','OPENING')`;
-const OUT = Prisma.sql`('ISSUE','TRANSFER_OUT','WRITE_OFF','RECEIPT_VOID')`;
+const OUT = Prisma.sql`('ISSUE','TRANSFER_OUT','WRITE_OFF','RECEIPT_VOID','VENDOR_RETURN')`;
 const PHYS = Prisma.sql`(s."qcHold" + s."available" + s."reserved" + s."picked" + s."packed" + s."quarantined" + s."damaged" + s."expired" + s."returned")`;
+const PHYS_P = Prisma.sql`(p."qcHold" + p."available" + p."reserved" + p."picked" + p."packed" + p."quarantined" + p."damaged" + p."expired" + p."returned")`;
 const PRICE = Prisma.sql`COALESCE(v."sellingPrice", v."mrp")`;
 const whIn = (col: Prisma.Sql, ids: 'ALL' | readonly string[]) =>
   ids === 'ALL' ? Prisma.sql`TRUE` : Prisma.sql`${col} = ANY(${[...ids]}::uuid[])`;
@@ -49,7 +50,13 @@ export class StockRollupsRepository {
   }
 
   /** SET today's (or yesterday's) movement rows of one warehouse from the ledger (no increments). */
-  async rebuildMovementDay(tx: Tx, warehouseId: string, day: Date, from: Date, to: Date): Promise<void> {
+  async rebuildMovementDay(
+    tx: Tx,
+    warehouseId: string,
+    day: Date,
+    from: Date,
+    to: Date,
+  ): Promise<void> {
     await tx.$executeRaw`DELETE FROM "warehouse_movement_daily" WHERE "warehouseId" = ${warehouseId}::uuid AND "day" = ${day}::date`;
     await tx.$executeRaw(Prisma.sql`
       INSERT INTO "warehouse_movement_daily" ("warehouseId", "day", "rootCategoryId", "inbound", "outbound", "updatedAt")
@@ -67,7 +74,20 @@ export class StockRollupsRepository {
   async snapshot(ids: readonly string[]): Promise<SnapshotRow[]> {
     if (ids.length === 0) return [];
     const rows = await this.db.$queryRaw<
-      { warehouseId: string; q: bigint; a: bigint; r: bigint; qu: bigint; d: bigint; p: bigint; pg: bigint; rj: bigint; value: Prisma.Decimal | null; priced: bigint; selling: bigint }[]
+      {
+        warehouseId: string;
+        q: bigint;
+        a: bigint;
+        r: bigint;
+        qu: bigint;
+        d: bigint;
+        p: bigint;
+        pg: bigint;
+        rj: bigint;
+        value: Prisma.Decimal | null;
+        priced: bigint;
+        selling: bigint;
+      }[]
     >(Prisma.sql`
       SELECT s."warehouseId", SUM(s."qcHold") AS "q", SUM(s."available") AS "a", SUM(s."reserved" + s."picked" + s."packed") AS "r",
              SUM(s."quarantined") AS "qu", SUM(s."damaged") AS "d", SUM(${PHYS}) AS "p",
@@ -96,7 +116,10 @@ export class StockRollupsRepository {
   }
 
   /** Batches with available stock expiring before `cutoff`, per warehouse. */
-  async nearExpiryBatches(ids: 'ALL' | readonly string[], cutoff: Date): Promise<Map<string, number>> {
+  async nearExpiryBatches(
+    ids: 'ALL' | readonly string[],
+    cutoff: Date,
+  ): Promise<Map<string, number>> {
     const rows = await this.db.$queryRaw<{ warehouseId: string; n: bigint }[]>(Prisma.sql`
       SELECT p."warehouseId", COUNT(DISTINCT p."batchId") AS "n"
       FROM "warehouse_stock_positions" p JOIN "warehouse_batches" b ON b."id" = p."batchId"
@@ -111,20 +134,35 @@ export class StockRollupsRepository {
       SELECT "day", SUM("inbound") AS "i", SUM("outbound") AS "o" FROM "warehouse_movement_daily"
       WHERE "day" >= ${from}::date AND "day" <= ${to}::date AND ${whIn(Prisma.sql`"warehouseId"`, ids)}
       GROUP BY "day" ORDER BY "day"`);
-    return rows.map((r) => ({ day: r.day.toISOString().slice(0, 10), inbound: n(r.i), outbound: n(r.o) }));
+    return rows.map((r) => ({
+      day: r.day.toISOString().slice(0, 10),
+      inbound: n(r.i),
+      outbound: n(r.o),
+    }));
   }
 
   async byCategory(ids: 'ALL' | readonly string[], from: Date, to: Date) {
-    const rows = await this.db.$queryRaw<{ rootCategoryId: string; i: bigint; o: bigint }[]>(Prisma.sql`
+    const rows = await this.db.$queryRaw<
+      { rootCategoryId: string; i: bigint; o: bigint }[]
+    >(Prisma.sql`
       SELECT "rootCategoryId", SUM("inbound") AS "i", SUM("outbound") AS "o" FROM "warehouse_movement_daily"
       WHERE "day" >= ${from}::date AND "day" <= ${to}::date AND ${whIn(Prisma.sql`"warehouseId"`, ids)}
       GROUP BY 1 ORDER BY SUM("inbound") + SUM("outbound") DESC LIMIT 20`);
-    return rows.map((r) => ({ rootCategoryId: r.rootCategoryId === NIL ? null : r.rootCategoryId, inbound: n(r.i), outbound: n(r.o) }));
+    return rows.map((r) => ({
+      rootCategoryId: r.rootCategoryId === NIL ? null : r.rootCategoryId,
+      inbound: n(r.i),
+      outbound: n(r.o),
+    }));
   }
 
   /** In / out of one day per warehouse (overview rows). */
-  async dayByWarehouse(ids: 'ALL' | readonly string[], day: Date): Promise<Map<string, { inbound: number; outbound: number }>> {
-    const rows = await this.db.$queryRaw<{ warehouseId: string; i: bigint; o: bigint }[]>(Prisma.sql`
+  async dayByWarehouse(
+    ids: 'ALL' | readonly string[],
+    day: Date,
+  ): Promise<Map<string, { inbound: number; outbound: number }>> {
+    const rows = await this.db.$queryRaw<
+      { warehouseId: string; i: bigint; o: bigint }[]
+    >(Prisma.sql`
       SELECT "warehouseId", SUM("inbound") AS "i", SUM("outbound") AS "o" FROM "warehouse_movement_daily"
       WHERE "day" = ${day}::date AND ${whIn(Prisma.sql`"warehouseId"`, ids)} GROUP BY 1`);
     return new Map(rows.map((r) => [r.warehouseId, { inbound: n(r.i), outbound: n(r.o) }]));
@@ -146,7 +184,12 @@ export class StockRollupsRepository {
 
   /** Top movers by units issued in the last 7 days (with the week before for the trend). */
   topMovers(ids: 'ALL' | readonly string[], limit: number) {
-    return this.variantMoves(ids, Prisma.sql`s."issued7d" > 0`, Prisma.sql`s."issued7d" DESC, s."variantId"`, limit);
+    return this.variantMoves(
+      ids,
+      Prisma.sql`s."issued7d" > 0`,
+      Prisma.sql`s."issued7d" DESC, s."variantId"`,
+      limit,
+    );
   }
 
   /** In stock but nothing issued for `days` (never issued = oldest). */
@@ -160,28 +203,80 @@ export class StockRollupsRepository {
     );
   }
 
-  private async variantMoves(ids: 'ALL' | readonly string[], where: Prisma.Sql, order: Prisma.Sql, limit: number): Promise<VariantMoveRow[]> {
-    const rows = await this.db.$queryRaw<(Omit<VariantMoveRow, 'issued7d' | 'issuedPrev7d' | 'onHand'> & { i7: number; p7: number; oh: number })[]>(Prisma.sql`
+  private async variantMoves(
+    ids: 'ALL' | readonly string[],
+    where: Prisma.Sql,
+    order: Prisma.Sql,
+    limit: number,
+  ): Promise<VariantMoveRow[]> {
+    const rows = await this.db.$queryRaw<
+      (Omit<VariantMoveRow, 'issued7d' | 'issuedPrev7d' | 'onHand'> & {
+        i7: number;
+        p7: number;
+        oh: number;
+      })[]
+    >(Prisma.sql`
       SELECT s."warehouseId", s."variantId", v."sku", v."name", v."imageUrl", s."issued7d" AS "i7", s."issuedPrev7d" AS "p7",
              ${PHYS} AS "oh", s."lastIssuedAt", s."velocityClass"
       FROM "warehouse_stock_summary" s LEFT JOIN "warehouse_variant_projection" v ON v."variantId" = s."variantId"
       WHERE ${where} AND ${whIn(Prisma.sql`s."warehouseId"`, ids)}
       ORDER BY ${order} LIMIT ${limit}`);
-    return rows.map(({ i7, p7, oh, ...r }) => ({ ...r, issued7d: i7, issuedPrev7d: p7, onHand: oh }));
+    return rows.map(({ i7, p7, oh, ...r }) => ({
+      ...r,
+      issued7d: i7,
+      issuedPrev7d: p7,
+      onHand: oh,
+    }));
   }
 
-  /** Units by age of the position (receipt date) in bucket edges (days), optionally one owner model. */
+  /**
+   * Units and value (selling price, else MRP) by age since the batch's first receipt (D-77: putaway
+   * and transfers keep it) in bucket edges (days), optionally one owner model.
+   */
   async ageing(ids: 'ALL' | readonly string[], edges: readonly number[], ownerType?: string) {
     const now = Date.now();
-    const cases = edges.map((d, i) => Prisma.sql`WHEN p."receivedAt" >= ${new Date(now - d * 86_400_000)} THEN ${i}`);
-    const rows = await this.db.$queryRaw<{ b: number; u: bigint; n: bigint }[]>(Prisma.sql`
+    const cases = edges.map(
+      (d, i) => Prisma.sql`WHEN p."firstReceivedAt" >= ${new Date(now - d * 86_400_000)} THEN ${i}`,
+    );
+    const rows = await this.db.$queryRaw<{ b: number; u: bigint; n: bigint; v: string }[]>(Prisma.sql`
       SELECT (CASE ${Prisma.join(cases, ' ')} ELSE ${edges.length} END)::int AS "b",
-             SUM(p."available" + p."reserved" + p."picked" + p."packed" + p."qcHold" + p."quarantined" + p."damaged" + p."expired" + p."returned") AS "u",
-             COUNT(DISTINCT p."variantId") AS "n"
+             SUM(${PHYS_P}) AS "u",
+             COUNT(DISTINCT p."variantId") AS "n",
+             COALESCE(SUM(${PHYS_P} * COALESCE(v."sellingPrice", v."mrp", 0)), 0)::text AS "v"
       FROM "warehouse_stock_positions" p
+      LEFT JOIN "warehouse_variant_projection" v ON v."variantId" = p."variantId"
       WHERE ${whIn(Prisma.sql`p."warehouseId"`, ids)} ${ownerType === undefined ? Prisma.empty : Prisma.sql`AND p."ownerType"::text = ${ownerType}`}
       GROUP BY 1`);
-    return new Map(rows.map((r) => [r.b, { units: n(r.u), skus: n(r.n) }]));
+    return new Map(rows.map((r) => [r.b, { units: n(r.u), skus: n(r.n), value: r.v }]));
+  }
+
+  /** D-77 W19.06: SOR units / value past the return window of their active ownership rule (default 180 days). */
+  async sorReturnDue(ids: 'ALL' | readonly string[]) {
+    const [r] = await this.db.$queryRaw<{ u: number; v: string }[]>(Prisma.sql`
+      SELECT COALESCE(SUM(${PHYS_P}), 0)::int AS "u",
+             COALESCE(SUM(${PHYS_P} * COALESCE(v."sellingPrice", v."mrp", 0)), 0)::text AS "v"
+      FROM "warehouse_stock_positions" p
+      LEFT JOIN "warehouse_ownership_rules" r
+        ON r."status" = 'ACTIVE' AND r."vendorId" = p."vendorId" AND r."variantId" = p."variantId"
+      LEFT JOIN "warehouse_variant_projection" v ON v."variantId" = p."variantId"
+      WHERE p."ownerType" = 'SOR' AND ${whIn(Prisma.sql`p."warehouseId"`, ids)}
+        AND p."firstReceivedAt" < (now() AT TIME ZONE 'UTC') - make_interval(days => COALESCE(r."returnWindowDays", 180))`);
+    return { units: r?.u ?? 0, value: r?.v ?? '0' };
+  }
+
+  /** D-77 W19.01: vendor-owned units allocated to live shipments whose title has not passed yet (order line price). */
+  async titlePending(ids: 'ALL' | readonly string[]) {
+    const [r] = await this.db.$queryRaw<{ u: number; v: string }[]>(Prisma.sql`
+      SELECT COALESCE(SUM(a."qty"), 0)::int AS "u", COALESCE(SUM(a."qty" * l."unitPrice"), 0)::text AS "v"
+      FROM "warehouse_lot_allocations" a
+      JOIN "warehouse_shipments" s ON s."id" = a."shipmentId"
+      JOIN "warehouse_shipment_lines" l ON l."shipmentId" = a."shipmentId" AND l."lineNo" = a."lineNo"
+      JOIN "warehouse_stock_positions" p ON p."id" = a."positionId"
+      WHERE a."status" <> 'RELEASED' AND p."ownerType" <> 'FARMX' AND ${whIn(Prisma.sql`a."warehouseId"`, ids)}
+        AND s."status" NOT IN ('FULFILLED', 'CANCELLED', 'RETURNED_TO_WAREHOUSE')
+        AND NOT EXISTS (SELECT 1 FROM "warehouse_title_events" t
+          WHERE t."sourceType" = 'ALLOCATION' AND t."sourceId" = a."id" AND t."eventKey" = 'TRANSFER')`);
+    return { units: r?.u ?? 0, value: r?.v ?? '0' };
   }
 
   /**
@@ -189,7 +284,11 @@ export class StockRollupsRepository {
    * days, last issue, FAST ≥ fast / MODERATE ≥ moderate per 30 days, SLOW = issued within deadDays,
    * else DEAD; ABC by issued value over 90 days (A first 80 %, B next 15 %, C rest / nothing issued).
    */
-  async refreshVelocity(warehouseId: string, t: { fast: number; moderate: number; deadDays: number }, now = new Date()): Promise<number> {
+  async refreshVelocity(
+    warehouseId: string,
+    t: { fast: number; moderate: number; deadDays: number },
+    now = new Date(),
+  ): Promise<number> {
     const ago = (d: number) => new Date(now.getTime() - d * 86_400_000);
     return this.db.$executeRaw(Prisma.sql`
       WITH iss AS (
@@ -227,7 +326,16 @@ export class StockRollupsRepository {
 
   /** Alerts: SKUs at or below their reorder level (only SKUs with a threshold). */
   stockLevelAlerts(limit: number) {
-    return this.db.$queryRaw<{ warehouseId: string; variantId: string; sku: string | null; name: string | null; available: number; reorderLevel: number }[]>`
+    return this.db.$queryRaw<
+      {
+        warehouseId: string;
+        variantId: string;
+        sku: string | null;
+        name: string | null;
+        available: number;
+        reorderLevel: number;
+      }[]
+    >`
       SELECT s."warehouseId", s."variantId", v."sku", v."name", s."available", t."reorderLevel"
       FROM "warehouse_stock_thresholds" t
       JOIN "warehouse_stock_summary" s ON s."warehouseId" = t."warehouseId" AND s."variantId" = t."variantId"
@@ -238,7 +346,16 @@ export class StockRollupsRepository {
 
   /** Alerts: batches with available stock expiring before `cutoff`. */
   async expiryAlerts(cutoff: Date, limit: number) {
-    const rows = await this.db.$queryRaw<{ warehouseId: string; batchId: string; batchNo: string; expiryDate: Date; name: string | null; units: bigint }[]>`
+    const rows = await this.db.$queryRaw<
+      {
+        warehouseId: string;
+        batchId: string;
+        batchNo: string;
+        expiryDate: Date;
+        name: string | null;
+        units: bigint;
+      }[]
+    >`
       SELECT p."warehouseId", b."id" AS "batchId", b."batchNo", b."expiryDate", v."name", SUM(p."available") AS "units"
       FROM "warehouse_stock_positions" p
       JOIN "warehouse_batches" b ON b."id" = p."batchId"
@@ -267,7 +384,9 @@ export class StockRollupsRepository {
 
   /** Warehouses holding any summary row (nightly loop). */
   async warehouses(): Promise<string[]> {
-    const rows = await this.db.$queryRaw<{ id: string }[]>`SELECT DISTINCT "warehouseId" AS "id" FROM "warehouse_stock_summary"`;
+    const rows = await this.db.$queryRaw<
+      { id: string }[]
+    >`SELECT DISTINCT "warehouseId" AS "id" FROM "warehouse_stock_summary"`;
     return rows.map((r) => r.id);
   }
 }

@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import { toCounts } from '@farmx/common/stats';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, toPage, withPrismaErrors } from '@farmx/database';
@@ -288,6 +289,20 @@ export class ProductsRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-76 #74: products sent for review (entered = submitted, decided = approved, or sent back). shortcut: a send-back has no timestamp of its own, so it reads updatedAt (a later edit moves it); add a reviewedAt column if this SLA is disputed. */
+  reviewSlaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<SlaRow[]>`
+      SELECT "submittedAt" AS "enteredAt",
+             CASE WHEN "status" = 'PENDING_REVIEW' THEN NULL
+                  WHEN "approvedAt" >= "submittedAt" THEN "approvedAt"
+                  ELSE "updatedAt" END AS "decidedAt"
+      FROM "products"
+      WHERE "submittedAt" IS NOT NULL
+        AND ("status" = 'PENDING_REVIEW' OR ("submittedAt" >= ${gte} AND "submittedAt" < ${lt}))`,
+    );
   }
 
   // ── Locks & references (safe-delete protocol, plan §E) ──

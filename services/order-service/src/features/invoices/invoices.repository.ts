@@ -16,6 +16,8 @@ import type {
   TaxDocumentRegisterRow,
 } from './invoices.types.js';
 
+export type EInvoiceRow = Prisma.EInvoiceGetPayload<object>;
+
 const LINE_SELECT = {
   lineNo: true,
   kind: true,
@@ -512,7 +514,82 @@ export class InvoicesRepository {
       await tx.taxDocumentLine.createMany({
         data: lines.map((l) => ({ ...l, documentId: doc.id, orderId: doc.orderId })),
       });
+      // D-77 W20.02: a B2B invoice / credit note (buyer GSTIN) needs an IRN.
+      if (doc.buyerGstin !== null && doc.docType !== 'BILL_OF_SUPPLY')
+        await tx.eInvoice.create({
+          data: {
+            taxDocumentId: doc.id,
+            docNo: doc.docNo,
+            docType: doc.docType,
+            orderId: doc.orderId,
+            buyerGstin: doc.buyerGstin,
+            totalPaise: doc.grandTotalPaise,
+            issuedAt: doc.issuedAt,
+          },
+          select: { taxDocumentId: true },
+        });
     });
+  }
+
+  // ── D-77 W20.02 e-invoices ──
+
+  async einvoices(q: { status?: EInvoiceRow['status']; q?: string; cursor?: string; limit: number }) {
+    const take = Math.min(Math.max(q.limit, 1), 100);
+    const rows = await withPrismaErrors(() =>
+      this.db.eInvoice.findMany({
+        where: {
+          ...(q.status === undefined ? {} : { status: q.status }),
+          ...(q.q === undefined ? {} : { OR: [{ docNo: q.q.toUpperCase() }, { buyerGstin: q.q.toUpperCase() }] }),
+        },
+        orderBy: [{ issuedAt: 'desc' }, { taxDocumentId: 'desc' }],
+        take: take + 1,
+        ...(q.cursor === undefined ? {} : { skip: 1, cursor: { taxDocumentId: q.cursor } }),
+      }),
+    );
+    const items = rows.slice(0, take);
+    return { items, nextCursor: rows.length > take ? (items.at(-1)?.taxDocumentId ?? null) : null, limit: take };
+  }
+
+  einvoice(id: string) {
+    return withPrismaErrors(() => this.db.eInvoice.findUnique({ where: { taxDocumentId: id } }));
+  }
+
+  async lockEInvoice(tx: Tx, id: string): Promise<EInvoiceRow | null> {
+    await tx.$queryRaw`SELECT 1 FROM "order_einvoices" WHERE "taxDocumentId" = ${id}::uuid FOR UPDATE`;
+    return tx.eInvoice.findUnique({ where: { taxDocumentId: id } });
+  }
+
+  /** Guarded write: 0 when the row is no longer in `from` with that attempt count. */
+  async moveEInvoice(
+    tx: Tx | undefined,
+    id: string,
+    from: { status: EInvoiceRow['status']; attempts?: number },
+    data: Prisma.EInvoiceUncheckedUpdateInput,
+  ): Promise<number> {
+    const r = await (tx ?? this.db).eInvoice.updateMany({
+      where: { taxDocumentId: id, status: from.status, ...(from.attempts === undefined ? {} : { attempts: from.attempts }) },
+      data: { ...data, version: { increment: 1 } },
+    });
+    return r.count;
+  }
+
+  /** IRN, ack and signed QR land on the document (mutable columns of its immutability trigger). */
+  async setIrn(tx: Tx, id: string, irn: { irn: string; ackNo: string; ackDate: Date; signedQr: string }) {
+    await tx.taxDocument.update({ where: { id }, data: irn, select: { id: true } });
+  }
+
+  irnOf(id: string) {
+    return withPrismaErrors(() =>
+      this.db.taxDocument.findUnique({
+        where: { id },
+        select: { irn: true, ackNo: true, ackDate: true, signedQr: true, sellerGstin: true, fy: true, docType: true, docNo: true },
+      }),
+    );
+  }
+
+  async einvoiceCounts(): Promise<Record<string, number>> {
+    const rows = await withPrismaErrors(() => this.db.eInvoice.groupBy({ by: ['status'], _count: { _all: true } }));
+    return Object.fromEntries(rows.map((r) => [r.status, r._count._all]));
   }
 
   // ── PDF rendering (only pdf* / updatedAt change: allowed by the immutability trigger) ──
@@ -521,20 +598,21 @@ export class InvoicesRepository {
    * Claims up to `limit` documents to render, atomically and replica-safe (SKIP LOCKED):
    * PENDING, FAILED whose backoff (30 s × 2^attempts, ≤ 1 h) has passed and attempts remain, and
    * RENDERING claims older than `staleMs` (a crashed renderer). Each claim counts one attempt.
+   * "updatedAt" is a UTC timestamp(3): compared in UTC so a non-UTC session time zone cannot skew it.
    */
   async claimForRender(limit: number, maxAttempts: number, staleMs: number): Promise<RenderJob[]> {
     return withPrismaErrors(
       () => this.db.$queryRaw<RenderJob[]>`
         UPDATE "tax_documents"
-        SET "pdfStatus" = 'RENDERING', "pdfAttempts" = "pdfAttempts" + 1, "updatedAt" = now()
+        SET "pdfStatus" = 'RENDERING', "pdfAttempts" = "pdfAttempts" + 1, "updatedAt" = now() AT TIME ZONE 'UTC'
         WHERE "id" IN (
           SELECT "id" FROM "tax_documents"
           -- the IN list matches the partial index "tax_documents_pdf_due_idx" (never a full scan)
           WHERE "pdfStatus" IN ('PENDING', 'RENDERING', 'FAILED')
             AND ("pdfStatus" = 'PENDING'
              OR ("pdfStatus" = 'FAILED' AND "pdfAttempts" < ${maxAttempts}
-                 AND "updatedAt" < now() - make_interval(secs => least(3600, 30 * power(2, "pdfAttempts"))))
-             OR ("pdfStatus" = 'RENDERING' AND "updatedAt" < ${new Date(Date.now() - staleMs)}))
+                 AND "updatedAt" < (now() AT TIME ZONE 'UTC') - make_interval(secs => least(3600, 30 * power(2, "pdfAttempts"))))
+             OR ("pdfStatus" = 'RENDERING' AND "updatedAt" < ${new Date(Date.now() - staleMs).toISOString()}::timestamptz AT TIME ZONE 'UTC'))
           ORDER BY "updatedAt"
           LIMIT ${limit}
           FOR UPDATE SKIP LOCKED

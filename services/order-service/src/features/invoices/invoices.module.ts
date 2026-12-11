@@ -1,6 +1,7 @@
 import { defineModule } from '@farmx/common/server';
 import { asClass } from 'awilix';
 
+import { EInvoices } from './invoices.einvoice.js';
 import { InvoicesRepository } from './invoices.repository.js';
 import { invoicesAdminRoutes, invoicesInternalRoutes, invoicesRoutes } from './invoices.routes.js';
 import { InvoicesService } from './invoices.service.js';
@@ -9,6 +10,7 @@ declare module '@fastify/awilix' {
   interface Cradle {
     invoicesRepository: InvoicesRepository;
     invoicesService: InvoicesService;
+    eInvoices: EInvoices;
   }
 }
 
@@ -23,6 +25,7 @@ export const invoicesModule = defineModule({
     container.register({
       invoicesRepository: asClass(InvoicesRepository).singleton(),
       invoicesService: asClass(InvoicesService).singleton(),
+      eInvoices: asClass(EInvoices).singleton(),
     });
   },
   routes: invoicesRoutes,

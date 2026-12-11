@@ -277,6 +277,17 @@ describe.skipIf(DB_URL === undefined)('D-57b delivery against Postgres', () => {
       { otp: wrong, receiverName: 'Buyer' },
     );
     expect(bad.statusCode).toBe(422);
+    // D-76 K3: the SKU needs a COA and its batch is VALID at delivery → snapshot true.
+    const db = app.diContainer.resolve('db');
+    const lots = await db.wmsLotAllocation.findMany({ where: { shipmentId: d.shipmentId } });
+    const batchIds = [...new Set(lots.map((l) => l.batchId))];
+    const was = await db.wmsBatch.findMany({ where: { id: { in: batchIds } } });
+    await db.wmsQualityPolicy.upsert({
+      where: { variantId: A },
+      create: { variantId: A, holdOnReceipt: false, releaseMode: 'COA_REVIEW' },
+      update: { isActive: true },
+    });
+    await db.wmsBatch.updateMany({ where: { id: { in: batchIds } }, data: { certificateStatus: 'VALID' } });
     const ok = await call(app, 'POST', `/wms/fulfilment/shipments/${d.shipmentId}/deliver`, admin, {
       otp,
       receiverName: 'Buyer',
@@ -286,6 +297,10 @@ describe.skipIf(DB_URL === undefined)('D-57b delivery against Postgres', () => {
       lng: 81.1,
     });
     expect(ok.statusCode, ok.body).toBe(200);
+    expect((await db.wmsShipment.findUnique({ where: { id: d.shipmentId } }))?.coaComplete).toBe(true);
+    await db.wmsQualityPolicy.update({ where: { variantId: A }, data: { isActive: false } });
+    for (const b of was)
+      await db.wmsBatch.update({ where: { id: b.id }, data: { certificateStatus: b.certificateStatus } });
     expect(data<{ status: string; lines: { delivered: number }[] }>(ok)).toMatchObject({
       status: 'DELIVERED',
       lines: [{ delivered: 3 }],

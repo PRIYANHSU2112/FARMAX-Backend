@@ -47,6 +47,8 @@ model WmsWarehouse {
   district           String?            @db.VarChar(80)
   /// 2-digit GST state code, e.g. 37 = Andhra Pradesh.
   stateCode          String             @db.Char(2)
+  /// D-77 W12.08: GSTIN of this warehouse (checksum-validated); same GSTIN → delivery challan.
+  gstin              String?            @db.VarChar(15)
   pinCode            String             @db.Char(6)
   latitude           Decimal?           @db.Decimal(9, 6)
   longitude          Decimal?           @db.Decimal(9, 6)

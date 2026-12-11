@@ -118,6 +118,61 @@ describe.skipIf(DB_URL === undefined)('D-76 marketplace metrics (DB)', () => {
     expect(inGmv).not.toContain(rejected.order.id);
   });
 
+  it('#74 review SLA: paid orders placed today, judged against the review window', async () => {
+    interface Sla {
+      entered: number;
+      inSla: number;
+      missed: number;
+      open: number;
+      overdue: number;
+    }
+    const sla = async () => {
+      const res = await call('GET', `/admin/orders/review-queue/sla?from=${today}&to=${today}`, {
+        user: viewer,
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      return data<Sla>(res);
+    };
+    const before = await sla();
+    const open = await placed();
+    await captured(open);
+    // Stock committed: the order is now in the review list.
+    await deliver('inventory.reservation_committed.v1', {
+      reservationId: randomUUID(),
+      orderRef: open.order.id,
+      recovered: false,
+    });
+    const decided = await placed();
+    await captured(decided);
+    const reject = await call('POST', `/admin/orders/${decided.order.id}/reject`, {
+      user: analyst,
+      payload: {
+        expectedVersion: (await orderRow(decided.order.id)).version,
+        reasonCode: 'OUT_OF_STOCK_PHYSICAL',
+        reason: 'SLA test: decided inside the window',
+      },
+    });
+    expect(reject.statusCode, reject.body).toBe(200);
+    const after = await sla();
+    expect(after.entered - before.entered).toBe(2);
+    expect(after.inSla - before.inSla).toBe(1);
+    expect(after.open - before.open).toBe(1);
+    expect(after.missed - before.missed).toBe(0);
+
+    // Paid four days ago and still waiting: late and overdue.
+    await app.diContainer.resolve('db').order.update({
+      where: { id: open.order.id },
+      data: { paidAt: new Date(Date.now() - 4 * 86_400_000) },
+    });
+    const late = await sla();
+    expect(late.missed - after.missed).toBe(1);
+    expect(late.overdue - after.overdue).toBe(1);
+    const denied = await call('GET', `/admin/orders/review-queue/sla?from=${today}&to=${today}`, {
+      user: sections,
+    });
+    expect(denied.statusCode).toBe(403);
+  });
+
   it('a line not charged its published price fails K1 and shows in the drill list', async () => {
     const before = await marketplace();
     const src = await placed();
@@ -275,6 +330,52 @@ describe.skipIf(DB_URL === undefined)('D-76 marketplace metrics (DB)', () => {
     expect(stats.routed).toBeGreaterThanOrEqual(1);
   });
 
+  it('#2: ad-credited line GMV moves to AD_CLICK, orders stay in their channel; newest snapshot wins', async () => {
+    const channels = async () => {
+      const res = await call('GET', `/admin/orders/metrics/marketplace?from=${today}&to=${today}`, {
+        user: analyst,
+      });
+      const rows = data<{ byChannel: { channel: string; orders: number; gmv: number }[] }>(res).byChannel;
+      return (c: string) => rows.find((x) => x.channel === c) ?? { orders: 0, gmv: 0 };
+    };
+    const before = await channels();
+    const o = await placed();
+    await captured(o);
+    const { channel } = await app.diContainer
+      .resolve('db')
+      .order.findUniqueOrThrow({ where: { id: o.order.id }, select: { channel: true } });
+    const lines = (kind: string, quantity: number, reversed = false) => [
+      { variantId: variant, kind, quantity, reversed },
+    ];
+    // Redelivered at once: one set of rows.
+    await Promise.all(
+      Array.from({ length: 5 }, () =>
+        deliver('ads.attribution_changed.v1', { orderId: o.order.id, lines: lines('AD', 1) }),
+      ),
+    );
+    const db = app.diContainer.resolve('db');
+    expect(await db.orderAdLine.count({ where: { orderId: o.order.id } })).toBe(1);
+    const mid = await channels();
+    expect(mid('AD_CLICK').gmv - before('AD_CLICK').gmv).toBeCloseTo(100, 2);
+    expect(mid('AD_CLICK').orders - before('AD_CLICK').orders).toBe(0);
+    expect(mid(channel).orders - before(channel).orders).toBe(1);
+    expect(mid(channel).gmv - before(channel).gmv).toBeCloseTo(100, 2);
+
+    // An older snapshot changes nothing.
+    await app.diContainer.resolve('runInTransaction')((tx) =>
+      app.diContainer
+        .resolve('ordersMetricsRepository')
+        .setAdLines(tx, o.order.id, lines('LEAD', 2), new Date(0)),
+    );
+    expect((await channels())('SALES_CALL').gmv).toBeCloseTo(before('SALES_CALL').gmv, 2);
+
+    // Reversed by a cancellation: the GMV goes back to the order's channel.
+    await deliver('ads.attribution_changed.v1', { orderId: o.order.id, lines: lines('AD', 1, true) });
+    const after = await channels();
+    expect(after('AD_CLICK').gmv - before('AD_CLICK').gmv).toBeCloseTo(0, 2);
+    expect(after(channel).gmv - before(channel).gmv).toBeCloseTo(200, 2);
+  });
+
   it('K9: an order with a ticket within 7 days is not self-service; the first ticket wins', async () => {
     const before = await metricsOf('self-service?' + range);
     const o = await placed();
@@ -299,6 +400,48 @@ describe.skipIf(DB_URL === undefined)('D-76 marketplace metrics (DB)', () => {
     expect(after('k9').denominator! - before('k9').denominator!).toBe(1);
     expect(after('k9').numerator! - before('k9').numerator!).toBe(0);
     expect(after('ticketed').value! - before('ticketed').value!).toBe(1);
+  });
+
+  it('#14: the first active event sets listedAt; later events never move it; first sales by variant', async () => {
+    const x = randomUUID();
+    const facts = (isActive: boolean, version: number) => ({
+      variantId: x,
+      productId: x,
+      sku: `IT-${x.slice(0, 8)}`,
+      productName: 'IT item',
+      variantName: '1 kg',
+      isPrescriptionRequired: false,
+      temperatureClass: 'AMB',
+      isActive,
+      categoryId: randomUUID(),
+      categoryPath: [],
+      brandId: randomUUID(),
+      minOrderQty: 1,
+      maxOrderQty: null,
+      version,
+    });
+    const listedAt = async () =>
+      (
+        await app.diContainer
+          .resolve('db')
+          .orderVariantProjection.findUnique({ where: { variantId: x } })
+      )?.listedAt ?? null;
+    await deliver('product.variant_created.v1', facts(false, 1));
+    expect(await listedAt()).toBeNull();
+    const before = Date.now();
+    await deliver('product.variant_updated.v1', facts(true, 2));
+    const first = await listedAt();
+    expect(first?.getTime()).toBeGreaterThanOrEqual(before - 1000);
+    expect(first?.getTime()).toBeLessThanOrEqual(Date.now() + 1000);
+    await deliver('product.variant_updated.v1', facts(true, 3));
+    expect((await listedAt())?.getTime()).toBe(first?.getTime());
+    expect(
+      (await app.diContainer.resolve('projectionsService').listed()).map((l) => l.variantId),
+    ).toContain(x);
+
+    const sales = await app.diContainer.resolve('ordersMetricsRepository').firstSales([variant, x]);
+    expect(sales.get(variant)).toBeInstanceOf(Date);
+    expect(sales.has(x)).toBe(false);
   });
 
   it('liquidity counts the sold active variant; section metrics need their own permission', async () => {

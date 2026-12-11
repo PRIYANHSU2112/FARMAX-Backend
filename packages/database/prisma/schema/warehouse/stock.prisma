@@ -56,6 +56,8 @@ enum WmsMovementType {
   STATUS_CHANGE
   /// D-74: a vendor CN voided before anything moved (stock leaves the warehouse again).
   RECEIPT_VOID
+  /// D-77 W14.10: return to vendor dispatched (stock leaves the warehouse).
+  VENDOR_RETURN
 }
 
 enum WmsCertificateStatus {
@@ -108,6 +110,12 @@ enum WmsTransferStatus {
   PARTIALLY_RECEIVED
   RECEIVED
   CANCELLED
+  /// D-77 W12: picked at source (stock already out of AVAILABLE), being scanned out.
+  PICKING
+  /// D-77 W12: scanned out, documents next; a trip departure (or a receipt without a trip) moves it on.
+  READY
+  /// D-77 W12.07: received, claims settled, nothing left in QC hold.
+  COMPLETED
 }
 
 /// product-service variant facts (event-fed, version-guarded). Names, brand, category, weight,
@@ -227,6 +235,8 @@ model WmsBatch {
   /// auto-release and the handheld release key need RELEASED (or a VALID certificate).
   qualityState        String?              @db.VarChar(12)
   qualityStateVersion Int                  @default(0)
+  /// D-76: `certSeq` of the certificate copy (newer event wins; events without it apply as before).
+  certSeq             Int                  @default(0)
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
 
@@ -259,6 +269,9 @@ model WmsStockPosition {
   /// Copied from the batch (FEFO / expiry filters without a join).
   expiryDate   DateTime?    @db.Date
   receivedAt   DateTime     @default(now())
+  /// D-77 W19.06: first receipt of this batch × owner × vendor anywhere (a new position inherits the
+  /// earliest one), so putaway / transfers never reset SOR ageing.
+  firstReceivedAt DateTime   @default(now())
   /// Imported data still to confirm (ownerType, bin, batch).
   reviewFields String[]     @default([])
   version      Int          @default(0)
@@ -338,6 +351,7 @@ model WmsStockMovement {
   @@index([refType, refId])
   @@index([type, createdAt])
   @@index([createdAt(sort: Desc), id(sort: Desc)])
+  /// D-76 partial index (SQL only): ("createdAt") WHERE "toStatus" = 'WRITTEN_OFF' (K5, #57).
   /// D-74 bin history and the refNo filter (equality-first exceptions, like batchId).
   @@index([binId, createdAt(sort: Desc)])
   @@index([refNo])
@@ -665,6 +679,15 @@ model WmsTransfer {
   /// NONE · SUBMITTED · ACCEPTED (destination supervisor confirmed the node drop).
   dropCustodyStatus String            @default("NONE") @db.VarChar(10)
   dropCustodyId     String?           @db.Uuid
+  /// D-77 W12.02: why, and where the request came from (MANUAL · RULE · ENGINE).
+  reason            String?           @db.VarChar(500)
+  origin            String            @default("MANUAL") @db.VarChar(10)
+  completedAt       DateTime?
+  completedBy       String?           @db.Uuid
+  cancelledAt       DateTime?
+  cancelledBy       String?           @db.Uuid
+  cancelReason      String?           @db.VarChar(500)
+  createdAt         DateTime          @default(now())
   version           Int               @default(0)
 
   lines    WmsTransferLine[]
@@ -705,6 +728,14 @@ model WmsTransferLine {
   vendorId    String?      @db.Uuid
   qty         Int
   receivedQty Int          @default(0)
+  /// D-77: where the units were picked (cancel / short scan-out puts them back there).
+  sourcePositionId String? @db.Uuid
+  scannedOutQty    Int     @default(0)
+  scannedInQty     Int     @default(0)
+  /// Picked but not scanned out (qty was reduced by this much).
+  shortOutQty      Int     @default(0)
+  /// Short / damaged quantity under an open or approved claim.
+  claimedQty       Int     @default(0)
 
   transfer WmsTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
 
@@ -745,4 +776,29 @@ model WmsMovementDaily {
   @@id([warehouseId, day, rootCategoryId])
   @@index([day])
   @@map("warehouse_movement_daily")
+}
+
+/// D-76 vendor metrics (#14–19): units issued and their GMV (issued qty × order-line price) per
+/// vendor (batch vendor) and IST month of dispatch. Rebuilt by the stock nightly job.
+model WmsVendorMonthFact {
+  vendorId String   @db.Uuid
+  month    DateTime @db.Date
+  units    Int
+  gmv      Decimal  @db.Decimal(16, 2)
+  /// First dispatch of this vendor's stock in the month.
+  firstAt  DateTime
+
+  @@id([vendorId, month])
+  @@index([month])
+  @@map("warehouse_vendor_month_facts")
+}
+
+/// D-76 #58: one row per SKU stocked at a node with nothing available, per IST day (nightly snapshot).
+model WmsStockoutDay {
+  day         DateTime @db.Date
+  warehouseId String   @db.Uuid
+  variantId   String   @db.Uuid
+
+  @@id([day, warehouseId, variantId])
+  @@map("warehouse_stockout_days")
 }

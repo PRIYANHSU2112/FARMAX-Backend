@@ -24,7 +24,9 @@ const STATUS = Joi.string()
   .pattern(new RegExp(`^(OPEN_ALL|(${TASK_STATUSES.join('|')})(,(${TASK_STATUSES.join('|')}))*)$`))
   .description('One status, a comma list, or OPEN_ALL (every open state)');
 const METHOD = Joi.string().valid('SCAN', 'MANUAL').default('SCAN');
-const MANUAL_REASON = Joi.string().valid(...MANUAL_REASONS).when('method', { is: 'MANUAL', then: Joi.required() });
+const MANUAL_REASON = Joi.string()
+  .valid(...MANUAL_REASONS)
+  .when('method', { is: 'MANUAL', then: Joi.required() });
 const idParam = { params: Joi.object({ id: ID.required() }) };
 const binParam = { params: Joi.object({ binId: ID.required() }) };
 const whParam = { params: Joi.object({ id: ID.required() }) };
@@ -51,7 +53,11 @@ export const createPutaway = {
 };
 export const assign = {
   ...idParam,
-  body: Joi.object({ assigneeId: ID, priority: Joi.string().valid(...PRIORITIES), expectedVersion: VERSION.required() })
+  body: Joi.object({
+    assigneeId: ID,
+    priority: Joi.string().valid(...PRIORITIES),
+    expectedVersion: VERSION.required(),
+  })
     .or('assigneeId', 'priority')
     .messages({ 'object.missing': 'give assigneeId and/or priority' }),
 };
@@ -60,19 +66,30 @@ export const scan = {
   ...idParam,
   body: Joi.object({ code: CODE.required(), method: METHOD, reasonCode: MANUAL_REASON }),
 };
-export const binsQuery = { ...idParam, querystring: Joi.object({ limit: Joi.number().integer().min(1).max(25).default(10) }) };
+export const binsQuery = {
+  ...idParam,
+  querystring: Joi.object({ limit: Joi.number().integer().min(1).max(25).default(10) }),
+};
 export const allocate = { ...idParam, body: Joi.object({ binId: ID.required() }) };
 export const requestApproval = {
   ...idParam,
   body: Joi.object({
-    type: Joi.string().valid(...APPROVAL_TYPES).required(),
+    type: Joi.string()
+      .valid(...APPROVAL_TYPES)
+      .required(),
     binId: ID.required(),
-    reasonCode: Joi.string().valid(...OVERRIDE_REASONS).required(),
+    reasonCode: Joi.string()
+      .valid(...OVERRIDE_REASONS)
+      .required(),
     note: Joi.string().trim().max(500).when('reasonCode', { is: 'OTHER', then: Joi.required() }),
   }),
 };
 export const approvalList = {
-  querystring: Joi.object({ warehouseId: ID, status: Joi.string().valid('PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'), ...page }),
+  querystring: Joi.object({
+    warehouseId: ID,
+    status: Joi.string().valid('PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'),
+    ...page,
+  }),
 };
 export const approvalId = idParam;
 export const decide = { ...idParam, body: Joi.object({ note: Joi.string().trim().max(500) }) };
@@ -84,7 +101,10 @@ export const verifyBin = {
 export const confirm = {
   ...idParam,
   headers: IDEMPOTENCY,
-  body: Joi.object({ expectedVersion: VERSION.required(), confirmedChecks: Joi.boolean().valid(true).required() }),
+  body: Joi.object({
+    expectedVersion: VERSION.required(),
+    confirmedChecks: Joi.boolean().valid(true).required(),
+  }),
 };
 
 // ── strategy ──
@@ -98,7 +118,9 @@ export const strategyPut = {
     rules: Joi.array()
       .items(
         Joi.object({
-          type: Joi.string().valid(...STRATEGY_TYPES).required(),
+          type: Joi.string()
+            .valid(...STRATEGY_TYPES)
+            .required(),
           priority: Joi.number().integer().min(1).max(STRATEGY_TYPES.length).required(),
           enabled: Joi.boolean().required(),
           params: Joi.object().max(10),
@@ -134,7 +156,10 @@ export const createTransfer = {
 };
 export const scanSource = {
   ...idParam,
-  body: Joi.object({ binCode: BIN_CODE.required(), codes: Joi.array().items(CODE).max(1000).unique() }),
+  body: Joi.object({
+    binCode: BIN_CODE.required(),
+    codes: Joi.array().items(CODE).max(1000).unique(),
+  }),
 };
 export const scanDest = { ...idParam, body: Joi.object({ binCode: BIN_CODE.required() }) };
 export const complete = {
@@ -172,7 +197,9 @@ export const capacityPatch = {
 export const binException = {
   ...binParam,
   body: Joi.object({
-    type: Joi.string().valid(...BIN_EXCEPTION_TYPES).required(),
+    type: Joi.string()
+      .valid(...BIN_EXCEPTION_TYPES)
+      .required(),
     note: REASON.required(),
     mediaIds: Joi.array().items(ID).max(10).unique(),
   }),

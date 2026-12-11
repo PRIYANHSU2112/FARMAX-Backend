@@ -97,6 +97,7 @@ model AdAttribution {
 
   @@unique([orderId, variantId])
   @@index([bookingId, createdAt])
+  @@index([orderedAt])
   @@map("ad_attributions")
 }
 

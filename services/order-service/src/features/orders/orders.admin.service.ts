@@ -1,5 +1,6 @@
 import { type SalesReport, toSalesReport } from './orders.report.js';
 import { type StatsRange, istDayStart, istRange } from '@farmx/common/stats';
+import { type ApprovalSla, pct } from '@farmx/common/metrics';
 import {
   ConflictError,
   ForbiddenError,
@@ -562,6 +563,28 @@ export class OrdersAdminService {
 
   updateSettings(actor: AuditActor, patch: SettingsPatch): Promise<OrderSettings> {
     return this.deps.settingsService.update(actor, patch);
+  }
+
+  /** D-76 #74: review SLA = the review window in order settings (clock hours from payment). */
+  async reviewSlaReport(range: StatsRange): Promise<ApprovalSla> {
+    const s = await this.deps.settingsService.current();
+    const slaMinutes = s.adminReviewSlaHours * 60;
+    const { gte, lt } = istRange(range);
+    const now = new Date();
+    const c = await this.deps.ordersRepository.reviewSlaCounts(gte, lt, slaMinutes, now);
+    return {
+      from: range.from,
+      to: range.to,
+      slaMinutes,
+      entered: c.entered,
+      inSla: c.inSla,
+      missed: c.missed,
+      inSlaPct: pct(c.inSla, c.inSla + c.missed),
+      open: c.open,
+      overdue: c.overdue,
+      oldestOpenAt: c.oldest === null ? null : c.oldest.toISOString(),
+      asOf: now.toISOString(),
+    };
   }
 
   // ── Jobs ──

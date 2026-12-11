@@ -1,3 +1,5 @@
+import type { StatsRange } from '@farmx/common/stats';
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import {
   ConflictError,
   ForbiddenError,
@@ -36,6 +38,7 @@ type Deps = Pick<
   | 'outbox'
   | 'auditService'
   | 'runInTransaction'
+  | 'config'
 >;
 
 const TXN_TTL = 600;
@@ -54,6 +57,15 @@ export class KycService {
   private readonly gstGuard = new Guarded('GST portal');
 
   constructor(private readonly deps: Deps) {}
+
+  /** D-76 #74: KYC documents waiting for a check (one working day). */
+  reviewSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.kycRepository.slaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
+  }
 
   async sendAadhaarOtp(actor: Actor, farmId: string, aadhaarNumber: string) {
     const ctx = await this.deps.farmsService.ownedContext(actor.userId, farmId);

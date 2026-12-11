@@ -21,6 +21,13 @@ export const ORDER_PERMISSIONS = new Set([
   'refunds.approve',
   'invoices.view',
   'invoices.export',
+  // D-77 W17 / W20.04: returns and credit-note requests.
+  'invoices.manage',
+  'invoices.approve',
+  'returns.view',
+  'returns.manage',
+  'returns.approve',
+  'returns.biological_approve',
   'reports.view',
   // D-76 metrics read by the persona that owns each section.
   'customers.view',

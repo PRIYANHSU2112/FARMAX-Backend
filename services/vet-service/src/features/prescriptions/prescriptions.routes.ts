@@ -1,4 +1,5 @@
-import type { StatsRange } from '@farmx/common/stats';
+import { approvalSlaDocs } from '@farmx/common/metrics';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
@@ -331,6 +332,25 @@ export const prescriptionsAdminRoutes: FastifyPluginAsync = async (app) => {
       preHandler: staffRead('vets.view'),
     },
     async (req) => paginated(await svc(req).listOutsideForStaff(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/outside-prescriptions/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: D.outsideAdminList.tag,
+            queue: 'outside prescriptions',
+            permission: 'vets.view',
+            auth: D.outsideAdminList.auth,
+            rule: 'Entry = a farmer uploads a prescription from outside; decision = countersigned or rejected by a vet. SLA one working day.',
+          }),
+        ),
+      },
+      preHandler: staffRead('vets.view'),
+    },
+    async (req) => ok(await svc(req).outsideSla(req.query)),
   );
   app.post<Id & { Body: { reviewerVetId: string } }>(
     '/outside-prescriptions/:id/assign',

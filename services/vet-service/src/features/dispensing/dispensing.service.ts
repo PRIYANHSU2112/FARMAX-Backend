@@ -1,3 +1,5 @@
+import type { StatsRange } from '@farmx/common/stats';
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import { AppError, NotFoundError } from '@farmx/common/errors';
 import type { Logger } from '@farmx/common/logger';
 import type { RunInTransaction, Tx } from '@farmx/database';
@@ -35,6 +37,7 @@ const fx = (n: number) => n.toFixed(3);
 export class DispensingService {
   constructor(
     private readonly deps: {
+      config: { SLA_HOLIDAYS?: string };
       dispensingRepository: DispensingRepository;
       runInTransaction: RunInTransaction;
       prescriptionsService: PrescriptionsService;
@@ -509,6 +512,15 @@ export class DispensingService {
   }
 
   // ── admin ──
+
+  /** D-76 #74: dispense exceptions waiting for a person (one working day). */
+  exceptionSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.dispensingRepository.exceptionSlaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
+  }
 
   async exceptions(q: { open?: boolean; cursor?: string; limit: number }) {
     const rows = await this.repo.exceptions({ ...q, take: q.limit + 1 });

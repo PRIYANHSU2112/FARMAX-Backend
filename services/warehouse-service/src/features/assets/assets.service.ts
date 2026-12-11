@@ -43,6 +43,8 @@ const view = (a: AssetRow) => ({
   reuseCount: a.reuseCount,
   reuseLimit: a.reuseLimit,
   calibratedUntil: ymd(a.calibratedUntil),
+  model: a.model,
+  conditionedAt: a.conditionedAt?.toISOString() ?? null,
   currentShipmentId: a.currentShipmentId,
   currentTripId: a.currentTripId,
   currentCustodyId: a.currentCustodyId,
@@ -120,6 +122,7 @@ export class AssetsService {
       kind: AssetRow['kind'];
       tags: string[];
       reuseLimit?: number | null;
+      model?: string | null;
     },
   ) {
     caller.access.require(KEY, input.warehouseId);
@@ -132,6 +135,7 @@ export class AssetsService {
             kind: input.kind,
             tag: t.trim().toUpperCase(),
             reuseLimit: input.reuseLimit ?? null,
+            model: input.model ?? null,
             createdBy: caller.userId,
           })),
         );

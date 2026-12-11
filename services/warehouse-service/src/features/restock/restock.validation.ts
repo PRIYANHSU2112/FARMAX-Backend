@@ -29,7 +29,6 @@ export const REQUEST_STATUSES = [
   'CLOSED',
 ] as const;
 
-
 export const idParam = { params: Joi.object({ id: ID.required() }) };
 export const closeSchema = { ...idParam, body: Joi.object({ reason: REASON.required() }) };
 
@@ -129,9 +128,22 @@ export const dispatchSchema = {
 
 export const transfersQuery = {
   querystring: Joi.object({
-    status: Joi.string().valid('IN_TRANSIT', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CANCELLED'),
+    status: Joi.string().valid(
+      'PICKING',
+      'READY',
+      'IN_TRANSIT',
+      'PARTIALLY_RECEIVED',
+      'RECEIVED',
+      'COMPLETED',
+      'CANCELLED',
+    ),
     warehouseId: ID,
     direction: Joi.string().valid('in', 'out'),
+    sourceWarehouseId: ID,
+    destWarehouseId: ID,
+    q: Joi.string().trim().max(20),
+    from: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/),
+    to: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/),
     cursor: Joi.string().max(400),
     limit: PAGING.limit,
   }),
@@ -171,12 +183,15 @@ export const receiveSchema = {
         Joi.object({
           lineNo: Joi.number().integer().min(1).required(),
           receivedQty: Joi.number().integer().min(0).max(1_000_000).required(),
+          damagedQty: Joi.number().integer().min(0).max(1_000_000).default(0),
           binId: ID.allow(null),
         }),
       )
       .max(200)
+      .unique('lineNo')
       .default([]),
     notes: NOTE,
     close: Joi.boolean().default(false),
+    liableParty: Joi.string().valid('CARRIER', 'SOURCE', 'DESTINATION').default('CARRIER'),
   }),
 };

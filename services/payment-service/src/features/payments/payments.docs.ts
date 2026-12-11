@@ -1,3 +1,4 @@
+import { metricValueSchema } from '@farmx/common/metrics';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
@@ -193,6 +194,35 @@ export const PAYMENT_DOCS = {
         capturedPaise: Joi.number().integer(),
         refundedPaise: Joi.number().integer(),
       }),
+    },
+    errors: [422],
+  },
+  adminMetrics: {
+    tag: ADMIN_PAYMENTS_TAG,
+    summary: 'Payment success by rail (#49) and UPI limit failures',
+    description:
+      'Gateway attempts first seen between two India days (both inclusive, at most 92 apart), each against the period of the same length just before; one attempt per gateway payment id. Success = captured (or later refunded) ÷ attempts that ended (captured or failed); attempts still open are left out. FarmX wallet debits are not a rail. `upiLimitFailures` = failed UPI attempts whose gateway code or reason mentions a limit. NEFT / RTGS bank transfers are not built. Cached 60 s, or 1 h for a range wholly in the past.',
+    auth: AUTH_ADMIN,
+    permission: 'payments.view',
+    success: {
+      status: 200,
+      description: 'Metrics',
+      data: Joi.object({
+        from: Joi.string().example('2026-11-11'),
+        to: Joi.string().example('2026-12-10'),
+        previous: Joi.object({ from: Joi.string(), to: Joi.string() }),
+        metrics: Joi.array().items(metricValueSchema),
+        byRail: Joi.array().items(
+          Joi.object({
+            method: Joi.string().example('upi'),
+            attempts: Joi.number().integer(),
+            ok: Joi.number().integer(),
+            failed: Joi.number().integer(),
+            pct: Joi.number().allow(null).example(96.4),
+          }),
+        ),
+        asOf: Joi.string().isoDate(),
+      }).meta({ className: 'PaymentRailMetrics' }),
     },
     errors: [422],
   },

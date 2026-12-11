@@ -3,7 +3,14 @@ import type { FastifyRequest } from 'fastify';
 export interface AuditEntry {
   actorUserId: string;
   action: string;
-  targetType: 'promotion' | 'order' | 'order_settings' | 'tax_document';
+  targetType:
+    | 'promotion'
+    | 'order'
+    | 'order_settings'
+    | 'tax_document'
+    | 'order_return'
+    | 'credit_note_request'
+    | 'einvoice';
   targetId: string;
   before?: object | null;
   after?: object | null;

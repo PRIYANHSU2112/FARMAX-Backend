@@ -1,3 +1,6 @@
+import { AUTH_ADMIN } from '../../docs/shared.js';
+import { approvalSlaDocs } from '@farmx/common/metrics';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { Readable } from 'node:stream';
 
 import { ok } from '@farmx/common/response';
@@ -15,6 +18,10 @@ const p = (req: FastifyRequest) => req.params as Record<string, string>;
 // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- typed view of the validated body
 const b = <T>(req: FastifyRequest) => req.body as T;
 const svc = (req: FastifyRequest) => req.diScope.resolve('complianceService');
+const reg = (req: FastifyRequest) => req.diScope.resolve('complianceRegistry');
+const ewb = (req: FastifyRequest) => req.diScope.resolve('ewayBills');
+const pick = <K extends string>(req: FastifyRequest, keys: readonly K[]) =>
+  Object.fromEntries(keys.flatMap((k) => (q(req)[k] === undefined ? [] : [[k, String(q(req)[k])]]))) as Partial<Record<K, string>>;
 const id = (req: FastifyRequest) => p(req).id ?? '';
 const paging = (req: FastifyRequest): Paging => ({
   limit: Number(q(req).limit ?? 20),
@@ -57,6 +64,26 @@ export const complianceRoutes =
     get('/compliance/kpis', V.whQuery, D.kpis, async (req) =>
       ok(await svc(req).kpis(callerOf(req), q(req).warehouseId as string | undefined)),
     );
+    if (aud === 'admin')
+      app.get<{ Querystring: StatsRange }>(
+        '/compliance/cases/sla',
+        {
+          schema: {
+            querystring: statsQuery(),
+            ...routeDocs(
+              approvalSlaDocs({
+                tag: D.cases.tag,
+                queue: 'compliance cases',
+                permission: 'fulfilment.view',
+                auth: AUTH_ADMIN,
+                rule: 'Entry = an order needs a compliance check; decision = approved, rejected or put on hold. SLA = the hours each case is opened with (setting fulfilment.complianceSlaHours, clock hours, per warehouse).',
+              }),
+            ),
+          },
+          preHandler: audRead(aud, 'fulfilment.view'),
+        },
+        async (req) => ok(await svc(req).caseSla(callerOf(req), req.query)),
+      );
     get('/compliance/cases', V.casesQuery, D.cases, async (req) => {
       const f = q(req);
       const page = await svc(req).cases(
@@ -79,7 +106,23 @@ export const complianceRoutes =
     get('/compliance/cases/:id/evidence', V.caseParams, D.evidence, async (req) =>
       ok(await svc(req).evidence(callerOf(req), id(req))),
     );
-    get('/compliance/registry', {}, D.registry, async (req) => ok(await svc(req).registry()));
+    get('/compliance/registry', {}, D.registry, async (req) => ok(await reg(req).inForce()));
+    get('/compliance/rules', V.rulesQuery, D.rules, async (req) =>
+      pageBody(await reg(req).rules(pick(req, ['ruleKey', 'status'] as const), paging(req))),
+    );
+    get('/compliance/rules/:id', V.caseParams, D.rule, async (req) => ok(await reg(req).rule(id(req))));
+    get('/compliance/buyer-licences', V.licencesQuery, D.licences, async (req) =>
+      pageBody(await reg(req).licences(callerOf(req), pick(req, ['customerUserId', 'q'] as const), paging(req))),
+    );
+    get('/compliance/queue', V.queueQuery, D.queue, async (req) =>
+      pageBody(await reg(req).queue(callerOf(req), pick(req, ['warehouseId', 'type', 'q'] as const), paging(req))),
+    );
+    get('/compliance/eway-bills', V.ewayQuery, D.ewayList, async (req) =>
+      pageBody(
+        await ewb(req).list(callerOf(req), pick(req, ['warehouseId', 'status', 'subjectType', 'q'] as const), paging(req)),
+      ),
+    );
+    get('/compliance/eway-bills/:id', V.caseParams, D.eway, async (req) => ok(await ewb(req).get(callerOf(req), id(req))));
     get('/compliance/inspectors', {}, D.inspectors, async (req) => ok(await svc(req).inspectors()));
     app.get(
       '/compliance/audit/export.csv',
@@ -177,14 +220,33 @@ export const complianceRoutes =
       async (req) => ok(await svc(req).waiver(callerOf(req), id(req), b(req))),
     );
 
+    write('post', '/compliance/reviews', V.reviewSchema, D.review, 'compliance.review', async (req, reply) =>
+      reply.code(201).send(ok(await reg(req).review(callerOf(req), b(req)))),
+    );
+    write('post', '/compliance/eway-bills/:id/part-b', V.ewayPartBSchema, D.ewayPartB, 'logistics.dispatch_assign', async (req) =>
+      ok(await ewb(req).partB(callerOf(req), id(req), b(req))),
+    );
+    write('post', '/compliance/eway-bills/:id/extend', V.ewayExtendSchema, D.ewayExtend, 'logistics.dispatch_assign', async (req) =>
+      ok(await ewb(req).extend(callerOf(req), id(req), b(req))),
+    );
+
     if (aud === 'admin') {
-      write(
-        'put',
-        '/compliance/registry/:key',
-        V.ruleSchema,
-        D.ruleSave,
-        'compliance.review',
-        async (req) => ok(await svc(req).putRule(callerOf(req), p(req).key ?? '', b(req))),
+      write('post', '/compliance/rules', V.ruleCreateSchema, D.ruleCreate, 'compliance.review', async (req, reply) =>
+        reply.code(201).send(ok(await reg(req).createRule(callerOf(req), b(req)))),
+      );
+      write('post', '/compliance/rules/:id/submit', V.ruleSubmitSchema, D.ruleSubmit, 'compliance.review', async (req) =>
+        ok(await reg(req).submitRule(callerOf(req), id(req), b<{ expectedVersion: number }>(req).expectedVersion)),
+      );
+      write('post', '/compliance/rules/:id/approve', V.ruleApproveSchema, D.ruleApprove, 'compliance.rule_approve', async (req) =>
+        ok(await reg(req).approveRule(callerOf(req), id(req), b(req))),
+      );
+      write('post', '/compliance/rules/:id/reject', V.ruleRejectSchema, D.ruleReject, 'compliance.rule_approve', async (req) =>
+        ok(await reg(req).rejectRule(callerOf(req), id(req), b(req))),
+      );
+      app.patch(
+        '/compliance/rules/:id',
+        { schema: { ...V.rulePatchSchema, ...routeDocs(D.rulePatch) }, preHandler: audWrite(aud, 'compliance.review') },
+        async (req) => ok(await reg(req).updateRule(callerOf(req), id(req), b(req))),
       );
       write(
         'put',

@@ -14,8 +14,8 @@ export class ProjectionsRepository {
   variant(variantId: string) {
     return this.deps.db.qaVariant.findUnique({ where: { variantId } });
   }
-  variants(ids: readonly string[]) {
-    return this.deps.db.qaVariant.findMany({ where: { variantId: { in: [...ids] } } });
+  variants(ids: readonly string[], tx?: Tx) {
+    return (tx ?? this.deps.db).qaVariant.findMany({ where: { variantId: { in: [...ids] } } });
   }
   upsertVariant(db: Db, row: Prisma.QaVariantUncheckedCreateInput) {
     return db.qaVariant.upsert({ where: { variantId: row.variantId }, create: row, update: row });

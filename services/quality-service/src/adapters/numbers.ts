@@ -1,7 +1,7 @@
 import type { Tx } from '@farmx/database';
 
-/** Document number kinds: SMP-2026-0048 · COA-2026-0048 · QD-2026-0001. */
-export type NumberKind = 'SMP' | 'COA' | 'QD';
+/** Document number kinds: SMP-2026-0048 · COA-2026-0048 · QD-2026-0001 · REC-2026-0001 (D-77 recall). */
+export type NumberKind = 'SMP' | 'COA' | 'QD' | 'REC';
 
 /**
  * Next number of a kind for the current year, inside the caller's transaction (one atomic

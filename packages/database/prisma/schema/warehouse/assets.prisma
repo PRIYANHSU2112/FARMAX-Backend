@@ -32,6 +32,10 @@ model WmsAsset {
   reuseLimit        Int?
   /// Loggers: calibration valid through this date (null = never calibrated).
   calibratedUntil   DateTime?      @db.Date
+  /// D-77 W10.11: make / model of the shipper or logger.
+  model             String?        @db.VarChar(60)
+  /// D-77 W10.11 coolant packs: conditioned (frozen / chilled) at; packing refuses stale or missing.
+  conditionedAt     DateTime?
   currentShipmentId String?        @db.Uuid
   currentTripId     String?        @db.Uuid
   currentCustodyId  String?        @db.Uuid

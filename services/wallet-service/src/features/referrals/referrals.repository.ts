@@ -1,3 +1,5 @@
+import { withPrismaErrors } from '@farmx/database';
+import type { SlaRow } from '@farmx/common/metrics';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, toPage } from '@farmx/database';
 import type { Prisma, Referral, ReferralCode } from '@farmx/database/client';
@@ -29,6 +31,20 @@ export class ReferralsRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-76 #74: referrals on hold (entered = heldAt, decided = approved, rejected or closed). Holds from before heldAt existed are left out.
+   * shortcut: the heldAt range scans the table (no index), add one past ~100k referrals. */
+  holdSlaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<SlaRow[]>`
+      SELECT "heldAt" AS "enteredAt",
+        CASE WHEN "status" = 'ON_HOLD' THEN NULL
+             ELSE COALESCE("decidedAt", "rewardedAt", "closedAt", "updatedAt") END AS "decidedAt"
+      FROM "referrals"
+      WHERE "heldAt" IS NOT NULL
+        AND ("status" = 'ON_HOLD' OR ("heldAt" >= ${gte} AND "heldAt" < ${lt}))`,
+    );
   }
 
   // ── Codes ──

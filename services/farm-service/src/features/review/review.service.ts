@@ -1,3 +1,5 @@
+import { type StatsRange, istRange } from '@farmx/common/stats';
+import { type ApprovalSla, approvalSla } from '@farmx/common/metrics';
 import { ConflictError, ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import type { Paginated } from '@farmx/common/types';
 import type { Tx } from '@farmx/database';
@@ -41,6 +43,13 @@ const LABEL: Readonly<Partial<Record<FarmStatus, VerificationView['statusLabel']
 /** Duplicate-registration review: case lifecycle, owner claim, admin decisions (lazy deps: cycle with farms). */
 export class ReviewService {
   constructor(private readonly deps: Deps) {}
+
+  /** D-76 #74: duplicate-farm cases. Each case's stored slaDueAt (clock hours); slaMinutes shows today's REVIEW_SLA_HOURS. */
+  async duplicateSla(range: StatsRange): Promise<ApprovalSla> {
+    const { gte, lt } = istRange(range);
+    const rows = await this.deps.reviewRepository.slaRows(gte, lt);
+    return approvalSla(range, rows, this.deps.config.REVIEW_SLA_HOURS * 60, null);
+  }
 
   /** Called by farms.submit inside its transaction. */
   async openCase(

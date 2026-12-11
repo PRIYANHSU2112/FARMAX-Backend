@@ -1,3 +1,4 @@
+import { istToday } from '@farmx/common/stats';
 import { randomUUID } from 'node:crypto';
 
 import type { Database } from '@farmx/database/client';
@@ -514,6 +515,24 @@ suite('vet-service phase 2: vets, availability, directory, applications (Postgre
         }),
       ).details?.reason,
     ).toBe('ALREADY_DECIDED');
+
+    {
+      const day = istToday();
+      const sla = data<{ entered: number; inSla: number; open: number }>(
+        await call(app, 'GET', `/admin/vet/applications/sla?from=${day}&to=${day}`, ADMIN),
+      );
+      expect(sla.inSla).toBeGreaterThanOrEqual(1);
+      expect(
+        (
+          await call(
+            app,
+            'GET',
+            `/admin/vet/applications/sla?from=${day}&to=${day}`,
+            staff(['vets.manage']),
+          )
+        ).statusCode,
+      ).toBe(403);
+    }
   });
 
   it('options and settings: unique codes, inactive codes refused, typed values with If-Match', async () => {

@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, toPage, withPrismaErrors } from '@farmx/database';
 import type { Prisma } from '@farmx/database/client';
@@ -16,6 +17,15 @@ export class AdjustmentsRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-76 #74: wallet adjustments (entered = requested, decided = posted or rejected). */
+  slaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<SlaRow[]>`
+      SELECT "createdAt" AS "enteredAt", "decidedAt" FROM "wallet_adjustments"
+      WHERE "status" = 'PENDING_APPROVAL' OR ("createdAt" >= ${gte} AND "createdAt" < ${lt})`,
+    );
   }
 
   find(id: string): Promise<AdjustmentRow | null> {

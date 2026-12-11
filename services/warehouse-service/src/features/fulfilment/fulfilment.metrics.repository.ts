@@ -28,6 +28,16 @@ export interface NodeCount {
   hits: number;
 }
 
+export interface IssuedBatchMonth {
+  batchId: string;
+  /** YYYY-MM-01 (IST month). */
+  month: string;
+  units: number;
+  /** Decimal as text (exact paise). */
+  gmv: string;
+  firstAt: Date;
+}
+
 export interface CostedShipment {
   shipmentId: string;
   warehouseId: string;
@@ -226,6 +236,32 @@ export class FulfilmentMetricsRepository {
         AND s."status" NOT IN ('DELIVERED','FULFILLED','CANCELLED','RETURNED_TO_WAREHOUSE')
       WHERE h."reasonCode" = 'WEATHER' AND h."releasedAt" IS NULL
       GROUP BY s."warehouseId"`;
+  }
+
+  /** #59 K3: delivered consignments with a COA-needing batch (total) and those all VALID (hits). */
+  coa(gte: Date, lt: Date): Promise<NodeCount[]> {
+    return this.db.$queryRaw<NodeCount[]>`
+      SELECT s."warehouseId", count(*)::int AS total, count(*) FILTER (WHERE s."coaComplete")::int AS hits
+      FROM "warehouse_shipments" s
+      WHERE s."deliveredAt" >= ${gte} AND s."deliveredAt" < ${lt} AND s."coaComplete" IS NOT NULL
+      GROUP BY s."warehouseId"`;
+  }
+
+  /**
+   * Vendor facts input: issued units and their GMV (qty × order-line price) per batch and IST
+   * month of dispatch, from `fromMonth` (first day, IST) on. Returned-to-warehouse shipments excluded.
+   */
+  issuedByBatch(fromMonth: string): Promise<IssuedBatchMonth[]> {
+    return this.db.$queryRaw<IssuedBatchMonth[]>`
+      SELECT a."batchId",
+        to_char(date_trunc('month', (s."dispatchedAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata'), 'YYYY-MM-DD') AS "month",
+        SUM(a."qty")::int AS "units", SUM(a."qty" * l."unitPrice")::text AS "gmv", min(s."dispatchedAt") AS "firstAt"
+      FROM "warehouse_lot_allocations" a
+      JOIN "warehouse_shipments" s ON s."id" = a."shipmentId"
+      JOIN "warehouse_shipment_lines" l ON l."shipmentId" = a."shipmentId" AND l."lineNo" = a."lineNo"
+      WHERE a."status" = 'ISSUED' AND s."dispatchedAt" >= ${istStart(fromMonth)}
+        AND s."status" NOT IN ('RETURNED_TO_WAREHOUSE','CANCELLED')
+      GROUP BY 1, 2`;
   }
 
   /** #44: shipment facts for trip-cost allocation (node, order, weight, main package type). */

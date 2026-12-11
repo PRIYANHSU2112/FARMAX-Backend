@@ -62,6 +62,8 @@ model Referral {
   decidedBy         String?        @db.Uuid
   decisionReason    String?        @db.VarChar(300)
   decidedAt         DateTime?
+  /// When it went ON_HOLD: the review queue's entry time (D-76 #74).
+  heldAt            DateTime?
   closedAt          DateTime?
   version           Int            @default(0)
   createdAt         DateTime       @default(now())

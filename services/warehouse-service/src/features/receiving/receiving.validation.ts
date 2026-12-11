@@ -56,7 +56,10 @@ export const challanSchema = {
 };
 export const stagingSchema = {
   ...idParam,
-  body: Joi.object({ dockCode: Joi.string().trim().max(20).allow(null), stagingAreaId: ID.allow(null) }),
+  body: Joi.object({
+    dockCode: Joi.string().trim().max(20).allow(null),
+    stagingAreaId: ID.allow(null),
+  }),
 };
 export const linesSchema = {
   ...idParam,
@@ -86,7 +89,9 @@ export const linesSchema = {
 export const scanSchema = {
   ...idParam,
   body: Joi.object({
-    scanId: ID.required().description('Client-generated uuid: a retried scan is not counted twice.'),
+    scanId: ID.required().description(
+      'Client-generated uuid: a retried scan is not counted twice.',
+    ),
     code: Joi.string().trim().min(3).max(120).required(),
     qty: Joi.number().integer().min(1).max(100_000).default(1),
     stagingCode: Joi.string().trim().max(20).allow(null),
@@ -101,7 +106,9 @@ export const checksSchema = {
       .max(INSPECTION_CHECKS.length)
       .items(
         Joi.object({
-          code: Joi.string().valid(...INSPECTION_CHECKS).required(),
+          code: Joi.string()
+            .valid(...INSPECTION_CHECKS)
+            .required(),
           passed: Joi.boolean().required(),
           note: NOTE,
         }),
@@ -154,10 +161,18 @@ export const variancePatch = {
   }),
 };
 export const decisionSchema = { ...idParam, body: Joi.object({ note: NOTE }).default({}) };
-export const vendorResponseSchema = { ...idParam, body: Joi.object({ response: Joi.string().trim().min(2).max(500).required() }) };
+export const vendorResponseSchema = {
+  ...idParam,
+  body: Joi.object({ response: Joi.string().trim().min(2).max(500).required() }),
+};
 export const resolveSchema = {
   ...idParam,
-  body: Joi.object({ resolution: Joi.string().valid(...RESOLUTIONS).required(), note: NOTE }),
+  body: Joi.object({
+    resolution: Joi.string()
+      .valid(...RESOLUTIONS)
+      .required(),
+    note: NOTE,
+  }),
 };
 
 const DN_LINE = Joi.object({
@@ -180,7 +195,11 @@ export const dnCreate = {
 };
 export const dnPatch = {
   ...idParam,
-  body: Joi.object({ expectedVersion: VERSION.required(), reason: NOTE, lines: Joi.array().min(1).max(100).items(DN_LINE) }),
+  body: Joi.object({
+    expectedVersion: VERSION.required(),
+    reason: NOTE,
+    lines: Joi.array().min(1).max(100).items(DN_LINE),
+  }),
 };
 export const dnQuery = {
   querystring: Joi.object({
@@ -201,7 +220,13 @@ export const disposeSchema = {
     lines: Joi.array()
       .min(1)
       .max(100)
-      .items(Joi.object({ receiptId: ID.required(), lineNo: Joi.number().integer().min(1).required(), qty: Joi.number().integer().min(1).required() }))
+      .items(
+        Joi.object({
+          receiptId: ID.required(),
+          lineNo: Joi.number().integer().min(1).required(),
+          qty: Joi.number().integer().min(1).required(),
+        }),
+      )
       .required(),
     action: Joi.string().valid('WRITE_OFF').default('WRITE_OFF'),
     reasonCode: Joi.string().trim().min(2).max(30).required(),
@@ -222,13 +247,31 @@ export const disposalsQuery = {
 
 // ── reports ──
 
-export const overviewQuery = { querystring: Joi.object({ warehouseId: ID.required(), date: DATE }) };
+export const overviewQuery = {
+  querystring: Joi.object({ warehouseId: ID.required(), date: DATE }),
+};
 export const topVendorsQuery = {
-  querystring: Joi.object({ warehouseId: ID, from: DATE.required(), to: DATE.required(), limit: Joi.number().integer().min(1).max(20).default(5) }),
+  querystring: Joi.object({
+    warehouseId: ID,
+    from: DATE.required(),
+    to: DATE.required(),
+    limit: Joi.number().integer().min(1).max(20).default(5),
+  }),
 };
 export const scorecardQuery = {
-  querystring: Joi.object({ vendorId: ID, warehouseId: ID, from: DATE.required(), to: DATE.required() }),
+  querystring: Joi.object({
+    vendorId: ID,
+    warehouseId: ID,
+    from: DATE.required(),
+    to: DATE.required(),
+  }),
 };
 export const scorecardShipmentsQuery = {
-  querystring: Joi.object({ vendorId: ID.required(), from: DATE.required(), to: DATE.required(), cursor: PAGING.cursor, limit: PAGING.limit }),
+  querystring: Joi.object({
+    vendorId: ID.required(),
+    from: DATE.required(),
+    to: DATE.required(),
+    cursor: PAGING.cursor,
+    limit: PAGING.limit,
+  }),
 };

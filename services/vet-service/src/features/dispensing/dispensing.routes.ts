@@ -1,3 +1,5 @@
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
+import { approvalSlaDocs } from '@farmx/common/metrics';
 import { internalAuth } from '@farmx/common/middleware';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
@@ -70,6 +72,25 @@ export const dispensingAdminRoutes: FastifyPluginAsync = async (app) => {
       preHandler: globalRead('vets.view'),
     },
     async (req) => paginated(await svc(req).exceptions(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/dispense-exceptions/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: D.exceptions.tag,
+            queue: 'dispense exceptions',
+            permission: 'vets.view',
+            auth: D.exceptions.auth,
+            rule: 'Entry = a refund or stock step needs a person; decision = resolved. SLA one working day.',
+          }),
+        ),
+      },
+      preHandler: globalRead('vets.view'),
+    },
+    async (req) => ok(await svc(req).exceptionSla(req.query)),
   );
   app.post<Id & { Body: { resolution: string } }>(
     '/dispense-exceptions/:id/resolve',

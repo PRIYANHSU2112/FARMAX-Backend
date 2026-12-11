@@ -1,4 +1,4 @@
-import type { StatsRange } from '@farmx/common/stats';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -127,5 +127,17 @@ export const reservationsInternalRoutes: FastifyPluginAsync = async (app) => {
         meta: { nextCursor: page.nextCursor, limit: req.query.limit },
       };
     },
+  );
+};
+
+/** D-76 metrics, mounted at `/admin/inventory/metrics` (gateway: `/v1/admin/inventory/metrics`). */
+export const reservationsMetricsRoutes: FastifyPluginAsync = async (app) => {
+  app.get<{ Querystring: StatsRange }>(
+    '/matching',
+    {
+      schema: { querystring: statsQuery(), ...routeDocs(RESERVATION_DOCS.matching) },
+      preHandler: admin('inventory.view'),
+    },
+    async (req) => ok(await req.diScope.resolve('reservationMetrics').matching(req.query)),
   );
 };

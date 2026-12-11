@@ -25,6 +25,8 @@ export const WAREHOUSE_BINDINGS = [
   'order.failed.v1',
   // D-57b W3.15: delivery details changed before picking.
   'order.delivery_updated.v1',
+  // D-77 W17: approved customer return → expected at the warehouse.
+  'order.return_approved.v1',
   'inventory.reservation_committed.v1',
   'inventory.reservation_released.v1',
   // D-57b: inventory refused an over-issue at dispatch.
@@ -120,6 +122,7 @@ export class EventsRuntime {
         this.cradle.fulfilmentEventHandlers,
         this.cradle.atpEventHandlers,
         this.cradle.dispatchEventHandlers,
+        this.cradle.returnsEventHandlers,
       ),
     });
     this.consumer = new RabbitConsumer({

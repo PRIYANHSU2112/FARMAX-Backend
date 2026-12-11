@@ -154,7 +154,66 @@ const doc = (d: Omit<RouteDocs, 'tag' | 'auth'> & { permission: string }): Route
   ...d,
 });
 
+const EInvoice = Joi.object({
+  id: Joi.string().uuid().description('The tax document id'),
+  docNo: Joi.string(),
+  docType: Joi.string().valid('TAX_INVOICE', 'CREDIT_NOTE'),
+  orderId: Joi.string().uuid(),
+  buyerGstin: Joi.string(),
+  total: Joi.number(),
+  issuedAt: Joi.date(),
+  status: Joi.string().valid('DRAFT', 'PENDING', 'GENERATED', 'FAILED', 'CANCELLED'),
+  attempts: Joi.number().integer(),
+  lastError: Joi.string().allow(null),
+  generatedAt: Joi.date().allow(null),
+  cancelledAt: Joi.date().allow(null),
+  cancelReason: Joi.string().allow(null),
+  version: Joi.number().integer(),
+}).unknown(true);
+const PROVIDER = 'With EINVOICE_PROVIDER=off (no IRP / GSP connection) → 409 `PROVIDER_OFF`; `mock` is for dev / tests only.';
+
 export const ADMIN_DOCS = {
+  einvoices: doc({
+    summary: 'E-invoices (IRN)',
+    description: 'One row per B2B tax invoice / credit note (buyer GSTIN), created with the document. Newest first, keyset paging. Filters: status, q (exact document no. or buyer GSTIN).',
+    permission: 'invoices.view',
+    success: { status: 200, description: 'A page of e-invoices', paginated: true, data: Joi.array().items(EInvoice) },
+    errors: [422],
+  }),
+  einvoiceKpis: doc({
+    summary: 'E-invoice counts',
+    description: 'To submit (DRAFT), pending, failed, generated, cancelled, and `connector` (NOT_AVAILABLE when no provider). Credit-note requests waiting for approval: `GET /v1/admin/orders/returns/kpis`.',
+    permission: 'invoices.view',
+    success: { status: 200, description: 'Counts', data: Joi.object().unknown(true) },
+  }),
+  einvoice: doc({
+    summary: 'E-invoice detail',
+    description: 'Workflow state plus the IRN, ack no. / date and signed QR stored on the tax document.',
+    permission: 'invoices.view',
+    success: { status: 200, description: 'The e-invoice', data: EInvoice },
+    errors: [404],
+  }),
+  einvoiceSubmit: doc({
+    summary: 'Generate the IRN',
+    description: `DRAFT only. Two steps, no provider call inside a transaction: PENDING (attempt n) → GENERATED (IRN on the document) or FAILED with the error. ${PROVIDER} Stale version → 409 VERSION_CONFLICT.`,
+    permission: 'invoices.manage',
+    success: { status: 200, description: 'The e-invoice', data: EInvoice },
+    errors: [404, 409, 422],
+  }),
+  einvoiceRetry: doc({
+    summary: 'Retry IRN generation',
+    description: `FAILED, or a PENDING submit older than 5 minutes (lost). A late answer of an older attempt changes nothing. ${PROVIDER}`,
+    permission: 'invoices.manage',
+    success: { status: 200, description: 'The e-invoice', data: EInvoice },
+    errors: [404, 409, 422],
+  }),
+  einvoiceCancel: doc({
+    summary: 'Cancel the IRN',
+    description: `GENERATED, within 24 hours of generation (IRP rule; later → 409 CANCEL_WINDOW_PASSED: issue a credit note). Reason required. The tax document itself stays. ${PROVIDER}`,
+    permission: 'invoices.manage',
+    success: { status: 200, description: 'The e-invoice', data: EInvoice },
+    errors: [404, 409, 422],
+  }),
   search: doc({
     summary: 'Invoice register (search)',
     description:

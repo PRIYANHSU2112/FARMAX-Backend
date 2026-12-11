@@ -35,6 +35,8 @@ model QaBatchState {
   batchId        String            @id @db.Uuid
   state          QaBatchStateValue @default(PENDING)
   version        Int               @default(0)
+  /// D-76: bumped on every `quality.batch_state_changed.v1`; warehouse keeps the newest certificate copy.
+  certSeq        Int               @default(0)
   lastDecisionId String?           @db.Uuid
   updatedBy      String?           @db.Uuid
   updatedAt      DateTime          @updatedAt
@@ -101,14 +103,58 @@ model QaCoaWatch {
   @@map("quality_coa_watches")
 }
 
-/// A recall notice sent to one buyer (a buyer is told once per decision).
+/// A recall notice sent to one buyer (a buyer is told once per decision; D-77 W14.11 resend
+/// after a 10-minute cooldown, buyer acknowledgement).
 model QaNotice {
-  decisionId String   @db.Uuid
-  userId     String   @db.Uuid
-  sentAt     DateTime @default(now())
+  decisionId  String    @db.Uuid
+  userId      String    @db.Uuid
+  orderNo     String?   @db.VarChar(30)
+  /// PUSH (+ in-app). SMS / WhatsApp wait for DLT (Future).
+  channel     String    @default("PUSH") @db.VarChar(10)
+  sentAt      DateTime  @default(now())
+  lastSentAt  DateTime  @default(now())
+  resendCount Int       @default(0)
+  ackAt       DateTime?
 
   @@id([decisionId, userId])
   @@map("quality_notices")
+}
+
+enum QaRecallStatus {
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  CLOSED
+}
+
+/// D-77 W14.06 recall case (REC-). Opening it quarantines the batch at once (BL-20: blocking never
+/// waits); Super Admin approval (≠ initiator) applies RECALL and notifies buyers. One open case
+/// per batch (partial unique in the migration SQL).
+model QaRecall {
+  id                   String         @id @default(uuid(7)) @db.Uuid
+  recallNo             String         @unique @db.VarChar(20)
+  batchId              String         @db.Uuid
+  status               QaRecallStatus @default(PENDING_APPROVAL)
+  reason               String         @db.VarChar(500)
+  evidenceKeys         String[]       @default([])
+  /// Opened by the system (independent COA failed): already APPROVED.
+  auto                 Boolean        @default(false)
+  quarantineDecisionId String?        @db.Uuid
+  recallDecisionId     String?        @db.Uuid
+  initiatedBy          String         @db.Uuid
+  initiatedAt          DateTime       @default(now())
+  decidedBy            String?        @db.Uuid
+  decidedAt            DateTime?
+  decisionNote         String?        @db.VarChar(500)
+  closedBy             String?        @db.Uuid
+  closedAt             DateTime?
+  closeNote            String?        @db.VarChar(500)
+  version              Int            @default(0)
+  updatedAt            DateTime       @updatedAt
+
+  @@index([status, initiatedAt(sort: Desc)])
+  @@index([batchId])
+  @@map("quality_recalls")
 }
 
 /// Document numbers: SMP / COA / QD per year.

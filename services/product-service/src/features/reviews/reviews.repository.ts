@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, toPage, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
@@ -125,6 +126,29 @@ export class ReviewsRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-76 #74: reviews held by the filter (entered = written, decided = published or rejected from the queue; a later take-down of a published review is not a queue decision). */
+  moderationSlaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<SlaRow[]>`
+      SELECT "createdAt" AS "enteredAt",
+             CASE WHEN "status" = 'PENDING' THEN NULL ELSE "moderatedAt" END AS "decidedAt"
+      FROM "product_reviews"
+      WHERE "deletedAt" IS NULL
+        AND ("status" = 'PENDING'
+             OR ("createdAt" >= ${gte} AND "createdAt" < ${lt} AND "moderatedAt" IS NOT NULL
+                 AND ("publishedAt" IS NULL OR "publishedAt" = "moderatedAt")))`,
+    );
+  }
+
+  /** D-76 #74: customer reports on reviews (entered = reported, decided = upheld or dismissed). */
+  reportSlaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<SlaRow[]>`
+      SELECT "createdAt" AS "enteredAt", "resolvedAt" AS "decidedAt" FROM "review_reports"
+      WHERE "status" = 'OPEN' OR ("createdAt" >= ${gte} AND "createdAt" < ${lt})`,
+    );
   }
 
   // ── Eligibility (order.delivered.v1 projection) ──

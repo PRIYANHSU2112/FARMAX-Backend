@@ -1,0 +1,66 @@
+// D-77 W17 (warehouse-service `returns`): the physical side of order returns. A customer return
+// arrives with `order.return_approved.v1`; an RTO is created when a failed delivery is returned to
+// the warehouse (fulfilment, same transaction). Pickup → receiving into RETURNED (RT receipt) →
+// grading → per-unit disposition (restock / quality hold). Every change locks the row and emits a
+// `warehouse.return_updated.v1` snapshot carrying `version`, so order-service applies newest only.
+
+enum WmsReturnStatus {
+  EXPECTED
+  PICKUP_SCHEDULED
+  PICKED_UP
+  RECEIVED
+  INSPECTED
+  /// Every received unit has a disposition.
+  CLOSED
+  CANCELLED
+}
+
+model WmsReturn {
+  id               String          @id @default(uuid(7)) @db.Uuid
+  /// RX-YYMM-####
+  returnNo         String          @unique @db.VarChar(20)
+  /// ret:<order return id> · rto:<shipment id>: one record per source.
+  sourceKey        String          @unique @db.VarChar(60)
+  /// CUSTOMER_RETURN · RTO
+  type             String          @db.VarChar(16)
+  status           WmsReturnStatus @default(EXPECTED)
+  /// order-service return (customer returns only).
+  orderReturnId    String?         @db.Uuid
+  orderReturnNo    String?         @db.VarChar(20)
+  orderId          String          @db.Uuid
+  shipmentId       String          @db.Uuid
+  shipmentNo       String          @db.VarChar(20)
+  warehouseId      String          @db.Uuid
+  /// A cold-chain (CC_REF / CC_FRZ) SKU is in it: restock needs Super Admin.
+  biological       Boolean         @default(false)
+  /// [{ orderLineNo, variantId, qty, receivedQty, acceptedQty }]
+  lines            Json
+  /// Received units: [{ id, orderLineNo, variantId, batchId, positionId, qty, condition, grade,
+  /// coldChainIntact, disposition, dispositionRef }]
+  units            Json            @default("[]")
+  receiptId        String?         @db.Uuid
+  receiptNo        String?         @db.VarChar(20)
+  pickupDate       DateTime?       @db.Date
+  driverId         String?         @db.Uuid
+  vehicleId        String?         @db.Uuid
+  pickupAttempts   Int             @default(0)
+  pickupFailReason String?         @db.VarChar(300)
+  evidenceKeys     String[]        @default([])
+  pickedUpAt       DateTime?
+  receivedAt       DateTime?
+  receivedBy       String?         @db.Uuid
+  inspectedAt      DateTime?
+  inspectedBy      String?         @db.Uuid
+  closedAt         DateTime?
+  cancelledAt      DateTime?
+  cancelReason     String?         @db.VarChar(300)
+  version          Int             @default(0)
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@index([warehouseId, status, createdAt(sort: Desc), id])
+  @@index([warehouseId, createdAt(sort: Desc), id])
+  @@index([status, createdAt(sort: Desc), id])
+  @@index([orderId])
+  @@map("warehouse_returns")
+}

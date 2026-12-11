@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
@@ -29,6 +30,70 @@ export class ReceivingRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-76 #74: receiving variances (entered = submitted, decided = approved, resolved or sent back). */
+  async varianceSlaRows(scope: 'ALL' | readonly string[], gte: Date, lt: Date): Promise<SlaRow[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsReceivingVariance.findMany({
+        where: {
+          ...(scope === 'ALL' ? {} : { warehouseId: { in: [...scope] } }),
+          submittedAt: { not: null },
+          OR: [{ status: 'PENDING_APPROVAL' }, { submittedAt: { gte, lt } }],
+        },
+        select: {
+          submittedAt: true,
+          decidedAt: true,
+          resolvedAt: true,
+          updatedAt: true,
+          status: true,
+        },
+      }),
+    );
+    return rows.map((r) => ({
+      enteredAt: r.submittedAt ?? r.updatedAt,
+      decidedAt:
+        r.status === 'PENDING_APPROVAL' ? null : (r.decidedAt ?? r.resolvedAt ?? r.updatedAt),
+    }));
+  }
+
+  /** D-76 #74: debit notes (entered = submitted, decided = approved, cancelled or sent back). */
+  async debitNoteSlaRows(scope: 'ALL' | readonly string[], gte: Date, lt: Date): Promise<SlaRow[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsDebitNote.findMany({
+        where: {
+          ...(scope === 'ALL' ? {} : { warehouseId: { in: [...scope] } }),
+          submittedAt: { not: null },
+          OR: [{ status: 'PENDING_APPROVAL' }, { submittedAt: { gte, lt } }],
+        },
+        select: {
+          submittedAt: true,
+          decidedAt: true,
+          cancelledAt: true,
+          updatedAt: true,
+          status: true,
+        },
+      }),
+    );
+    return rows.map((r) => ({
+      enteredAt: r.submittedAt ?? r.updatedAt,
+      decidedAt:
+        r.status === 'PENDING_APPROVAL' ? null : (r.decidedAt ?? r.cancelledAt ?? r.updatedAt),
+    }));
+  }
+
+  /** D-76 #74: rejected stock to write off (entered = raised, decided = approved or rejected). */
+  async disposalSlaRows(scope: 'ALL' | readonly string[], gte: Date, lt: Date): Promise<SlaRow[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsReceivingDisposal.findMany({
+        where: {
+          ...(scope === 'ALL' ? {} : { warehouseId: { in: [...scope] } }),
+          OR: [{ status: 'PENDING' }, { createdAt: { gte, lt } }],
+        },
+        select: { createdAt: true, decidedAt: true },
+      }),
+    );
+    return rows.map((r) => ({ enteredAt: r.createdAt, decidedAt: r.decidedAt }));
   }
 
   // ── receivings ──

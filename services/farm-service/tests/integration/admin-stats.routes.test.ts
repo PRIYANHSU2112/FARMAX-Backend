@@ -43,7 +43,49 @@ const NOVEMBER = {
   lt: new Date('2026-11-30T18:30:00.000Z'),
 };
 
+const SLA_ROWS = [
+  { enteredAt: new Date('2026-11-02T04:30:00Z'), decidedAt: new Date('2026-11-02T06:30:00Z') },
+  { enteredAt: new Date('2026-11-02T04:30:00Z'), decidedAt: null },
+];
+const SLA_DATA = {
+  from: '2026-11-01',
+  to: '2026-11-30',
+  slaMinutes: 540,
+  entered: 2,
+  inSla: 1,
+  missed: 1,
+  inSlaPct: 50,
+  open: 1,
+  overdue: 1,
+  oldestOpenAt: '2026-11-02T04:30:00.000Z',
+  asOf: expect.any(String) as unknown,
+};
+const sla = (
+  url: string,
+  permission: string,
+  repo: string,
+  method: string,
+  data = SLA_DATA,
+): Case => ({
+  url: `${url}?${RANGE}`,
+  permission,
+  repo,
+  method,
+  returns: SLA_ROWS,
+  data,
+  args: [NOVEMBER.gte, NOVEMBER.lt],
+  range: true,
+});
+
 const CASES: Case[] = [
+  // Duplicate review: clock hours (REVIEW_SLA_HOURS default 4).
+  sla('/admin/farms/review-queue/sla', 'customers.verify', 'reviewRepository', 'slaRows', {
+    ...SLA_DATA,
+    slaMinutes: 240,
+  }),
+  sla('/admin/farms/kyc/sla', 'customers.view', 'kycRepository', 'slaRows'),
+  sla('/admin/farms/invoice-names/sla', 'customers.view', 'farmsRepository', 'invoiceNameSlaRows'),
+  sla('/admin/farms/content/sla', 'content.view', 'contentRepository', 'reviewSlaRows'),
   {
     url: `/admin/farms/content/stats?${RANGE}`,
     permission: 'content.view',

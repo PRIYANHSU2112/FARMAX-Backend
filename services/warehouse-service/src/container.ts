@@ -12,6 +12,7 @@ import { AccessClient, buildTokenVerifier } from './adapters/auth.js';
 import { CatalogClient } from './adapters/catalog-client.js';
 import { MediaClient } from './adapters/media-client.js';
 import { NotificationClient } from './adapters/notification-client.js';
+import { VendorClient } from './adapters/vendor-client.js';
 import { OrderClient } from './adapters/order-client.js';
 import { PaymentClient } from './adapters/payment-client.js';
 import { ProductClient } from './adapters/product-client.js';
@@ -40,6 +41,8 @@ declare module '@fastify/awilix' {
     orderClient: OrderClient;
     paymentClient: PaymentClient;
     notificationClient: NotificationClient;
+    /** D-77 vendor-service reads (K5 SOR / JIT loss). */
+    vendorClient: VendorClient;
     tokenVerifier: TokenVerifier;
     /** Outbox relay + order event consumer (started by server.ts when EVENTS_ENABLED). */
     eventsRuntime: EventsRuntime;
@@ -112,6 +115,9 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     ).singleton(),
     notificationClient: asFunction(
       (cradle: Cradle) => new NotificationClient({ config: cradle.config, logger: cradle.logger }),
+    ).singleton(),
+    vendorClient: asFunction(
+      (cradle: Cradle) => new VendorClient({ config: cradle.config, logger: cradle.logger }),
     ).singleton(),
     tokenVerifier: asFunction((cradle: Cradle) =>
       buildTokenVerifier(cradle.config, cradle.logger, () => cradle.redis),

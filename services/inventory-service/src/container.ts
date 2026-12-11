@@ -2,7 +2,7 @@ import type { Logger } from '@farmx/common/logger';
 import type { TokenVerifier } from '@farmx/common/middleware';
 import { type RunInTransaction, createTransactionRunner } from '@farmx/database';
 import { type Database, closeDatabase, getDatabase } from '@farmx/database/client';
-import { type Redis, createCacheClient } from '@farmx/infra/redis';
+import { type Cache, type Redis, createCache, createCacheClient } from '@farmx/infra/redis';
 import type { Cradle } from '@fastify/awilix';
 import { type AwilixContainer, asFunction, asValue, createContainer } from 'awilix';
 
@@ -20,6 +20,8 @@ declare module '@fastify/awilix' {
     runInTransaction: RunInTransaction;
     /** redis-cache: revocation flags + RBAC cache (auth), rate limits, coverage cache. */
     redis: Redis;
+    /** Read-through cache on redis-cache: one loader per key, fail-open (D-76 metrics). */
+    cache: Cache;
     accessClient: AccessClient;
     tokenVerifier: TokenVerifier;
     /** Outbox relay + event consumer (started by server.ts when EVENTS_ENABLED). */
@@ -53,6 +55,9 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
       .disposer(async (client) => {
         await client.quit();
       }),
+    cache: asFunction(({ redis, logger: log }: Cradle) =>
+      createCache(redis, { logger: log }),
+    ).singleton(),
     accessClient: asFunction(
       (cradle: Cradle) =>
         new AccessClient({

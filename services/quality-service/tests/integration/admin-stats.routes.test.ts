@@ -45,6 +45,32 @@ const NOVEMBER = {
 
 const CASES: Case[] = [
   {
+    // D-76 #74: Mon 2 Nov 10:00 IST in, decided 2 h later; a second one still open (overdue now).
+    url: `/admin/quality/coas/sla?${RANGE}`,
+    permission: 'quality.view',
+    repo: 'coasRepository',
+    method: 'slaRows',
+    returns: [
+      { enteredAt: new Date('2026-11-02T04:30:00Z'), decidedAt: new Date('2026-11-02T06:30:00Z') },
+      { enteredAt: new Date('2026-11-02T04:30:00Z'), decidedAt: null },
+    ],
+    data: {
+      from: '2026-11-01',
+      to: '2026-11-30',
+      slaMinutes: 540,
+      entered: 2,
+      inSla: 1,
+      missed: 1,
+      inSlaPct: 50,
+      open: 1,
+      overdue: 1,
+      oldestOpenAt: '2026-11-02T04:30:00.000Z',
+      asOf: expect.any(String) as unknown,
+    },
+    args: [NOVEMBER.gte, NOVEMBER.lt],
+    range: true,
+  },
+  {
     url: `/admin/quality/coas/stats?${RANGE}`,
     permission: 'quality.view',
     repo: 'coasRepository',

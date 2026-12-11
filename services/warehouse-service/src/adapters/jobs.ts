@@ -65,7 +65,17 @@ const heartbeatKey = (job: string) => `warehouse:job:${job}:lastSuccess`;
  *   D-74 W1:
  *   stock-nightly            daily 01:00 IST  movement-daily (today + yesterday) + velocity / ABC
  *   alerts-sweep             every 5 min   raise / auto-resolve WmsAlert rows; D-75 recovery of
- *                                          lost post-release / invoice jobs
+ *                                          lost post-release / invoice jobs; D-77 overdue exceptions → level 1
+ *   D-77 W21.08:
+ *   replenishment-run        daily 02:45 IST  one transfer suggestion per active lane that needs stock
+ *   D-77 W10:
+ *   cold-sweep               every 15 min  missed excursion escalations; sensors silent past offlineAfterMin
+ *   D-77 W19.06 / W21.09:
+ *   sor-ageing               daily 03:15 IST  SOR return windows: due flags, day-180 hold + RTV draft,
+ *                                          storage charges past the grace
+ *   valuation-monthly        daily 04:00 IST  on the 1st: WAC + FIFO snapshot of the previous month
+ *   (one-off) cold-escalate  delayed per excursion level (jobId exc-<id>-<level>); ping-retention also
+ *                            creates the next cold-reading partitions
  *   (one-off) movement-daily debounced per warehouse after stock moves
  * A job is dead-lettered after ITS OWN attempt count (`job.opts.attempts`), with its data, so a
  * replay runs it again in its own queue.
@@ -107,6 +117,14 @@ export class JobsRuntime {
       'gate-pii-retention': { pattern: '0 21 * * *', staleAfterSec: 26 * 3600 },
       'stock-nightly': { pattern: '30 19 * * *', staleAfterSec: 26 * 3600 },
       'alerts-sweep': { every: 300_000, staleAfterSec: 1800 },
+      // D-77 W21.08: transfer suggestions per active lane (after the gate PII job).
+      'replenishment-run': { pattern: '15 21 * * *', staleAfterSec: 26 * 3600 },
+      // D-77 W10: missed excursion escalations + sensors gone silent.
+      'cold-sweep': { every: 900_000, staleAfterSec: 3600 },
+      // D-77 W19.06: SOR return windows (03:15 IST, after ping-retention); W21.09 valuation (04:00 IST,
+      // runs only on the 1st).
+      'sor-ageing': { pattern: '45 21 * * *', staleAfterSec: 26 * 3600 },
+      'valuation-monthly': { pattern: '30 22 * * *', staleAfterSec: 26 * 3600 },
     };
   }
 
@@ -212,13 +230,29 @@ export class JobsRuntime {
         return c.stockRollups.rebuildMovements(String(data.warehouseId));
       case 'alerts-sweep': {
         // D-75 recovery first: lost post-release / invoice jobs (no new poller).
-        const recovered = await Promise.allSettled([c.fulfilmentControl.recover(), c.fulfilmentInvoices.recover()]);
+        // D-77 W15: overdue exceptions escalate here too (≤ 5 min after the SLA, no per-case jobs).
+        const recovered = await Promise.allSettled([
+          c.fulfilmentControl.recover(),
+          c.fulfilmentInvoices.recover(),
+          c.fulfilmentExceptionFlow.sweepEscalations(),
+        ]);
         for (const r of recovered)
           if (r.status === 'rejected') c.logger.warn({ err: r.reason as unknown }, 'fulfilment recovery failed');
         return c.dashboardAlerts.sweep();
       }
       case 'stock-nightly':
-        return c.stockRollups.nightly();
+        // D-76: stock-outs + vendor facts after the movement / velocity rebuild (one at a time).
+        return { ...(await c.stockRollups.nightly()), ...(await c.stockMetrics.rollup()) };
+      case 'replenishment-run':
+        return c.transferReplenishment.run();
+      case 'cold-sweep':
+        return c.coldExcursions.sweep();
+      case 'sor-ageing':
+        return c.sorAgeing.run();
+      case 'valuation-monthly':
+        return c.valuationService.monthly();
+      case 'cold-escalate':
+        return c.coldExcursions.escalate(String(data.excursionId)).then((next) => c.coldExcursions.schedule(next));
       case 'replenish-scan':
         return c.floorService.replenishScan(String(data.warehouseId));
       case 'refresh-stats':
@@ -249,7 +283,11 @@ export class JobsRuntime {
         return c.complianceService.escalate();
       case 'ping-retention':
         // D-75: the scan log keeps 6 months of monthly partitions, like the trip pings.
-        return Promise.all([c.dispatchRepository.maintainPingPartitions(), c.fulfilmentPickingRepository.maintainScanPartitions()]);
+        return Promise.all([
+          c.dispatchRepository.maintainPingPartitions(),
+          c.fulfilmentPickingRepository.maintainScanPartitions(),
+          c.coldchainRepository.maintainPartitions(),
+        ]);
       case 'ping-downsample':
         return c.dispatchRepository.downsamplePings();
       case 'exports-run':

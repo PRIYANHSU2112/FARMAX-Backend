@@ -1,4 +1,6 @@
+import { metricValueSchema } from '@farmx/common/metrics';
 import type { RouteDocs } from '@farmx/common/server';
+import Joi from 'joi';
 
 export const SEARCH_TAG = 'Search';
 export const ADMIN_ANALYTICS_TAG = 'Admin Search · Analytics';
@@ -147,6 +149,32 @@ export const SEARCH_DOCS = {
           zeroResultQueries: [{ query: 'gumboro booster', count: 37 }],
         },
       },
+    },
+  },
+  metrics: {
+    tag: ADMIN_ANALYTICS_TAG,
+    summary: 'Search-to-fill (#10) and zero results (#11), customers only',
+    description:
+      'Signed-in customer searches between two India days (both inclusive, at most 92 apart), each against the period of the same length just before. `searchToFill` = searches followed by a paid order of the same customer placed within 24 h ÷ searches (orders come from `order.placed.v1` / `order.paid.v1`, kept 92 days, plus a one-time backfill). `zeroResults` = searches with no result ÷ searches, with the top 20 zero-result queries (masked). `zeroInStock` (results but none in stock) is not available: the product search index holds no stock. Cached 1 h.',
+    auth: 'Bearer access token of an `INTERNAL` (staff) user with full scope; the permission must be held **GLOBALLY**.',
+    permission: 'catalogue.view',
+    errors: [422],
+    success: {
+      status: 200,
+      description: 'Metrics',
+      data: Joi.object({
+        from: Joi.string().example('2026-11-11'),
+        to: Joi.string().example('2026-12-10'),
+        previous: Joi.object({ from: Joi.string(), to: Joi.string() }),
+        metrics: Joi.array().items(metricValueSchema),
+        zeroTerms: Joi.array().items(
+          Joi.object({
+            query: Joi.string().example('gumboro booster'),
+            searches: Joi.number().integer(),
+          }),
+        ),
+        asOf: Joi.string().isoDate(),
+      }).meta({ className: 'SearchLiquidityMetrics' }),
     },
   },
 } satisfies Record<string, RouteDocs>;

@@ -1,3 +1,5 @@
+import type { StatsRange } from '@farmx/common/stats';
+import type { ApprovalSla } from '@farmx/common/metrics';
 import {
   ConflictError,
   ForbiddenError,
@@ -116,6 +118,11 @@ const sodBlock = (b: BookingRow, gate: Gate, userId: string): string | null => {
  */
 export class ReviewsService {
   constructor(private readonly deps: Deps) {}
+
+  /** D-76 #74: SLA of one review gate. */
+  gateSla(gate: Gate, range: StatsRange): Promise<ApprovalSla> {
+    return this.deps.bookingsService.gateSla(gate, range);
+  }
 
   async queue(actor: StaffActor, gate: Gate, page: { cursor?: string; limit: number }) {
     const [result, counts] = await Promise.all([

@@ -1,3 +1,5 @@
+import { approvalSlaDocs } from '@farmx/common/metrics';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -5,7 +7,8 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { admin, adminWrite } from '../../middleware/guards.js';
 import { idParams } from '../../middleware/http.js';
 import { actorOf } from '../audit/index.js';
-import { COMPANY_DOCS } from './company.docs.js';
+import { AUTH_ADMIN } from '../../docs/shared.js';
+import { ADMIN_COMPANY_TAG, COMPANY_DOCS } from './company.docs.js';
 import type {
   ApplicationQueueQuery,
   CompanyDocInput,
@@ -68,6 +71,25 @@ export const companyAdminRoutes: FastifyPluginAsync = async (app) => {
   );
 
   // ── applications review queue ──
+  app.get<{ Querystring: StatsRange }>(
+    '/applications/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: ADMIN_COMPANY_TAG,
+            queue: 'partner applications',
+            permission: 'support.view',
+            auth: AUTH_ADMIN,
+            rule: 'Entry = a dealer, distributor or partner application is submitted; decision = approved or rejected. SLA one working day.',
+          }),
+        ),
+      },
+      preHandler: admin('support.view'),
+    },
+    async (req) => ok(await svc(req).reviewSla(req.query)),
+  );
   app.get<{ Querystring: ApplicationQueueQuery }>(
     '/applications',
     {

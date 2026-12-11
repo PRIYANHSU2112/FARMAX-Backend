@@ -48,6 +48,7 @@ x-env: &env
   SEARCH_SERVICE_URL: http://search-service:3017
   LOGISTICS_SERVICE_URL: http://logistics-service:3018
   ADS_SERVICE_URL: http://ads-service:3019
+  VENDOR_SERVICE_URL: http://vendor-service:3020
   # Top APIs on admin System Monitoring (D-68); unreachable = "not available" (profile off).
   PROMETHEUS_URL: http://prometheus:9090
 
@@ -237,6 +238,7 @@ services:
       search-service: { condition: service_healthy }
       logistics-service: { condition: service_healthy }
       ads-service: { condition: service_healthy }
+      vendor-service: { condition: service_healthy }
     healthcheck:
       <<: *health
       test:
@@ -501,4 +503,29 @@ services:
           'node',
           '-e',
           "fetch('http://127.0.0.1:3019/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
+        ]
+
+  vendor-service:
+    <<: *service
+    build: { <<: *build, args: { SERVICE: vendor-service } }
+    image: farmx/vendor-service:local
+    # Vendor settlement (D-77). Same limits as production: V8 heap below the container cap.
+    mem_limit: 384m
+    environment:
+      <<: *env
+      VENDOR_SERVICE_PORT: 3020
+      DB_POOL_SIZE: 5
+      NODE_OPTIONS: --max-old-space-size=256
+    depends_on:
+      <<: *db-deps
+      rabbitmq: { condition: service_healthy }
+      redis-queue: { condition: service_healthy }
+    healthcheck:
+      <<: *health
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3020/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
         ]

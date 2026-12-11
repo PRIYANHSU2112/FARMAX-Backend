@@ -1,3 +1,5 @@
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
+import { approvalSlaDocs } from '@farmx/common/metrics';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -45,6 +47,25 @@ export const applicationsAdminRoutes: FastifyPluginAsync = async (app) => {
       preHandler: globalRead('vets.view'),
     },
     async (req) => paginated(await svc(req).list(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/applications/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: D.list.tag,
+            queue: 'vet applications',
+            permission: 'vets.view',
+            auth: D.list.auth,
+            rule: 'Entry = a freelance vet applies; decision = approved or rejected. SLA one working day.',
+          }),
+        ),
+      },
+      preHandler: globalRead('vets.view'),
+    },
+    async (req) => ok(await svc(req).reviewSla(req.query)),
   );
   app.get<Id>(
     '/applications/:id',

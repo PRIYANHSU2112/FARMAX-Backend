@@ -73,8 +73,66 @@ export const complianceDocs = (aud: 'panel' | 'admin') => {
       description:
         "GLOBAL compliance.review + the reviewer's current TOTP code (step-up; 5 wrong codes → locked 15 min); authorization no + optional receipt; audited.",
     }),
-    registry: d('Regulatory registry', 'fulfilment.view', { data: Joi.array().items(any) }),
-    ruleSave: d('Save a registry rule', 'compliance.review', { data: any, errors: [422] }),
+    registry: d('Regulatory registry (rules in force now)', 'fulfilment.view', {
+      data: Joi.array().items(any),
+      description: 'Per rule key the APPROVED version with the latest effective date that has passed (D-77 W20.06).',
+    }),
+    rules: d('Licence / Rx rule versions', 'fulfilment.view', {
+      paginated: true,
+      data: Joi.array().items(any),
+      meta: PAGE_META,
+      description: '`state`: IN_FORCE · SCHEDULED (approved, effective later) · SUPERSEDED · DRAFT · PENDING_APPROVAL · REJECTED. Newest first.',
+    }),
+    rule: d('Rule version', 'fulfilment.view', { data: any, errors: [404] }),
+    ruleCreate: d('Draft a rule version', 'compliance.review', {
+      status: 201,
+      data: any,
+      errors: [409, 422],
+      description: 'GLOBAL compliance.review. The full rule as it should read from `effectiveFrom` (not in the past). One open draft per key → 409 DRAFT_EXISTS.',
+    }),
+    rulePatch: d('Edit a draft rule version', 'compliance.review', { data: any, errors: [404, 409, 422], description: `DRAFT only. ${IF_VERSION}` }),
+    ruleSubmit: d('Send a rule version for approval', 'compliance.review', { data: any, errors: [404, 409], description: IF_VERSION }),
+    ruleApprove: d('Approve a rule version', 'compliance.rule_approve', {
+      data: any,
+      errors: [404, 409],
+      description: `GLOBAL compliance.rule_approve, never the maker. Never retroactive: an effective date that passed while pending becomes now; cases opened earlier keep their checks. ${IF_VERSION}`,
+    }),
+    ruleReject: d('Reject a rule version', 'compliance.rule_approve', { data: any, errors: [404, 409, 422], description: `Draft or pending; reason required. ${IF_VERSION}` }),
+    licences: d('Buyer licence register', 'compliance.review', {
+      paginated: true,
+      data: Joi.array().items(any),
+      meta: PAGE_META,
+      description: 'Drug licences / permits verified on a case (number + validity), reused on the same buyer\'s later orders while valid (the check opens verified; the case still needs a decision). `state` VALID / EXPIRED (IST date). GLOBAL compliance.review.',
+    }),
+    queue: d('Compliance queue', 'fulfilment.view', {
+      paginated: true,
+      data: Joi.array().items(any),
+      meta: PAGE_META,
+      description: 'One list, newest first: ORD open licence / Rx cases, EWB e-way bills expiring within 24 h, TRF transfer documents waiting for their required e-way number, RTV approved returns to vendor above the e-way threshold. Each row has its last review mark and `reviewTarget` (the targetType for POST /compliance/reviews). E-invoices and credit-note requests are listed by order-service.',
+    }),
+    review: d('Mark a queue item reviewed', 'compliance.review', {
+      status: 201,
+      data: any,
+      errors: [404, 422],
+      description: 'Append-only review mark with remarks (GLOBAL compliance.review).',
+    }),
+    ewayList: d('E-way bill register', 'fulfilment.view', {
+      paginated: true,
+      data: Joi.array().items(any),
+      meta: PAGE_META,
+      description: 'Bills entered for shipments (handover document), stock transfers (transfer document) and returns to vendor (dispatch). `status` ACTIVE · EXPIRING (≤ 24 h) · EXPIRED · CANCELLED; `hoursLeft` for the countdown. A bill is cancelled with its document.',
+    }),
+    eway: d('E-way bill with history', 'fulfilment.view', { data: any, errors: [404] }),
+    ewayPartB: d('Update Part-B (vehicle)', 'logistics.dispatch_assign', {
+      data: any,
+      errors: [404, 409, 422],
+      description: `Transhipment or breakdown: the new vehicle number with a reason, kept in the history. 409 COMPLIANCE_FLAG when a compliance exception is open on the bill. ${IF_VERSION}`,
+    }),
+    ewayExtend: d('Extend validity', 'logistics.dispatch_assign', {
+      data: any,
+      errors: [404, 409, 422],
+      description: `After extending on the NIC portal: new validity (later than the current one), remaining km, current place, reason. A shipment bill also updates its handover document (dispatch checklist, gate). ${IF_VERSION}`,
+    }),
     inspectors: d('Inspectors', 'fulfilment.view', { data: Joi.array().items(any) }),
     inspectorSave: d('Save an inspector', 'compliance.review', { data: any, errors: [422] }),
     auditCsv: d('Export compliance audit log (CSV)', 'fulfilment.view', {

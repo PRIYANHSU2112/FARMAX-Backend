@@ -43,6 +43,8 @@ export const ADS_PERMISSIONS = new Set([
   'ads.rates_approve',
   'ads.adjust',
   'ads.adjust_approve',
+  // D-76 #4 net revenue on Reports › Marketplace.
+  'reports.view',
 ]);
 
 /** preHandler: valid, non-revoked access token of an INTERNAL (staff) user with FULL scope. */

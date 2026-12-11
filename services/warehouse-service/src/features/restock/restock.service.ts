@@ -1,3 +1,5 @@
+import type { StatsRange } from '@farmx/common/stats';
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import {
   ConflictError,
   ForbiddenError,
@@ -43,13 +45,22 @@ const STATUS_LABEL: Record<string, string> = {
   PARTIALLY_RECEIVED: 'Partially received',
   RECEIVED: 'Received',
   CLOSED: 'Closed',
+  PICKING: 'Picking',
+  READY: 'Ready to ship',
+  COMPLETED: 'Completed',
 };
+/** D-77: before the truck leaves (packing, trip planning). */
+const PRE_DEPART = new Set<string>(['PICKING', 'READY', 'IN_TRANSIT']);
 
 /**
  * Restock (W4.07 / W4.08, D-57a): procurement or warehouse-transfer requests with maker-checker
  * approval. "Inventory is not updated until approved stock is received": procurement lands via
  * the stock receipt (CN) API, transfers via dispatch (FEFO, AVAILABLE → IN_TRANSIT) and receive
  * (IN_TRANSIT → QC hold at the destination).
+ *
+ * D-77: dispatch creates the pick list (status PICKING; units leave AVAILABLE at once so ATP never
+ * sells them — RESERVED would count as sellable), scan-out makes it READY, the trip's departure
+ * makes it IN_TRANSIT, the receipt creates put-away tasks and drafts a claim for short / damaged.
  */
 export class RestockService {
   constructor(
@@ -64,6 +75,8 @@ export class RestockService {
       | 'auditService'
       | 'assetsService'
       | 'approvalsService'
+      | 'floorPutaway'
+      | 'transferClaims'
     >,
   ) {}
 
@@ -74,8 +87,19 @@ export class RestockService {
   // ── requests ──
 
   /** D-74 dashboards: restock requests / POs waiting for approval. */
+  /** D-76 #74: restock requests waiting for approval (one working day). */
+  approvalSla(caller: Caller, range: StatsRange, holidays?: string): Promise<ApprovalSla> {
+    const scope = caller.access.scope('inventory.view');
+    return approvalSlaOf(range, (gte, lt) => this.repo.slaRows(scope, gte, lt), holidays);
+  }
+
   async pendingApproval(scope: 'ALL' | readonly string[], warehouseId?: string): Promise<number> {
     return this.repo.pendingApproval(scope, warehouseId);
+  }
+
+  /** D-76 K5: last accepted PO rate per `${warehouseId}:${variantId}` (rupees, ex-GST). */
+  lastCosts(warehouseIds: readonly string[], variantIds: readonly string[]) {
+    return this.repo.lastCosts(warehouseIds, variantIds);
   }
 
   async prefill(
@@ -87,7 +111,9 @@ export class RestockService {
     caller.access.require('inventory.view', warehouseId);
     const [levels, last] = await Promise.all([
       this.deps.stockService.levelsFor(warehouseId, variantIds),
-      vendorId === undefined ? new Map<string, never>() : this.repo.lastPrices(vendorId, variantIds),
+      vendorId === undefined
+        ? new Map<string, never>()
+        : this.repo.lastPrices(vendorId, variantIds),
     ]);
     return variantIds.map((variantId) => {
       const l = levels.get(variantId);
@@ -96,7 +122,11 @@ export class RestockService {
         lastPrice:
           p === undefined
             ? null
-            : { unitPrice: p.unitPrice.toFixed(2), poNo: p.poNo, at: p.poIssuedAt?.toISOString() ?? null },
+            : {
+                unitPrice: p.unitPrice.toFixed(2),
+                poNo: p.poNo,
+                at: p.poIssuedAt?.toISOString() ?? null,
+              },
         variantId,
         sku: l?.sku ?? null,
         name: l?.name ?? null,
@@ -110,7 +140,15 @@ export class RestockService {
     });
   }
 
-  async create(caller: Caller, input: RequestInput) {
+  /**
+   * `opts` (D-77 W21.08 engine): create straight into PENDING_APPROVAL and run `inTx` in the
+   * same transaction (the suggestion is claimed there, so a race creates no second request).
+   */
+  async create(
+    caller: Caller,
+    input: RequestInput,
+    opts: { submit?: boolean; inTx?: (tx: Tx, id: string) => Promise<void> } = {},
+  ) {
     await this.deps.warehousesService.requireVisible(
       caller,
       input.destWarehouseId,
@@ -138,6 +176,9 @@ export class RestockService {
             : new Date(`${input.periodMonth}-01T00:00:00.000Z`),
         notes: input.notes ?? null,
         createdBy: caller.userId,
+        ...(opts.submit === true
+          ? { status: 'PENDING_APPROVAL' as const, submittedAt: new Date(), submittedBy: caller.userId }
+          : {}),
       });
       await this.repo.replaceLines(
         tx,
@@ -156,6 +197,7 @@ export class RestockService {
         targetId: r.id,
         after: { requestNo, type: input.type, lines: input.lines.length },
       });
+      await opts.inTx?.(tx, r.id);
       return r.id;
     });
     return this.view(caller, id);
@@ -264,10 +306,18 @@ export class RestockService {
           'Another person must approve this request (segregation of duties)',
         );
       const procurement = r.type === 'PROCUREMENT';
-      if (!procurement && input.lines?.some((l) => l.unitPrice !== undefined && l.unitPrice !== null))
-        throw new ValidationError([{ path: 'body.lines.unitPrice', message: 'is for procurement requests only' }]);
+      if (
+        !procurement &&
+        input.lines?.some((l) => l.unitPrice !== undefined && l.unitPrice !== null)
+      )
+        throw new ValidationError([
+          { path: 'body.lines.unitPrice', message: 'is for procurement requests only' },
+        ]);
       const facts = new Map(
-        (await this.deps.stockService.projection(r.lines.map((l) => l.variantId))).map((v) => [v.variantId, v]),
+        (await this.deps.stockService.projection(r.lines.map((l) => l.variantId))).map((v) => [
+          v.variantId,
+          v,
+        ]),
       );
       // D-74 decision 3/4: tier from the matrix on the approved size; an approved PROCUREMENT request is the PO.
       const lines = r.lines.map((l) => {
@@ -277,7 +327,16 @@ export class RestockService {
         const f = facts.get(l.variantId);
         const gst = f?.gstRate === null || f?.gstRate === undefined ? null : Number(f.gstRate);
         const total = price === null ? null : price * qty;
-        return { l, qty, price, gst, hsn: f?.hsnCode ?? null, total, tax: total === null ? null : Math.round((total * (gst ?? 0)) / 100), valueP: price ?? paise(f?.sellingPrice ?? f?.mrp) };
+        return {
+          l,
+          qty,
+          price,
+          gst,
+          hsn: f?.hsnCode ?? null,
+          total,
+          tax: total === null ? null : Math.round((total * (gst ?? 0)) / 100),
+          valueP: price ?? paise(f?.sellingPrice ?? f?.mrp),
+        };
       });
       const valued = lines.every((x) => x.valueP !== null);
       const tier = await this.deps.approvalsService.evaluate(
@@ -297,7 +356,12 @@ export class RestockService {
           await this.repo.updateLine(tx, id, x.l.variantId, {
             approvedQty: x.qty,
             ...(procurement
-              ? { unitPrice: rupees(x.price), gstRate: x.gst, hsnCode: x.hsn, lineTotal: rupees(x.total) }
+              ? {
+                  unitPrice: rupees(x.price),
+                  gstRate: x.gst,
+                  hsnCode: x.hsn,
+                  lineTotal: rupees(x.total),
+                }
               : {}),
           });
         if (procurement) {
@@ -342,7 +406,9 @@ export class RestockService {
       if (r === null) throw new NotFoundError('Restock request');
       if (!caller.access.isGlobal('inventory.restock_approve')) throw new ForbiddenError();
       if (r.type !== 'PROCUREMENT' || !['APPROVED', 'PARTIALLY_RECEIVED'].includes(r.status))
-        throw this.state(`Only an open PO can be closed (it is ${STATUS_LABEL[r.status] ?? r.status})`);
+        throw this.state(
+          `Only an open PO can be closed (it is ${STATUS_LABEL[r.status] ?? r.status})`,
+        );
       await this.repo.updateRequest(tx, id, {
         status: 'CLOSED',
         closedAt: new Date(),
@@ -365,7 +431,8 @@ export class RestockService {
   async poPdf(caller: Caller, id: string) {
     const v = await this.view(caller, id);
     const r = await this.repo.request(id);
-    if (r?.poNo === null || r?.poNo === undefined) throw this.state('No PO has been issued for this request');
+    if (r?.poNo === null || r?.poNo === undefined)
+      throw this.state('No PO has been issued for this request');
     return {
       name: r.poNo,
       file: await renderDocPdf({
@@ -529,6 +596,7 @@ export class RestockService {
         ownerType: 'SOR' | 'FARMX' | 'JIT';
         vendorId: string | null;
         qty: number;
+        sourcePositionId: string;
       }[] = [];
       for (const l of wanted) {
         const picks = await this.deps.stockService.pickFefo(
@@ -552,6 +620,7 @@ export class RestockService {
             ownerType: p.ownerType,
             vendorId: p.vendorId,
             qty: p.qty,
+            sourcePositionId: p.positionId,
           });
         }
         await this.repo.updateLine(tx, id, l.variantId, { dispatchedQty: { increment: l.qty } });
@@ -569,6 +638,9 @@ export class RestockService {
           destWarehouseId: r.destWarehouseId,
           dispatchedBy: caller.userId,
           etaAt: input.etaAt === undefined ? null : new Date(input.etaAt),
+          status: 'PICKING',
+          reason: r.notes,
+          origin: (await this.repo.fromSuggestion(tx, id)) ? 'ENGINE' : 'MANUAL',
         },
         trLines,
       );
@@ -619,7 +691,7 @@ export class RestockService {
       const t = await this.repo.lockTransfer(tx, transferId);
       if (t === null) throw new NotFoundError('Transfer');
       caller.access.require('inventory.transfer', t.sourceWarehouseId);
-      if (t.status !== 'IN_TRANSIT' || t.departedAt !== null)
+      if (!PRE_DEPART.has(t.status) || t.departedAt !== null)
         throw this.state('Boxes can be changed only before the truck leaves');
       const boxes = packages.map((p, i) => ({
         boxNo: i + 1,
@@ -661,7 +733,7 @@ export class RestockService {
     if (rows.length !== new Set(transferIds).size) throw new NotFoundError('Transfer');
     const bad = rows.filter(
       (t) =>
-        t.status !== 'IN_TRANSIT' ||
+        !PRE_DEPART.has(t.status) ||
         t.sourceWarehouseId !== trip.warehouseId ||
         t.departedAt !== null ||
         (t.tripId !== null && t.tripId !== trip.id),
@@ -685,8 +757,48 @@ export class RestockService {
     return this.repo.setTripDriver(tx, tripId, appDriverTrip);
   }
 
-  markDeparted(tx: Tx, tripId: string) {
-    return this.repo.markDeparted(tx, tripId);
+  /**
+   * D-77 W12.05: the trip leaves only with every transfer scanned out (READY), its delivery
+   * challan / stock-transfer invoice issued and the e-way bill number entered when required.
+   * Transfers dispatched before D-77 (IN_TRANSIT, no scan / document) pass as before.
+   */
+  async markDeparted(tx: Tx, tripId: string) {
+    const rows = await this.repo.forTrip(tripId, tx);
+    const locked = await this.repo.lockTransfers(
+      tx,
+      rows.map((t) => t.id),
+    );
+    const fresh = locked.filter((t) => t.status !== 'IN_TRANSIT');
+    const notReady = fresh.filter((t) => t.status !== 'READY');
+    if (notReady.length > 0)
+      throw new ConflictError(
+        `Scan out ${notReady.map((t) => t.trNo).join(', ')} before the trip leaves`,
+        { details: { reason: 'TRANSFER_NOT_READY', trNos: notReady.map((t) => t.trNo) } },
+      );
+    const docs = new Map(
+      (
+        await this.repo.issuedDocs(
+          tx,
+          fresh.map((t) => t.id),
+        )
+      ).map((d) => [d.transferId, d]),
+    );
+    const noDoc = fresh.filter((t) => !docs.has(t.id));
+    if (noDoc.length > 0)
+      throw new ConflictError(
+        `Issue the challan / transfer invoice of ${noDoc.map((t) => t.trNo).join(', ')}`,
+        { details: { reason: 'TRANSFER_DOCS_REQUIRED', trNos: noDoc.map((t) => t.trNo) } },
+      );
+    const noEway = fresh.filter((t) => {
+      const d = docs.get(t.id);
+      return d !== undefined && d.ewayRequired && d.ewayNo === null;
+    });
+    if (noEway.length > 0)
+      throw new ConflictError(
+        `Enter the e-way bill number of ${noEway.map((t) => t.trNo).join(', ')}`,
+        { details: { reason: 'EWAY_REQUIRED', trNos: noEway.map((t) => t.trNo) } },
+      );
+    await this.repo.markDeparted(tx, tripId);
   }
 
   /** logistics.custody_changed.v1 for a node drop (destination supervisor's decision). */
@@ -713,48 +825,71 @@ export class RestockService {
     caller: Caller,
     transferId: string,
     input: {
-      lines: { lineNo: number; receivedQty: number; binId?: string | null }[];
+      lines: {
+        lineNo: number;
+        receivedQty: number;
+        damagedQty?: number;
+        binId?: string | null;
+      }[];
       notes?: string | null;
       close?: boolean;
+      liableParty?: 'CARRIER' | 'SOURCE' | 'DESTINATION';
     },
   ) {
     await this.deps.runInTransaction(async (tx) => {
       const t = await this.repo.lockTransfer(tx, transferId);
       if (t === null) throw new NotFoundError('Transfer');
       caller.access.require('inventory.receive', t.destWarehouseId);
-      if (t.status !== 'IN_TRANSIT' && t.status !== 'PARTIALLY_RECEIVED')
-        throw this.state('The transfer is already closed');
+      // D-77: a transfer sent without a FarmX trip is received straight from READY.
+      const directReady = t.status === 'READY' && t.tripId === null;
+      if (t.status !== 'IN_TRANSIT' && t.status !== 'PARTIALLY_RECEIVED' && !directReady)
+        throw this.state(
+          t.status === 'PICKING' || t.status === 'READY'
+            ? 'The transfer has not left the source yet'
+            : 'The transfer is already closed',
+        );
+      // D-77 W12.06: no lines typed = receive what was scanned in and not received yet.
+      const lines: { lineNo: number; receivedQty: number; damagedQty?: number; binId?: string | null }[] =
+        input.lines.length > 0
+          ? input.lines
+          : t.lines
+              .filter((l) => l.scannedInQty > l.receivedQty)
+              .map((l) => ({ lineNo: l.lineNo, receivedQty: l.scannedInQty - l.receivedQty }));
       // D-67: a FarmX app driver hands over first (destination supervisor confirms the drop).
       if (t.appDriverTrip && t.dropCustodyStatus !== 'ACCEPTED')
         throw new ConflictError("Confirm the driver's node drop before receiving", {
           details: { reason: 'DROP_CUSTODY_REQUIRED', dropCustodyStatus: t.dropCustodyStatus },
         });
       // Shippers / loggers move to this warehouse (cleaning) with the first receipt.
-      if (t.status === 'IN_TRANSIT')
+      if (t.status === 'IN_TRANSIT' || directReady)
         await this.deps.assetsService.receiveTransfer(
           tx,
           { transferId: t.id, toWarehouseId: t.destWarehouseId },
           caller.userId,
         );
-      if (input.lines.length === 0 && input.close !== true)
+      if (lines.length === 0 && input.close !== true)
         throw new ValidationError([
           { path: 'body.lines', message: 'add a received line or close the transfer' },
         ]);
       const moves: StockMove[] = [];
       const receiptLines = [];
-      for (const r of input.lines) {
+      const claim: { lineNo: number; type: 'SHORT' | 'DAMAGED'; qty: number }[] = [];
+      for (const r of lines) {
         const line = t.lines.find((l) => l.lineNo === r.lineNo);
         if (line === undefined)
           throw new ValidationError([
             { path: 'body.lines', message: `line ${String(r.lineNo)} is not on this transfer` },
           ]);
-        if (r.receivedQty > line.qty - line.receivedQty)
+        const damaged = r.damagedQty ?? 0;
+        const open = line.qty - line.receivedQty - line.claimedQty;
+        if (r.receivedQty + damaged > open)
           throw new ValidationError([
             {
               path: 'body.lines',
-              message: `line ${String(r.lineNo)}: only ${String(line.qty - line.receivedQty)} left to receive`,
+              message: `line ${String(r.lineNo)}: only ${String(open)} left to receive`,
             },
           ]);
+        if (damaged > 0) claim.push({ lineNo: r.lineNo, type: 'DAMAGED', qty: damaged });
         if (r.receivedQty === 0) continue;
         const target = {
           warehouseId: t.destWarehouseId,
@@ -804,16 +939,39 @@ export class RestockService {
           requestId: caller.requestId,
           enforce: { access: caller.access },
         });
+        // D-77: dock lines get put-away tasks (lines received straight into a bin need none).
+        await this.deps.floorPutaway.createForReceipt(tx, receipt.id, 'TRANSFER', caller.userId);
       }
+      // D-77 W12.10: closing short / receiving damaged drafts the variance claim (TCL-).
+      if (input.close === true) {
+        const got = await this.repo.transfer(transferId, tx);
+        for (const l of got?.lines ?? []) {
+          const dmg = claim.find((c) => c.lineNo === l.lineNo)?.qty ?? 0;
+          const short = l.qty - l.receivedQty - l.claimedQty - dmg;
+          if (short > 0) claim.push({ lineNo: l.lineNo, type: 'SHORT', qty: short });
+        }
+      }
+      const claimNo =
+        claim.length === 0
+          ? null
+          : await this.deps.transferClaims.draftInTx(tx, caller, t, {
+              lines: claim,
+              liableParty: input.liableParty ?? 'CARRIER',
+              reason: input.notes ?? 'Variance at destination receipt',
+              auto: true,
+            });
       const after = await this.repo.transfer(transferId, tx);
-      const remaining = (after?.lines ?? []).reduce((s, l) => s + (l.qty - l.receivedQty), 0);
-      const done = remaining === 0 || input.close === true;
+      const remaining = (after?.lines ?? []).reduce(
+        (s, l) => s + (l.qty - l.receivedQty - l.claimedQty),
+        0,
+      );
+      const done = remaining === 0;
       await this.repo.updateTransfer(tx, transferId, {
         status: done ? 'RECEIVED' : 'PARTIALLY_RECEIVED',
         ...(done ? { receivedAt: new Date(), receivedBy: caller.userId } : {}),
       });
       if (t.restockRequestId !== null) {
-        for (const r of input.lines) {
+        for (const r of lines) {
           const line = t.lines.find((l) => l.lineNo === r.lineNo);
           if (line !== undefined && r.receivedQty > 0)
             await this.repo.updateLine(tx, t.restockRequestId, line.variantId, {
@@ -828,10 +986,7 @@ export class RestockService {
         action: 'transfer.received',
         targetType: 'transfer',
         targetId: transferId,
-        after: {
-          lines: input.lines,
-          closedShort: input.close === true && remaining > 0 ? remaining : 0,
-        },
+        after: { lines, claimNo },
         reason: input.notes ?? null,
       });
     });
@@ -905,7 +1060,9 @@ export class RestockService {
     if (r === null) return;
     for (const l of lines)
       if (l.qty > 0 && r.lines.some((x) => x.variantId === l.variantId))
-        await this.repo.updateLine(tx, requestId, l.variantId, { acceptedQty: { increment: l.qty } });
+        await this.repo.updateLine(tx, requestId, l.variantId, {
+          acceptedQty: { increment: l.qty },
+        });
   }
 
   /** D-74 CN void: the physical quantity goes back to open on the PO. */
@@ -926,18 +1083,32 @@ export class RestockService {
     const after = await this.repo.request(requestId, tx);
     const got = (after?.lines ?? []).some((l) => l.receivedQty > 0);
     if (r.status === 'PARTIALLY_RECEIVED' || r.status === 'RECEIVED')
-      await this.repo.updateRequest(tx, requestId, { status: got ? 'PARTIALLY_RECEIVED' : 'APPROVED' });
+      await this.repo.updateRequest(tx, requestId, {
+        status: got ? 'PARTIALLY_RECEIVED' : 'APPROVED',
+      });
   }
 
   async transfers(
     caller: Caller,
-    q: { status?: string; warehouseId?: string; direction?: 'in' | 'out' },
+    q: {
+      status?: string;
+      warehouseId?: string;
+      direction?: 'in' | 'out';
+      sourceWarehouseId?: string;
+      destWarehouseId?: string;
+      q?: string;
+      from?: string;
+      to?: string;
+    },
     p: Paging,
   ) {
     if (q.warehouseId !== undefined) caller.access.require('inventory.view', q.warehouseId);
     const after = decodeCursor(p.cursor)?.[0];
+    const { from, to, ...rest } = q;
     const rows = await this.repo.transfers(caller.access.scope('inventory.view'), {
-      ...q,
+      ...rest,
+      ...(from === undefined ? {} : { from: new Date(`${from}T00:00:00+05:30`) }),
+      ...(to === undefined ? {} : { to: new Date(Date.parse(`${to}T00:00:00+05:30`) + 86_400_000) }),
       ...(typeof after === 'string' ? { cursor: after } : {}),
       limit: p.limit,
     });
@@ -971,9 +1142,19 @@ export class RestockService {
         batchId: l.batchId,
         batchNo: batches.get(l.batchId) ?? null,
         ownerType: l.ownerType,
+        vendorId: l.vendorId,
         qty: l.qty,
         receivedQty: l.receivedQty,
+        scannedOutQty: l.scannedOutQty,
+        scannedInQty: l.scannedInQty,
+        shortOutQty: l.shortOutQty,
+        claimedQty: l.claimedQty,
+        openQty: l.qty - l.receivedQty - l.claimedQty,
       })),
+      // FR-WMS-16: consignment stock moving between nodes is a movement, never a sale.
+      sorNote: t.lines.some((l) => l.ownerType !== 'FARMX')
+        ? 'Vendor-owned stock: a movement between FarmX nodes, not a sale; title stays with the vendor.'
+        : null,
     };
   }
 
@@ -990,11 +1171,24 @@ export class RestockService {
       source: whs.get(t.sourceWarehouseId) ?? { id: t.sourceWarehouseId, name: null, code: null },
       destination: whs.get(t.destWarehouseId) ?? { id: t.destWarehouseId, name: null, code: null },
       status: t.status,
+      statusLabel: STATUS_LABEL[t.status] ?? t.status,
+      origin: t.origin,
+      reason: t.reason,
+      tripId: t.tripId,
+      createdAt: t.createdAt,
       dispatchedAt: t.dispatchedAt,
+      departedAt: t.departedAt,
       etaAt: t.etaAt,
       receivedAt: t.receivedAt,
+      completedAt: t.completedAt,
+      cancelledAt: t.cancelledAt,
+      cancelReason: t.cancelReason,
       units: t.lines.reduce((s, l) => s + l.qty, 0),
+      scannedOutUnits: t.lines.reduce((s, l) => s + l.scannedOutQty, 0),
+      scannedInUnits: t.lines.reduce((s, l) => s + l.scannedInQty, 0),
       receivedUnits: t.lines.reduce((s, l) => s + l.receivedQty, 0),
+      claimedUnits: t.lines.reduce((s, l) => s + l.claimedQty, 0),
+      version: t.version,
     };
   }
 
@@ -1052,7 +1246,9 @@ export class RestockService {
     lines: { variantId: string; unitPrice?: number | null }[];
   }) {
     if (r.type === 'TRANSFER' && r.lines.some((l) => (l.unitPrice ?? null) !== null))
-      throw new ValidationError([{ path: 'body.lines.unitPrice', message: 'is for procurement requests only' }]);
+      throw new ValidationError([
+        { path: 'body.lines.unitPrice', message: 'is for procurement requests only' },
+      ]);
     if (r.type === 'TRANSFER' && (r.sourceWarehouseId ?? null) === null)
       throw new ValidationError([
         { path: 'body.sourceWarehouseId', message: 'choose the source warehouse' },

@@ -14,6 +14,8 @@ import { emitWarehouseEvent } from '../../adapters/events.js';
 import type { WarehouseScope } from '../../middleware/access.js';
 import type { Caller } from '../../middleware/guards.js';
 import type { Actor } from '../audit/index.js';
+import { isValidGstin } from '@farmx/common/gst';
+
 import { STATE_CODES, stateName } from './warehouses.lookups.js';
 import { type WarehouseUpdate, searchTextOf } from './warehouses.repository.js';
 import { needsReason, nextStatus, setupProgress, setupSteps, usedPct } from './warehouses.rules.js';
@@ -309,6 +311,7 @@ export class WarehousesService {
   async create(caller: Caller, input: CreateWarehouseInput): Promise<WarehouseView> {
     if (!caller.access.isGlobal('warehouse.create')) throw new ForbiddenError();
     this.assertState(input.stateCode);
+    if (input.gstin != null) this.assertGstin(input.gstin, input.stateCode);
     if (input.managerUserId != null)
       await this.authClient.requireStaffUser(input.managerUserId, 'body.managerUserId');
     const code = input.code.trim().toUpperCase();
@@ -331,6 +334,7 @@ export class WarehousesService {
           city: input.city,
           district: input.district,
           stateCode: input.stateCode,
+          gstin: input.gstin ?? null,
           pinCode: input.pinCode,
           latitude: input.latitude ?? null,
           longitude: input.longitude ?? null,
@@ -378,6 +382,7 @@ export class WarehousesService {
     try {
       const updated = await this.runInTransaction(async (tx) => {
         const before = await this.lockedAt(tx, id, expectedVersion);
+        if (rest.gstin != null) this.assertGstin(rest.gstin, rest.stateCode ?? before.stateCode);
         if (rest.type !== undefined && rest.type !== before.type && before.status !== 'SETUP')
           throw new BadRequestError('The type can only change while the warehouse is in setup');
         const type = rest.type ?? before.type;
@@ -647,6 +652,11 @@ export class WarehousesService {
     if ((error.details as { reason?: string } | undefined)?.reason !== undefined) return error;
     if (newCode !== undefined && (await this.repo.codeExists(newCode))) return DUPLICATE_CODE();
     return CENTRAL_EXISTS();
+  }
+
+  private assertGstin(gstin: string, stateCode: string): void {
+    if (!isValidGstin(gstin) || gstin.slice(0, 2) !== stateCode)
+      throw new ValidationError([{ path: 'body.gstin', message: 'is not a valid GSTIN of this state' }]);
   }
 
   private assertState(stateCode: string): void {

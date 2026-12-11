@@ -2,6 +2,9 @@ import type {
   EventEnvelope,
   WarehouseAlertRaisedV1,
   WarehouseBinsFrozenV1,
+  WarehouseColdExcursionEscalatedV1,
+  WarehouseExceptionEscalatedV1,
+  WarehouseSorReturnDueV1,
   WarehouseUserNoticeV1,
 } from '@farmx/infra/events';
 
@@ -50,6 +53,122 @@ export const WAREHOUSE_RULES: Readonly<Record<string, Rule>> = {
           tags: [d.type],
           actionLabel: 'View alert',
           requiresAck: d.severity === 'CRITICAL',
+        },
+      ];
+    },
+  },
+  // D-77 W15: reuses the alert template (title + detail); one push per exception and level.
+  'warehouse.exception_escalated.v1': {
+    needsOrder: false,
+    build: (event: EventEnvelope): NotificationDraft[] => {
+      const d = event.data as WarehouseExceptionEscalatedV1;
+      return [
+        {
+          source: 'event',
+          sourceEventId: event.id,
+          dedupeKey: `warehouse.exception:${d.exceptionId}:${String(d.level)}`,
+          category: 'SYSTEM',
+          priority: d.severity === 'CRITICAL' ? 'CRITICAL' : 'HIGH',
+          app: 'WAREHOUSE',
+          audience: { kind: 'permission', permission: d.permission, warehouseId: d.warehouseId },
+          channels: ['PUSH'],
+          templateKey: 'warehouse.alert_raised',
+          vars: {
+            title: `${d.exNo} escalated (level ${String(d.level)})`,
+            detail: `${d.auto ? 'SLA passed' : 'Escalated by staff'}: ${d.title}`,
+          },
+          entityType: 'wms_exception',
+          entityId: d.exceptionId,
+          data: {
+            entityType: 'wms_exception',
+            entityId: d.exceptionId,
+            warehouseId: d.warehouseId,
+            deepLink: `/exceptions/${d.exceptionId}`,
+          },
+          kind: 'ALERT',
+          tags: [d.type],
+          actionLabel: 'View exception',
+          requiresAck: d.severity === 'CRITICAL',
+        },
+      ];
+    },
+  },
+  // D-77 W19.06: SOR stock near / past its return window, per vendor × warehouse × step × day.
+  'warehouse.sor_return_due.v1': {
+    needsOrder: false,
+    build: (event: EventEnvelope): NotificationDraft[] => {
+      const d = event.data as WarehouseSorReturnDueV1;
+      const rtv = d.step === 'RTV';
+      return [
+        {
+          source: 'event',
+          sourceEventId: event.id,
+          dedupeKey: `warehouse.sor:${d.vendorId}:${d.warehouseId}:${d.step}:${event.occurredAt.slice(0, 10)}`,
+          category: 'SYSTEM',
+          priority: rtv ? 'HIGH' : 'NORMAL',
+          app: 'WAREHOUSE',
+          audience: {
+            kind: 'permission',
+            permission: 'receiving.debit_note_manage',
+            warehouseId: d.warehouseId,
+          },
+          channels: ['PUSH'],
+          templateKey: 'warehouse.alert_raised',
+          vars: rtv
+            ? {
+                title: `Return to vendor drafted for ${String(d.rtvIds.length)} SOR batch(es)`,
+                detail: `${String(d.units)} units passed the return window; approve and dispatch the drafts.`,
+              }
+            : {
+                title: `${String(d.batches)} SOR batch(es) due for return`,
+                detail: `${String(d.units)} units reach the return window from ${d.firstDueOn}.`,
+              },
+          entityType: 'wms_vendor',
+          entityId: d.vendorId,
+          data: {
+            entityType: 'wms_vendor',
+            entityId: d.vendorId,
+            warehouseId: d.warehouseId,
+            deepLink: `/vendors/sor-returns?vendorId=${d.vendorId}`,
+          },
+          kind: 'ALERT',
+          tags: ['SOR_AGEING'],
+          actionLabel: rtv ? 'View returns' : 'View SOR stock',
+          requiresAck: false,
+        },
+      ];
+    },
+  },
+  // D-77 W10: one push per cold excursion and level (alert template).
+  'warehouse.cold_excursion_escalated.v1': {
+    needsOrder: false,
+    build: (event: EventEnvelope): NotificationDraft[] => {
+      const d = event.data as WarehouseColdExcursionEscalatedV1;
+      const critical = d.level >= 2;
+      return [
+        {
+          source: 'event',
+          sourceEventId: event.id,
+          dedupeKey: `warehouse.cold:${d.excursionId}:${String(d.level)}`,
+          category: 'SYSTEM',
+          priority: critical ? 'CRITICAL' : 'HIGH',
+          app: 'WAREHOUSE',
+          audience: { kind: 'permission', permission: 'cold_chain.view', warehouseId: d.warehouseId },
+          channels: ['PUSH'],
+          templateKey: 'warehouse.alert_raised',
+          vars: { title: `${d.excNo}: ${d.title}`, detail: `Peak ${d.peakC} °C` },
+          entityType: 'wms_cold_excursion',
+          entityId: d.excursionId,
+          data: {
+            entityType: 'wms_cold_excursion',
+            entityId: d.excursionId,
+            warehouseId: d.warehouseId,
+            deepLink: `/cold-chain/excursions/${d.excursionId}`,
+          },
+          kind: 'ALERT',
+          tags: ['TEMPERATURE'],
+          actionLabel: 'View excursion',
+          requiresAck: critical,
         },
       ];
     },

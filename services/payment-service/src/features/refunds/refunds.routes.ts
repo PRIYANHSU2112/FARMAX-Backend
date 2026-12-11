@@ -1,3 +1,4 @@
+import { approvalSlaDocs } from '@farmx/common/metrics';
 import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
@@ -146,6 +147,44 @@ export const refundsAdminRoutes: FastifyPluginAsync = async (app) => {
     '/stats',
     { schema: { ...statsSchema, ...routeDocs(DOCS.stats) }, preHandler: admin('payments.view') },
     async (req) => ok(await svc(req).stats(req.query)),
+  );
+  const sla = (queue: string, rule: string) =>
+    routeDocs(
+      approvalSlaDocs({
+        tag: ADMIN_REFUNDS_TAG,
+        queue,
+        permission: 'payments.view',
+        auth: AUTH_ADMIN,
+        rule,
+      }),
+    );
+  app.get<{ Querystring: StatsRange }>(
+    '/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...sla(
+          'refunds to approve',
+          'Entry = a manual refund above the approval limit is raised; decision = approved. SLA one working day.',
+        ),
+      },
+      preHandler: admin('payments.view'),
+    },
+    async (req) => ok(await svc(req).approvalSla(req.query)),
+  );
+  app.get<{ Querystring: StatsRange }>(
+    '/failed/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...sla(
+          'failed refunds',
+          'Entry = the gateway gave up (FAILED_FINAL); decision = retried or closed. SLA one working day.',
+        ),
+      },
+      preHandler: admin('payments.view'),
+    },
+    async (req) => ok(await svc(req).failedSla(req.query)),
   );
   app.get<{ Params: IdParams }>(
     '/:id',

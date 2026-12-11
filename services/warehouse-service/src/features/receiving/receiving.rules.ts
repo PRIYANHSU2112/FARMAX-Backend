@@ -207,7 +207,11 @@ export const parseGs1 = (
       ? `20${e.slice(0, 2)}-${e.slice(2, 4)}-${
           // GS1: day 00 = last day of that month
           e.slice(4, 6) === '00'
-            ? String(new Date(Date.UTC(2000 + Number(e.slice(0, 2)), Number(e.slice(2, 4)), 0)).getUTCDate())
+            ? String(
+                new Date(
+                  Date.UTC(2000 + Number(e.slice(0, 2)), Number(e.slice(2, 4)), 0),
+                ).getUTCDate(),
+              )
             : e.slice(4, 6)
         }`
       : null;
@@ -266,8 +270,10 @@ export const scorecard = (x: ScoreInput, t: ScoreTargets = DEFAULT_TARGETS) => {
     lower(rejectionPct, t.rejectionPct),
     higher(expiryQualityPct, t.expiryQualityPct),
   ].filter((p): p is number => p !== null);
-  const score = parts.length === 0 ? null : Math.round((parts.reduce((s, p) => s + p, 0) / parts.length) * 4);
-  const band = score === null ? null : score >= 90 ? 'A' : score >= 75 ? 'B' : score >= 60 ? 'C' : 'D';
+  const score =
+    parts.length === 0 ? null : Math.round((parts.reduce((s, p) => s + p, 0) / parts.length) * 4);
+  const band =
+    score === null ? null : score >= 90 ? 'A' : score >= 75 ? 'B' : score >= 60 ? 'C' : 'D';
   return {
     otifPct,
     receiptVariancePct,

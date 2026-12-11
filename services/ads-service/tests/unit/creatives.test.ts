@@ -5,7 +5,7 @@ import {
   addBusinessMinutes,
   businessMinutesBetween,
   calendarOf,
-} from '../../src/adapters/business-time.js';
+} from '@farmx/common/time';
 import {
   type Layers,
   type ReviewTerm,

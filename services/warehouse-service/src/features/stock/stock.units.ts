@@ -12,7 +12,12 @@ import { COLUMN, qrPrefix, type StockStatus } from './stock.rules.js';
  * units. All writes run in the caller's transaction.
  */
 export class StockUnits {
-  constructor(private readonly deps: Pick<Cradle, 'stockUnitsRepository' | 'stockRepository' | 'labelsService'>) {}
+  constructor(
+    private readonly deps: Pick<
+      Cradle,
+      'stockUnitsRepository' | 'stockRepository' | 'labelsService'
+    >,
+  ) {}
 
   private get repo() {
     return this.deps.stockUnitsRepository;
@@ -28,7 +33,10 @@ export class StockUnits {
     positionId: string,
     codes: readonly string[],
     shipmentId: string,
-  ): Promise<{ ok: true } | { ok: false; reason: 'WRONG_BIN' | 'WRONG_BATCH' | 'UNIT_TAKEN'; codes: string[] }> {
+  ): Promise<
+    | { ok: true }
+    | { ok: false; reason: 'WRONG_BIN' | 'WRONG_BATCH' | 'UNIT_TAKEN'; codes: string[] }
+  > {
     const [p] = await this.deps.stockRepository.lockPositions(tx, [positionId]);
     if (p === undefined) throw new NotFoundError('Stock position');
     const units = await this.repo.lockForPick(tx, codes);
@@ -36,17 +44,24 @@ export class StockUnits {
     if (missing.length > 0) return { ok: false, reason: 'UNIT_TAKEN', codes: missing };
     const batch = units.filter((u) => u.batchId !== p.batchId).map((u) => u.qrCode);
     if (batch.length > 0) return { ok: false, reason: 'WRONG_BATCH', codes: batch };
-    const place = units.filter((u) => u.warehouseId !== p.warehouseId || u.binId !== p.binId).map((u) => u.qrCode);
+    const place = units
+      .filter((u) => u.warehouseId !== p.warehouseId || u.binId !== p.binId)
+      .map((u) => u.qrCode);
     if (place.length > 0) return { ok: false, reason: 'WRONG_BIN', codes: place };
     const taken = units
-      .filter((u) => u.ownerType !== p.ownerType || !(u.status === 'AVAILABLE' || (u.status === 'RESERVED' && u.shipmentId === shipmentId)))
+      .filter(
+        (u) =>
+          u.ownerType !== p.ownerType ||
+          !(u.status === 'AVAILABLE' || (u.status === 'RESERVED' && u.shipmentId === shipmentId)),
+      )
       .map((u) => u.qrCode);
     if (taken.length > 0) return { ok: false, reason: 'UNIT_TAKEN', codes: taken };
     const avail = units.filter((u) => u.status === 'AVAILABLE').map((u) => u.qrCode);
     if (avail.length > 0) {
       const r = await this.repo.swapReserved(tx, p, avail, shipmentId);
       if (!r.ok) return { ok: false, reason: 'UNIT_TAKEN', codes: avail };
-      if (r.parents.length > 0) await this.deps.labelsService.unitsMoved(tx, [...new Set(r.parents)]);
+      if (r.parents.length > 0)
+        await this.deps.labelsService.unitsMoved(tx, [...new Set(r.parents)]);
     }
     return { ok: true };
   }
@@ -54,7 +69,10 @@ export class StockUnits {
   /** D-75 pack scan: the codes that are not PICKED units of this shipment (rows locked). */
   async notPickedFor(tx: Tx, codes: readonly string[], shipmentId: string): Promise<string[]> {
     const units = await this.repo.lockForPick(tx, codes);
-    return codes.filter((c) => !units.some((u) => u.qrCode === c && u.status === 'PICKED' && u.shipmentId === shipmentId));
+    return codes.filter(
+      (c) =>
+        !units.some((u) => u.qrCode === c && u.status === 'PICKED' && u.shipmentId === shipmentId),
+    );
   }
 
   /**
@@ -64,7 +82,14 @@ export class StockUnits {
    */
   async labelLine(
     tx: Tx,
-    c: { jobId: string; batchId: string; warehouseId: string; qty: number; parentPrefix: string | null; leafPer: number },
+    c: {
+      jobId: string;
+      batchId: string;
+      warehouseId: string;
+      qty: number;
+      parentPrefix: string | null;
+      leafPer: number;
+    },
   ): Promise<number> {
     const r = this.deps.stockRepository;
     const positions = await r.lockPositions(tx, await this.repo.batchPositionIds(tx, c.batchId));
@@ -81,7 +106,11 @@ export class StockUnits {
   ): Promise<void> {
     const r = this.deps.stockRepository;
     const [variant] = await r.variants([batch.variantId], tx);
-    const prefix = qrPrefix(batch.batchNo, variant?.sku ?? 'SKU', await r.batchNoShared(tx, batch.batchNo, batch.variantId));
+    const prefix = qrPrefix(
+      batch.batchNo,
+      variant?.sku ?? 'SKU',
+      await r.batchNoShared(tx, batch.batchNo, batch.variantId),
+    );
     let seq = await r.maxUnitSeq(tx, batch.id);
     for (const p of positions)
       for (const [status, col] of Object.entries(COLUMN) as [StockStatus, keyof PositionRow][]) {

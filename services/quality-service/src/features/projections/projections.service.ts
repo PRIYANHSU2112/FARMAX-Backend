@@ -70,8 +70,9 @@ export class ProjectionsService {
     return this.repo.insertVariantIfMissing(fromProduct(f));
   }
 
-  async variants(ids: readonly string[]) {
-    return new Map((await this.repo.variants([...new Set(ids)])).map((v) => [v.variantId, v]));
+  /** Pass `tx` inside a transaction that holds row locks (no pool read while locked). */
+  async variants(ids: readonly string[], tx?: Tx) {
+    return new Map((await this.repo.variants([...new Set(ids)], tx)).map((v) => [v.variantId, v]));
   }
   variantIdsMatching(term: string, take = 500) {
     return this.repo.variantIdsMatching(term, take);

@@ -40,11 +40,11 @@ export class ProjectionsRepository {
       INSERT INTO "order_variant_projections"
         ("variantId", "productId", "sku", "name", "categoryId", "categoryPath", "brandId", "hsnCode",
          "gstRate", "temperatureClass", "isActive", "minOrderQty", "maxOrderQty",
-         "isPrescriptionRequired", "factsVersion", "factsAt", "updatedAt")
+         "isPrescriptionRequired", "factsVersion", "factsAt", "listedAt", "updatedAt")
       VALUES (${f.variantId}::uuid, ${f.productId}::uuid, ${f.sku}, ${f.name}, ${f.categoryId}::uuid,
          ${f.categoryPath}::uuid[], ${f.brandId}::uuid, ${f.hsnCode}, ${f.gstRate}::numeric,
          ${f.temperatureClass}, ${f.isActive}, ${f.minOrderQty}, ${f.maxOrderQty},
-         ${f.isPrescriptionRequired}, ${version}, ${at}, now())
+         ${f.isPrescriptionRequired}, ${version}, ${at}, ${f.isActive ? at : null}, now())
       ON CONFLICT ("variantId") DO UPDATE SET
         "productId" = EXCLUDED."productId", "sku" = EXCLUDED."sku", "name" = EXCLUDED."name",
         "categoryId" = EXCLUDED."categoryId", "categoryPath" = EXCLUDED."categoryPath",
@@ -52,7 +52,9 @@ export class ProjectionsRepository {
         "temperatureClass" = EXCLUDED."temperatureClass", "isActive" = EXCLUDED."isActive",
         "minOrderQty" = EXCLUDED."minOrderQty", "maxOrderQty" = EXCLUDED."maxOrderQty",
         "isPrescriptionRequired" = EXCLUDED."isPrescriptionRequired",
-        "factsVersion" = EXCLUDED."factsVersion", "factsAt" = EXCLUDED."factsAt", "updatedAt" = now()
+        "factsVersion" = EXCLUDED."factsVersion", "factsAt" = EXCLUDED."factsAt",
+        -- D-76 #14: the first active event sets the listing time; later ones never move it.
+        "listedAt" = COALESCE("order_variant_projections"."listedAt", EXCLUDED."listedAt"), "updatedAt" = now()
       WHERE "order_variant_projections"."factsVersion" < EXCLUDED."factsVersion"
          OR ("order_variant_projections"."factsVersion" = EXCLUDED."factsVersion"
              AND ("order_variant_projections"."factsAt" IS NULL
@@ -163,6 +165,14 @@ export class ProjectionsRepository {
           (COUNT(*) FILTER (WHERE "variantId" = ANY(${sold as string[]}::uuid[])))::int AS "sold"
         FROM "order_variant_projections" WHERE "isActive"
         GROUP BY 1 ORDER BY 2 DESC, 1`,
+    );
+  }
+
+  /** D-76 #14: listing time of the variants listed since the column exists. */
+  async listed(): Promise<{ variantId: string; listedAt: Date }[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<{ variantId: string; listedAt: Date }[]>`
+        SELECT "variantId", "listedAt" FROM "order_variant_projections" WHERE "listedAt" IS NOT NULL`,
     );
   }
 

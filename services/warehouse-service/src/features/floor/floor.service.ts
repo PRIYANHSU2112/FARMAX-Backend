@@ -47,7 +47,9 @@ export class FloorService {
   }
 
   async staleMinutes(warehouseId: string): Promise<number> {
-    const v = (await this.deps.stockSettings.raw(['floor.staleMinutes'], warehouseId)).get('floor.staleMinutes');
+    const v = (await this.deps.stockSettings.raw(['floor.staleMinutes'], warehouseId)).get(
+      'floor.staleMinutes',
+    );
     return typeof v === 'number' && v > 0 ? v : DEFAULT_STALE_MINUTES;
   }
 
@@ -68,26 +70,49 @@ export class FloorService {
       updatedBy: row?.updatedBy ?? null,
       updatedAt: row?.updatedAt.toISOString() ?? null,
       isDefault: row === null,
-      rules: strategyView(row === null ? DEFAULT_STRATEGY : (row.rules as unknown as StrategyRule[])),
+      rules: strategyView(
+        row === null ? DEFAULT_STRATEGY : (row.rules as unknown as StrategyRule[]),
+      ),
       catalogue: STRATEGY_TYPES,
       note: 'Compatibility (temperature, category, secure / food-grade / hazard zones, storage rules, capacity) is always checked first; the strategy only orders compatible bins.',
     };
   }
 
-  async setStrategy(caller: Caller, warehouseId: string, input: { expectedVersion: number; rules: StrategyRule[] }) {
+  async setStrategy(
+    caller: Caller,
+    warehouseId: string,
+    input: { expectedVersion: number; rules: StrategyRule[] },
+  ) {
     await this.deps.warehousesService.requireVisible(caller, warehouseId, 'warehouse.configure');
     const issues = strategyIssues(input.rules);
-    if (issues.length > 0) throw new ValidationError(issues.map((message) => ({ path: 'body.rules', message })));
+    if (issues.length > 0)
+      throw new ValidationError(issues.map((message) => ({ path: 'body.rules', message })));
     await this.deps.runInTransaction(async (tx) => {
       const auditNo = await this.deps.stockService.nextDocNo(tx, 'RULE');
-      const rules = input.rules.map((r) => ({ type: r.type, priority: r.priority, enabled: r.enabled, ...(r.params === undefined ? {} : { params: r.params }) }));
-      await this.repo.saveStrategy(tx, warehouseId, rules, input.expectedVersion, auditNo, caller.userId);
-      await this.deps.auditService.record(tx, { userId: caller.userId, ip: caller.ip, requestId: caller.requestId }, {
-        action: 'putaway.strategy_updated',
-        targetType: 'putaway_strategy',
-        targetId: warehouseId,
-        after: { auditNo, rules },
-      });
+      const rules = input.rules.map((r) => ({
+        type: r.type,
+        priority: r.priority,
+        enabled: r.enabled,
+        ...(r.params === undefined ? {} : { params: r.params }),
+      }));
+      await this.repo.saveStrategy(
+        tx,
+        warehouseId,
+        rules,
+        input.expectedVersion,
+        auditNo,
+        caller.userId,
+      );
+      await this.deps.auditService.record(
+        tx,
+        { userId: caller.userId, ip: caller.ip, requestId: caller.requestId },
+        {
+          action: 'putaway.strategy_updated',
+          targetType: 'putaway_strategy',
+          targetId: warehouseId,
+          after: { auditNo, rules },
+        },
+      );
     });
     return this.strategy(caller, warehouseId, 'warehouse.configure');
   }
@@ -96,9 +121,13 @@ export class FloorService {
 
   /** Open floor tasks per assignee (operator picker load). Counts join in W13. */
   async load(warehouseId: string) {
-    const [m, counts] = await Promise.all([this.repo.load(warehouseId), this.deps.countsService.load(warehouseId)]);
+    const [m, counts] = await Promise.all([
+      this.repo.load(warehouseId),
+      this.deps.countsService.load(warehouseId),
+    ]);
     const out = new Map([...m].map(([u, k]) => [u, { ...k, COUNT: counts.get(u) ?? 0 }]));
-    for (const [u, n] of counts) if (!out.has(u)) out.set(u, { PUTAWAY: 0, REPLENISH: 0, BIN_TRANSFER: 0, COUNT: n });
+    for (const [u, n] of counts)
+      if (!out.has(u)) out.set(u, { PUTAWAY: 0, REPLENISH: 0, BIN_TRANSFER: 0, COUNT: n });
     return out;
   }
 
@@ -117,7 +146,9 @@ export class FloorService {
     ]);
     // D-75 06.M01: open pick tasks show their first lines (bin, pallet, image) on the phone.
     const first = await this.deps.fulfilmentPicking.firstLines(
-      pick.filter((t) => t.status === 'OPEN' || t.status === 'IN_PROGRESS').map((t) => t.shipmentId),
+      pick
+        .filter((t) => t.status === 'OPEN' || t.status === 'IN_PROGRESS')
+        .map((t) => t.shipmentId),
     );
     const rows = [
       ...pick.map((t) => ({
@@ -145,7 +176,12 @@ export class FloorService {
         dueAt: null,
         createdAt: t.createdAt.toISOString(),
         completedAt: t.completedAt?.toISOString() ?? null,
-        deepLink: t.kind === 'PUTAWAY' ? `/putaway/tasks/${t.id}` : t.kind === 'REPLENISH' ? `/replenishment/tasks/${t.id}` : `/bin-transfers/${t.id}`,
+        deepLink:
+          t.kind === 'PUTAWAY'
+            ? `/putaway/tasks/${t.id}`
+            : t.kind === 'REPLENISH'
+              ? `/replenishment/tasks/${t.id}`
+              : `/bin-transfers/${t.id}`,
       })),
       ...counts.map((c) => ({
         source: 'COUNT' as const,
@@ -154,7 +190,13 @@ export class FloorService {
         warehouseId: c.warehouseId,
         status: c.status,
         priority: 'NORMAL',
-        label: c.open ? (c.status === 'RECOUNT' ? 'Recount' : c.status === 'SCHEDULED' ? 'To freeze' : 'To count') : 'Submitted',
+        label: c.open
+          ? c.status === 'RECOUNT'
+            ? 'Recount'
+            : c.status === 'SCHEDULED'
+              ? 'To freeze'
+              : 'To count'
+          : 'Submitted',
         dueAt: c.dueAt?.toISOString() ?? null,
         createdAt: c.createdAt.toISOString(),
         completedAt: c.submittedAt?.toISOString() ?? null,
@@ -163,7 +205,9 @@ export class FloorService {
       })),
     ];
     const done = (r: { status: string; open?: boolean }) =>
-      r.open === undefined ? r.status === 'DONE' || r.status === 'COMPLETED' || r.status === 'CANCELLED' : !r.open;
+      r.open === undefined
+        ? r.status === 'DONE' || r.status === 'COMPLETED' || r.status === 'CANCELLED'
+        : !r.open;
     return {
       open: rows.filter((r) => !done(r)),
       doneToday: rows.filter((r) => done(r)),
@@ -204,7 +248,12 @@ export class FloorService {
     this.noted.set(warehouseId, now);
     const bucket = Math.floor(now / REPLENISH_WINDOW_MS);
     void this.deps.jobsRuntime
-      .enqueue('replenish-scan', { warehouseId }, `rp-${warehouseId}-${bucket}`, REPLENISH_WINDOW_MS)
+      .enqueue(
+        'replenish-scan',
+        { warehouseId },
+        `rp-${warehouseId}-${bucket}`,
+        REPLENISH_WINDOW_MS,
+      )
       .catch((e: unknown) => {
         this.deps.logger.warn({ err: e, warehouseId }, 'replenish-scan enqueue failed');
       });

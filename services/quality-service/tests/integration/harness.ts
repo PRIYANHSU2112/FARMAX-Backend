@@ -92,6 +92,7 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
     productClient: asValue({ variantFacts: () => Promise.resolve([]) } as never),
     warehouseClient: asValue({
       unitTrace: (qr: string) => Promise.resolve(traces.get(qr) ?? null),
+      batchStock: () => Promise.resolve(null),
     } as never),
   });
   await app.ready();

@@ -1,3 +1,5 @@
+import type { StatsRange } from '@farmx/common/stats';
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import {
   ConflictError,
   ForbiddenError,
@@ -30,6 +32,7 @@ type Deps = Pick<
   | 'invoicesService'
   | 'paymentsService'
   | 'bookingsLifecycle'
+  | 'config'
 >;
 
 export type CreateAdjustmentInput =
@@ -119,6 +122,15 @@ const CREDITABLE = new Set([
  */
 export class AdjustmentsService {
   constructor(private readonly deps: Deps) {}
+
+  /** D-76 #74: ad credits and refunds waiting for a second person (one working day). */
+  approvalSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.adjustmentsRepository.slaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
+  }
 
   /** Under-delivery incidents (reports / insights features). */
   get reportReads(): Pick<Cradle['adjustmentsRepository'], 'underDeliveryCount'> {

@@ -49,9 +49,7 @@ const toUse = (r: BinUseRow): BinUse => ({
  * Occupancy is computed from positions at read time (decision 13).
  */
 export class StockBins {
-  constructor(
-    private readonly deps: Pick<Cradle, 'stockBinsRepository' | 'stockRepository'>,
-  ) {}
+  constructor(private readonly deps: Pick<Cradle, 'stockBinsRepository' | 'stockRepository'>) {}
 
   static readonly EMPTY = EMPTY;
 
@@ -94,7 +92,12 @@ export class StockBins {
   }
 
   /** Positions of a batch at a warehouse in one bin (null = unbinned), locked in id order. */
-  lockAt(tx: Tx, warehouseId: string, batchId: string, binId: string | null): Promise<PositionRow[]> {
+  lockAt(
+    tx: Tx,
+    warehouseId: string,
+    batchId: string,
+    binId: string | null,
+  ): Promise<PositionRow[]> {
     return this.deps.stockRepository.lockBatchPositions(tx, warehouseId, batchId, binId);
   }
 
@@ -103,15 +106,35 @@ export class StockBins {
    * bins' positions (id order, like the engine), inserts one open freeze per bin and returns the
    * positions as the snapshot. A bin another count froze → 409 BIN_ALREADY_FROZEN.
    */
-  async freeze(tx: Tx, warehouseId: string, binIds: readonly string[], countTaskId: string, userId: string): Promise<PositionRow[]> {
+  async freeze(
+    tx: Tx,
+    warehouseId: string,
+    binIds: readonly string[],
+    countTaskId: string,
+    userId: string,
+  ): Promise<PositionRow[]> {
     const positions = await this.deps.stockRepository.lockInBins(tx, binIds);
-    const clash = await this.deps.stockBinsRepository.freeze(tx, warehouseId, binIds, countTaskId, userId);
+    const clash = await this.deps.stockBinsRepository.freeze(
+      tx,
+      warehouseId,
+      binIds,
+      countTaskId,
+      userId,
+    );
     if (clash.length > 0)
-      throw new ConflictError('Some bins are already frozen by another count', { details: { reason: 'BIN_ALREADY_FROZEN', binIds: clash } });
+      throw new ConflictError('Some bins are already frozen by another count', {
+        details: { reason: 'BIN_ALREADY_FROZEN', binIds: clash },
+      });
     return positions;
   }
 
-  releaseFreezes(tx: Tx, countTaskId: string, binIds: readonly string[] | null, reason: string, userId: string | null) {
+  releaseFreezes(
+    tx: Tx,
+    countTaskId: string,
+    binIds: readonly string[] | null,
+    reason: string,
+    userId: string | null,
+  ) {
     return this.deps.stockBinsRepository.releaseFreezes(tx, countTaskId, binIds, reason, userId);
   }
 

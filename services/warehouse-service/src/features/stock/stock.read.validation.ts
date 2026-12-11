@@ -26,7 +26,10 @@ export const byCategoryQuery = {
 };
 
 export const matrixQuery = {
-  querystring: Joi.object({ groupBy: Joi.string().valid('category', 'brandCategory').default('category'), fresh: FRESH }),
+  querystring: Joi.object({
+    groupBy: Joi.string().valid('category', 'brandCategory').default('category'),
+    fresh: FRESH,
+  }),
 };
 
 /** Bucket edges in days, ascending, e.g. "30,60,90" (≤ 6 edges). */
@@ -37,7 +40,9 @@ export const ageingQuery = {
 export const ownershipAgeingQuery = {
   querystring: Joi.object({
     warehouseId: ID,
-    owner: Joi.string().valid(...OWNER_TYPES).default('SOR'),
+    owner: Joi.string()
+      .valid(...OWNER_TYPES)
+      .default('SOR'),
     buckets: BUCKETS.default('30,60,90'),
     fresh: FRESH,
   }),
@@ -45,7 +50,9 @@ export const ownershipAgeingQuery = {
 export const ownershipVendorsQuery = {
   querystring: Joi.object({
     warehouseId: ID,
-    owner: Joi.string().valid(...OWNER_TYPES).default('SOR'),
+    owner: Joi.string()
+      .valid(...OWNER_TYPES)
+      .default('SOR'),
     q: Q,
     cursor: PAGING.cursor,
     limit: PAGING.limit,

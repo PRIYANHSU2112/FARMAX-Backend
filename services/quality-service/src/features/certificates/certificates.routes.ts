@@ -30,6 +30,12 @@ export const certificatesRoutes: FastifyPluginAsync = async (app) => {
     { schema: { ...V.watchSchema, ...routeDocs(D.watch) }, preHandler: customerWrite },
     async (req) => ok(await svc(req).watch(customerOf(req), req.params.cnNo, req.body.watch)),
   );
+  app.post<{ Params: { decisionId: string } }>(
+    '/recalls/:decisionId/ack',
+    { schema: { ...V.recallAckSchema, ...routeDocs(D.recallAck) }, preHandler: customerWrite },
+    async (req) =>
+      ok(await req.diScope.resolve('recallsService').ack(customerOf(req).userId, req.params.decisionId)),
+  );
 };
 
 /** Public `/verify/:code` (verify.farmx.in): no login. */

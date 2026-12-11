@@ -4,7 +4,13 @@ import { type Tx, cursorArgs, isUniqueViolation, toPage, withPrismaErrors } from
 import type { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
-import type { AttemptView, PaymentListQuery, PaymentRow, PaymentGroup } from './payments.types.js';
+import type {
+  AttemptView,
+  PaymentGroup,
+  PaymentListQuery,
+  PaymentRow,
+  RailRow,
+} from './payments.types.js';
 
 /** Statuses that occupy the one-live-payment-per-order slot (partial unique index). */
 const LIVE: PaymentRow['status'][] = [
@@ -26,6 +32,31 @@ export class PaymentsRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /**
+   * D-76 #49: gateway attempts first seen in [gte, lt), one per gateway payment id, by method.
+   * ok = captured (or later refunded); failed = failed and never captured; still-open attempts are
+   * neither. FarmX wallet debits (source `wallet`) are not a rail. A limit failure = a failed
+   * attempt whose gateway code or reason mentions a limit.
+   */
+  async rails(gte: Date, lt: Date): Promise<RailRow[]> {
+    return await this.db.$queryRaw<RailRow[]>`
+      SELECT COALESCE(a."method", 'unknown') AS "method",
+        count(*) FILTER (WHERE a.ok)::int AS ok,
+        count(*) FILTER (WHERE a.failed AND NOT a.ok)::int AS failed,
+        count(*) FILTER (WHERE a."limitHit" AND NOT a.ok)::int AS "limitFailures"
+      FROM (
+        SELECT "providerPaymentId", max("method") AS "method",
+          bool_or("status" IN ('captured', 'refunded')) AS ok,
+          bool_or("status" = 'failed') AS failed,
+          bool_or("status" = 'failed'
+            AND concat_ws(' ', "errorCode", "errorReason") ILIKE '%limit%') AS "limitHit"
+        FROM "payment_attempts"
+        WHERE "createdAt" >= ${gte} AND "createdAt" < ${lt} AND "source" <> 'wallet'
+        GROUP BY "providerPaymentId"
+      ) a
+      GROUP BY 1`;
   }
 
   /** D-57b W3.18 reconciliation SLA: payments created in a period, by outcome + capture latency. */

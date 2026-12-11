@@ -146,3 +146,39 @@ model InvoiceSequence {
   @@id([sellerGstin, series, fy])
   @@map("invoice_sequences")
 }
+
+enum EInvoiceStatus {
+  DRAFT
+  PENDING
+  GENERATED
+  FAILED
+  CANCELLED
+}
+
+/// D-77 W20.02: IRN workflow of a B2B tax document (buyer GSTIN present), one row per document,
+/// created with it. The IRN, ack and signed QR land on the document itself (mutable columns of the
+/// immutability trigger); this row keeps status, attempts, last error and the cancel.
+model EInvoice {
+  taxDocumentId String         @id @db.Uuid
+  docNo         String         @db.VarChar(16)
+  docType       TaxDocumentType
+  orderId       String         @db.Uuid
+  buyerGstin    String         @db.Char(15)
+  totalPaise    BigInt
+  issuedAt      DateTime
+  status        EInvoiceStatus @default(DRAFT)
+  attempts      Int            @default(0)
+  lastError     String?        @db.VarChar(500)
+  submittedBy   String?        @db.Uuid
+  generatedAt   DateTime?
+  cancelledBy   String?        @db.Uuid
+  cancelledAt   DateTime?
+  cancelReason  String?        @db.VarChar(300)
+  version       Int            @default(0)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  @@index([status, issuedAt(sort: Desc), taxDocumentId])
+  @@index([issuedAt(sort: Desc), taxDocumentId])
+  @@map("order_einvoices")
+}

@@ -18,6 +18,14 @@ export class ReleaseRepository {
   ensureState(tx: Tx, batchId: string) {
     return tx.qaBatchState.upsert({ where: { batchId }, create: { batchId }, update: {} });
   }
+  /** D-76: locks the row and bumps `certSeq`, so a later emit reads a later certificate state. */
+  nextCertSeq(tx: Tx, batchId: string) {
+    return tx.qaBatchState.upsert({
+      where: { batchId },
+      create: { batchId, certSeq: 1 },
+      update: { certSeq: { increment: 1 } },
+    });
+  }
   ensureStates(tx: Tx, batchIds: readonly string[]) {
     return tx.qaBatchState.createMany({
       data: batchIds.map((batchId) => ({ batchId })),
@@ -140,11 +148,70 @@ export class ReleaseRepository {
 
   // ── notices ──
   /** True when this (decision, user) notice is new. */
-  async insertNotice(tx: Tx, decisionId: string, userId: string): Promise<boolean> {
+  async insertNotice(tx: Tx, decisionId: string, userId: string, orderNo: string | null): Promise<boolean> {
     const r = await tx.qaNotice.createMany({
-      data: [{ decisionId, userId }],
+      data: [{ decisionId, userId, orderNo }],
       skipDuplicates: true,
     });
     return r.count > 0;
+  }
+
+  // ── D-77 recall cases + notices ──
+  createRecall(tx: Tx, data: Prisma.QaRecallUncheckedCreateInput) {
+    return tx.qaRecall.create({ data });
+  }
+  recall(id: string, tx?: Tx) {
+    return (tx ?? this.deps.db).qaRecall.findUnique({ where: { id } });
+  }
+  async lockRecall(tx: Tx, id: string) {
+    await tx.$queryRaw`SELECT 1 FROM "quality_recalls" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    return tx.qaRecall.findUnique({ where: { id } });
+  }
+  async updateRecall(tx: Tx, id: string, data: Prisma.QaRecallUncheckedUpdateInput) {
+    await tx.qaRecall.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
+  }
+  openRecall(tx: Tx, batchId: string) {
+    return tx.qaRecall.findFirst({ where: { batchId, status: { in: ['PENDING_APPROVAL', 'APPROVED'] } } });
+  }
+  recalls(q: { status?: string; batchId?: string; cursor?: string; limit: number }) {
+    return this.deps.db.qaRecall.findMany({
+      where: {
+        ...(q.status === undefined ? {} : { status: q.status as 'PENDING_APPROVAL' }),
+        ...(q.batchId === undefined ? {} : { batchId: q.batchId }),
+        ...(q.cursor === undefined ? {} : { id: { lt: q.cursor } }),
+      },
+      orderBy: { id: 'desc' },
+      take: q.limit + 1,
+    });
+  }
+  batchBuyers(batchId: string) {
+    return this.deps.db.qaBatchBuyer.findMany({
+      where: { batchId },
+      select: { shipmentId: true, customerUserId: true, orderId: true, orderNo: true, warehouseId: true, qty: true, dispatchedAt: true },
+      orderBy: { dispatchedAt: 'asc' },
+      take: 5000,
+    });
+  }
+  notices(decisionId: string) {
+    return this.deps.db.qaNotice.findMany({ where: { decisionId }, orderBy: { sentAt: 'asc' } });
+  }
+  async noticeCounts(decisionIds: readonly string[], tx?: Tx): Promise<Map<string, { total: number; acked: number }>> {
+    if (decisionIds.length === 0) return new Map();
+    const rows = await (tx ?? this.deps.db).$queryRaw<{ decisionId: string; total: number; acked: number }[]>`
+      SELECT "decisionId", count(*)::int AS total, count("ackAt")::int AS acked
+      FROM "quality_notices" WHERE "decisionId" = ANY(${[...decisionIds]}::uuid[]) GROUP BY "decisionId"`;
+    return new Map(rows.map((r) => [r.decisionId, { total: r.total, acked: r.acked }]));
+  }
+  /** Unacknowledged notices last sent ≥ 10 minutes ago, marked re-sent in the same statement. */
+  resendDue(tx: Tx, decisionId: string) {
+    return tx.$queryRaw<{ userId: string; orderNo: string | null; resendCount: number }[]>`
+      UPDATE "quality_notices" SET "resendCount" = "resendCount" + 1, "lastSentAt" = now() AT TIME ZONE 'UTC'
+      WHERE "decisionId" = ${decisionId}::uuid AND "ackAt" IS NULL AND "lastSentAt" < (now() AT TIME ZONE 'UTC') - interval '10 minutes'
+      RETURNING "userId", "orderNo", "resendCount"`;
+  }
+  /** Buyer acknowledgement (idempotent). False when the buyer had no notice of that recall. */
+  async ackNotice(decisionId: string, userId: string): Promise<boolean> {
+    await this.deps.db.qaNotice.updateMany({ where: { decisionId, userId, ackAt: null }, data: { ackAt: new Date() } });
+    return (await this.deps.db.qaNotice.count({ where: { decisionId, userId } })) > 0;
   }
 }

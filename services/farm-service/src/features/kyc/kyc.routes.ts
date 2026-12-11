@@ -1,3 +1,5 @@
+import { approvalSlaDocs } from '@farmx/common/metrics';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { ok } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync } from 'fastify';
@@ -99,6 +101,24 @@ export const kycRoutes: FastifyPluginAsync = async (app) => {
 /** Mounted at `/admin/farms`. */
 export const kycAdminRoutes: FastifyPluginAsync = async (app) => {
   const guard = admin('customers.verify');
+  app.get<{ Querystring: StatsRange }>(
+    '/kyc/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: KYC_DOCS.adminDocs.tag,
+            queue: 'KYC documents',
+            permission: 'customers.view',
+            rule: 'Entry = a document is uploaded; decision = accepted or rejected. A document replaced before review is left out. SLA one working day.',
+          }),
+        ),
+      },
+      preHandler: admin('customers.view'),
+    },
+    async (req) => ok(await req.diScope.resolve('kycService').reviewSla(req.query)),
+  );
   app.get<{ Params: P }>(
     '/:id/kyc/documents',
     { schema: { ...adminDocsSchema, ...routeDocs(KYC_DOCS.adminDocs) }, preHandler: guard },

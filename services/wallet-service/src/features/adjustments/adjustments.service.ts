@@ -1,4 +1,5 @@
 import { type StatsRange, istRange, sumCounts, toCounts } from '@farmx/common/stats';
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import { randomBytes } from 'node:crypto';
 
 import { AppError, ErrorCode, ForbiddenError, NotFoundError } from '@farmx/common/errors';
@@ -26,6 +27,7 @@ type Deps = Pick<
   | 'rewardsService'
   | 'settingsService'
   | 'auditService'
+  | 'config'
 >;
 
 const yymmdd = (d = new Date()) => d.toISOString().slice(2, 10).replaceAll('-', '');
@@ -204,6 +206,15 @@ export class AdjustmentsService {
   }
 
   /** Adjustments requested on India days `from` … `to`. */
+  /** D-76 #74: wallet adjustments waiting for a second person (one working day). */
+  approvalSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.adjustmentsRepository.slaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
+  }
+
   async stats(range: StatsRange): Promise<AdjustmentStats> {
     const rows = await this.deps.adjustmentsRepository.stats(istRange(range));
     return {

@@ -1,3 +1,5 @@
+import type { StatsRange } from '@farmx/common/stats';
+import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import {
   ConflictError,
   ForbiddenError,
@@ -68,6 +70,7 @@ type Deps = Pick<
   | 'auditService'
   | 'redis'
   | 'logger'
+  | 'config'
 >;
 
 type RefType = 'CATEGORY' | 'BRAND';
@@ -133,6 +136,15 @@ export class ProductsService {
   }
 
   // ── Reads ──
+
+  /** D-76 #74: products waiting for review (one working day). */
+  reviewSla(range: StatsRange): Promise<ApprovalSla> {
+    return approvalSlaOf(
+      range,
+      (gte, lt) => this.deps.productsRepository.reviewSlaRows(gte, lt),
+      this.deps.config.SLA_HOLIDAYS,
+    );
+  }
 
   stats(): Promise<ProductStats> {
     return this.repo.adminStats();
@@ -494,9 +506,11 @@ export class ProductsService {
         to,
         action === 'submit'
           ? { submittedAt: now, submittedByUserId: actor.userId }
-          : action === 'approve' || action === 'reinstate'
-            ? { publishedAt: now, publishedByUserId: actor.userId }
-            : {},
+          : action === 'approve'
+            ? { publishedAt: now, publishedByUserId: actor.userId, approvedAt: now }
+            : action === 'reinstate'
+              ? { publishedAt: now, publishedByUserId: actor.userId }
+              : {},
         actor.userId,
       );
       await this.deps.auditService.record(tx, actor, {

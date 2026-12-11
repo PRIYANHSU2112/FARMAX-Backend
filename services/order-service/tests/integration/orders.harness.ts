@@ -159,6 +159,7 @@ export const deliver = async (type: string, payload: object) => {
   const handlers = {
     ...app.diContainer.resolve('projectionEventHandlers'),
     ...app.diContainer.resolve('orderEventHandlers'),
+    ...app.diContainer.resolve('returnEventHandlers'),
   };
   const handler = handlers[type];
   if (handler === undefined) throw new Error(`no handler for ${type}`);

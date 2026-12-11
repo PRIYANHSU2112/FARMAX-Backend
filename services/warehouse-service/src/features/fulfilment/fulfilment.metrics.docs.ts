@@ -113,4 +113,29 @@ export const FULFILMENT_METRICS_DOCS = {
       }).meta({ className: 'WmsNodeHealth' }),
     },
   }),
+  coa: {
+    ...doc({
+      summary: 'COA coverage (K3, #59) per delivered consignment, by node',
+      description: `${RANGE} One consignment = one shipment, counted on the India day of delivery. \`k3\` = consignments whose every batch that needs a COA (the SKU has an active quality spec) had a VALID certificate at delivery ÷ delivered consignments with at least one such batch (target 100 %). NONE, SAMPLE_REFERENCE, EXPIRED and REJECTED fail. The state is a snapshot taken at delivery; consignments delivered before 2026-12-10 use the certificate copy at release time. Failed COAs: quality-service \`GET /v1/admin/quality/coas/stats\` (REJECTED).`,
+      success: {
+        status: 200,
+        description: 'Metrics',
+        data: Joi.object({
+          from: DAY,
+          to: DAY,
+          metrics: Joi.array().items(metricValueSchema),
+          byNode: Joi.array().items(
+            Joi.object({
+              warehouseId: ID,
+              consignments: Joi.number().integer(),
+              complete: Joi.number().integer(),
+              pct: PCT,
+            }),
+          ),
+          asOf: Joi.string().isoDate(),
+        }).meta({ className: 'WmsCoaMetrics' }),
+      },
+    }),
+    permission: 'traceability.coa_view',
+  },
 };

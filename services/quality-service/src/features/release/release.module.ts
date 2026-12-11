@@ -3,6 +3,7 @@ import { asClass, asFunction } from 'awilix';
 
 import type { EventHandlerMap } from '../../adapters/events.js';
 import { createReleaseEventHandlers } from './release.events.js';
+import { RecallsService } from './release.recalls.js';
 import { ReleaseRepository } from './release.repository.js';
 import { releaseRoutes } from './release.routes.js';
 import { ReleaseService } from './release.service.js';
@@ -11,6 +12,7 @@ declare module '@fastify/awilix' {
   interface Cradle {
     releaseRepository: ReleaseRepository;
     releaseService: ReleaseService;
+    recallsService: RecallsService;
     releaseEventHandlers: EventHandlerMap;
   }
 }
@@ -23,6 +25,7 @@ export const releaseModule = defineModule({
     container.register({
       releaseRepository: asClass(ReleaseRepository).singleton(),
       releaseService: asClass(ReleaseService).singleton(),
+      recallsService: asClass(RecallsService).singleton(),
       releaseEventHandlers: asFunction(createReleaseEventHandlers).singleton(),
     });
   },

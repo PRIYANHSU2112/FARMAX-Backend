@@ -20,6 +20,8 @@ export const ORDER_EVENTS = {
   delivered: 'order.delivered.v1',
   /** D-57b W3.15: delivery address / contact / promise changed before picking. */
   deliveryUpdated: 'order.delivery_updated.v1',
+  /** D-77 W17: a customer return was approved → warehouse expects the goods back. */
+  returnApproved: 'order.return_approved.v1',
 } as const;
 
 export type OrderEventType = (typeof ORDER_EVENTS)[keyof typeof ORDER_EVENTS];
@@ -138,6 +140,19 @@ export interface OrderDeliveredV1 {
   placedAt?: string;
 }
 
+/** D-77 W17: approved customer return (ids + approved quantities; no PII). */
+export interface OrderReturnApprovedV1 {
+  returnId: string;
+  returnNo: string;
+  orderId: string;
+  orderNo: string;
+  shipmentId: string;
+  /** A cold-chain line is in it (restock then needs Super Admin). */
+  biological: boolean;
+  lines: { orderLineNo: number; variantId: string; qty: number }[];
+  approvedAt: string;
+}
+
 export interface OrderEventMap {
   'order.placed.v1': OrderPlacedV1;
   'order.delivery_updated.v1': OrderDeliveryUpdatedV1;
@@ -149,6 +164,7 @@ export interface OrderEventMap {
   'order.confirmed.v1': OrderConfirmedV1;
   'order.review_overdue.v1': OrderReviewOverdueV1;
   'order.delivered.v1': OrderDeliveredV1;
+  'order.return_approved.v1': OrderReturnApprovedV1;
 }
 
 export type OrderEvent<T extends OrderEventType = OrderEventType> = EventEnvelope<

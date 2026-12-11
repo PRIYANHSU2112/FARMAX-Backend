@@ -242,6 +242,7 @@ export const deliver = async (app: FastifyInstance, type: string, data: object):
     app.diContainer.resolve('fulfilmentEventHandlers'),
     app.diContainer.resolve('atpEventHandlers'),
     app.diContainer.resolve('dispatchEventHandlers'),
+    app.diContainer.resolve('returnsEventHandlers'),
   )[type];
   if (handler === undefined) throw new Error(`no handler for ${type}`);
   await app.diContainer.resolve('runInTransaction')((tx) =>
@@ -484,4 +485,53 @@ export const prepareSetup = async (app: FastifyInstance, user: string, id: strin
     days: WEEK,
   });
   if (hours.statusCode !== 200) throw new Error(hours.body);
+};
+
+/**
+ * p95 tests (opt-in WAREHOUSE_P95=1): per path, a warm-up, 20 calls one at a time (fails when p95 >
+ * 200 ms or a call is not 200), then 50 calls 10 in flight (printed, `>200` marked); `>50` marks
+ * reads that miss the 50 ms aim. `user(path)` gives a fresh user per path (rate limits).
+ * Returns the names of the failing paths.
+ */
+export const readP95 = async (
+  app: FastifyInstance,
+  title: string,
+  paths: [string, string][],
+  user: () => string,
+): Promise<string[]> => {
+  const run = async (url: string, u: string, calls: number, inFlight: number) => {
+    const ms: number[] = [];
+    const statuses = new Set<number>();
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: inFlight }, async () => {
+        while (next < calls) {
+          next += 1;
+          const t0 = performance.now();
+          const r = await call(app, 'GET', url, u);
+          ms.push(performance.now() - t0);
+          statuses.add(r.statusCode);
+        }
+      }),
+    );
+    ms.sort((a, b) => a - b);
+    const p = (x: number) => ms[Math.min(ms.length - 1, Math.floor((x / 100) * ms.length))] ?? 0;
+    return { p50: p(50), p95: p(95), statuses: [...statuses] };
+  };
+  const f = (n: number) => `${n.toFixed(0).padStart(4)}ms`;
+  const lines: string[] = [];
+  const slow: string[] = [];
+  for (const [name, url] of paths) {
+    const u = user();
+    await call(app, 'GET', url, u); // warm-up (plans, caches)
+    const one = await run(url, u, 20, 1);
+    const ten = await run(url, u, 50, 10);
+    const statuses = [...one.statuses, ...ten.statuses];
+    lines.push(
+      `${one.p95 > 50 ? '>50 ' : 'ok  '}${name.padEnd(30)} 1: p50=${f(one.p50)} p95=${f(one.p95)} | 10: p50=${f(ten.p50)} p95=${f(ten.p95)}${ten.p95 > 200 ? ' >200' : ''}  ${statuses.join(',')}`,
+    );
+    if (one.p95 > 200 || statuses.some((x) => x !== 200)) slow.push(name);
+  }
+  process.stdout.write(`\n${title}\n${lines.join('\n')}\n`);
+  return slow;
 };

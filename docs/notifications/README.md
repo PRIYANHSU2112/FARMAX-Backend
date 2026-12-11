@@ -96,6 +96,8 @@ pushing after 3 per user per rolling 24 h — later ones land in the inbox only.
 
 Warehouse panel (D-74, `events.warehouse.ts`): `warehouse.alert_raised.v1` (HIGH / CRITICAL only → `inventory.view` at the warehouse, kind ALERT, CRITICAL needs acknowledgement), `warehouse.user_notice.v1` (one user, e.g. override decided / task assigned → reaches the handheld through the SSE stream), `warehouse.bins_frozen.v1` (`inventory.view` at the warehouse). Every draft carries `data.warehouseId` + `data.deepLink`; recipients copy `warehouseId` at fan-out for the warehouse filter.
 
+D-77 (`events.warehouse.ts`, `events.vendor.ts`; all reuse template `warehouse.alert_raised`, no new template migration): `warehouse.exception_escalated.v1` (the rule's escalation permission at the warehouse, once per level; CRITICAL needs ack), `warehouse.cold_excursion_escalated.v1` (`cold_chain.view` at the warehouse, once per level; level ≥ 2 CRITICAL), `warehouse.sor_return_due.v1` (`receiving.debit_note_manage` at the warehouse, once per vendor × warehouse × step × day; RTV drafted = HIGH), `settlement.exposure_alert.v1` (admin app, `settlements.approve`, once per IST day).
+
 ### Needed from producers (not built: no fake events)
 
 | Wanted                                                                                                        | Needs                                                                                                               |

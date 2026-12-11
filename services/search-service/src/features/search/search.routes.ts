@@ -51,4 +51,12 @@ export const searchAdminRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req) => ok(await svc(req).analytics(req.query)),
   );
+  app.get<{ Querystring: StatsRange }>(
+    '/metrics',
+    {
+      schema: { ...V.analyticsSchema, ...routeDocs(D.metrics) },
+      preHandler: adminRead('catalogue.view'),
+    },
+    async (req) => ok(await req.diScope.resolve('searchMetrics').liquidity(req.query)),
+  );
 };

@@ -108,6 +108,7 @@ const randomSeries = () =>
 export const confirmedOrder = async (
   items: { variantId: string; qty: number }[],
   stateCode = '37',
+  farmGstin: string | null = null,
 ) => {
   const user = customer();
   const farmId = randomUUID();
@@ -118,7 +119,7 @@ export const confirmedOrder = async (
     name: 'Sri Lakshmi Poultry',
     category: 'POULTRY_FARM',
     productionTypes: ['LAYER'],
-    gstin: null,
+    gstin: farmGstin,
     stateCode,
     territoryCode: 'WG',
     pinCode: '534211',
@@ -133,7 +134,7 @@ export const confirmedOrder = async (
   const res = await call('POST', '/orders/checkout', {
     user,
     idem: `chk-${randomUUID()}`,
-    payload: { farmId, addressId: randomUUID(), cartVersion: cart.cartVersion, billToGst: false },
+    payload: { farmId, addressId: randomUUID(), cartVersion: cart.cartVersion, billToGst: farmGstin !== null },
   });
   if (res.statusCode !== 201) throw new Error(res.body);
   const placed = data<{ order: OrderView; payment: { paymentId: string } }>(res);

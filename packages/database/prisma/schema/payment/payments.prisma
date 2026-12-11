@@ -112,5 +112,7 @@ model PaymentAttempt {
 
   @@unique([providerPaymentId, status])
   @@index([paymentId, createdAt])
+  // D-76 #49 rails range scan (migration 20261231390000, CONCURRENTLY).
+  @@index([createdAt])
   @@map("payment_attempts")
 }

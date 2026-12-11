@@ -93,6 +93,16 @@ const PATHS: [string, string][] = [
   ['W18.01 fleet board', `/v1/wms/dispatch/fleet/board?warehouseId=${W}`],
   ['W18.10 running cost', `/v1/wms/dispatch/fleet/running-cost?warehouseId=${W}`],
   ['W18.11 maintenance', `/v1/wms/dispatch/maintenance?warehouseId=${W}`],
+  // D-77 (needs quality.view, cold_chain.view, returns.view, vendors.view too)
+  ['W12.01 transfers', `/v1/wms/stock/transfers?warehouseId=${W}`],
+  ['W12.01 transfer kpis', `/v1/wms/stock/transfers/kpis?warehouseId=${W}`],
+  ['W15.01 exception kpis', `/v1/wms/fulfilment/exceptions/kpis?warehouseId=${W}`],
+  ['W14.01 quarantine kpis', `/v1/wms/quarantine/kpis?warehouseId=${W}`],
+  ['W14.04 near expiry', `/v1/wms/quarantine/expiry?bucket=0-30&warehouseId=${W}`],
+  ['W10.01 cold dashboard', `/v1/wms/coldchain/dashboard?warehouseId=${W}`],
+  ['W17 returns', `/v1/wms/returns?warehouseId=${W}`],
+  ['W20.01 compliance queue', `/v1/wms/compliance/queue?warehouseId=${W}`],
+  ['W19.01 ownership vendors', `/v1/wms/stock/ownership/vendors?warehouseId=${W}`],
 ];
 
 const shipmentPaths = (id: string): [string, string][] => [

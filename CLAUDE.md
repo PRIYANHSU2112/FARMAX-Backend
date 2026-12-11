@@ -48,7 +48,7 @@
   reports/audit · finance/GST.
 - **Built today:** see `docs/PROGRESS.md` (auth, media, farm, catalog, product, user, order,
   inventory, payment, notification, call, wallet, support, warehouse, quality, vet, search,
-  logistics and ads services).
+  logistics, ads and vendor services).
 
 ## Tech stack
 
@@ -88,7 +88,7 @@ services/<svc>/tests/{unit,integration}     services/_template = copy for a new 
                     · notification-service :3010 · call-service :3011 · wallet-service :3012
                     · support-service :3013 · warehouse-service :3014 · quality-service :3015
                     · vet-service :3016 · search-service :3017 · logistics-service :3018
-                    · ads-service :3019
+                    · ads-service :3019 · vendor-service :3020
 infra/docker        compose.yml (+ compose.prod.yml)     docs/ · implementation-plan/
 ```
 
@@ -113,7 +113,9 @@ infra/docker        compose.yml (+ compose.prod.yml)     docs/ · implementation
   (approver ≠ requester). Audit tables are append-only (DB triggers).
 - Never store card, bank or full Aadhaar data: gateway tokens and masked references only. One
   exception (D-67, user decision 2026-12-04): driver payout accounts are stored encrypted
-  (logistics `payeeCipher`) for manual payouts, shown only to finance / releasers and audited. Never
+  (logistics `payeeCipher`) for manual payouts, shown only to finance / releasers and audited.
+  D-77 (user decision 2026-12-10) extends it to vendor payout accounts in vendor-service (same
+  cipher pattern, last 4 + IFSC in clear, masked in lists, full read finance-only + audited). Never
   log secrets, OTPs, tokens or passwords; Pino redacts them.
 - Vendor data isolation is absolute, including through exports, search and error messages.
   External personas read **own records only**.
@@ -178,6 +180,11 @@ API docs (all services, one page): `http://localhost:3000/api-docs` · spec: `ht
 - `docs/ads/README.md`: ads-service (D-73): screen → API map (admin, vendor, farmer app), app guide
   (viewability, live chips, offline events, banned screens), jobs, runbook, deploy checklist
   (`ADS_SERVE_KEYS`, `ADS_SERVICE_URL`, `ADS_SUPPORT_TOPICS`, `db:seed`, the `ADS` support topic).
+- `docs/vendor/README.md`: vendor-service (D-77 settlement): money rules (terms, payables from title
+  events, deductions, daily runs, manual payout + UTR, reversals, statements, encrypted payout
+  accounts), screen → API map, jobs, deploy checklist (`VENDOR_PAYEE_KEYS`, cut-off / dual / ceiling).
+  Warehouse side of D-77 (transfers, quarantine, cold chain, returns, compliance, ownership):
+  `docs/warehouse/README.md`.
 - `docs/oms/`: approved order-management + payment-service design (D-34…D-45; admin-confirmed
   orders, recovery playbook, refund lifecycles). Build order P1 inventory → P2 payment → P3 orders → P4 admin.
 

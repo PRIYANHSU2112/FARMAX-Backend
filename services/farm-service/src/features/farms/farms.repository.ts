@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import { ConflictError } from '@farmx/common/errors';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, toPage, withPrismaErrors } from '@farmx/database';
@@ -255,6 +256,20 @@ export class FarmsRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-76 #74: invoice-name reviews (entered = asked, decided = approved or rejected; index invoiceNameReview + invoiceNameRequestedAt). */
+  invoiceNameSlaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<SlaRow[]>`
+      SELECT "invoiceNameRequestedAt" AS "enteredAt",
+        CASE WHEN "invoiceNameReview" = 'PENDING' THEN NULL ELSE "invoiceNameReviewedAt" END AS "decidedAt"
+      FROM "farms"
+      WHERE "invoiceNameReview" = 'PENDING'
+         OR ("invoiceNameReview" IN ('APPROVED', 'REJECTED')
+             AND "invoiceNameRequestedAt" >= ${gte} AND "invoiceNameRequestedAt" < ${lt}
+             AND "invoiceNameReviewedAt" >= "invoiceNameRequestedAt")`,
+    );
   }
 
   // ── Owners ──

@@ -130,6 +130,7 @@ export class FulfilmentHandover {
       | 'config'
       | 'runInTransaction'
       | 'auditService'
+      | 'ewayBills'
     >,
   ) {}
 
@@ -190,6 +191,15 @@ export class FulfilmentHandover {
         note: input.note ?? null,
         createdBy: caller.userId,
       });
+      if (input.docType === 'EWAY_BILL')
+        await this.deps.ewayBills.recordInTx(tx, caller.userId, {
+          subjectType: 'SHIPMENT',
+          subjectId: s.id,
+          subjectNo: s.shipmentNo,
+          warehouseId: s.warehouseId,
+          ewbNo: refNo,
+          validUntil,
+        });
       await this.deps.shipmentFlow.note(
         tx,
         s,
@@ -215,6 +225,8 @@ export class FulfilmentHandover {
       if (d === undefined) throw new NotFoundError('Document');
       if ((await this.repo.cancelDocument(tx, d.id, caller.userId, reason)) === 0)
         throw refuse('DOC_CANCELLED', 'The document is already cancelled');
+      if (d.docType === 'EWAY_BILL')
+        await this.deps.ewayBills.cancelForSubjectInTx(tx, caller.userId, 'SHIPMENT', s.id, reason);
       await this.deps.shipmentFlow.note(
         tx,
         s,

@@ -1,4 +1,5 @@
-import type { StatsRange } from '@farmx/common/stats';
+import { approvalSlaDocs } from '@farmx/common/metrics';
+import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { UnauthorizedError } from '@farmx/common/errors';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
@@ -43,6 +44,26 @@ export const adjustmentsRoutes: FastifyPluginAsync = async (app) => {
       preHandler: admin('wallet.view'),
     },
     async (req) => ok(await svc(req).stats(req.query)),
+  );
+
+  app.get<{ Querystring: StatsRange }>(
+    '/sla',
+    {
+      schema: {
+        querystring: statsQuery(),
+        ...routeDocs(
+          approvalSlaDocs({
+            tag: ADJUSTMENT_DOCS.list.tag,
+            queue: 'wallet adjustments',
+            permission: 'wallet.view',
+            auth: ADJUSTMENT_DOCS.list.auth,
+            rule: 'Entry = a staff member requests a credit or debit; decision = another posts or rejects it. SLA one working day.',
+          }),
+        ),
+      },
+      preHandler: admin('wallet.view'),
+    },
+    async (req) => ok(await svc(req).approvalSla(req.query)),
   );
 
   app.get<{ Params: { id: string } }>(

@@ -24,10 +24,17 @@ import {
   STOCK_AREA,
   VENDORS_AREA,
   stockAdminModule,
+  stockMetricsModule,
   stockInternalModule,
   stockModule,
 } from '../features/stock/index.js';
 import { RESTOCK_AREA, restockAdminModule, restockModule } from '../features/restock/index.js';
+import { QUARANTINE_AREA, quarantineAdminModule, quarantineModule } from '../features/quarantine/index.js';
+import { COLDCHAIN_AREA, IOT_TAG, coldchainAdminModule, coldchainModule, iotColdchainModule } from '../features/coldchain/index.js';
+import { RETURNS_AREA, returnsAdminModule, returnsModule } from '../features/returns/index.js';
+import { TRANSFERS_AREA, transfersAdminModule, transfersModule } from '../features/transfers/index.js';
+import { CONSIGNMENT_AREA, consignmentAdminModule, consignmentInternalModule, consignmentModule } from '../features/consignment/index.js';
+import { VALUATION_AREA, valuationAdminModule, valuationModule } from '../features/valuation/index.js';
 import {
   EXCEPTIONS_AREA,
   FLOOR_AREA,
@@ -126,9 +133,24 @@ export const features: readonly ServiceModule[] = [
   stockInternalModule,
   restockModule,
   restockAdminModule,
+  transfersModule,
+  transfersAdminModule,
+  consignmentModule,
+  consignmentAdminModule,
+  consignmentInternalModule,
+  valuationModule,
+  valuationAdminModule,
+  quarantineModule,
+  quarantineAdminModule,
+  coldchainModule,
+  coldchainAdminModule,
+  iotColdchainModule,
+  returnsModule,
+  returnsAdminModule,
   fulfilmentModule,
   fulfilmentAdminModule,
   fulfilmentMetricsModule,
+  stockMetricsModule,
   complianceModule,
   complianceAdminModule,
   dispatchModule,
@@ -275,6 +297,11 @@ export const createDocsOptions = (config: WarehouseConfig): DocsOptions => ({
         'Customer app: own shipments, ETA / tracking, delivery OTP while out for delivery.',
     },
     {
+      name: IOT_TAG,
+      description:
+        'D-77 W10.08 cold-room gateways post sensor readings with their device key (X-Device-Key); replays are skipped.',
+    },
+    {
       name: TRACK_TAG,
       description:
         'D-75 W11.13 public tracking link (SMS): status, ETA, re-delivery window, district; position only while out for delivery. The token is a bearer secret.',
@@ -361,6 +388,36 @@ export const createDocsOptions = (config: WarehouseConfig): DocsOptions => ({
         name: wmsTag(aud, RESTOCK_AREA),
         description:
           'Monthly restock requests (procurement / warehouse transfer) with maker-checker approval (admin panel), transfer dispatch (FEFO) and receipt (W4.07 / W4.08).',
+      },
+      {
+        name: wmsTag(aud, TRANSFERS_AREA),
+        description:
+          'D-77 W12 / W21.08: transfer KPIs, scan-out / scan-in, challan or stock-transfer invoice + e-way number, cancel, completion, variance claims (TCL-, approval moves stock), lane rules and the replenishment engine.',
+      },
+      {
+        name: wmsTag(aud, CONSIGNMENT_AREA),
+        description:
+          'D-77 W19.01–.03 / .06: ownership rule versions per vendor × SKU (model, title trigger, SOR return window; maker → GLOBAL vendors.approve checker), title events (TRANSFER / REVERSAL / LOSS → vendor-service), timeline, attestations and SOR returns due (daily job: alert 30 days before, hold + return to vendor at the window).',
+      },
+      {
+        name: wmsTag(aud, VALUATION_AREA),
+        description:
+          'D-77 W21.09: monthly valuation of FarmX-owned stock — periodic WAC and FIFO side by side from PO prices plus landed charges; review and lock by finance (settlements.approve). The one cost used by write-offs, transfer documents and K5.',
+      },
+      {
+        name: wmsTag(aud, QUARANTINE_AREA),
+        description:
+          'D-77 W14: quality holds (QH-), investigations (QI-, shared with cold chain), non-overlapping near-expiry buckets, write-offs (WO-: QA then Finance, who pays per line) and returns to vendor (RTV- with a debit note). Release from quarantine is Super Admin only.',
+      },
+      {
+        name: wmsTag(aud, COLDCHAIN_AREA),
+        description:
+          'D-77 W10: cold rooms (live temperature, charts, MKT reports), sensors and gateways with device keys, excursions (EXC-: warning → critical → stock hold, investigation shared with W14), alarm and stability policies (maker ≠ activator), qualifications and calibrations, cold packing spec, coolant conditioning.',
+      },
+      {
+        name: wmsTag(aud, RETURNS_AREA),
+        description:
+          'D-77 W17: customer returns (approved in order-service) and RTOs (failed deliveries returned): reverse pickup, receiving into RETURNED with an RT receipt (batch checked against the shipment), grading, disposition (restock or a W14 quality hold). Every change is reported to order-service.',
       },
       {
         name: wmsTag(aud, LIFECYCLE_AREA),

@@ -13,7 +13,7 @@ coverage/
 
 # env (keep examples)
 
-
+.env
 # logs / OS / editor
 *.log
 .DS_Store

@@ -104,7 +104,7 @@ export const samplesDocs = (aud: Audience) => {
       tag,
       summary: 'Sampling dashboard cards',
       description:
-        "W16.01: Pending samples · Testing in progress · Passed · Failed (+ cancelled), in the caller's warehouses.",
+        "W16.01: Pending samples · Testing in progress · Passed · Failed (+ cancelled), in the caller's warehouses. D-77 cards: pendingCollection (not collected yet), atLab (sent / acknowledged / testing), tatOverdue (at the lab past the expected result time), failed30d (failed in the last 30 days).",
       auth,
       permission: 'quality.view',
       errors: [404],
@@ -113,7 +113,7 @@ export const samplesDocs = (aud: Audience) => {
         description: 'Counts',
         example: {
           success: true,
-          data: { pending: 12, testing: 6, passed: 24, failed: 2, cancelled: 0 },
+          data: { pending: 12, testing: 6, passed: 24, failed: 2, cancelled: 0, pendingCollection: 4, atLab: 9, tatOverdue: 1, failed30d: 2 },
         },
       },
     } satisfies RouteDocs,

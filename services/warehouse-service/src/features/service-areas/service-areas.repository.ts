@@ -236,6 +236,15 @@ export class ServiceAreasRepository {
     );
   }
 
+  /** D-76 #13: PINs grouped by the set of nodes serving them (pins of one set share their depth). */
+  pinNodeSets(): Promise<{ nodes: string[]; pins: number; samplePins: string[] }[]> {
+    return this.db.$queryRaw<{ nodes: string[]; pins: number; samplePins: string[] }[]>`
+      SELECT "nodes", count(*)::int AS "pins", (array_agg("pinCode"::text ORDER BY "pinCode"))[1:5] AS "samplePins"
+      FROM (SELECT "pinCode", array_agg("warehouseId"::text ORDER BY "warehouseId") AS "nodes"
+            FROM "warehouse_service_area_pins" GROUP BY "pinCode") p
+      GROUP BY "nodes"`;
+  }
+
   /** PIN counts per warehouse and area kind (setup checklist). */
   async counts(
     warehouseIds: readonly string[],

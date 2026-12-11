@@ -68,6 +68,13 @@ export interface ReservationListQuery {
 }
 
 /** GET /admin/inventory/reservations/stats */
+/** D-76 #12: reserved lines (variants) of reservations whose primary node is `warehouseId`. */
+export interface MatchRow {
+  warehouseId: string;
+  lines: number;
+  matched: number;
+}
+
 export interface ReservationStats extends StatsRange {
   total: number;
   byStatus: Partial<Record<ReservationStatus, number>>;

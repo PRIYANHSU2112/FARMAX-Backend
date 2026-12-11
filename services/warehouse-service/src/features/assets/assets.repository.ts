@@ -130,4 +130,46 @@ export class AssetsRepository {
   addCalibration(tx: Tx, data: Prisma.WmsAssetCalibrationUncheckedCreateInput) {
     return tx.wmsAssetCalibration.create({ data });
   }
+
+  // ── D-77 W10.10 / W10.11 cold-chain reads ──
+
+  /** Kind × status counts of a warehouse. */
+  countsOf(warehouseId: string) {
+    return this.db.wmsAsset.groupBy({ by: ['kind', 'status'], where: { warehouseId }, _count: { _all: true } });
+  }
+
+  /** In-service loggers whose calibration ends on or before `to` (expired ones too when from is null). */
+  loggersDue(scope: WarehouseScope, from: Date | null, to: Date, warehouseId?: string) {
+    return this.db.wmsAsset.findMany({
+      where: {
+        ...(warehouseId !== undefined ? { warehouseId } : scope === 'ALL' ? {} : { warehouseId: { in: [...scope] } }),
+        kind: 'LOGGER',
+        status: { notIn: ['RETIRED', 'LOST'] },
+        calibratedUntil: from === null ? { lte: to } : { gte: from, lte: to },
+      },
+      select: { id: true, warehouseId: true, tag: true, model: true, calibratedUntil: true },
+      orderBy: { calibratedUntil: 'asc' },
+      take: 500,
+    });
+  }
+
+  /** In-service loggers of a warehouse (calibration register). */
+  loggers(warehouseId: string) {
+    return this.db.wmsAsset.findMany({
+      where: { warehouseId, kind: 'LOGGER', status: { notIn: ['RETIRED', 'LOST'] } },
+      select: { id: true, tag: true, model: true, status: true, calibratedUntil: true },
+      orderBy: { tag: 'asc' },
+      take: 5000,
+    });
+  }
+
+  /** Available coolant packs: conditioned since `fresh` vs not. */
+  async coolantReady(warehouseId: string, fresh: Date) {
+    const where = { warehouseId, kind: 'COOLANT' as const, status: 'AVAILABLE' as const };
+    const [ready, total] = await Promise.all([
+      this.db.wmsAsset.count({ where: { ...where, conditionedAt: { gte: fresh } } }),
+      this.db.wmsAsset.count({ where }),
+    ]);
+    return { ready, notReady: total - ready };
+  }
 }

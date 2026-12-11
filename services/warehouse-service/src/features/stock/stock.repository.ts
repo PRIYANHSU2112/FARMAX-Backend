@@ -1,3 +1,4 @@
+import type { SlaRow } from '@farmx/common/metrics';
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
@@ -122,6 +123,37 @@ export class StockRepository {
     this.db = db;
   }
 
+  /** D-76 #74: stock adjustments (always maker-checker: entered = requested, decided = applied or rejected). */
+  async adjustmentSlaRows(
+    scope: 'ALL' | readonly string[],
+    gte: Date,
+    lt: Date,
+  ): Promise<SlaRow[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsStockAdjustment.findMany({
+        where: {
+          ...(scope === 'ALL' ? {} : { warehouseId: { in: [...scope] } }),
+          OR: [{ status: 'PENDING_APPROVAL' }, { createdAt: { gte, lt } }],
+        },
+        select: { createdAt: true, decidedAt: true },
+      }),
+    );
+    return rows.map((r) => ({ enteredAt: r.createdAt, decidedAt: r.decidedAt }));
+  }
+
+  /** D-76 #74: status-rule proposals (entered = proposed, decided = approved or rejected). */
+  async proposalSlaRows(gte: Date, lt: Date): Promise<SlaRow[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsTransitionProposal.findMany({
+        where: {
+          OR: [{ status: 'PENDING' }, { createdAt: { gte, lt } }],
+        },
+        select: { createdAt: true, decidedAt: true },
+      }),
+    );
+    return rows.map((r) => ({ enteredAt: r.createdAt, decidedAt: r.decidedAt }));
+  }
+
   // ── settings / sequences ──
 
   settings(keys: readonly string[], scope = 'GLOBAL', tx?: Tx) {
@@ -241,7 +273,11 @@ export class StockRepository {
 
   /** D-74: batch ids by number (any SKU; numbers are stored upper-cased). */
   async batchIdsByNo(batchNo: string): Promise<string[]> {
-    const rows = await this.db.wmsBatch.findMany({ where: { batchNo }, select: { id: true }, take: 50 });
+    const rows = await this.db.wmsBatch.findMany({
+      where: { batchNo },
+      select: { id: true },
+      take: 50,
+    });
     return rows.map((r) => r.id);
   }
 
@@ -273,10 +309,15 @@ export class StockRepository {
     await tx.$executeRaw`
       INSERT INTO "warehouse_stock_positions"
         ("id", "warehouseId", "variantId", "batchId", "binId", "ownerType", "vendorId",
-         "expiryDate", "reviewFields", "receivedAt", "updatedAt")
+         "expiryDate", "reviewFields", "receivedAt", "firstReceivedAt", "updatedAt")
       VALUES (${uuidv7()}::uuid, ${d.warehouseId}::uuid, ${d.variantId}::uuid, ${d.batchId}::uuid,
         ${d.binId}::uuid, ${d.ownerType}::"WmsOwnerType", ${d.vendorId}::uuid,
-        ${extra.expiryDate}::date, ${extra.reviewFields ?? []}::text[], now(), now())
+        ${extra.expiryDate}::date, ${extra.reviewFields ?? []}::text[], now(),
+        -- D-77: the batch's earliest receipt (same owner / vendor) survives putaway and transfers
+        COALESCE((SELECT MIN(f."firstReceivedAt") FROM "warehouse_stock_positions" f
+          WHERE f."batchId" = ${d.batchId}::uuid AND f."ownerType" = ${d.ownerType}::"WmsOwnerType"
+            AND f."vendorId" IS NOT DISTINCT FROM ${d.vendorId}::uuid), now()),
+        now())
       ON CONFLICT ("warehouseId", "batchId", "binId", "ownerType", "vendorId") DO NOTHING`;
     const rows = await tx.$queryRaw<{ id: string }[]>`
       SELECT "id" FROM "warehouse_stock_positions"
@@ -317,6 +358,17 @@ export class StockRepository {
   }
 
   /** Positions of a batch at a warehouse (optionally one bin), locked. */
+  /** D-77 W10: stock in a room (bins of the zone) per batch × bin: available and on hand. */
+  zoneStock(zoneId: string, tx?: Tx) {
+    return (tx ?? this.db).$queryRaw<{ batchId: string; binId: string; warehouseId: string; available: number; onHand: number }[]>`
+      SELECT p."batchId", p."binId", p."warehouseId", sum(p."available")::int AS "available",
+        sum(p."qcHold" + p."available" + p."reserved" + p."picked" + p."packed" + p."quarantined" + p."damaged" + p."expired" + p."returned")::int AS "onHand"
+      FROM "warehouse_stock_positions" p JOIN "warehouse_bins" b ON b."id" = p."binId"
+      WHERE b."zoneId" = ${zoneId}::uuid
+      GROUP BY 1, 2, 3
+      HAVING sum(p."qcHold" + p."available" + p."reserved" + p."picked" + p."packed" + p."quarantined" + p."damaged" + p."expired" + p."returned") > 0`;
+  }
+
   async lockBatchPositions(
     tx: Tx,
     warehouseId: string,
@@ -453,7 +505,9 @@ export class StockRepository {
       shipmentId?: string | null;
     },
   ): Promise<MovedUnits> {
-    return movedUnits(tx, Prisma.sql`
+    return movedUnits(
+      tx,
+      Prisma.sql`
       UPDATE "warehouse_stock_units" SET "status" = ${u.to}::"WmsStockStatus",
         "warehouseId" = ${u.toWarehouseId}::uuid, "binId" = ${u.toBinId}::uuid,
         "ownerType" = ${u.toOwnerType}::"WmsOwnerType",
@@ -462,7 +516,8 @@ export class StockRepository {
         AND "batchId" = ${u.batchId}::uuid
         AND "warehouseId" IS NOT DISTINCT FROM ${u.warehouseId}::uuid
         AND "binId" IS NOT DISTINCT FROM ${u.binId}::uuid
-        AND "ownerType" = ${u.ownerType}::"WmsOwnerType" AND "status" = ${u.from}::"WmsStockStatus"`);
+        AND "ownerType" = ${u.ownerType}::"WmsOwnerType" AND "status" = ${u.from}::"WmsStockStatus"`,
+    );
   }
 
   /** Move `qty` units (lowest seq first) of one position + status; returns how many moved. */
@@ -482,7 +537,9 @@ export class StockRepository {
       shipmentId?: string | null;
     },
   ): Promise<MovedUnits> {
-    return movedUnits(tx, Prisma.sql`
+    return movedUnits(
+      tx,
+      Prisma.sql`
       UPDATE "warehouse_stock_units" SET "status" = ${u.to}::"WmsStockStatus",
         "warehouseId" = ${u.toWarehouseId}::uuid, "binId" = ${u.toBinId}::uuid,
         "ownerType" = ${u.toOwnerType}::"WmsOwnerType",
@@ -493,7 +550,8 @@ export class StockRepository {
           AND "warehouseId" IS NOT DISTINCT FROM ${u.warehouseId}::uuid
           AND "binId" IS NOT DISTINCT FROM ${u.binId}::uuid
           AND "ownerType" = ${u.ownerType}::"WmsOwnerType" AND "status" = ${u.from}::"WmsStockStatus"
-        ORDER BY "seq" LIMIT ${u.qty} FOR UPDATE)`);
+        ORDER BY "seq" LIMIT ${u.qty} FOR UPDATE)`,
+    );
   }
 
   positionsByIds(ids: readonly string[]): Promise<PositionRow[]> {
