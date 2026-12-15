@@ -102,3 +102,38 @@ model WmsStatusEvent {
   @@index([warehouseId, createdAt])
   @@map("warehouse_status_events")
 }
+
+/// D-78 C52: firm documents (GST certificate, address proof, agreement); one current file per type.
+model WmsWarehouseDocument {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  warehouseId String   @db.Uuid
+  /// GST_CERTIFICATE · ADDRESS_PROOF · AGREEMENT
+  docType     String   @db.VarChar(20)
+  mediaKey    String   @db.VarChar(300)
+  mime        String   @db.VarChar(100)
+  sizeBytes   Int
+  fileName    String?  @db.VarChar(200)
+  uploadedBy  String   @db.Uuid
+  uploadedAt  DateTime @default(now())
+
+  @@unique([warehouseId, docType])
+  @@map("warehouse_warehouse_documents")
+}
+
+/// D-78 D11: warehouse bank account. Account number encrypted (WAREHOUSE_BANK_KEYS); last 4 + IFSC in clear.
+model WmsBankAccount {
+  warehouseId   String   @id @db.Uuid
+  holderName    String   @db.VarChar(120)
+  ifsc          String   @db.Char(11)
+  last4         String   @db.Char(4)
+  accountCipher Bytes
+  accountKid    String   @db.VarChar(16)
+  proofKey      String?  @db.VarChar(300)
+  proofMime     String?  @db.VarChar(100)
+  version       Int      @default(1)
+  updatedBy     String   @db.Uuid
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@map("warehouse_bank_accounts")
+}

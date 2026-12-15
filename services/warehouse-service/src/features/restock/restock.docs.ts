@@ -21,6 +21,9 @@ const summary = Joi.object({
   periodMonth: Joi.string().allow(null).example('2026-11'),
   status: Joi.string(),
   statusLabel: Joi.string().example('Pending approval'),
+  priority: Joi.string().valid('LOW', 'NORMAL', 'HIGH', 'URGENT'),
+  requestedBy: Joi.object({ id: Joi.string(), name: Joi.string().allow(null) }),
+  expectedAt: Joi.string().allow(null).description('Transfer ETA; else the required-by date once a PO is issued'),
   products: Joi.number().integer(),
   requestedPacks: Joi.number().integer(),
   poNo: Joi.string().allow(null).example('PO-2612-0004'),
@@ -112,6 +115,9 @@ const transferSummary = Joi.object({
   receivedUnits: Joi.number().integer(),
   claimedUnits: Joi.number().integer(),
   version: Joi.number().integer(),
+  type: Joi.string().valid('REFILL', 'MANUAL', 'RULE', 'ENGINE').description('D-78 (list only)'),
+  itemsCount: Joi.number().integer(),
+  firstProduct: Joi.object().unknown(true).allow(null),
 }).meta({ className: 'TransferSummary' });
 
 const transfer = transferSummary
@@ -189,7 +195,18 @@ export const restockDocs = (aud: 'panel' | 'admin') => {
       paginated: true,
       data: Joi.array().items(summary),
       meta: PAGE_META,
-      description: `Requests for or from the caller's warehouses (destination or source), newest first. Filters: month (YYYY-MM), status, type, warehouseId. ${PAGED}`,
+      description: `Requests for or from the caller's warehouses (destination or source), newest first. Filters: month (YYYY-MM), status, type, warehouseId, priority, mine, q (request / PO number prefix). ${PAGED}`,
+    }),
+    kpis: d('Restock request and PO KPIs', 'inventory.view', {
+      data: Joi.object({
+        month: Joi.string(),
+        requests: Joi.object({ total: Joi.number(), draft: Joi.number(), underReview: Joi.number(), approved: Joi.number(), rejected: Joi.number() }),
+        pos: Joi.object({ created: Joi.number(), inTransit: Joi.number(), received: Joi.number(), cancelled: Joi.number() }),
+        expectedNext7d: Joi.number(),
+        pendingValuePaise: Joi.number().description('Priced lines of requests waiting for approval'),
+        delta: Joi.object({ requestsPct: Joi.number().allow(null) }),
+      }),
+      description: 'Plan month (default this month) by destination warehouse.',
     }),
     view: d('Restock request + approval summary (W4.08)', 'inventory.view', { data: request }),
     update: d('Edit a draft request', 'inventory.restock_request', {
@@ -206,7 +223,7 @@ export const restockDocs = (aud: 'panel' | 'admin') => {
       data: request,
       errors: [404, 409],
       description:
-        'DRAFT, PENDING_APPROVAL or APPROVED (before any dispatch / receipt) → CANCELLED.',
+        'DRAFT, PENDING_APPROVAL or APPROVED (before any dispatch / receipt) → CANCELLED. D-79: 409 PO_HAS_DISPATCH once goods are on the way (short-close instead); a vendor PO tells the vendor.',
     }),
     approve: d('Approve a restock request', 'inventory.restock_approve', {
       data: request,
@@ -222,6 +239,11 @@ export const restockDocs = (aud: 'panel' | 'admin') => {
     poPdf: d('PO PDF (D-74)', 'inventory.view', {
       errors: [404, 409],
       description: 'application/pdf. 409 until the request is approved as a PO.',
+    }),
+    sendBack: d('Send a request back to its maker (D-79)', 'inventory.restock_approve', {
+      data: request,
+      errors: [404, 409, 422],
+      description: `Admin panel only (GLOBAL). PENDING_APPROVAL → DRAFT with the note the maker reads; the maker edits and submits again. A vendor PO tells the vendor. ${SOD}`,
     }),
     reject: d('Reject a restock request', 'inventory.restock_approve', {
       data: request,

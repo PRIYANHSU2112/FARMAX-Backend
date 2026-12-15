@@ -1,6 +1,8 @@
 import { ConflictError } from '@farmx/common/errors';
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
+
+import { type InboxFilter, type InboxRow, inboxSql } from '../approvals/index.js';
 import type { Cradle } from '@fastify/awilix';
 
 type Db = Cradle['db'];
@@ -10,6 +12,7 @@ export type ConsignmentRow = Prisma.WmsLabelConsignmentGetPayload<object>;
 export type JobRow = Prisma.WmsLabelJobGetPayload<object>;
 export type LabelRow = Prisma.WmsLabelGetPayload<object>;
 export type PrintJobRow = Prisma.WmsLabelPrintJobGetPayload<object>;
+export type ReprintRequestRow = Prisma.WmsLabelReprintRequestGetPayload<object>;
 export type ScanRow = Prisma.WmsLabelScanGetPayload<object>;
 export type BarcodeMapRow = Prisma.WmsBarcodeMapGetPayload<object>;
 export type QueueStatus = 'PENDING' | 'IN_PROGRESS' | 'COMPLETED' | 'VOID';
@@ -66,6 +69,8 @@ export class LabelsRepository {
       to?: Date;
       after?: [string, string];
       limit: number;
+      /** D-78: only these consignments (GRN number / label level filters). */
+      receiptIds?: readonly string[];
     },
   ): Promise<ConsignmentRow[]> {
     const q = f.q?.trim().toUpperCase();
@@ -77,6 +82,7 @@ export class LabelsRepository {
           ...(q === undefined || q === '' ? {} : { OR: [{ cnNo: { startsWith: q } }, { poNo: { startsWith: q } }] }),
           ...(f.vendorId === undefined ? {} : { vendorId: f.vendorId }),
           ...(f.variantId === undefined ? {} : { variantIds: { has: f.variantId } }),
+          ...(f.receiptIds === undefined ? {} : { receiptId: { in: [...f.receiptIds] } }),
           ...(f.from === undefined ? {} : { createdAt: { gte: f.from, ...(f.to === undefined ? {} : { lt: f.to }) } }),
           ...(f.after === undefined
             ? {}
@@ -111,6 +117,74 @@ export class LabelsRepository {
       labelsGenerated: labels._sum.labelCount ?? 0,
       printed: printed._sum.printed ?? 0,
     };
+  }
+
+  /**
+   * D-78 C17: consignments that have a label job with this level.
+   * shortcut: the 1,000 newest matching jobs are considered, add a levels column on the queue row if that is not enough.
+   */
+  async receiptIdsWithLevel(scope: Scope, warehouseId: string | undefined, level: string): Promise<string[]> {
+    const rows = await this.db.wmsLabelJob.findMany({
+      where: {
+        ...inScope(scope, warehouseId),
+        status: { in: ['GENERATING', 'GENERATED'] },
+        counts: { path: [level], gt: 0 },
+      },
+      select: { receiptId: true },
+      orderBy: { createdAt: 'desc' },
+      take: 1000,
+    });
+    return [...new Set(rows.map((r) => r.receiptId))];
+  }
+
+  /** D-78 C17: label batches of open consignments never sent to a printer. */
+  async readyToPrint(scope: Scope, warehouseId: string | undefined): Promise<number> {
+    const w =
+      warehouseId !== undefined
+        ? Prisma.sql`AND c."warehouseId" = ${warehouseId}::uuid`
+        : scope === 'ALL'
+          ? Prisma.empty
+          : Prisma.sql`AND c."warehouseId" = ANY(${[...scope]}::uuid[])`;
+    const rows = await this.db.$queryRaw<{ n: number }[]>(Prisma.sql`
+      SELECT count(*)::int AS "n"
+      FROM "warehouse_label_consignments" c JOIN "warehouse_label_jobs" j ON j."receiptId" = c."receiptId"
+      WHERE c."status" IN ('PENDING', 'IN_PROGRESS') AND j."status" = 'GENERATED' ${w}
+        AND NOT EXISTS (SELECT 1 FROM "warehouse_label_print_jobs" p WHERE p."labelJobId" = j."id")`);
+    return rows[0]?.n ?? 0;
+  }
+
+  // ── D-78 N08 label batches (jobs) ──
+
+  private jobWhere(
+    scope: Scope,
+    f: { warehouseId?: string; status?: string; variantId?: string; from?: Date; to?: Date; q?: string },
+  ): Prisma.WmsLabelJobWhereInput {
+    const q = f.q?.trim().toUpperCase();
+    return {
+      ...inScope(scope, f.warehouseId),
+      ...(f.status === undefined ? {} : { status: f.status as 'GENERATED' }),
+      ...(f.variantId === undefined ? {} : { variantId: f.variantId }),
+      ...(f.from === undefined || f.to === undefined ? {} : { createdAt: { gte: f.from, lt: f.to } }),
+      ...(q === undefined || q === '' ? {} : { jobNo: { startsWith: q } }),
+    };
+  }
+
+  listJobs(scope: Scope, f: Parameters<LabelsRepository['jobWhere']>[1], limit: number, offset: number): Promise<JobRow[]> {
+    return this.db.wmsLabelJob.findMany({
+      where: this.jobWhere(scope, f),
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit,
+      skip: offset,
+    });
+  }
+
+  async jobTotals(scope: Scope, f: Parameters<LabelsRepository['jobWhere']>[1]) {
+    const where = this.jobWhere(scope, f);
+    const [all, generated] = await Promise.all([
+      this.db.wmsLabelJob.count({ where }),
+      this.db.wmsLabelJob.aggregate({ where: { ...where, status: 'GENERATED' }, _sum: { labelCount: true } }),
+    ]);
+    return { batches: all, labelsGenerated: generated._sum.labelCount ?? 0 };
   }
 
   // ── jobs ──
@@ -368,16 +442,96 @@ export class LabelsRepository {
     await tx.wmsLabelPrintJob.update({ where: { id }, data: { ...data, version: { increment: 1 } }, select: { id: true } });
   }
 
+  /** D-78 C18: print-log filters without the cursor (also used for the page total). */
+  private logWhere(
+    scope: Scope,
+    f: { warehouseId?: string; from: Date; to: Date; reprints?: boolean; labelJobId?: string; status?: string; printerId?: string; q?: string },
+  ): Prisma.WmsLabelPrintJobWhereInput {
+    const q = f.q?.trim().toUpperCase();
+    return {
+      ...inScope(scope, f.warehouseId),
+      createdAt: { gte: f.from, lt: f.to },
+      ...(f.reprints === undefined ? {} : { reprintOf: f.reprints ? { not: null } : null }),
+      ...(f.labelJobId === undefined ? {} : { labelJobId: f.labelJobId }),
+      ...(f.status === undefined ? {} : { status: f.status as 'QUEUED' }),
+      ...(f.printerId === undefined ? {} : { printerId: f.printerId }),
+      ...(q === undefined || q === '' ? {} : { printNo: { startsWith: q } }),
+    };
+  }
+
+  countPrintLog(scope: Scope, f: Parameters<LabelsRepository['logWhere']>[1]): Promise<number> {
+    return this.db.wmsLabelPrintJob.count({ where: this.logWhere(scope, f), take: 10_001 });
+  }
+
+  /** D-78 C18: jobs waiting / printing now, and finished since `dayStart`. */
+  async printNow(scope: Scope, warehouseId: string | undefined, dayStart: Date) {
+    const where = inScope(scope, warehouseId);
+    const [open, done] = await Promise.all([
+      this.db.wmsLabelPrintJob.groupBy({
+        by: ['status'],
+        where: { ...where, status: { in: ['QUEUED', 'PRINTING'] } },
+        _count: { _all: true },
+      }),
+      this.db.wmsLabelPrintJob.count({ where: { ...where, status: 'DONE', updatedAt: { gte: dayStart } } }),
+    ]);
+    const n = (s: string) => open.find((x) => x.status === s)?._count._all ?? 0;
+    return { queued: n('QUEUED'), printing: n('PRINTING'), completedToday: done };
+  }
+
+  /** Reprint totals (labels) per label job, for the batch history. */
+  async reprintsOfJobs(jobIds: readonly string[]): Promise<Map<string, number>> {
+    if (jobIds.length === 0) return new Map();
+    const rows = await this.db.wmsLabelPrintJob.groupBy({
+      by: ['labelJobId'],
+      where: { labelJobId: { in: [...jobIds] }, reprintOf: { not: null } },
+      _sum: { total: true },
+    });
+    return new Map(rows.flatMap((r) => (r.labelJobId === null ? [] : [[r.labelJobId, r._sum.total ?? 0] as const])));
+  }
+
+  // ── D-78 (D4) reprint requests ──
+
+  createReprintRequest(tx: Tx, data: Prisma.WmsLabelReprintRequestUncheckedCreateInput): Promise<ReprintRequestRow> {
+    return tx.wmsLabelReprintRequest.create({ data });
+  }
+
+  reprintRequest(id: string): Promise<ReprintRequestRow | null> {
+    return this.db.wmsLabelReprintRequest.findUnique({ where: { id } });
+  }
+
+  async lockReprintRequest(tx: Tx, id: string): Promise<ReprintRequestRow | null> {
+    await tx.$queryRaw`SELECT 1 FROM "warehouse_label_reprint_requests" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    return tx.wmsLabelReprintRequest.findUnique({ where: { id } });
+  }
+
+  async updateReprintRequest(tx: Tx, id: string, data: Prisma.WmsLabelReprintRequestUncheckedUpdateInput): Promise<void> {
+    await tx.wmsLabelReprintRequest.update({ where: { id }, data: { ...data, version: { increment: 1 } }, select: { id: true } });
+  }
+
+  listReprintRequests(scope: Scope, f: { warehouseId?: string; status?: string }, limit: number, offset: number): Promise<ReprintRequestRow[]> {
+    return this.db.wmsLabelReprintRequest.findMany({
+      where: { ...inScope(scope, f.warehouseId), ...(f.status === undefined ? {} : { status: f.status }) },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit,
+      skip: offset,
+    });
+  }
+
+  countReprintRequests(scope: Scope, f: { warehouseId?: string; status?: string }): Promise<number> {
+    return this.db.wmsLabelReprintRequest.count({
+      where: { ...inScope(scope, f.warehouseId), ...(f.status === undefined ? {} : { status: f.status }) },
+      take: 10_001,
+    });
+  }
+
   printLog(
     scope: Scope,
-    f: { warehouseId?: string; from: Date; to: Date; reprints?: boolean; labelJobId?: string; after?: [string, string]; limit: number },
+    f: Parameters<LabelsRepository['logWhere']>[1] & { after?: [string, string]; limit: number; offset?: number },
   ): Promise<Omit<PrintJobRow, 'codes'>[]> {
     return this.db.wmsLabelPrintJob.findMany({
+      ...(f.offset === undefined ? {} : { skip: f.offset }),
       where: {
-        ...inScope(scope, f.warehouseId),
-        createdAt: { gte: f.from, lt: f.to },
-        ...(f.reprints === undefined ? {} : { reprintOf: f.reprints ? { not: null } : null }),
-        ...(f.labelJobId === undefined ? {} : { labelJobId: f.labelJobId }),
+        ...this.logWhere(scope, f),
         ...(f.after === undefined
           ? {}
           : {
@@ -483,5 +637,23 @@ export class LabelsRepository {
         throw new ConflictError('This vendor barcode is already mapped', { details: { reason: 'BARCODE_MAPPED' } });
       throw e;
     }
+  }
+
+  /** D-78 N03: the caller's requests in the approvals inbox. */
+  inboxRows(f: InboxFilter, take: number): Promise<InboxRow[]> {
+    return this.db.$queryRaw<InboxRow[]>(inboxSql(Prisma.sql`SELECT 'LABEL_REPRINT'::text AS subject, r."id", COALESCE(r."codes"[1], left(r."id"::text, 8)) AS "refNo",
+        ('Label reprint · ' || cardinality(r."codes") || ' labels') AS title, r."requestedBy", r."createdAt" AS "requestedAt",
+        (CASE r."status" WHEN 'PENDING' THEN 'PENDING' WHEN 'APPROVED' THEN 'APPROVED' WHEN 'REJECTED' THEN 'REJECTED' ELSE 'CANCELLED' END) AS status,
+        r."decidedAt", r."warehouseId", ('labels/reprint-requests/' || r."id") AS "deepLink"
+      FROM "warehouse_label_reprint_requests" r`, f, take));
+  }
+
+  /** D-78 N24: newest print job in scope (printers are not registered; a job proves one works). */
+  async lastPrintAt(warehouseIds: 'ALL' | readonly string[]): Promise<Date | null> {
+    const r = await this.db.wmsLabelPrintJob.aggregate({
+      where: warehouseIds === 'ALL' ? {} : { warehouseId: { in: [...warehouseIds] } },
+      _max: { createdAt: true },
+    });
+    return r._max.createdAt;
   }
 }

@@ -102,6 +102,8 @@ export class PortalService {
       | 'dispatchService'
       | 'labelsService'
       | 'orderClient'
+      | 'teamRepository'
+      | 'calendarService'
     >,
   ) {}
 
@@ -111,9 +113,11 @@ export class PortalService {
    */
   async me(caller: Caller, roles: readonly string[]) {
     const { warehousesService, authClient } = this.deps;
-    const [rows, contacts] = await Promise.all([
+    const [rows, contacts, profile] = await Promise.all([
       warehousesService.visible(caller.access.scope('warehouse.view')),
       authClient.contacts([caller.userId]),
+      // Preferences are optional: the shell still opens when auth-service is slow.
+      authClient.panelProfile(caller.userId).catch(() => null),
     ]);
     const contact = contacts.get(caller.userId);
     const warehouses = rows
@@ -132,6 +136,10 @@ export class PortalService {
       }));
     const live = warehouses.filter((w) => w.status === 'ACTIVE' || w.status === 'LIMITED');
     const fullName = contact?.fullName ?? null;
+    // The saved default is used only while the user can still open that warehouse.
+    const saved = profile?.preferences.defaultWarehouseId ?? null;
+    const defaultWarehouseId = (live.find((w) => w.id === saved) ?? live[0] ?? warehouses[0])?.id ?? null;
+    const staff = defaultWarehouseId === null ? null : await this.staffFacts(defaultWarehouseId, caller.userId);
     return {
       user: {
         id: caller.userId,
@@ -145,11 +153,28 @@ export class PortalService {
             .map((p) => p.charAt(0).toUpperCase())
             .join('') ?? null,
         roles,
+        employeeCode: profile?.employeeCode ?? null,
+        jobTitle: staff?.jobTitle ?? null,
+        shift: staff?.shift ?? null,
       },
       canSeeAll: caller.access.isGlobal('warehouse.view'),
       warehouses,
-      defaultWarehouseId: (live[0] ?? warehouses[0])?.id ?? null,
+      defaultWarehouseId,
+      preferences: profile?.preferences ?? null,
       modules: MODULES,
+    };
+  }
+
+  /** D-78 C53: job title + shift at the default warehouse (warehouse team facts). */
+  private async staffFacts(warehouseId: string, userId: string) {
+    const [p, shifts] = await Promise.all([
+      this.deps.teamRepository.profile(warehouseId, userId),
+      this.deps.calendarService.shiftsNow(warehouseId),
+    ]);
+    const s = p?.shiftId === null || p?.shiftId === undefined ? undefined : shifts.get(p.shiftId);
+    return {
+      jobTitle: p?.jobTitle ?? null,
+      shift: s === undefined || p?.shiftId == null ? null : { id: p.shiftId, name: s.name, startsAt: s.startsAt, endsAt: s.endsAt, onNow: s.onNow },
     };
   }
 
@@ -230,14 +255,14 @@ export class PortalService {
           kind: 'unit',
           id: label.code,
           route: `/stock/units/${encodeURIComponent(label.code)}`,
-          warehouseId: label.warehouseId ?? null,
+          warehouseId: label.warehouseId,
         };
       if (label.kind === 'PARENT_LABEL')
         return {
           kind: 'label',
           id: label.code,
           route: `/labels/${encodeURIComponent(label.code)}`,
-          warehouseId: label.warehouseId ?? null,
+          warehouseId: label.warehouseId,
         };
       return {
         kind: 'product',

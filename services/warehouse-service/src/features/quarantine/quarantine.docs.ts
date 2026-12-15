@@ -30,6 +30,9 @@ const hold = Joi.object({
   closedAt: Joi.string().allow(null),
   closeReason: Joi.string().allow(null),
   version: Joi.number().integer(),
+  product: Joi.object({ sku: Joi.string(), name: Joi.string().allow(null) }).allow(null).description('D-78 (list)'),
+  batchNo: Joi.string().allow(null),
+  expiryDate: Joi.string().allow(null),
 }).meta({ className: 'QualityHold' });
 
 const investigation = Joi.object({

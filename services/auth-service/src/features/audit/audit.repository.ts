@@ -77,4 +77,16 @@ export class AuditRepository {
     );
     return toPage(rows.map(toView), query.limit);
   }
+
+  /** D-78 N26: audit rows about one person (their own profile / preference changes), newest first. */
+  ofSubject(userId: string, actions: readonly string[], range: { gte: Date; lt: Date }, take: number) {
+    return withPrismaErrors(() =>
+      this.db.adminAuditLog.findMany({
+        where: { subjectUserId: userId, action: { in: [...actions] }, createdAt: range },
+        select: { id: true, action: true, ip: true, userAgent: true, createdAt: true },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take,
+      }),
+    );
+  }
 }

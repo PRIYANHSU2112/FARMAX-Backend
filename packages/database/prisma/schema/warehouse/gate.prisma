@@ -334,6 +334,9 @@ model WmsGateEntry {
   heldAt                  DateTime?
   heldBy                  String?                 @db.Uuid
   holdResolution          WmsGateHoldResolution?
+  /// D-78 W5.10 variance form: OVERWEIGHT · UNDERWEIGHT · EXCESS_LOAD, and the stated cause.
+  holdVarianceType        String?                 @db.VarChar(20)
+  holdVarianceReason      String?                 @db.VarChar(30)
   holdResolvedAt          DateTime?
   holdResolvedBy          String?                 @db.Uuid
   approvedAt              DateTime?
@@ -364,6 +367,14 @@ model WmsGateEntry {
   cancelledAt             DateTime?
   cancelReason            String?                 @db.VarChar(500)
   piiRedactedAt           DateTime?
+  /// D-78 arrival check-in: carrier, the dock appointment kept, and the seal check (INTACT · BROKEN · MISSING).
+  transporterName         String?                 @db.VarChar(120)
+  appointmentId           String?                 @db.Uuid
+  sealNo                  String?                 @db.VarChar(40)
+  sealCondition           String?                 @db.VarChar(10)
+  sealPhotoKey            String?                 @db.VarChar(300)
+  sealVerifiedBy          String?                 @db.Uuid
+  sealVerifiedAt          DateTime?
   idempotencyKey          String?                 @unique @db.VarChar(64)
   createdBy               String                  @db.Uuid
   version                 Int                     @default(0)
@@ -541,6 +552,15 @@ model WmsAsn {
   driverMobile      String?      @db.VarChar(16)
   sourceLocation    String?      @db.VarChar(160)
   awaitingDocuments Boolean      @default(false)
+  /// D-78: hold before arrival, vendor reminders, correction asked from the vendor.
+  holdReason            String?   @db.VarChar(30)
+  holdNote              String?   @db.VarChar(500)
+  holdAt                DateTime?
+  holdBy                String?   @db.Uuid
+  lastReminderAt        DateTime?
+  reminderCount         Int       @default(0)
+  correctionRequestedAt DateTime?
+  correctionNote        String?   @db.VarChar(500)
   status            WmsAsnStatus @default(RECEIVED)
   /// [{code, message, variantId?}]
   matchIssues       Json         @default("[]")

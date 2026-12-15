@@ -71,12 +71,18 @@ export class AuthController {
 
   async mfaVerify(
     request: FastifyRequest<{
-      Body: { challengeId: string; code?: string; recoveryCode?: string };
+      Body: { challengeId: string; code?: string; recoveryCode?: string; method?: 'totp' | 'sms' };
     }>,
   ) {
-    const { challengeId, code, recoveryCode } = request.body;
-    const input = recoveryCode === undefined ? { code: code ?? '' } : { recoveryCode };
+    const { challengeId, code, recoveryCode, method } = request.body;
+    const input =
+      recoveryCode === undefined ? { code: code ?? '', sms: method === 'sms' } : { recoveryCode };
     return ok(await this.authService.verifyMfa(challengeId, input, metaOf(request)));
+  }
+
+  /** D-79 #6. */
+  async mfaSmsSend(request: FastifyRequest<{ Body: { challengeId: string } }>) {
+    return ok(await this.authService.sendMfaSms(request.body.challengeId, metaOf(request)));
   }
 
   async refresh(request: FastifyRequest<{ Body: { refreshToken: string } }>) {

@@ -1,5 +1,5 @@
 import { ForbiddenError, RateLimitError, UnauthorizedError } from '@farmx/common/errors';
-import { authenticate } from '@farmx/common/middleware';
+import { VENDOR_ID_HEADER, authenticate, resolveVendorScope } from '@farmx/common/middleware';
 import { hitRateLimit, warehouseKeys } from '@farmx/infra/redis';
 import type { FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 
@@ -13,6 +13,10 @@ export const WAREHOUSE_PERMISSIONS = new Set([
   'warehouse.view',
   'warehouse.configure',
   'warehouse.operate',
+  'warehouse.bank_manage',
+  // D-78 D5 supplier invoices.
+  'accounting.verify',
+  'accounting.post',
   'warehouse.create',
   'warehouse.status_change',
   'warehouse.team_manage',
@@ -71,10 +75,13 @@ export const WAREHOUSE_PERMISSIONS = new Set([
   // D-74 Figma v2: receiving (W6), labels (W7), put-away / floor (W8), counts (W13), approval matrix
   'receiving.inspect',
   'receiving.grn',
+  // D-78 (D3): approve / reject a submitted GRN (GLOBAL, approval matrix subject GRN)
+  'receiving.grn_approve',
   'receiving.debit_note_manage',
   'receiving.variance_approve',
   'receiving.debit_note_approve',
   'labels.manage',
+  'labels.reprint_approve',
   'putaway.assign',
   'putaway.approve',
   'floor.move',
@@ -232,4 +239,58 @@ export const callerOf = (request: FastifyRequest): Caller => {
     requestId: request.id,
     access: request.access,
   };
+};
+
+// ── D-79 P7 vendor portal (`/vendor/*`: own stock, consignments, expiry, damage) ──────────────
+
+/** Valid, non-revoked access token of a VENDOR (portal) user with FULL scope. */
+const requireVendorUser: preHandlerAsyncHookHandler = async function (request, reply) {
+  const verify = request.diScope.resolve('tokenVerifier');
+  await authenticate(verify).call(this, request, reply);
+  const user = request.user;
+  if (user?.scope !== 'full') throw new ForbiddenError('Finish MFA enrolment first');
+  if (user.userType !== 'VENDOR') throw new ForbiddenError('This route is for vendor portal users');
+};
+
+const VENDOR_OF = new WeakMap<FastifyRequest, string>();
+const LINKED = new Map<string, { status: string | null; at: number }>();
+
+/**
+ * Shared vendor guard (D-79 decision 6): the grant names the vendor (X-Vendor-Id when the user has
+ * several). No grant → 403; no vendor master row (advertiser not linked yet) → 403
+ * VENDOR_NOT_LINKED; an INACTIVE vendor → 403 VENDOR_INACTIVE. Status cached 30 s per instance.
+ */
+const resolveVendor =
+  (permission: string): preHandlerAsyncHookHandler =>
+  async (request) => {
+    const user = request.user;
+    if (user === null) throw new UnauthorizedError();
+    const grants = await request.diScope.resolve('accessClient').grants(user.id);
+    const header = request.headers[VENDOR_ID_HEADER];
+    const vendorId = resolveVendorScope(grants.vendors ?? {}, permission, typeof header === 'string' ? header : undefined);
+    let hit = LINKED.get(vendorId);
+    if (hit === undefined || Date.now() - hit.at > 30_000) {
+      hit = { status: await request.diScope.resolve('vendorStockService').vendorStatus(vendorId), at: Date.now() };
+      if (LINKED.size > 5_000) LINKED.clear();
+      LINKED.set(vendorId, hit);
+    }
+    if (hit.status === null)
+      throw new ForbiddenError('Your company is not set up as a FarmX vendor yet', { details: { reason: 'VENDOR_NOT_LINKED' } });
+    if (hit.status === 'INACTIVE') throw new ForbiddenError('This vendor account is closed', { details: { reason: 'VENDOR_INACTIVE' } });
+    VENDOR_OF.set(request, vendorId);
+  };
+
+/** Vendor reads: VENDOR user + the permission at one vendor. */
+export const vendorRead = (permission: string) => [requireVendorUser, resolveVendor(permission)];
+
+/** Vendor writes: the same + 60 writes / minute per user. */
+export const vendorWrite = (permission: string) => [requireVendorUser, resolveVendor(permission), rateLimit('vendor-write', 60, 60)];
+
+/** Any signed-in vendor portal user (shared reference data: the node list). */
+export const vendorUser = [requireVendorUser];
+
+export const vendorCallerOf = (request: FastifyRequest) => {
+  const vendorId = VENDOR_OF.get(request);
+  if (vendorId === undefined || request.user === null) throw new Error('vendorCallerOf: route is missing the vendor guard');
+  return { userId: request.user.id, vendorId, ip: request.ip, requestId: request.id };
 };

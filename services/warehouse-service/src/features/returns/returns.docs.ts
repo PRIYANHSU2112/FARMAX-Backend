@@ -26,6 +26,10 @@ const summary = Joi.object({
   closedAt: Joi.string().allow(null),
   version: Joi.number().integer(),
   createdAt: Joi.string(),
+  reason: Joi.string().allow(null).description('D-78 (list): RTO failed-delivery reason'),
+  productSummary: Joi.string().allow(null),
+  valuePaise: Joi.number().integer().allow(null),
+  refund: Joi.object().unknown(true).allow(null).description('Future: order-service'),
 }).meta({ className: 'WarehouseReturn' });
 
 export const returnsDocs = (aud: 'panel' | 'admin') => {
@@ -39,6 +43,8 @@ export const returnsDocs = (aud: 'panel' | 'admin') => {
       description:
         'Customer returns (approved in order-service) and RTOs (failed deliveries returned). `status` takes one or more comma-separated values (e.g. `EXPECTED,PICKUP_SCHEDULED` = pickups to plan, `PICKED_UP` = to receive, `RECEIVED` = to grade, `INSPECTED` = disposition). Newest first.',
     }),
+    kpis: d('D-78 Returns KPIs', 'returns.view', { data: any, description: 'Returns created in the range (default the last 30 IST days) by state, with delta against the period before. refundCreditPaise is Future (order-service).' }),
+    analytics: d('D-78 Returns analytics', 'returns.view', { data: any, description: 'Trend per day, reasons (RTO: failed-delivery reason; customer returns carry none yet), cycle time, return rate (÷ delivered), damage ratio, value at risk, flow and unit dispositions.' }),
     detail: d('W17 Return detail', 'returns.view', {
       data: any,
       errors: [404],

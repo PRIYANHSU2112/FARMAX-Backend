@@ -1,0 +1,48 @@
+// warehouse-service feature: accounting (D-78 D5 supplier invoices).
+
+/// One supplier invoice per posted GRN (receiving). PENDING → VERIFIED → POSTED; PENDING | VERIFIED →
+/// REJECTED → PENDING (captured again). Partial unique (vendorId, lower(invoiceNo)) in the migration.
+model WmsSupplierInvoice {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  /// SI-YYMM-####
+  docNo          String    @unique @db.VarChar(20)
+  warehouseId    String    @db.Uuid
+  receivingId    String    @unique @db.Uuid
+  vendorId       String    @db.Uuid
+  vendorName     String?   @db.VarChar(120)
+  rcvNo          String    @db.VarChar(20)
+  grnNos         String[]  @default([])
+  invoiceNo      String    @db.VarChar(40)
+  invoiceDate    DateTime  @db.Date
+  /// [{ variantId, sku, name, grnQty, invoiceQty, qtyDiff, poRatePaise, ratePaise, rateDiffPaise, amountPaise }]
+  lines          Json
+  taxablePaise   BigInt
+  taxPaise       BigInt
+  totalPaise     BigInt
+  /// Σ GRN accepted qty × PO rate; null when a line has no PO rate.
+  grnValuePaise  BigInt?
+  hasDiscrepancy Boolean   @default(false)
+  /// [{ mediaKey, mime, sizeBytes, fileName }]
+  documents      Json      @default("[]")
+  /// Append-only timeline [{ action, by, at, note }]
+  history        Json      @default("[]")
+  /// PENDING · VERIFIED · POSTED · REJECTED
+  status         String    @default("PENDING") @db.VarChar(12)
+  capturedBy     String    @db.Uuid
+  capturedAt     DateTime
+  verifiedBy     String?   @db.Uuid
+  verifiedAt     DateTime?
+  verifyNote     String?   @db.VarChar(500)
+  postedBy       String?   @db.Uuid
+  postedAt       DateTime?
+  rejectedBy     String?   @db.Uuid
+  rejectedAt     DateTime?
+  rejectReason   String?   @db.VarChar(500)
+  createKey      String?   @unique @db.VarChar(64)
+  version        Int       @default(0)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([warehouseId, status, capturedAt(sort: Desc)])
+  @@map("warehouse_supplier_invoices")
+}

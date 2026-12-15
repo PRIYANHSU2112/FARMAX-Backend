@@ -3,10 +3,12 @@ import { asClass } from 'awilix';
 
 import { portalRoutes } from './portal.routes.js';
 import { PortalService } from './portal.service.js';
+import { PortalSetup } from './portal.setup.js';
 
 declare module '@fastify/awilix' {
   interface Cradle {
     portalService: PortalService;
+    portalSetup: PortalSetup;
   }
 }
 
@@ -15,7 +17,10 @@ export const portalModule = defineModule({
   name: 'portal',
   prefix: '/admin/wms',
   register: (container) => {
-    container.register({ portalService: asClass(PortalService).singleton() });
+    container.register({
+      portalService: asClass(PortalService).singleton(),
+      portalSetup: asClass(PortalSetup).singleton(),
+    });
   },
   routes: portalRoutes,
 });

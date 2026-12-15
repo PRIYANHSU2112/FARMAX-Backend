@@ -1,10 +1,5 @@
-import {
-  ForbiddenError,
-  RateLimitError,
-  UnauthorizedError,
-  ValidationError,
-} from '@farmx/common/errors';
-import { authenticate } from '@farmx/common/middleware';
+import { ForbiddenError, RateLimitError, UnauthorizedError } from '@farmx/common/errors';
+import { VENDOR_ID_HEADER, authenticate, resolveVendorScope } from '@farmx/common/middleware';
 import { adsKeys, hitRateLimit } from '@farmx/infra/redis';
 import type { FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 
@@ -95,25 +90,20 @@ const requireVendor: preHandlerAsyncHookHandler = async function (request, reply
 
 /**
  * preHandler: the advertiser comes from the caller's VENDOR-scoped grants (never from the URL or
- * body), so one vendor can never reach another's data. A user granted on several advertisers
- * names one with `X-Advertiser-Id`.
+ * body), so one vendor can never reach another's data. D-79: grants name the vendor id (or, for an
+ * advertiser not linked yet, its own id); the shared resolver picks it and the link maps it to the
+ * advertiser. A user granted on several vendors names one with `X-Vendor-Id` (or the older
+ * `X-Advertiser-Id`). No grant → 403, as before.
  */
 const resolveAdvertiser =
   (permission: VendorPermission): preHandlerAsyncHookHandler =>
   async (request) => {
     if (request.user === null) throw new UnauthorizedError();
     const grants = await request.diScope.resolve('accessClient').grants(request.user.id);
-    const allowed = Object.entries(grants.vendors)
-      .filter(([, keys]) => keys.includes(permission))
-      .map(([id]) => id);
-    const header = request.headers['x-advertiser-id'];
-    const asked = Array.isArray(header) ? header[0] : header;
-    const advertiserId = asked ?? (allowed.length === 1 ? allowed[0] : undefined);
-    if (advertiserId === undefined && allowed.length > 1)
-      throw new ValidationError([
-        { path: 'headers.x-advertiser-id', message: 'Choose the advertiser you act for' },
-      ]);
-    if (advertiserId === undefined || !allowed.includes(advertiserId)) throw new ForbiddenError();
+    const header = request.headers[VENDOR_ID_HEADER] ?? request.headers['x-advertiser-id'];
+    const scopeId = resolveVendorScope(grants.vendors, permission, header);
+    const advertiserId = await request.diScope.resolve('advertiserVendorLink').resolveScope(scopeId);
+    if (advertiserId === null) throw new ForbiddenError();
     ADVERTISER.set(request, advertiserId);
   };
 

@@ -103,6 +103,10 @@ model WmsDockBooking {
   asnId             String?             @db.Uuid
   /// Vendor confirmed the slot (W5.11 "Confirmed").
   confirmedAt       DateTime?
+  /// D-78 dock board card: planned unloading time, storage need (temperature class), HIGH · NORMAL · LOW.
+  unloadMinutes     Int?
+  storageClass      String?             @db.VarChar(20)
+  priority          String?             @db.VarChar(10)
   createdByUserId   String?             @db.Uuid
   updatedByUserId   String?             @db.Uuid
   createdAt         DateTime            @default(now())

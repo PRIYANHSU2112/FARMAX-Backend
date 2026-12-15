@@ -43,6 +43,12 @@ export interface AdvertiserView {
   statusReason: string | null;
   closedAt: string | null;
   createdBy: string;
+  /** D-79: vendor (warehouse vendor id) once linked; null = not linked yet. */
+  vendorId: string | null;
+  /** D-79: { categoryId: date | null } licence coverage from vendor-service (null = not linked). */
+  licenceValidity: Record<string, string | null> | null;
+  /** D-79: fields only vendor-service may change (linked advertisers); PATCH refuses them. */
+  lockedFields: string[];
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -50,6 +56,8 @@ export interface AdvertiserView {
 
 export interface AdvertiserListQuery {
   status?: AdvertiserStatus;
+  /** D-79: false = not linked to a vendor yet (the Unlinked advertisers queue). */
+  linked?: boolean;
   /** Part of the trade or legal name. */
   q?: string;
   cursor?: string;

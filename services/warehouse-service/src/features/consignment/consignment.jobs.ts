@@ -6,7 +6,8 @@ import type { SorDueRow } from './consignment.repository.js';
 
 /** RTV drafts made by the job carry this creator (no staff user; audit shows the system). */
 export const SYSTEM_USER = '00000000-0000-0000-0000-000000000000';
-const GRACE_DAYS = 15;
+/** Days past the SOR return window before the daily storage charge starts (D-79 P7 views use it too). */
+export const GRACE_DAYS = 15;
 const BATCH = 500;
 const istToday = () => new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
 

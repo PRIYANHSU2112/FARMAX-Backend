@@ -287,3 +287,78 @@ export const scorecard = (x: ScoreInput, t: ScoreTargets = DEFAULT_TARGETS) => {
 
 /** Days of shelf life left that count as "good" at receipt. */
 export const GOOD_SHELF_DAYS = 180;
+
+// ── D-78 (Figma v5) queue stages, QC status, GRN status ──
+
+export const STAGES = {
+  YET_TO_RECEIVE: { statuses: ['QUEUED'], results: null },
+  IN_PROGRESS: { statuses: ['CHALLAN', 'COUNTING', 'REVIEW'], results: null },
+  PENDING_QC: { statuses: ['RECEIVED'], results: null },
+  QC_PASSED: { statuses: ['INSPECTED'], results: ['ACCEPT'] },
+  QC_HOLD: { statuses: ['INSPECTED'], results: ['PARTIAL', 'REJECT'] },
+} as const satisfies Record<
+  string,
+  { statuses: readonly ReceivingStatus[]; results: readonly string[] | null }
+>;
+export type Stage = keyof typeof STAGES;
+export const GRN_STATUSES = ['READY', 'PENDING_APPROVAL', 'BLOCKED', 'GENERATED'] as const;
+export type GrnStatus = (typeof GRN_STATUSES)[number];
+
+/** Queue stage of a receiving (null once the GRN is posted or it is closed). */
+export const stageOf = (status: ReceivingStatus, inspectionResult: string | null): Stage | null => {
+  if (status === 'QUEUED') return 'YET_TO_RECEIVE';
+  if (status === 'CHALLAN' || status === 'COUNTING' || status === 'REVIEW') return 'IN_PROGRESS';
+  if (status === 'RECEIVED') return 'PENDING_QC';
+  if (status === 'INSPECTED') return inspectionResult === 'ACCEPT' ? 'QC_PASSED' : 'QC_HOLD';
+  return null;
+};
+
+/** QC column: null before the count is confirmed. */
+export const qcStatusOf = (
+  status: ReceivingStatus,
+  inspectionResult: string | null,
+): 'PENDING' | 'PASSED' | 'PARTIAL' | 'FAILED' | null => {
+  if (status === 'RECEIVED') return 'PENDING';
+  if (status !== 'INSPECTED' && status !== 'GRN_POSTED') return null;
+  return inspectionResult === 'ACCEPT'
+    ? 'PASSED'
+    : inspectionResult === 'REJECT'
+      ? 'FAILED'
+      : 'PARTIAL';
+};
+
+/** GRN column: null until inspected. `blocked` = documents or variances still open. */
+export const grnStatusOf = (
+  status: ReceivingStatus,
+  submitted: boolean,
+  blocked: boolean,
+): GrnStatus | null => {
+  if (status === 'GRN_POSTED') return 'GENERATED';
+  if (status !== 'INSPECTED') return null;
+  return submitted ? 'PENDING_APPROVAL' : blocked ? 'BLOCKED' : 'READY';
+};
+
+/** Reference standard shown beside each inspection checkpoint. */
+export const CHECK_SPEC: Record<(typeof INSPECTION_CHECKS)[number], string> = {
+  PACKAGING_SEAL: 'Outer packaging undamaged; seals unbroken',
+  BATCH_EXPIRY: 'Batch number and expiry on the pack match the documents',
+  QTY_VARIANCE: 'Counted quantity equals the challan / ASN quantity',
+  COA: 'Certificate of analysis supplied for the batch',
+};
+
+/** Timeline text of a receiving audit action (D-78 N06); actions not listed are left out. */
+export const TIMELINE_LABEL: Record<string, string> = {
+  'receiving.created': 'Receiving started',
+  'receiving.challan': 'Delivery challan captured',
+  'receiving.staging': 'Staging area set',
+  'receiving.counted': 'Count saved',
+  'receiving.blind_submitted': 'Blind count submitted',
+  'receiving.confirmed': 'Count confirmed · consignment note created',
+  'receiving.inspection_saved': 'Inspection checks saved',
+  'receiving.inspected': 'Quality inspection decided',
+  'receiving.grn_submitted': 'GRN submitted for approval',
+  'receiving.grn_rejected': 'GRN sent back',
+  'receiving.grn_approved': 'GRN approved',
+  'receiving.grn_posted': 'GRN generated',
+  'receiving.voided': 'Receiving voided',
+};

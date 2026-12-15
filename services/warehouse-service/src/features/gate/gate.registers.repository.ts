@@ -22,6 +22,14 @@ const ASN = {
   driverMobile: true,
   sourceLocation: true,
   awaitingDocuments: true,
+  holdReason: true,
+  holdNote: true,
+  holdAt: true,
+  holdBy: true,
+  lastReminderAt: true,
+  reminderCount: true,
+  correctionRequestedAt: true,
+  correctionNote: true,
   status: true,
   matchIssues: true,
   source: true,
@@ -38,6 +46,15 @@ export type OutwardRow = Prisma.WmsGateOutwardMaterialGetPayload<object>;
 export type CheckRow = Prisma.WmsGateSecurityCheckGetPayload<object>;
 
 type Keyset = { at: Date; id: string } | null;
+export interface AsnFilters {
+  warehouseId: string;
+  status?: string;
+  statuses?: readonly string[];
+  onHold?: boolean;
+  q?: string;
+  from?: Date;
+  to?: Date;
+}
 const desc = (after: Keyset, field: 'createdAt' | 'etaAt') =>
   after === null
     ? {}
@@ -96,38 +113,98 @@ export class GateRegistersRepository {
     });
   }
 
-  listAsns(
-    q: { warehouseId: string; status?: string; q?: string; from?: Date; to?: Date },
-    after: Keyset,
-    limit: number,
-  ): Promise<AsnRow[]> {
+  private asnWhere(q: AsnFilters): Prisma.WmsAsnWhereInput {
+    const and: Prisma.WmsAsnWhereInput[] = [{ warehouseId: q.warehouseId }];
+    if (q.status !== undefined) and.push({ status: q.status as never });
+    if (q.statuses !== undefined) and.push({ status: { in: [...q.statuses] as never[] } });
+    if (q.onHold === true) and.push({ holdAt: { not: null } });
+    if (q.q !== undefined && q.q !== '')
+      and.push({
+        OR: [
+          { vendorAsnRef: { contains: q.q, mode: 'insensitive' } },
+          { vendorName: { contains: q.q, mode: 'insensitive' } },
+          { restockRequestNo: { contains: q.q.toUpperCase() } },
+        ],
+      });
+    if (q.from !== undefined || q.to !== undefined)
+      and.push({
+        createdAt: {
+          ...(q.from === undefined ? {} : { gte: q.from }),
+          ...(q.to === undefined ? {} : { lt: q.to }),
+        },
+      });
+    return { AND: and };
+  }
+
+  /** Newest first: keyset (createdAt, id), or `offset` for numbered pages (D-78). */
+  listAsns(q: AsnFilters, after: Keyset, limit: number, offset: number | null = null): Promise<AsnRow[]> {
     return withPrismaErrors(() =>
       this.db.wmsAsn.findMany({
-        where: {
-          warehouseId: q.warehouseId,
-          ...(q.status === undefined ? {} : { status: q.status as never }),
-          ...(q.q === undefined || q.q === ''
-            ? {}
-            : {
-                OR: [
-                  { vendorAsnRef: { contains: q.q, mode: 'insensitive' } },
-                  { vendorName: { contains: q.q, mode: 'insensitive' } },
-                  { restockRequestNo: { contains: q.q.toUpperCase() } },
-                ],
-              }),
-          ...(q.from === undefined && q.to === undefined
-            ? {}
-            : {
-                createdAt: {
-                  ...(q.from === undefined ? {} : { gte: q.from }),
-                  ...(q.to === undefined ? {} : { lt: q.to }),
-                },
-              }),
-          ...desc(after, 'createdAt'),
-        },
+        where: { AND: [this.asnWhere(q), desc(after, 'createdAt')] },
         select: ASN,
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: limit + 1,
+        ...(offset === null ? {} : { skip: offset }),
+      }),
+    );
+  }
+
+  countAsns(q: AsnFilters): Promise<number> {
+    return withPrismaErrors(() => this.db.wmsAsn.count({ where: this.asnWhere(q), take: 10_001 }));
+  }
+
+  /** D-78: ASNs (of the given ids) that carry an LR copy, before or after conversion. */
+  async asnsWithLr(asnIds: readonly string[]): Promise<Set<string>> {
+    if (asnIds.length === 0) return new Set();
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsGateDocument.findMany({
+        where: { asnId: { in: [...asnIds] }, docType: 'LR_RECEIPT' },
+        select: { asnId: true },
+      }),
+    );
+    return new Set(rows.flatMap((r) => (r.asnId === null ? [] : [r.asnId])));
+  }
+
+  /** D-78 dock board card: vehicle, units and SKU count of some ASNs. */
+  asnLoads(ids: readonly string[]) {
+    if (ids.length === 0) return Promise.resolve([]);
+    return withPrismaErrors(() =>
+      this.db.wmsAsn.findMany({
+        where: { id: { in: [...new Set(ids)] } },
+        select: {
+          id: true,
+          vendorAsnRef: true,
+          vehicleRegNo: true,
+          expectedUnits: true,
+          _count: { select: { lines: true } },
+        },
+      }),
+    );
+  }
+
+  /** D-78 gate queue "ASN No." column: ASN id → vendor ASN ref. */
+  async asnRefs(ids: readonly string[]): Promise<Map<string, string>> {
+    if (ids.length === 0) return new Map();
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsAsn.findMany({
+        where: { id: { in: [...new Set(ids)] } },
+        select: { id: true, vendorAsnRef: true },
+      }),
+    );
+    return new Map(rows.map((r) => [r.id, r.vendorAsnRef]));
+  }
+
+  /** D-78 KPI: matched, documents in, not on hold (the 'Verified' card). */
+  verifiedAsnCount(warehouseId: string, from: Date, to: Date): Promise<number> {
+    return withPrismaErrors(() =>
+      this.db.wmsAsn.count({
+        where: {
+          warehouseId,
+          createdAt: { gte: from, lt: to },
+          status: 'MATCHED',
+          awaitingDocuments: false,
+          holdAt: null,
+        },
       }),
     );
   }

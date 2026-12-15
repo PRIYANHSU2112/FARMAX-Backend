@@ -16,6 +16,17 @@ export interface VendorConfig extends BaseConfig {
   /** Shared service-to-service token (≥ 32 chars). Unset → warehouse reads are off. */
   INTERNAL_SERVICE_TOKEN?: string;
   WAREHOUSE_SERVICE_URL: string;
+  /** D-79 saga / master-data upstreams (internal routes, service token). */
+  ADS_SERVICE_URL: string;
+  /** D-79 P10 vendor home + search: open leads (call-service internal). */
+  CALL_SERVICE_URL: string;
+  CATALOG_SERVICE_URL: string;
+  FARM_SERVICE_URL: string;
+  PRODUCT_SERVICE_URL: string;
+  /** D-79 P8: liquidation programmes become order-service promotions. */
+  ORDER_SERVICE_URL: string;
+  /** D-79 private vendor files (tax invoices, KYC): receipts verified locally, reads by signed URL. */
+  MEDIA_SERVICE_URL: string;
   /** redis-queue (BullMQ): payable pricing, the daily run, the 15-min sweep. */
   REDIS_QUEUE_URL: string;
   RABBITMQ_URL: string;
@@ -30,6 +41,20 @@ export interface VendorConfig extends BaseConfig {
   SETTLEMENT_DUAL_CONTROL_PAISE: number;
   /** Unpaid vendor money (paise) above which finance is alerted once a day. */
   SETTLEMENT_EXPOSURE_CEILING_PAISE: number;
+  /** D-79: a vendor with this many runs on hold opens a finance alert task (nothing is auto-blocked). */
+  SETTLEMENT_HELD_ALERT: number;
+  /** D-79: a vendor tax invoice matches when its total is within this many paise of the sold amount. */
+  SETTLEMENT_INVOICE_TOLERANCE_PAISE: number;
+  /** D-79 onboarding: HMAC key of applicant session / resume tokens (≥ 32 chars; required in dev/prod). */
+  VENDOR_APPLICATION_SECRET: string;
+  /** Vendor portal origin: resume links in applicant emails. */
+  VENDOR_PORTAL_ORIGIN: string;
+  /** New-applicant mobile OTPs per IST day (first-time verifications only); alert at 80 %, 503 at 100 %. */
+  ONBOARDING_OTP_DAILY_CAP: number;
+  /** A DRAFT application idle this many days turns ABANDONED (still resumable; data kept). */
+  APPLICATION_ABANDON_DAYS: number;
+  /** D-79 P4: days a vendor has to accept a sent agreement before it expires. */
+  AGREEMENT_ACCEPT_DAYS: number;
 }
 
 const offInTests = (parent: { NODE_ENV?: string }) => parent.NODE_ENV !== 'test';
@@ -55,6 +80,13 @@ const schema = Joi.object<VendorConfig>({
   AUTH_SERVICE_URL: HTTP_URL.default('http://localhost:3001'),
   INTERNAL_SERVICE_TOKEN: Joi.string().min(32),
   WAREHOUSE_SERVICE_URL: HTTP_URL.default('http://localhost:3014'),
+  ADS_SERVICE_URL: HTTP_URL.default('http://localhost:3019'),
+  CALL_SERVICE_URL: HTTP_URL.default('http://localhost:3011'),
+  CATALOG_SERVICE_URL: HTTP_URL.default('http://localhost:3004'),
+  FARM_SERVICE_URL: HTTP_URL.default('http://localhost:3003'),
+  PRODUCT_SERVICE_URL: HTTP_URL.default('http://localhost:3005'),
+  ORDER_SERVICE_URL: HTTP_URL.default('http://localhost:3007'),
+  MEDIA_SERVICE_URL: HTTP_URL.default('http://localhost:3002'),
   REDIS_QUEUE_URL: Joi.string()
     .uri({ scheme: ['redis', 'rediss'] })
     .default('redis://localhost:6380'),
@@ -82,6 +114,15 @@ const schema = Joi.object<VendorConfig>({
     .default('17:00'),
   SETTLEMENT_DUAL_CONTROL_PAISE: Joi.number().integer().min(1).default(50_000_000),
   SETTLEMENT_EXPOSURE_CEILING_PAISE: Joi.number().integer().min(1).default(500_000_000),
+  SETTLEMENT_HELD_ALERT: Joi.number().integer().min(1).default(3),
+  SETTLEMENT_INVOICE_TOLERANCE_PAISE: Joi.number().integer().min(0).default(100),
+  VENDOR_APPLICATION_SECRET: Joi.string()
+    .min(32)
+    .when('APP_ENV', { is: Joi.valid('dev', 'prod'), then: Joi.required(), otherwise: Joi.string().default('test-only-vendor-application-secret-0123456789') }),
+  VENDOR_PORTAL_ORIGIN: HTTP_URL.default('http://localhost:5175'),
+  ONBOARDING_OTP_DAILY_CAP: Joi.number().integer().min(1).default(500),
+  APPLICATION_ABANDON_DAYS: Joi.number().integer().min(7).default(90),
+  AGREEMENT_ACCEPT_DAYS: Joi.number().integer().min(1).max(90).default(14),
 }).custom((config: VendorConfig) => {
   const kids = config.VENDOR_PAYEE_KEYS.split(',').map((pair) => pair.slice(0, pair.indexOf(':')));
   if (new Set(kids).size !== kids.length) throw new Error('VENDOR_PAYEE_KEYS repeats a kid');

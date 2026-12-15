@@ -64,6 +64,14 @@ export const WAREHOUSE_EVENTS = {
   coldExcursionEscalated: 'warehouse.cold_excursion_escalated.v1',
   /** D-77 W17: return snapshot (pickup, receiving, grading, close) → order-service return. */
   returnUpdated: 'warehouse.return_updated.v1',
+  /** D-79: snapshot of the variants a vendor supplies (vendor master) → product-service supply projection. */
+  vendorSupplyChanged: 'warehouse.vendor_supply_changed.v1',
+  /** D-79 P6 #214–215: the gate checked a vendor dispatch's papers, or asked the vendor for one. */
+  vendorDocumentsChecked: 'warehouse.vendor_documents_checked.v1',
+  /** D-79 P6: a vendor PO changed state (approved, rejected, sent back, cancelled, short-closed). */
+  vendorPoChanged: 'warehouse.vendor_po_changed.v1',
+  /** D-79 P7 #98–100: a damage incident on vendor-owned stock was raised, executed or cancelled. */
+  vendorDamageChanged: 'warehouse.vendor_damage_changed.v1',
   /** D-75 W11.13: message the buyer about a shipment (template + ids; no tracking token). */
   notifyRequested: 'shipment.notify_requested.v1',
 } as const;
@@ -422,7 +430,13 @@ export interface WarehouseGrnPostedV1 {
   rcvNo: string;
   warehouseId: string;
   vendorId: string | null;
-  grns: { grnNo: string; cnNo: string; receiptId: string; poNo: string | null; acceptedUnits: number }[];
+  grns: {
+    grnNo: string;
+    cnNo: string;
+    receiptId: string;
+    poNo: string | null;
+    acceptedUnits: number;
+  }[];
   postedAt: string;
 }
 
@@ -523,7 +537,14 @@ export interface WarehouseUserNoticeV1 {
   userId: string;
   warehouseId: string;
   /** D-75 adds SHORT_PICK (resolved), WAVE (released / zone), RESTOCK, MAINTENANCE_DUE. */
-  kind: 'OVERRIDE_DECIDED' | 'COUNT_ASSIGNED' | 'TASK_ASSIGNED' | 'SHORT_PICK' | 'WAVE' | 'RESTOCK' | 'MAINTENANCE_DUE';
+  kind:
+    | 'OVERRIDE_DECIDED'
+    | 'COUNT_ASSIGNED'
+    | 'TASK_ASSIGNED'
+    | 'SHORT_PICK'
+    | 'WAVE'
+    | 'RESTOCK'
+    | 'MAINTENANCE_DUE';
   refNo: string;
   title: string;
   body: string;
@@ -562,17 +583,84 @@ export interface WarehouseReturnUpdatedV1 {
   returnNo: string;
   orderReturnId: string | null;
   type: 'CUSTOMER_RETURN' | 'RTO';
-  status: 'EXPECTED' | 'PICKUP_SCHEDULED' | 'PICKED_UP' | 'RECEIVED' | 'INSPECTED' | 'CLOSED' | 'CANCELLED';
+  status:
+    | 'EXPECTED'
+    | 'PICKUP_SCHEDULED'
+    | 'PICKED_UP'
+    | 'RECEIVED'
+    | 'INSPECTED'
+    | 'CLOSED'
+    | 'CANCELLED';
   version: number;
   orderId: string;
   shipmentId: string;
   warehouseId: string;
   /** receivedQty = units received; acceptedQty = received units graded eligible for credit. */
-  lines: { orderLineNo: number; variantId: string; qty: number; receivedQty: number; acceptedQty: number }[];
+  lines: {
+    orderLineNo: number;
+    variantId: string;
+    qty: number;
+    receivedQty: number;
+    acceptedQty: number;
+  }[];
   updatedAt: string;
 }
 
+/** D-79: every variant the vendor currently supplies (full list; newest version wins). */
+export interface WarehouseVendorSupplyChangedV1 {
+  vendorId: string;
+  version: number;
+  variantIds: string[];
+}
+
+/**
+ * D-79 P6: gate result for the papers of one vendor ASN (vendorAsnRef = vendor-service dispatchNo).
+ * docType is the vendor type (PROFORMA · CHALLAN · EWAY_BILL · GOODS_ON_APPROVAL). notify = the
+ * gate asked the vendor for the papers in `missing` (#215).
+ */
+export interface WarehouseVendorDocumentsCheckedV1 {
+  vendorId: string;
+  asnId: string;
+  vendorAsnRef: string;
+  results: { docType: string; status: 'ACCEPTED' | 'REJECTED'; note: string | null }[];
+  missing: string[];
+  note: string | null;
+  notify: boolean;
+  at: string;
+}
+
+/** D-79 P6: a PROCUREMENT request of a vendor changed state (the warehouse PO). */
+export interface WarehouseVendorPoChangedV1 {
+  poId: string;
+  requestNo: string;
+  poNo: string | null;
+  vendorId: string;
+  status: string;
+  /** APPROVED · REJECTED · SENT_BACK · CANCELLED · CLOSED */
+  change: string;
+  note: string | null;
+  at: string;
+}
+
+export interface WarehouseVendorDamageChangedV1 {
+  incidentId: string;
+  incidentNo: string;
+  vendorId: string;
+  warehouseId: string;
+  /** AWAITING_ELECTION · RETURN_CHOSEN · DESTROY_CHOSEN · CLOSED · CANCELLED */
+  status: string;
+  /** RAISED · EXECUTED · CANCELLED */
+  change: string;
+  units: number;
+  note: string | null;
+  at: string;
+}
+
 export interface WarehouseEventMap {
+  'warehouse.vendor_supply_changed.v1': WarehouseVendorSupplyChangedV1;
+  'warehouse.vendor_documents_checked.v1': WarehouseVendorDocumentsCheckedV1;
+  'warehouse.vendor_po_changed.v1': WarehouseVendorPoChangedV1;
+  'warehouse.vendor_damage_changed.v1': WarehouseVendorDamageChangedV1;
   'warehouse.grn_posted.v1': WarehouseGrnPostedV1;
   'warehouse.alert_raised.v1': WarehouseAlertRaisedV1;
   'warehouse.bins_frozen.v1': WarehouseBinsFrozenV1;

@@ -55,7 +55,7 @@ export class ComplianceRegistry {
   constructor(
     private readonly deps: Pick<
       Cradle,
-      'complianceRepository' | 'transfersRepository' | 'quarantineRepository' | 'runInTransaction' | 'auditService' | 'config'
+      'complianceRepository' | 'transfersRepository' | 'quarantineRepository' | 'runInTransaction' | 'auditService' | 'config' | 'fulfilmentHandover'
     >,
   ) {}
 
@@ -189,6 +189,67 @@ export class ComplianceRegistry {
       p,
       (r) => [r.verifiedAt.toISOString(), r.id],
     );
+  }
+
+  // ── D-78 N21 document register ──
+
+  /** Invoices and LR copies (fulfilment), e-way bills (own) and challans (transfers), one newest-first list. */
+  async documents(
+    caller: Caller,
+    f: { warehouseId?: string; docType?: string; status?: string; q?: string; from?: string; to?: string },
+    p: Paging,
+  ) {
+    if (f.warehouseId !== undefined) caller.access.require('fulfilment.view', f.warehouseId);
+    const scope = caller.access.scope('fulfilment.view');
+    const after = afterOf(decodeCursor(p.cursor));
+    const base = {
+      ...(f.warehouseId === undefined ? {} : { warehouseId: f.warehouseId }),
+      ...(f.q === undefined ? {} : { q: f.q }),
+      ...(f.status === undefined ? {} : { status: f.status }),
+      ...(f.from === undefined ? {} : { from: new Date(`${f.from}T00:00:00+05:30`) }),
+      ...(f.to === undefined ? {} : { to: new Date(new Date(`${f.to}T00:00:00+05:30`).getTime() + 86_400_000) }),
+    };
+    const want = (...k: string[]) => f.docType === undefined || k.includes(f.docType);
+    const [own, bills, challans] = await Promise.all([
+      want('INVOICE', 'LR_COPY')
+        ? this.deps.fulfilmentHandover.registerDocs(scope, { ...base, ...(f.docType === undefined ? {} : { docType: f.docType }) }, p.limit, after)
+        : Promise.resolve([]),
+      want('EWAY_BILL') ? this.repo.ewayBills(scope, base, p.limit, after) : Promise.resolve([]),
+      want('CHALLAN') ? this.deps.transfersRepository.docRegister(scope, base, p.limit, after) : Promise.resolve([]),
+    ]);
+    const rows = [
+      ...own.map((d) => ({
+        id: d.id,
+        docType: d.docType,
+        refNo: d.refNo,
+        warehouseId: d.warehouseId,
+        status: d.status,
+        value: d.valuePaise === null ? null : Number(d.valuePaise) / 100,
+        link: { kind: 'SHIPMENT', id: d.shipmentId },
+        at: d.at,
+      })),
+      ...bills.map((b) => ({
+        id: b.id,
+        docType: 'EWAY_BILL',
+        refNo: b.ewbNo,
+        warehouseId: b.warehouseId,
+        status: b.status,
+        value: b.valuePaise === null ? null : Number(b.valuePaise) / 100,
+        link: { kind: 'EWAY_BILL', id: b.id },
+        at: b.createdAt,
+      })),
+      ...challans.map((c) => ({
+        id: c.id,
+        docType: 'CHALLAN',
+        refNo: c.refNo,
+        warehouseId: c.warehouseId,
+        status: c.status,
+        value: Number(c.valuePaise) / 100,
+        link: { kind: 'TRANSFER', id: c.transferId },
+        at: c.at,
+      })),
+    ].sort((a, b) => b.at.getTime() - a.at.getTime() || b.id.localeCompare(a.id));
+    return toPageResult(rows.slice(0, p.limit + 1), p, (r) => [r.at.toISOString(), r.id]);
   }
 
   // ── dashboard queue + review marks ──

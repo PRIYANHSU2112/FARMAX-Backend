@@ -40,6 +40,8 @@ export class FloorStorage {
       Cradle,
       | 'storageService'
       | 'stockBins'
+      | 'stockInbound'
+      | 'receivingService'
       | 'stockService'
       | 'stockQueries'
       | 'fulfilmentExceptions'
@@ -202,6 +204,14 @@ export class FloorStorage {
       this.deps.fulfilmentExceptions.openBinIds([binId]),
       this.deps.floorRepository.allocations([binId], null),
     ]);
+    // D-78 C23: the newest consignment each batch came in on (CN / GRN / vendor ASN).
+    const cn = await this.deps.stockInbound.latestCnOfBatches(
+      b.warehouseId,
+      rows.map((r) => r.batchId),
+    );
+    const asn = await this.deps.receivingService.asnRefs(
+      [...cn.values()].flatMap((c) => (c.receivingId === null ? [] : [c.receivingId])),
+    );
     const u = use.get(binId) ?? StockBins.EMPTY;
     const fill = fillPct(
       { units: u.units, kg: u.kg, m3: u.m3 },
@@ -244,7 +254,11 @@ export class FloorStorage {
       incoming: alloc.reduce((s, a) => s + a.qty, 0),
       stock: rows.map((r) => {
         const onHold = r.qcHold + r.quarantined + r.damaged + r.expired;
+        const src = cn.get(r.batchId);
         return {
+          cnNo: src?.cnNo ?? null,
+          grnNo: src?.grnNo ?? null,
+          asnNo: src?.receivingId == null ? null : (asn.get(src.receivingId) ?? null),
           positionId: r.positionId,
           product: { variantId: r.variantId, sku: r.sku, name: r.name },
           batch: {

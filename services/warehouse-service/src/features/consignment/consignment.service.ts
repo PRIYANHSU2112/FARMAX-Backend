@@ -60,7 +60,7 @@ export class ConsignmentService {
   constructor(
     private readonly deps: Pick<
       Cradle,
-      'consignmentRepository' | 'stockRepository' | 'stockService' | 'fulfilmentRepository' | 'auditService' | 'runInTransaction'
+      'consignmentRepository' | 'stockRepository' | 'stockService' | 'stockVendors' | 'fulfilmentRepository' | 'auditService' | 'runInTransaction'
     >,
   ) {}
 
@@ -161,6 +161,8 @@ export class ConsignmentService {
         decisionNote: input.note ?? null,
       });
       await this.repo.mirrorModel(tx, r.vendorId, r.variantId, r.model);
+      // D-79: the vendor may supply a new SKU now → product-service supply projection.
+      await this.deps.stockVendors.emitSupply(tx, r.vendorId);
     });
     return this.rule(id);
   }
@@ -266,6 +268,21 @@ export class ConsignmentService {
       if (!caller.access.isGlobal('vendors.manage')) throw new ForbiddenError('A network-wide review needs GLOBAL vendors.manage');
     } else caller.access.require('vendors.manage', input.warehouseId);
     return this.repo.addOwnershipReview({ warehouseId: input.warehouseId ?? null, remarks: input.remarks, reviewedBy: caller.userId });
+  }
+
+  /** D-79 P7 vendor portal / storage charges: SOR lots of every warehouse (the caller is checked by the route). */
+  sorLots(f: { vendorId?: string; warehouseId?: string; dueWithinDays: number }, limit: number, after: [string, string, string, string] | null) {
+    return this.repo.sorDue('ALL', f, limit, after);
+  }
+
+  /** D-79 P8 day-180 lots for vendor-service: the lots with the return drafted by the daily job. */
+  async sorLotsWithReturns(f: { vendorId?: string; warehouseId?: string; dueWithinDays: number }, limit: number, after: [string, string, string, string] | null) {
+    const rows = await this.repo.sorDue('ALL', f, limit, after);
+    const flags = await this.repo.flags(rows.slice(0, limit));
+    return rows.map((r) => ({
+      ...r,
+      rtvId: flags.find((x) => x.kind === 'RTV' && x.warehouseId === r.warehouseId && x.batchId === r.batchId && x.vendorId === r.vendorId)?.rtvId ?? null,
+    }));
   }
 
   async sorDue(caller: Caller, f: { vendorId?: string; warehouseId?: string; dueWithin?: number }, p: Paging) {

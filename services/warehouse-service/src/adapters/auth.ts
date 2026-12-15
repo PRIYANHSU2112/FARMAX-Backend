@@ -38,9 +38,11 @@ export function buildTokenVerifier(
 export interface Grants {
   permissions: readonly string[];
   warehouses: Readonly<Record<string, readonly string[]>>;
+  /** D-79 P7: vendor id → keys from VENDOR-scoped roles (vendor portal stock views). */
+  vendors?: Readonly<Record<string, readonly string[]>>;
 }
 
-const NONE: Grants = { permissions: [], warehouses: {} };
+const NONE: Grants = { permissions: [], warehouses: {}, vendors: {} };
 
 /** Shape written by auth-service (`s: 2` carries `warehouses`). */
 interface CachedAccess {
@@ -48,6 +50,7 @@ interface CachedAccess {
   s?: number;
   permissions: string[];
   warehouses?: Record<string, string[]>;
+  vendors?: Record<string, string[]>;
 }
 
 /**
@@ -69,8 +72,8 @@ export class AccessClient {
       );
       if (typeof raw === 'string') {
         const cached = JSON.parse(raw) as CachedAccess;
-        if (cached.v === (version ?? '0') && cached.s === 2 && cached.warehouses !== undefined)
-          return { permissions: cached.permissions, warehouses: cached.warehouses };
+        if (cached.v === (version ?? '0') && cached.s === 2 && cached.warehouses !== undefined && cached.vendors !== undefined)
+          return { permissions: cached.permissions, warehouses: cached.warehouses, vendors: cached.vendors };
       }
     } catch (err) {
       logger.warn({ err }, 'permission cache unavailable; asking auth-service');
@@ -86,6 +89,7 @@ export class AccessClient {
       return {
         permissions: body.data?.permissions ?? [],
         warehouses: body.data?.warehouses ?? {},
+        vendors: body.data?.vendors ?? {},
       };
     } catch (err) {
       logger.warn({ err }, 'auth-service permission lookup failed; denying');

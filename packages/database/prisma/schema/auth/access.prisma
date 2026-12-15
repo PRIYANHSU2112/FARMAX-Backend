@@ -117,3 +117,20 @@ model UserRole {
   @@index([scopeType, scopeId])
   @@map("user_roles")
 }
+
+/// D-79: one row per vendor-admin invite key (approval saga step 4 `app:<applicationId>:<runNo>`,
+/// admin "Invite Vendor Admin" `vendor:<vendorId>:<n>`). A repeated call with the same key returns
+/// this row and sends nothing; a saga roll back revokes it (the next run uses a new key).
+model AuthVendorInvite {
+  key       String    @id @db.VarChar(80)
+  vendorId  String    @db.Uuid
+  userId    String    @db.Uuid
+  email     String    @db.VarChar(254)
+  roleId    String    @db.Uuid
+  createdBy String?   @db.Uuid
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([vendorId])
+  @@map("auth_vendor_invites")
+}

@@ -40,6 +40,12 @@ model WmsCountTask {
   blind        Boolean        @default(true)
   status       WmsCountStatus @default(SCHEDULED)
   counterId    String?        @db.Uuid
+  /// D-78 (D6): the whole count team, lead (counterId) first. Empty on older rows = the lead alone.
+  counterIds   String[]       @default([]) @db.Uuid
+  /// D-78 (D6): set while the session is paused (bins stay frozen; no progress / submit).
+  pausedAt     DateTime?
+  pausedBy     String?        @db.Uuid
+  pauseReason  String?        @db.VarChar(500)
   assignedAt   DateTime?
   abcClass     String?        @db.VarChar(1)
   dueAt        DateTime?
@@ -94,6 +100,7 @@ model WmsCountLine {
 
   @@unique([countId, lineNo])
   @@index([countId, binId])
+  @@index([variantId, countedAt(sort: Desc)])
   @@map("warehouse_count_lines")
 }
 

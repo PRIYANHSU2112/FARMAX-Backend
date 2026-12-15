@@ -8,7 +8,7 @@ import {
   VENDOR_ADS_TAG,
 } from '../docs/shared.js';
 import { adjustmentsModule } from '../features/adjustments/index.js';
-import { advertisersModule } from '../features/advertisers/index.js';
+import { advertisersInternalModule, advertisersModule } from '../features/advertisers/index.js';
 import { audiencesModule } from '../features/audiences/index.js';
 import { auditModule } from '../features/audit/index.js';
 import { bookingsAdminModule, bookingsModule } from '../features/bookings/index.js';
@@ -34,6 +34,7 @@ export const features: readonly ServiceModule[] = [
   auditModule,
   placementsModule,
   advertisersModule,
+  advertisersInternalModule,
   seatsModule,
   walletModule,
   walletAdminModule,

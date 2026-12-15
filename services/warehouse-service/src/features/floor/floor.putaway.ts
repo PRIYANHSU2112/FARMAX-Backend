@@ -7,7 +7,8 @@ import type { Cradle } from '@fastify/awilix';
 import { emitWarehouseEvent } from '../../adapters/events.js';
 import { uuidv7 } from '../../adapters/uuid.js';
 import type { Caller } from '../../middleware/guards.js';
-import { decodeCursor, encodeCursor } from '../../middleware/paging.js';
+import { decodeCursor, encodeCursor, offsetOf } from '../../middleware/paging.js';
+import { istToday } from '../../middleware/range.js';
 import type { Actor } from '../audit/index.js';
 import type { StockMove, UnitLabelRow } from '../stock/index.js';
 import { TEMP_ALLOWED } from '../storage/index.js';
@@ -179,19 +180,34 @@ export class FloorPutaway {
       receiptDate?: string;
       cursor?: string;
       limit: number;
+      /** D-78 C21: task / CN number, GRN number, numbered page. */
+      q?: string;
+      grnNo?: string;
+      page?: number;
     },
   ) {
     if (f.warehouseId !== undefined) caller.access.require('inventory.view', f.warehouseId);
+    const byGrn =
+      f.grnNo === undefined ? undefined : await this.deps.stockInbound.receiptByGrnNo(f.grnNo);
+    if (byGrn === null || (byGrn !== undefined && f.receiptId !== undefined && f.receiptId !== byGrn))
+      return {
+        items: [],
+        nextCursor: null,
+        limit: f.limit,
+        ...(f.page === undefined ? {} : { page: f.page, total: 0, totalIsEstimate: false }),
+      };
+    const offset = offsetOf({ limit: f.limit, ...(f.page === undefined ? {} : { page: f.page }) });
     const batchIds =
       f.batchNo === undefined
         ? undefined
         : await this.deps.stockService.batchIdsByNo(f.batchNo.trim().toUpperCase());
     const day =
       f.receiptDate === undefined ? undefined : new Date(`${f.receiptDate}T00:00:00+05:30`);
-    const after = decodeCursor(f.cursor) as [string, string] | null;
-    const rows = await this.repo.list(caller.access.scope('inventory.view'), {
-      kind: 'PUTAWAY',
-      limit: f.limit,
+    const after = offset === null ? (decodeCursor(f.cursor) as [string, string] | null) : null;
+    const scope = caller.access.scope('inventory.view');
+    const filter = {
+      kind: 'PUTAWAY' as const,
+      ...(f.q === undefined ? {} : { q: f.q }),
       ...(f.warehouseId === undefined ? {} : { warehouseId: f.warehouseId }),
       ...(f.status === undefined
         ? {}
@@ -200,32 +216,57 @@ export class FloorPutaway {
               f.status === 'OPEN_ALL' ? OPEN_STATUSES : (f.status.split(',') as TaskStatus[]),
           }),
       ...(f.storageClass === undefined ? {} : { storageClass: f.storageClass }),
-      ...(f.receiptId === undefined ? {} : { receiptId: f.receiptId }),
+      ...(f.receiptId === undefined && byGrn === undefined
+        ? {}
+        : { receiptId: f.receiptId ?? byGrn }),
       ...(batchIds === undefined ? {} : { batchIds }),
       ...(f.assigneeId === undefined ? {} : { assigneeId: f.assigneeId }),
       ...(day === undefined ? {} : { from: day, to: new Date(day.getTime() + 86_400_000) }),
-      ...(after === null ? {} : { after }),
-    });
+    };
+    const [rows, total] = await Promise.all([
+      this.repo.list(scope, {
+        ...filter,
+        limit: f.limit,
+        ...(after === null ? {} : { after }),
+        ...(offset === null ? {} : { offset }),
+      }),
+      offset === null ? undefined : this.repo.countTasks(scope, filter),
+    ]);
     const page = rows.slice(0, f.limit);
     const last = page.at(-1);
     return {
       items: await this.views(page),
       nextCursor:
-        rows.length > f.limit && last !== undefined
+        offset === null && rows.length > f.limit && last !== undefined
           ? encodeCursor([last.createdAt.toISOString(), last.id])
           : null,
       limit: f.limit,
+      ...(f.page === undefined ? {} : { page: f.page }),
+      ...(total === undefined
+        ? {}
+        : { total: Math.min(total, 10_000), totalIsEstimate: total > 10_000 }),
     };
   }
 
   async summary(caller: Caller, warehouseId?: string) {
     if (warehouseId !== undefined) caller.access.require('inventory.view', warehouseId);
-    const s = await this.repo.summary(
-      caller.access.scope('inventory.view'),
-      'PUTAWAY',
-      warehouseId,
-    );
+    const scope = caller.access.scope('inventory.view');
+    const [s, done] = await Promise.all([
+      this.repo.summary(scope, 'PUTAWAY', warehouseId),
+      this.repo.doneCounts(scope, 'PUTAWAY', warehouseId, istToday()),
+    ]);
     return {
+      // D-78 C21: finished today (vs yesterday) and open tasks waiting for approval or past their due time
+      completed: done.today,
+      delta: {
+        previous: done.yesterday,
+        changePct:
+          done.yesterday === 0
+            ? null
+            : Math.round(((done.today - done.yesterday) / done.yesterday) * 1000) / 10,
+        basis: 'YESTERDAY',
+      },
+      exceptions: s.exceptions,
       awaiting: s.awaiting,
       coldStorage: s.cold,
       assigned: s.assigned,
@@ -276,7 +317,14 @@ export class FloorPutaway {
   async assign(
     caller: Caller,
     id: string,
-    input: { assigneeId?: string; priority?: Priority; expectedVersion: number },
+    input: {
+      assigneeId?: string;
+      priority?: Priority;
+      expectedVersion: number;
+      /** D-78 C21 */
+      dueAt?: string | null;
+      note?: string | null;
+    },
   ) {
     const t0 = await this.mustTask(caller, id, 'putaway.assign');
     if (input.assigneeId !== undefined && !(await this.isMember(t0.warehouseId, input.assigneeId)))
@@ -296,6 +344,10 @@ export class FloorPutaway {
         );
       await this.repo.updateTask(tx, t.id, {
         ...(input.priority === undefined ? {} : { priority: input.priority }),
+        ...(input.dueAt === undefined
+          ? {}
+          : { dueAt: input.dueAt === null ? null : new Date(input.dueAt) }),
+        ...(input.note === undefined ? {} : { note: input.note === '' ? null : input.note }),
         ...(input.assigneeId === undefined
           ? {}
           : {
@@ -323,6 +375,8 @@ export class FloorPutaway {
       await this.audit(tx, caller, 'putaway.assigned', t.id, {
         assigneeId: input.assigneeId ?? t.assigneeId,
         priority: input.priority ?? t.priority,
+        ...(input.dueAt === undefined ? {} : { dueAt: input.dueAt }),
+        ...(input.note === undefined ? {} : { note: input.note }),
       });
     });
     return this.detail(caller, id);
@@ -1047,7 +1101,10 @@ export class FloorPutaway {
     const binIds = rows.flatMap((r) =>
       [r.allocatedBinId, r.sourceBinId, r.destBinId].filter((x): x is string => x !== null),
     );
-    const [variants, batches, bins, names] = await Promise.all([
+    const [heads, variants, batches, bins, names] = await Promise.all([
+      this.deps.stockInbound.cnHeads([
+        ...new Set(rows.flatMap((r) => (r.receiptId === null ? [] : [r.receiptId]))),
+      ]),
       this.deps.stockService.variantRows(rows.map((r) => r.variantId)),
       this.deps.stockService.batchRows(rows.map((r) => r.batchId)),
       this.deps.storageService.binLocations([...new Set(binIds)]),
@@ -1057,6 +1114,7 @@ export class FloorPutaway {
     ]);
     const v = new Map(variants.map((x) => [x.variantId, x]));
     const b = new Map(batches.map((x) => [x.id, x]));
+    const grn = new Map(heads.map((h) => [h.id, h.grnNo]));
     const binOf = (id: string | null) =>
       id === null ? null : { id, code: bins.get(id)?.binCode ?? null };
     return rows.map((r) => {
@@ -1068,6 +1126,10 @@ export class FloorPutaway {
         kind: r.kind,
         warehouseId: r.warehouseId,
         cnNo: r.cnNo,
+        grnNo: r.receiptId === null ? null : (grn.get(r.receiptId) ?? null),
+        dueAt: r.dueAt?.toISOString() ?? null,
+        overdue: r.dueAt !== null && r.completedAt === null && r.dueAt.getTime() < Date.now(),
+        note: r.note,
         receiptId: r.receiptId,
         lineNo: r.lineNo,
         product: {

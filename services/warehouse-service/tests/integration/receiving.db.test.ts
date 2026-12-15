@@ -301,4 +301,219 @@ describe.skipIf(DB_URL === undefined)('D-74 receiving & accounting stock against
     const r = await call(app, 'POST', `/wms/receiving/${rcv}/void`, ops, { reason: 'Wrong truck' });
     expect(r.statusCode).toBe(409);
   });
+
+  it('D-78: queue stages, temperature, GRN submit → reject → approve (SoD, race), comments, timeline', async () => {
+    const both = staff(['inventory.view', 'receiving.grn', 'receiving.grn_approve']);
+    const chk = staff(['inventory.view', 'receiving.grn_approve']);
+    const local = staff([], { [W]: ['inventory.view', 'receiving.grn_approve'] });
+    interface Row { id: string; queueStage: string | null; qcStatus: string | null; grnStatus: string | null; receivedQty: number }
+    interface Det {
+      queueStage: string | null;
+      lines: { batchNo: string | null; tempC: number | null; scanStatus: string }[];
+      grn: { status: string | null; no: string | null; approval: { rejectionNote: string | null; tier: number | null } | null };
+    }
+    const listed = async (qs: string) => {
+      const r = await call(app, 'GET', `/wms/receiving?warehouseId=${W}&${qs}`, ops);
+      expect(r.statusCode, r.body).toBe(200);
+      const b = JSON.parse(r.body) as { data: Row[]; meta: { total?: number; page?: number } };
+      return { row: b.data.find((x) => x.id === id), meta: b.meta };
+    };
+    const det = async () => data<Det>(await call(app, 'GET', `/wms/receiving/${id}`, ops));
+    const grnOf = (who: string) => call(app, 'POST', `/wms/receiving/${id}/grn`, who, undefined, idem());
+    const submit = (who: string) => call(app, 'POST', `/wms/receiving/${id}/grn/submit`, who, { note: 'Checked' });
+    const approve = (who: string) => call(app, 'POST', `/admin/wms/receiving/${id}/grn/approve`, who, {}, idem());
+
+    const id = await start(
+      [{ restockRequestId: po1, variantId: A, batchNo: 'RCV-D78', expiryDate: '2027-11-30', countedQty: 20, tempC: 4.5 }],
+      po1,
+    );
+    expect((await det()).lines.find((l) => l.batchNo === 'RCV-D78')).toMatchObject({ tempC: 4.5, scanStatus: 'SCANNED' });
+    const inProgress = await listed('stage=IN_PROGRESS&page=1&limit=20');
+    expect(inProgress.row).toMatchObject({ queueStage: 'IN_PROGRESS', qcStatus: null, grnStatus: null, receivedQty: 20 });
+    expect(inProgress.meta.total).toBeGreaterThanOrEqual(1);
+    expect((await call(app, 'GET', `/wms/receiving?warehouseId=${W}&page=1&cursor=x`, ops)).statusCode).toBe(422);
+
+    expect((await call(app, 'POST', `/wms/receiving/${id}/confirm`, ops, undefined, idem())).statusCode).toBe(200);
+    expect((await listed('stage=PENDING_QC')).row).toMatchObject({ qcStatus: 'PENDING' });
+    await inspect(id);
+    expect((await det()).queueStage).toBe('QC_PASSED');
+
+    // open variances (counted 20 of the PO) block the GRN until approved
+    const openVars = await db().wmsReceivingVariance.count({ where: { receivingId: id, status: 'OPEN' } });
+    if (openVars > 0) {
+      expect((await listed('grnStatus=BLOCKED&page=1')).row).toMatchObject({ grnStatus: 'BLOCKED' });
+      const blocked = await submit(ops);
+      expect(errorOf(blocked).details?.reason ?? errorOf(blocked).code, blocked.body).toMatch(/GRN_BLOCKED|CONFLICT/);
+      expect(blocked.statusCode).toBe(409);
+      await approveVariances(id);
+    }
+    expect((await listed('grnStatus=READY&page=1')).row).toMatchObject({ grnStatus: 'READY' });
+    const counts = data<{ stages: Record<string, number>; grn: { ready: number } }>(
+      await call(app, 'GET', `/wms/receiving/counts?warehouseId=${W}`, ops),
+    );
+    expect(counts.grn.ready).toBeGreaterThanOrEqual(1);
+    expect(counts.stages.QC_PASSED).toBeGreaterThanOrEqual(1);
+
+    // setting on → the direct GRN is refused
+    const key = { key_scope: { key: 'receiving.grnApprovalRequired', scope: 'GLOBAL' } };
+    await db().wmsSetting.upsert({ where: key, create: { key: 'receiving.grnApprovalRequired', scope: 'GLOBAL', value: true }, update: { value: true } });
+    const needs = await grnOf(ops);
+    await db().wmsSetting.delete({ where: key });
+    expect(needs.statusCode, needs.body).toBe(409);
+    expect(needs.body).toContain('GRN_APPROVAL_REQUIRED');
+
+    // submit → pending; direct GRN and a second submit are refused
+    expect((await approve(chk)).body).toContain('GRN_NOT_SUBMITTED');
+    const sub = await submit(both);
+    expect(sub.statusCode, sub.body).toBe(200);
+    expect(data<Det>(sub).grn).toMatchObject({ status: 'PENDING_APPROVAL', approval: { tier: 1 } });
+    expect((await submit(both)).body).toContain('GRN_PENDING_APPROVAL');
+    expect((await grnOf(ops)).body).toContain('GRN_PENDING_APPROVAL');
+    expect((await listed('grnStatus=PENDING_APPROVAL&page=1')).row).toMatchObject({ grnStatus: 'PENDING_APPROVAL' });
+
+    // segregation of duties: the maker, a warehouse-scoped approver and a non-approver are refused
+    const same = await approve(both);
+    expect(same.statusCode, same.body).toBe(403);
+    expect(same.body).toContain('SAME_PERSON');
+    expect((await approve(local)).statusCode).toBe(403);
+    expect((await approve(ops)).statusCode).toBe(403);
+
+    // reject → note on the thread, back to READY
+    expect((await call(app, 'POST', `/admin/wms/receiving/${id}/grn/reject`, chk, {})).statusCode).toBe(422);
+    const rej = await call(app, 'POST', `/admin/wms/receiving/${id}/grn/reject`, chk, { note: 'Invoice qty mismatch' });
+    expect(rej.statusCode, rej.body).toBe(200);
+    expect(data<Det>(rej).grn).toMatchObject({ status: 'READY', approval: { rejectionNote: 'Invoice qty mismatch' } });
+    const add = await call(app, 'POST', `/wms/receiving/${id}/comments`, ops, { body: 'Fixed, please re-check' });
+    expect(add.statusCode, add.body).toBe(201);
+    expect((await call(app, 'POST', `/wms/receiving/${id}/comments`, hand, { body: 'x' })).statusCode).toBe(403);
+    const thread = data<{ items: { body: string; mine: boolean }[] }>(
+      await call(app, 'GET', `/wms/receiving/${id}/comments`, ops),
+    ).items;
+    expect(thread.map((c) => c.body)).toEqual(['Checked', 'Invoice qty mismatch', 'Fixed, please re-check']);
+    expect(thread.map((c) => c.mine)).toEqual([false, false, true]);
+
+    // resubmit; approve ×3 in parallel → one GRN
+    expect((await submit(both)).statusCode).toBe(200);
+    const res = await Promise.all([1, 2, 3].map(() => approve(chk)));
+    expect(res.filter((r) => r.statusCode === 200), res.map((r) => r.body).join('\n')).toHaveLength(1);
+    const heads = await db().wmsReceipt.findMany({ where: { receivingId: id } });
+    expect(heads.map((h) => h.grnNo).filter(Boolean)).toHaveLength(1);
+    const after = await det();
+    expect(after.grn.status).toBe('GENERATED');
+    expect(after.grn.no).toBe(heads[0]?.grnNo);
+
+    const tl = data<{ items: { label: string; at: string }[]; next: { label: string } | null }>(
+      await call(app, 'GET', `/wms/receiving/${id}/timeline`, ops),
+    );
+    const labels = tl.items.map((x) => x.label);
+    for (const l of ['Receiving started', 'GRN submitted for approval', 'GRN sent back', 'GRN approved', 'GRN generated'])
+      expect(labels).toContain(l);
+    expect([...tl.items].sort((a, z) => a.at.localeCompare(z.at))).toEqual(tl.items);
+    expect(tl.next?.label).toBe('Print labels and put away');
+  });
+
+  it('D-78: overview period trend + delta; vendor scorecards list (page + total)', async () => {
+    const ist = (offsetDays: number) =>
+      new Date(Date.now() + 330 * 60_000 + offsetDays * 86_400_000).toISOString().slice(0, 10);
+    const o = await call(app, 'GET', `/wms/receiving/overview?warehouseId=${W}`, ops);
+    expect(o.statusCode, o.body).toBe(200);
+    const ov = data<{
+      qrPending: number;
+      qcHolds: number;
+      discrepancies: number;
+      trend: { day: string; receivedQty: number; consignments: number }[];
+      received: { consignments: number; qty: number; delta: { previous: number; changePct: number | null; basis: string } };
+    }>(o);
+    expect(ov.trend).toHaveLength(7);
+    expect(ov.trend.at(-1)?.day).toBe(ist(0));
+    const posted = await db().wmsReceiving.count({ where: { warehouseId: W, status: 'GRN_POSTED' } });
+    expect(posted).toBeGreaterThanOrEqual(2);
+    expect(ov.received.consignments).toBe(posted);
+    expect(ov.trend.at(-1)?.consignments).toBe(posted);
+    expect(ov.received.qty).toBeGreaterThan(0);
+    expect(ov.received.delta).toEqual({ previous: 0, changePct: null, basis: 'PREVIOUS_PERIOD' });
+    expect(ov.qrPending).toBeGreaterThanOrEqual(0);
+    expect(ov.qcHolds).toBe(0);
+    expect(ov.discrepancies).toBeGreaterThanOrEqual(0);
+
+    // a period that ends yesterday: nothing received in it, today is not compared
+    const past = data<typeof ov>(
+      await call(app, 'GET', `/wms/receiving/overview?warehouseId=${W}&from=${ist(-3)}&to=${ist(-1)}`, ops),
+    );
+    expect(past.trend.map((t) => t.day)).toEqual([ist(-3), ist(-2), ist(-1)]);
+    expect(past.received.consignments).toBe(0);
+    expect((await call(app, 'GET', `/wms/receiving/overview?warehouseId=${W}&from=${ist(0)}`, ops)).statusCode).toBe(422);
+
+    const sc = await call(app, 'GET', `/wms/receiving/vendor-scorecards?warehouseId=${W}&from=${ist(-1)}&to=${ist(0)}&limit=10`, ops);
+    expect(sc.statusCode, sc.body).toBe(200);
+    const body = JSON.parse(sc.body) as {
+      data: { vendor: { id: string; code: string | null; name: string | null }; receivings: number; otifPct: number | null; openClaims: number; rating: { band: string | null } }[];
+      meta: { total: number; page: number };
+    };
+    expect(body.meta).toMatchObject({ total: 1, page: 1 });
+    expect(body.data).toHaveLength(1);
+    expect(body.data[0]).toMatchObject({ vendor: { id: vendorId, name: 'Godavari Feeds' }, receivings: posted });
+    expect(body.data[0]?.vendor.code).not.toBeNull();
+    expect(typeof body.data[0]?.openClaims).toBe('number');
+    const one = data<{ otifPct: number | null; rating: { band: string | null } }>(
+      await call(app, 'GET', `/wms/receiving/vendor-scorecard?warehouseId=${W}&vendorId=${vendorId}&from=${ist(-1)}&to=${ist(0)}`, ops),
+    );
+    expect(body.data[0]?.otifPct).toBe(one.otifPct);
+    expect(body.data[0]?.rating.band).toBe(one.rating.band);
+    const page2 = JSON.parse(
+      (await call(app, 'GET', `/wms/receiving/vendor-scorecards?warehouseId=${W}&from=${ist(-1)}&to=${ist(0)}&page=2&limit=10`, ops)).body,
+    ) as { data: unknown[] };
+    expect(page2.data).toHaveLength(0);
+  });
+
+  it('D-78 (D13): batch by hand (same again → existing, other expiry → 409); one-form Create GRN', async () => {
+    const mk = (expiryDate: string) =>
+      call(app, 'POST', '/wms/stock/batches', ops, { variantId: B, batchNo: 'hand-01', mfgDate: '2026-12-01', expiryDate });
+    const first = await mk('2027-12-01');
+    expect(first.statusCode, first.body).toBe(201);
+    const made = data<{ id: string; batchNo: string; created: boolean }>(first);
+    expect(made).toMatchObject({ batchNo: 'HAND-01', created: true });
+    const again = await mk('2027-12-01');
+    expect(again.statusCode).toBe(200);
+    expect(data<{ id: string; created: boolean }>(again)).toMatchObject({ id: made.id, created: false });
+    expect((await mk('2028-01-01')).body).toContain('BATCH_MISMATCH');
+    expect((await mk('2026-11-01')).statusCode).toBe(422);
+    expect(
+      (await call(app, 'POST', '/wms/stock/batches', ops, { variantId: randomUUID(), batchNo: 'X1' })).statusCode,
+    ).toBe(422);
+    expect((await call(app, 'POST', '/wms/stock/batches', hand, { variantId: B, batchNo: 'X2' })).statusCode).toBe(403);
+
+    const body = {
+      warehouseId: W,
+      restockRequestId: po2,
+      challanNo: 'dc-quick-1',
+      challanDate: '2026-12-10',
+      dockCode: 'D-02',
+      lines: [{ variantId: B, batchNo: 'HAND-01', expiryDate: '2027-12-01', countedQty: 40 }],
+    };
+    const key = idem();
+    const before = await db().wmsReceiving.count({ where: { warehouseId: W } });
+    const q1 = await call(app, 'POST', '/wms/receiving/quick', ops, body, key);
+    expect(q1.statusCode, q1.body).toBe(201);
+    const d1 = data<{ id: string; status: string; challan: { no: string | null }; lines: { lineNo: number; countedQty: number; batchNo: string | null }[] }>(q1);
+    expect(d1.status).toBe('REVIEW');
+    // the form line filled the open PO line instead of adding an unplanned one
+    expect(d1.lines).toHaveLength(1);
+    expect(d1.lines[0]).toMatchObject({ countedQty: 40, batchNo: 'HAND-01' });
+    const replay = await call(app, 'POST', '/wms/receiving/quick', ops, body, key);
+    expect(data<{ id: string }>(replay).id).toBe(d1.id);
+    expect(await db().wmsReceiving.count({ where: { warehouseId: W } })).toBe(before + 1);
+
+    // a failing step cancels the half-made receiving
+    const bad = await call(app, 'POST', '/wms/receiving/quick', ops, {
+      ...body,
+      challanNo: 'dc-quick-2',
+      lines: [{ variantId: B, batchNo: 'HAND-01', countedQty: 5, damagedQty: 9 }],
+    }, idem());
+    expect(bad.statusCode, bad.body).toBe(422);
+    expect(await db().wmsReceiving.count({ where: { warehouseId: W, status: { notIn: ['CANCELLED'] } } })).toBe(
+      (await db().wmsReceiving.count({ where: { warehouseId: W } })) - 1,
+    );
+    expect((await call(app, 'POST', '/wms/receiving/quick', ops, { ...body, restockRequestId: undefined }, idem())).statusCode).toBe(422);
+  });
 });

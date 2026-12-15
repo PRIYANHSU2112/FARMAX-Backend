@@ -80,6 +80,8 @@ export interface RecordFilter {
   categoryId?: string;
   vendorId?: string;
   batchNo?: string;
+  zoneId?: string;
+  velocityClass?: string;
   binIds?: readonly string[];
   expiry?: 'expired' | '30d' | '90d' | 'later' | 'unknown';
   status?: string;
@@ -125,6 +127,124 @@ export class StockReadRepository {
         ${o.variantId === undefined ? Prisma.empty : Prisma.sql`AND "variantId" = ${o.variantId}::uuid`}`;
       return rows[0] ?? EMPTY;
     });
+  }
+
+  // ── D-78 batch list / KPIs (N09, N10, C24) ──
+
+  /**
+   * One row per batch with stock in scope. shortcut: aggregates the scope's positions on every page;
+   * move to a per-batch summary if a warehouse passes ~50,000 live positions.
+   */
+  private batchSet(scope: WarehouseScope, f: BatchListFilter): Prisma.Sql {
+    const P = Prisma.raw(phys('p'));
+    const zone = f.zoneId === undefined ? Prisma.empty : Prisma.sql`AND p."binId" IN (SELECT z."id" FROM "warehouse_bins" z WHERE z."zoneId" = ${f.zoneId}::uuid)`;
+    const coa = { VALID: 'VALID', EXPIRED: 'EXPIRED', PENDING: 'SAMPLE_REFERENCE', NONE: 'NONE', REJECTED: 'REJECTED' } as const;
+    const expiry =
+      f.expiry === undefined
+        ? Prisma.empty
+        : f.expiry === 'EXPIRED'
+          ? Prisma.sql`AND b."expiryDate" < CURRENT_DATE`
+          : Prisma.sql`AND b."expiryDate" >= CURRENT_DATE AND b."expiryDate" <= CURRENT_DATE + ${Number(f.expiry)}::int`;
+    const q = f.q === undefined ? undefined : `%${f.q.toLowerCase()}%`;
+    return Prisma.sql`
+      FROM (
+        SELECT p."batchId", sum(${P})::int AS "onHand", count(DISTINCT p."binId")::int AS "binCount",
+          (array_agg(p."binId" ORDER BY ${P} DESC) FILTER (WHERE p."binId" IS NOT NULL))[1] AS "primaryBinId",
+          mode() WITHIN GROUP (ORDER BY p."ownerType"::text) AS "ownerType"
+        FROM "warehouse_stock_positions" p
+        WHERE ${P} > 0 ${inScope('p."warehouseId"', scope, f.warehouseId)} ${zone}
+        GROUP BY p."batchId"
+      ) x
+      JOIN "warehouse_batches" b ON b."id" = x."batchId"
+      LEFT JOIN "warehouse_variant_projection" v ON v."variantId" = b."variantId"
+      WHERE true
+        ${q === undefined ? Prisma.empty : Prisma.sql`AND (lower(b."batchNo") LIKE ${q} OR v."searchText" ILIKE ${q})`}
+        ${f.manufacturer === undefined ? Prisma.empty : Prisma.sql`AND v."manufacturerName" ILIKE ${`%${f.manufacturer}%`}`}
+        ${f.coaStatus === undefined ? Prisma.empty : Prisma.sql`AND b."certificateStatus"::text = ${coa[f.coaStatus]}`}
+        ${expiry}`;
+  }
+
+  batchList(scope: WarehouseScope, f: BatchListFilter, limit: number, offset: number) {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<BatchListRow[]>`
+        SELECT b."id"::text AS "batchId", b."batchNo", b."variantId"::text AS "variantId", b."mfgDate", b."expiryDate",
+          b."certificateStatus"::text AS "certificateStatus", b."coaRef", v."sku", v."name", v."manufacturerName", v."packLabel",
+          x."onHand", x."binCount", x."primaryBinId"::text AS "primaryBinId", x."ownerType"
+        ${this.batchSet(scope, f)}
+        ORDER BY b."expiryDate" ASC NULLS LAST, b."id"
+        LIMIT ${limit} OFFSET ${offset}`,
+    );
+  }
+
+  /** Batches, units and compliance figures of the same set (N10; traceable = batch number from a receipt with a known expiry). */
+  async batchFigures(scope: WarehouseScope, f: BatchListFilter) {
+    const rows = await withPrismaErrors(
+      () => this.db.$queryRaw<{ batches: number; units: number; nearExpiry30d: number; coaValid: number; traceableUnits: number }[]>`
+        SELECT count(*)::int AS "batches", COALESCE(sum(x."onHand"), 0)::int AS "units",
+          count(*) FILTER (WHERE b."expiryDate" >= CURRENT_DATE AND b."expiryDate" <= CURRENT_DATE + 30)::int AS "nearExpiry30d",
+          count(*) FILTER (WHERE b."certificateStatus"::text = 'VALID')::int AS "coaValid",
+          COALESCE(sum(x."onHand") FILTER (WHERE NOT b."isOpening" AND b."expiryDate" IS NOT NULL), 0)::int AS "traceableUnits"
+        ${this.batchSet(scope, f)}`,
+    );
+    return rows[0] ?? { batches: 0, units: 0, nearExpiry30d: 0, coaValid: 0, traceableUnits: 0 };
+  }
+
+  // ── D-78 N15 reorder rules list ──
+
+  private ruleSet(scope: WarehouseScope, f: { warehouseId?: string; q?: string; state?: string }): Prisma.Sql {
+    return Prisma.sql`
+      FROM (
+        SELECT t."warehouseId"::text AS "warehouseId", t."variantId"::text AS "variantId", v."sku", v."name", v."packLabel",
+          t."reorderLevel", t."safetyStock", t."targetStock", COALESCE(s."available", 0) AS "available",
+          COALESCE(ib.qty, 0)::int AS "inbound", vv."vendorId"::text AS "vendorId", vn."name" AS "vendorName", vv."leadTimeDays",
+          GREATEST(CASE WHEN t."targetStock" > 0 THEN t."targetStock" ELSE t."reorderLevel" END - COALESCE(s."available", 0) - COALESCE(ib.qty, 0), 0)::int AS "recommendedQty",
+          CASE WHEN COALESCE(s."available", 0) <= t."reorderLevel" AND (t."reorderLevel" > 0 OR t."targetStock" > 0) THEN 'REFILL_NEEDED' ELSE 'WITHIN_LIMITS' END AS "state"
+        FROM "warehouse_stock_thresholds" t
+        JOIN "warehouse_variant_projection" v ON v."variantId" = t."variantId"
+        LEFT JOIN "warehouse_stock_summary" s ON s."warehouseId" = t."warehouseId" AND s."variantId" = t."variantId"
+        LEFT JOIN LATERAL (
+          SELECT "vendorId", "leadTimeDays" FROM "warehouse_vendor_variants" x WHERE x."variantId" = t."variantId" ORDER BY x."isPreferred" DESC LIMIT 1
+        ) vv ON true
+        LEFT JOIN "warehouse_vendors" vn ON vn."id" = vv."vendorId"
+        LEFT JOIN LATERAL (
+          SELECT sum(GREATEST(COALESCE(l."approvedQty", l."requestedQty") - l."receivedQty", 0))::int AS qty
+          FROM "warehouse_restock_lines" l JOIN "warehouse_restock_requests" r ON r."id" = l."requestId"
+          WHERE r."destWarehouseId" = t."warehouseId" AND l."variantId" = t."variantId" AND r."status" IN ('APPROVED','IN_TRANSIT','PARTIALLY_RECEIVED')
+        ) ib ON true
+        WHERE v."isActive" ${inScope('t."warehouseId"', scope, f.warehouseId)}
+        ${f.q === undefined ? Prisma.empty : Prisma.sql`AND v."searchText" ILIKE ${`%${f.q.toLowerCase()}%`}`}
+      ) a
+      WHERE true ${f.state === undefined ? Prisma.empty : Prisma.sql`AND a."state" = ${f.state}`}`;
+  }
+
+  rules(scope: WarehouseScope, f: { warehouseId?: string; q?: string; state?: string }, limit: number, offset: number) {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<RuleRow[]>`SELECT * ${this.ruleSet(scope, f)}
+        ORDER BY a."state", a."available", a."warehouseId", a."variantId" LIMIT ${limit} OFFSET ${offset}`,
+    );
+  }
+
+  async rulesCount(scope: WarehouseScope, f: { warehouseId?: string; q?: string; state?: string }): Promise<number> {
+    const rows = await withPrismaErrors(() => this.db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS "n" ${this.ruleSet(scope, f)}`);
+    return rows[0]?.n ?? 0;
+  }
+
+  // ── D-78 N13 physical vs accounting mismatches ──
+
+  /** Per SKU (summed over the scope): physical stock and the units not yet on the books. */
+  mismatchRows(scope: WarehouseScope, warehouseId?: string) {
+    const P = Prisma.raw(phys('s'));
+    return withPrismaErrors(
+      () => this.db.$queryRaw<MismatchRow[]>`
+        SELECT s."variantId"::text AS "variantId", v."sku", v."name", v."rootCategoryId"::text AS "rootCategoryId",
+          sum(${P})::int AS "physical", sum(s."pendingGrnQty" + s."rejectedUnpostedQty")::int AS "difference",
+          COALESCE(max(${Prisma.raw(PRICE)}), 0)::float8 AS "price"
+        FROM "warehouse_stock_summary" s
+        LEFT JOIN "warehouse_variant_projection" v ON v."variantId" = s."variantId"
+        WHERE true ${inScope('s."warehouseId"', scope, warehouseId)}
+        GROUP BY s."variantId", v."sku", v."name", v."rootCategoryId"
+        HAVING sum(${P}) > 0 OR sum(s."pendingGrnQty" + s."rejectedUnpostedQty") > 0`,
+    );
   }
 
   /** Totals of one batch (positions; optionally one warehouse). */
@@ -202,6 +322,8 @@ export class StockReadRepository {
       stockState?: string;
       warehouseId?: string;
       sort?: string;
+      velocityClass?: string;
+      ownerType?: string;
     },
     page: { limit: number; offset: number | null; after: readonly unknown[] | null },
   ) {
@@ -227,11 +349,19 @@ export class StockReadRepository {
         targetStock: number;
         warehouses: number;
         value: string;
+        accounting: number;
+        issued30d: number;
+        velocityClass: string | null;
       }[]
     >`
       SELECT * FROM (
         SELECT v."variantId", v."sku", v."name", v."brandName", v."brandId", v."rootCategoryId",
           v."packLabel", v."imageUrl",
+          sum(${Prisma.raw(phys('s'))} - s."pendingGrnQty" - s."rejectedUnpostedQty")::int AS accounting,
+          sum(s."issued30d")::int AS "issued30d",
+          -- the fastest class the SKU has in any warehouse of the scope
+          (array_agg(s."velocityClass" ORDER BY array_position(ARRAY['FAST','MODERATE','SLOW','DEAD'], s."velocityClass"::text))
+            FILTER (WHERE s."velocityClass" IS NOT NULL))[1] AS "velocityClass",
           sum(${Prisma.raw(phys('s'))})::int AS physical,
           sum(s."available")::int AS available,
           sum(s."reserved" + s."picked" + s."packed")::int AS reserved,
@@ -250,9 +380,11 @@ export class StockReadRepository {
         ${f.categoryId === undefined ? Prisma.empty : Prisma.sql`AND ${f.categoryId}::uuid = ANY(v."categoryPath")`}
         ${f.brandId === undefined ? Prisma.empty : Prisma.sql`AND v."brandId" = ${f.brandId}::uuid`}
         ${f.vendorId === undefined ? Prisma.empty : Prisma.sql`AND EXISTS (SELECT 1 FROM "warehouse_vendor_variants" vv WHERE vv."variantId" = v."variantId" AND vv."vendorId" = ${f.vendorId}::uuid)`}
+        ${f.ownerType === undefined ? Prisma.empty : Prisma.sql`AND EXISTS (SELECT 1 FROM "warehouse_stock_positions" o WHERE o."warehouseId" = s."warehouseId" AND o."variantId" = s."variantId" AND o."ownerType"::text = ${f.ownerType} AND ${Prisma.raw(phys('o'))} > 0)`}
         GROUP BY v."variantId"
       ) g
       WHERE true
+      ${f.velocityClass === undefined ? Prisma.empty : Prisma.sql`AND g."velocityClass" = ${f.velocityClass}`}
       ${f.stockState === 'out' ? Prisma.sql`AND g."available" = 0` : Prisma.empty}
       ${f.stockState === 'low' ? Prisma.sql`AND g."available" > 0 AND g."available" <= g."reorderLevel"` : Prisma.empty}
       ${f.stockState === 'ok' ? Prisma.sql`AND g."available" > g."reorderLevel"` : Prisma.empty}
@@ -275,6 +407,8 @@ export class StockReadRepository {
       WHERE ${Prisma.raw(phys('p'))} > 0
       ${inScope('p."warehouseId"', scope, warehouseId)}
       ${f.variantId === undefined ? Prisma.empty : Prisma.sql`AND p."variantId" = ${f.variantId}::uuid`}
+      ${f.zoneId === undefined ? Prisma.empty : Prisma.sql`AND p."binId" IN (SELECT z."id" FROM "warehouse_bins" z WHERE z."zoneId" = ${f.zoneId}::uuid)`}
+      ${f.velocityClass === undefined ? Prisma.empty : Prisma.sql`AND EXISTS (SELECT 1 FROM "warehouse_stock_summary" s WHERE s."warehouseId" = p."warehouseId" AND s."variantId" = p."variantId" AND s."velocityClass" = ${f.velocityClass})`}
       ${f.batchId === undefined ? Prisma.empty : Prisma.sql`AND p."batchId" = ${f.batchId}::uuid`}
       ${f.ownerType === undefined ? Prisma.empty : Prisma.sql`AND p."ownerType" = ${f.ownerType}::"WmsOwnerType"`}
       ${f.q === undefined ? Prisma.empty : Prisma.sql`AND (v."searchText" ILIKE ${`%${f.q.toLowerCase()}%`} OR lower(b."batchNo") LIKE ${`%${f.q.toLowerCase()}%`} ${f.binIds !== undefined && f.binIds.length > 0 ? Prisma.sql`OR p."binId" = ANY(${[...f.binIds]}::uuid[])` : Prisma.empty})`}
@@ -327,6 +461,28 @@ export class StockReadRepository {
         ORDER BY ${Prisma.raw(sort.col)} ${Prisma.raw(sort.desc ? 'DESC' : 'ASC')}, p."id" ${Prisma.raw(sort.desc ? 'DESC' : 'ASC')}
         LIMIT ${page.limit + 1} ${page.offset === null ? Prisma.empty : Prisma.sql`OFFSET ${page.offset}`}`,
     );
+  }
+
+  /** D-78 C02: movement class per warehouse × SKU, and the newest GRN per warehouse × batch. */
+  async recordFacts(rows: readonly { warehouseId: string; variantId: string; batchId: string }[]) {
+    if (rows.length === 0) return { velocity: new Map<string, string | null>(), grn: new Map<string, string>() };
+    const whs = [...new Set(rows.map((r) => r.warehouseId))];
+    const variants = [...new Set(rows.map((r) => r.variantId))];
+    const batches = [...new Set(rows.map((r) => r.batchId))];
+    const [classes, grns] = await Promise.all([
+      this.db.$queryRaw<{ warehouseId: string; variantId: string; velocityClass: string | null }[]>`
+        SELECT "warehouseId"::text AS "warehouseId", "variantId"::text AS "variantId", "velocityClass" FROM "warehouse_stock_summary"
+        WHERE "warehouseId" = ANY(${whs}::uuid[]) AND "variantId" = ANY(${variants}::uuid[])`,
+      this.db.$queryRaw<{ warehouseId: string; batchId: string; grnNo: string }[]>`
+        SELECT DISTINCT ON (r."warehouseId", l."batchId") r."warehouseId"::text AS "warehouseId", l."batchId"::text AS "batchId", r."grnNo"
+        FROM "warehouse_receipt_lines" l JOIN "warehouse_receipts" r ON r."id" = l."receiptId"
+        WHERE l."batchId" = ANY(${batches}::uuid[]) AND r."warehouseId" = ANY(${whs}::uuid[]) AND r."grnNo" IS NOT NULL
+        ORDER BY r."warehouseId", l."batchId", r."receivedAt" DESC`,
+    ]);
+    return {
+      velocity: new Map(classes.map((c) => [`${c.warehouseId}:${c.variantId}`, c.velocityClass])),
+      grn: new Map(grns.map((g) => [`${g.warehouseId}:${g.batchId}`, g.grnNo])),
+    };
   }
 
   async recordsCount(scope: WarehouseScope, f: RecordFilter & { warehouseId?: string }) {
@@ -460,19 +616,45 @@ export class StockReadRepository {
 
   // ── movements ──
 
+  /** Ledger filters shared by the list, the CSV and the KPI cards. shortcut: actor / zone filters have no index of their own; pass from + to on a large ledger. */
+  private movementWhere(scope: WarehouseScope, f: MovementFilter): Prisma.Sql {
+    const inside = Prisma.sql`('QC_HOLD','AVAILABLE','RESERVED','PICKED','PACKED','QUARANTINED','DAMAGED','EXPIRED','RETURNED')`;
+    const has = (col: string) => Prisma.sql`COALESCE(m.${Prisma.raw(`"${col}"`)}::text, '') IN ${inside}`;
+    return Prisma.sql`true ${inScope('m."warehouseId"', scope, f.warehouseId)}
+        ${f.type === undefined ? Prisma.empty : Prisma.sql`AND m."type" = ${f.type}::"WmsMovementType"`}
+        ${f.types === undefined ? Prisma.empty : Prisma.sql`AND m."type"::text = ANY(${[...f.types]}::text[])`}
+        ${f.variantId === undefined ? Prisma.empty : Prisma.sql`AND m."variantId" = ${f.variantId}::uuid`}
+        ${f.batchId === undefined ? Prisma.empty : Prisma.sql`AND m."batchId" = ${f.batchId}::uuid`}
+        ${f.binId === undefined ? Prisma.empty : Prisma.sql`AND m."binId" = ${f.binId}::uuid`}
+        ${f.zoneId === undefined ? Prisma.empty : Prisma.sql`AND m."binId" IN (SELECT z."id" FROM "warehouse_bins" z WHERE z."zoneId" = ${f.zoneId}::uuid)`}
+        ${f.actorId === undefined ? Prisma.empty : Prisma.sql`AND m."actorUserId" = ${f.actorId}::uuid`}
+        ${f.direction === 'in' ? Prisma.sql`AND ${has('toStatus')} AND NOT ${has('fromStatus')}` : Prisma.empty}
+        ${f.direction === 'out' ? Prisma.sql`AND ${has('fromStatus')} AND NOT ${has('toStatus')}` : Prisma.empty}
+        ${f.refNo === undefined ? Prisma.empty : Prisma.sql`AND m."refNo" = ${f.refNo}`}
+        ${f.from === undefined ? Prisma.empty : Prisma.sql`AND m."createdAt" >= ${f.from}::date`}
+        ${f.to === undefined ? Prisma.empty : Prisma.sql`AND m."createdAt" < ${f.to}::date + 1`}`;
+  }
+
+  /** D-78 N11: ledger totals for the same filters as the list. */
+  async movementTotals(scope: WarehouseScope, f: MovementFilter) {
+    const inside = Prisma.sql`('QC_HOLD','AVAILABLE','RESERVED','PICKED','PACKED','QUARANTINED','DAMAGED','EXPIRED','RETURNED')`;
+    const rows = await withPrismaErrors(
+      () => this.db.$queryRaw<{ movements: number; inCount: number; inUnits: number; outCount: number; outUnits: number; documents: number }[]>`
+        SELECT count(*)::int AS "movements",
+          count(*) FILTER (WHERE COALESCE(m."toStatus"::text, '') IN ${inside} AND NOT COALESCE(m."fromStatus"::text, '') IN ${inside})::int AS "inCount",
+          COALESCE(sum(m."qty") FILTER (WHERE COALESCE(m."toStatus"::text, '') IN ${inside} AND NOT COALESCE(m."fromStatus"::text, '') IN ${inside}), 0)::int AS "inUnits",
+          count(*) FILTER (WHERE COALESCE(m."fromStatus"::text, '') IN ${inside} AND NOT COALESCE(m."toStatus"::text, '') IN ${inside})::int AS "outCount",
+          COALESCE(sum(m."qty") FILTER (WHERE COALESCE(m."fromStatus"::text, '') IN ${inside} AND NOT COALESCE(m."toStatus"::text, '') IN ${inside}), 0)::int AS "outUnits",
+          count(DISTINCT m."refNo")::int AS "documents"
+        FROM "warehouse_stock_movements" m
+        WHERE ${this.movementWhere(scope, f)}`,
+    );
+    return rows[0] ?? { movements: 0, inCount: 0, inUnits: 0, outCount: 0, outUnits: 0, documents: 0 };
+  }
+
   movements(
     scope: WarehouseScope,
-    f: {
-      type?: string;
-      types?: readonly string[];
-      warehouseId?: string;
-      variantId?: string;
-      batchId?: string;
-      binId?: string;
-      refNo?: string;
-      from?: string;
-      to?: string;
-    },
+    f: MovementFilter,
     page: { limit: number; offset: number | null; after: readonly unknown[] | null },
   ) {
     return withPrismaErrors(
@@ -480,21 +662,13 @@ export class StockReadRepository {
         this.db.$queryRaw<MovementRow[]>`
         SELECT m."id", m."createdAt", m."type"::text, m."fromStatus"::text AS "fromStatus",
           m."toStatus"::text AS "toStatus", m."qty", m."sellableDelta", m."damagedDelta",
-          m."warehouseId", m."variantId", m."batchId", m."binId", m."ownerType"::text,
+          m."warehouseId", m."variantId", m."batchId", m."binId", m."fromBinId", m."ownerType"::text,
           m."refType", m."refId", m."refNo", m."reason", m."actorUserId",
           v."sku", v."name", b."batchNo"
         FROM "warehouse_stock_movements" m
         LEFT JOIN "warehouse_variant_projection" v ON v."variantId" = m."variantId"
         LEFT JOIN "warehouse_batches" b ON b."id" = m."batchId"
-        WHERE true ${inScope('m."warehouseId"', scope, f.warehouseId)}
-        ${f.type === undefined ? Prisma.empty : Prisma.sql`AND m."type" = ${f.type}::"WmsMovementType"`}
-        ${f.types === undefined ? Prisma.empty : Prisma.sql`AND m."type"::text = ANY(${[...f.types]}::text[])`}
-        ${f.variantId === undefined ? Prisma.empty : Prisma.sql`AND m."variantId" = ${f.variantId}::uuid`}
-        ${f.batchId === undefined ? Prisma.empty : Prisma.sql`AND m."batchId" = ${f.batchId}::uuid`}
-        ${f.binId === undefined ? Prisma.empty : Prisma.sql`AND m."binId" = ${f.binId}::uuid`}
-        ${f.refNo === undefined ? Prisma.empty : Prisma.sql`AND m."refNo" = ${f.refNo}`}
-        ${f.from === undefined ? Prisma.empty : Prisma.sql`AND m."createdAt" >= ${f.from}::date`}
-        ${f.to === undefined ? Prisma.empty : Prisma.sql`AND m."createdAt" < ${f.to}::date + 1`}
+        WHERE ${this.movementWhere(scope, f)}
         ${after('m."createdAt", m."id"', page.after === null ? null : [new Date(String(page.after[0])), page.after[1]], true)}
         ORDER BY m."createdAt" DESC, m."id" DESC
         LIMIT ${page.limit + 1} ${page.offset === null ? Prisma.empty : Prisma.sql`OFFSET ${page.offset}`}`,
@@ -577,12 +751,14 @@ export class StockReadRepository {
   }
 
   /** D-74 donut / explorer: in-stock SKUs + physical per root category or brand. */
-  groupTotals(scope: WarehouseScope, warehouseId: string | undefined, by: 'category' | 'brand') {
-    const key = Prisma.raw(by === 'brand' ? 'v."brandId"' : 'v."rootCategoryId"');
+  groupTotals(scope: WarehouseScope, warehouseId: string | undefined, by: 'category' | 'brand' | 'sub') {
+    // 'sub' = the second level of the category path (the SKU's own root when it has no child level).
+    const key = Prisma.raw(by === 'brand' ? 'v."brandId"' : by === 'sub' ? 'COALESCE(v."categoryPath"[2], v."rootCategoryId")' : 'v."rootCategoryId"');
     return this.db.$queryRaw<
-      { key: string | null; name: string | null; skus: number; physical: number }[]
+      { key: string | null; name: string | null; skus: number; physical: number; parentKey: string | null }[]
     >`
       SELECT ${key} AS key, ${by === 'brand' ? Prisma.sql`max(v."brandName")` : Prisma.sql`NULL::text`} AS name,
+        max(v."rootCategoryId"::text) AS "parentKey",
         count(DISTINCT s."variantId") FILTER (WHERE ${Prisma.raw(phys('s'))} > 0)::int AS skus,
         sum(${Prisma.raw(phys('s'))})::int AS physical
       FROM "warehouse_stock_summary" s
@@ -876,6 +1052,22 @@ export class StockReadRepository {
       ${q === undefined ? Prisma.empty : Prisma.sql`AND lower(b."batchNo") LIKE ${`%${q.toLowerCase()}%`}`}
       ORDER BY b."batchNo" LIMIT ${limit}`;
   }
+
+  /** D-78 C48: batches with stock on hand in scope, and how many have a VALID certificate. */
+  async coaCoverage(scope: 'ALL' | readonly string[], warehouseId?: string) {
+    const where =
+      warehouseId !== undefined
+        ? Prisma.sql`AND p."warehouseId" = ${warehouseId}::uuid`
+        : scope === 'ALL'
+          ? Prisma.empty
+          : Prisma.sql`AND p."warehouseId" = ANY(${[...scope]}::uuid[])`;
+    const [r] = await this.db.$queryRaw<{ batches: number; valid: number }[]>`
+      SELECT count(*)::int AS batches, count(*) FILTER (WHERE b."certificateStatus" = 'VALID')::int AS valid
+      FROM "warehouse_batches" b
+      WHERE EXISTS (SELECT 1 FROM "warehouse_stock_positions" p WHERE p."batchId" = b."id"
+        AND p."qcHold" + p."available" + p."reserved" + p."picked" + p."packed" + p."quarantined" > 0 ${where})`;
+    return r ?? { batches: 0, valid: 0 };
+  }
 }
 
 export interface RecordRow {
@@ -909,7 +1101,73 @@ export interface RecordRow {
   sortKey: unknown;
 }
 
+export interface BatchListFilter {
+  warehouseId?: string;
+  zoneId?: string;
+  q?: string;
+  manufacturer?: string;
+  expiry?: string;
+  coaStatus?: 'VALID' | 'PENDING' | 'EXPIRED' | 'NONE' | 'REJECTED';
+}
+export interface BatchListRow {
+  batchId: string;
+  batchNo: string;
+  variantId: string;
+  mfgDate: Date | null;
+  expiryDate: Date | null;
+  certificateStatus: string;
+  coaRef: string | null;
+  sku: string | null;
+  name: string | null;
+  manufacturerName: string | null;
+  packLabel: string | null;
+  onHand: number;
+  binCount: number;
+  primaryBinId: string | null;
+  ownerType: string;
+}
+export interface RuleRow {
+  warehouseId: string;
+  variantId: string;
+  sku: string;
+  name: string;
+  packLabel: string | null;
+  reorderLevel: number;
+  safetyStock: number;
+  targetStock: number;
+  available: number;
+  inbound: number;
+  vendorId: string | null;
+  vendorName: string | null;
+  leadTimeDays: number | null;
+  recommendedQty: number;
+  state: string;
+}
+export interface MismatchRow {
+  variantId: string;
+  sku: string | null;
+  name: string | null;
+  rootCategoryId: string | null;
+  physical: number;
+  difference: number;
+  price: number;
+}
+export interface MovementFilter {
+  type?: string;
+  types?: readonly string[];
+  warehouseId?: string;
+  variantId?: string;
+  batchId?: string;
+  binId?: string;
+  zoneId?: string;
+  actorId?: string;
+  direction?: 'in' | 'out';
+  refNo?: string;
+  from?: string;
+  to?: string;
+}
 export interface MovementRow {
+  fromBinId?: string | null;
   id: string;
   createdAt: Date;
   type: string;

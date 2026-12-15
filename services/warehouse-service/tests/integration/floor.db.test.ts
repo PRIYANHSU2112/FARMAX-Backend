@@ -235,6 +235,40 @@ describe.skipIf(DB_URL === undefined)('D-74 floor (put-away, moves, storage) aga
     expect(daily.reduce((a, d) => a + d.dockToStockCount, 0)).toBe(1);
   });
 
+  it('D-78: queue search / GRN filter / page + total; due time + note; summary completed + exceptions; bin rows carry GRN', async () => {
+    const receipt = await db().wmsReceipt.findUniqueOrThrow({ where: { id: (await db().wmsFloorTask.findUniqueOrThrow({ where: { id: lost.id } })).receiptId ?? '' } });
+    interface Row { id: string; grnNo: string | null; dueAt: string | null; overdue: boolean; note: string | null; version: number }
+    const list = async (qs: string) =>
+      JSON.parse((await call(app, 'GET', `/wms/putaway/tasks?warehouseId=${W}&${qs}`, ops)).body) as { data: Row[]; meta: { total?: number; nextCursor: string | null } };
+    const all = await list('q=PA-&page=1&limit=1');
+    expect(all.meta.total).toBe(2);
+    expect(all.data).toHaveLength(1);
+    expect(all.meta.nextCursor).toBeNull();
+    const byGrn = await list(`grnNo=${receipt.grnNo ?? ''}`);
+    expect(byGrn.data.map((t) => t.id)).toEqual([lost.id]);
+    expect(byGrn.data[0]?.grnNo).toBe(receipt.grnNo);
+    expect((await list('grnNo=GRN-0000-0000&page=1')).meta.total).toBe(0);
+    expect((await list('q=ZZ-')).data).toHaveLength(0);
+    expect((await call(app, 'GET', `/wms/putaway/tasks?warehouseId=${W}&page=1&cursor=x`, ops)).statusCode).toBe(422);
+
+    const v = byGrn.data[0]?.version ?? 0;
+    const due = new Date(Date.now() - 3_600_000).toISOString();
+    const patched = await call(app, 'PATCH', `/wms/putaway/tasks/${lost.id}`, ops, { expectedVersion: v, dueAt: due, note: 'Before the cold truck' });
+    expect(patched.statusCode, patched.body).toBe(200);
+    expect(data<Row>(patched)).toMatchObject({ dueAt: due, overdue: true, note: 'Before the cold truck' });
+    expect((await call(app, 'PATCH', `/wms/putaway/tasks/${lost.id}`, ops, { expectedVersion: v, note: 'stale' })).statusCode).toBe(409);
+    const sum = data<{ completed: number; exceptions: number; delta: { previous: number; changePct: number | null; basis: string } }>(
+      await call(app, 'GET', `/wms/putaway/tasks/summary?warehouseId=${W}`, ops),
+    );
+    expect(sum).toMatchObject({ completed: 1, exceptions: 1, delta: { previous: 0, changePct: null, basis: 'YESTERDAY' } });
+    const cleared = await call(app, 'PATCH', `/wms/putaway/tasks/${lost.id}`, ops, { expectedVersion: data<Row>(patched).version, dueAt: null, note: null });
+    expect(data<Row>(cleared)).toMatchObject({ dueAt: null, overdue: false, note: null });
+
+    const wonReceipt = await db().wmsReceipt.findUniqueOrThrow({ where: { id: (await db().wmsFloorTask.findUniqueOrThrow({ where: { id: won.id } })).receiptId ?? '' } });
+    const binView = data<{ stock: { cnNo: string | null; grnNo: string | null; asnNo: string | null }[] }>(await call(app, 'GET', `/wms/storage/bins/${bin.R1}`, ops));
+    expect(binView.stock[0]).toMatchObject({ cnNo: wonReceipt.cnNo, grnNo: wonReceipt.grnNo, asnNo: null });
+  });
+
   it('capacity below current use → 409 BELOW_CURRENT_USE; stale version → 409', async () => {
     const cap = data<{ version: number; units: { used: number } }>(await call(app, 'GET', `/wms/storage/bins/${bin.R1}/capacity`, ops));
     expect(cap.units.used).toBe(300);
@@ -400,6 +434,33 @@ describe.skipIf(DB_URL === undefined)('D-74 floor (put-away, moves, storage) aga
     expect((await call(app, 'POST', `/wms/replenishment/tasks/${task.id}/complete`, ops, {}, key)).statusCode).toBe(200);
     expect((await position(won.batch.id, bin.R2))?.available).toBe(200);
     expect((await position(won.batch.id, bin.R1))?.available).toBe(90);
+  });
+
+  it('D-78: bin transfer with lines[] + remarks is all or none and replays; the transfer log pages', async () => {
+    const zoneId = (await db().wmsBin.findUniqueOrThrow({ where: { id: bin.R2 } })).zoneId;
+    const rackId = data<{ id: string }>(await call(app, 'POST', `/admin/warehouses/${W}/zones/${zoneId}/racks`, ops, { maxWeightKg: 3000, volumeM3: 10 })).id;
+    const fresh = await call(app, 'POST', `/admin/warehouses/${W}/racks/${rackId}/bins`, ops, { bins: [{ code: 'R9', maxWeightKg: 3000, volumeM3: 10, maxUnits: 500 }] });
+    expect(fresh.statusCode, fresh.body).toBe(201);
+    const R9 = data<{ id: string }[]>(fresh)[0]?.id ?? '';
+    const body = { warehouseId: W, sourceBinId: bin.R2, destBinId: R9, remarks: 'Re-slot' };
+    const before = await db().wmsFloorTask.count({ where: { warehouseId: W, kind: 'BIN_TRANSFER' } });
+    const short = await call(app, 'POST', '/wms/bin-transfers', ops, { ...body, lines: [{ batchId: won.batch.id, qty: 5 }, { batchId: randomUUID(), qty: 5 }] }, idem());
+    expect(short.statusCode).toBe(404);
+    expect(await db().wmsFloorTask.count({ where: { warehouseId: W, kind: 'BIN_TRANSFER' } })).toBe(before);
+    expect((await call(app, 'POST', '/wms/bin-transfers', ops, { ...body, batchId: won.batch.id, qty: 5, lines: [] }, idem())).statusCode).toBe(422);
+    const key = idem();
+    const made = await call(app, 'POST', '/wms/bin-transfers', ops, { ...body, lines: [{ batchId: won.batch.id, qty: 5 }] }, key);
+    expect(made.statusCode, made.body).toBe(201);
+    const out = data<{ lines: { id: string; note: string | null }[]; remarks: string }>(made);
+    expect(out.lines).toHaveLength(1);
+    expect(out.lines[0]?.note).toBe('Re-slot');
+    const again = data<{ lines: { id: string }[] }>(await call(app, 'POST', '/wms/bin-transfers', ops, { ...body, lines: [{ batchId: won.batch.id, qty: 5 }] }, key));
+    expect(again.lines.map((l) => l.id)).toEqual(out.lines.map((l) => l.id));
+    const log = await call(app, 'GET', `/wms/bin-transfers?warehouseId=${W}&page=1&limit=10`, ops);
+    expect(log.statusCode, log.body).toBe(200);
+    expect(data<{ id: string }[]>(log).some((t) => t.id === out.lines[0]?.id)).toBe(true);
+    expect((JSON.parse(log.body) as { meta: { total: number } }).meta.total).toBeGreaterThanOrEqual(2);
+    await call(app, 'POST', `/wms/bin-transfers/${out.lines[0]?.id ?? ''}/cancel`, ops, { reason: 'Test clean-up' });
   });
 
   it('put-away strategy: GET defaults, PUT with version, stale PUT → 409, bad set → 422', async () => {

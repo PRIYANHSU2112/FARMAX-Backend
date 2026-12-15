@@ -223,7 +223,11 @@ export class AuthService {
       return {
         status: 'mfa_required',
         challengeId,
-        methods: ['totp', 'recovery_code'],
+        // D-79 #6: vendor users with a phone may get the code by SMS instead.
+        methods:
+          candidate.userType === 'VENDOR' && candidate.phone !== null
+            ? ['totp', 'sms', 'recovery_code']
+            : ['totp', 'recovery_code'],
         expiresIn: MFA_CHALLENGE_TTL_SECONDS,
       };
     }
@@ -235,14 +239,18 @@ export class AuthService {
 
   async verifyMfa(
     challengeId: string,
-    input: { code?: string; recoveryCode?: string },
+    input: { code?: string; recoveryCode?: string; sms?: boolean },
     meta: RequestMeta,
   ): Promise<AuthTokens> {
     const { mfaService } = this.deps;
     const challenge = await mfaService.readChallenge(challengeId);
     if (challenge === null) throw new UnauthorizedError('MFA challenge expired; log in again');
 
-    if (!(await mfaService.verify(challenge.userId, input))) {
+    const passed =
+      input.sms === true
+        ? (await this.deps.otpService.verify('mfa_sms', challengeId, input.code ?? '')) === 'ok'
+        : await mfaService.verify(challenge.userId, input);
+    if (!passed) {
       await mfaService.failChallenge(challengeId);
       await this.event({
         type: 'MFA_FAILED',
@@ -262,7 +270,10 @@ export class AuthService {
       success: true,
       userId: user.id,
       ...this.metaOf(meta),
-      metadata: { method: input.recoveryCode === undefined ? 'totp' : 'recovery_code' },
+      metadata: {
+        method:
+          input.recoveryCode !== undefined ? 'recovery_code' : input.sms === true ? 'sms' : 'totp',
+      },
     });
     // The device recorded at password time is the one completing MFA.
     return this.startSession(
@@ -270,6 +281,38 @@ export class AuthService {
       { ...challenge.meta, ip: meta.ip, userAgent: meta.userAgent },
       new Date(),
     );
+  }
+
+  /**
+   * D-79 #6: SMS code for an open MFA challenge, VENDOR accounts with a mobile number only (field
+   * staff without an authenticator). Staff keep the authenticator. 429 inside the 30 s cooldown.
+   */
+  async sendMfaSms(
+    challengeId: string,
+    meta: RequestMeta,
+  ): Promise<{ sent: true; phone: string; expiresIn: number; resendAfter: number }> {
+    const challenge = await this.deps.mfaService.readChallenge(challengeId);
+    if (challenge === null) throw new UnauthorizedError('MFA challenge expired; log in again');
+    const user = await this.deps.usersService.findLoginUserById(challenge.userId);
+    if (user === null || user.userType !== 'VENDOR' || user.phone === null)
+      throw new ForbiddenError(
+        'SMS codes are available to vendor accounts with a mobile number only',
+      );
+    const phone = user.phone;
+    const result = await this.deps.otpService.issue('mfa_sms', challengeId, (code) =>
+      this.deps.smsSender.send(
+        phone,
+        `${code} is your FarmX vendor portal sign-in code. Valid for 5 minutes. Do not share it.`,
+      ),
+    );
+    await this.event({
+      type: 'OTP_SENT',
+      success: true,
+      userId: user.id,
+      ...this.metaOf(meta),
+      metadata: { purpose: 'mfa_sms' },
+    });
+    return { sent: true, phone: mask(phone), ...result };
   }
 
   // ── Tokens ───────────────────────────────────────────────────────────────────────────────
@@ -435,21 +478,24 @@ export class AuthService {
    * Emails a 48 h invitation code to a PENDING staff account. Returns false when delivery failed
    * (the account and its role stay; the inviter can resend). 429 inside the resend cooldown.
    */
-  async sendStaffInvitation(user: {
-    id: string;
-    email: string | null;
-    fullName: string;
-  }): Promise<boolean> {
+  async sendStaffInvitation(
+    user: {
+      id: string;
+      email: string | null;
+      fullName: string;
+    },
+    portal: 'Warehouse' | 'Vendor' = 'Warehouse',
+  ): Promise<boolean> {
     const { email } = user;
     if (email === null) return false;
     const deliver = async (code: string) => {
       const text = [
         `Hello ${user.fullName},`,
-        `You have been invited to the FarmX Warehouse portal. Your invitation code is ${code}.`,
+        `You have been invited to the FarmX ${portal} portal. Your invitation code is ${code}.`,
         'It is valid for 48 hours. Open the portal, choose "Accept invitation", enter this email and the code, and set your password.',
         'If you did not expect this invitation, ignore this message.',
       ].join('\n\n');
-      await this.deps.emailSender.send(email, 'Your FarmX Warehouse invitation', text);
+      await this.deps.emailSender.send(email, `Your FarmX ${portal} invitation`, text);
     };
     try {
       await this.deps.otpService.issue('staff_invite', user.id, deliver, STAFF_INVITE_TTL_SECONDS);
@@ -476,7 +522,7 @@ export class AuthService {
     const user = await this.deps.usersService.findLoginUser(email);
     const pending =
       user !== null &&
-      user.userType === 'INTERNAL' &&
+      (user.userType === 'INTERNAL' || user.userType === 'VENDOR') &&
       user.deletedAt === null &&
       user.status === 'PENDING_VERIFICATION';
     const outcome = pending

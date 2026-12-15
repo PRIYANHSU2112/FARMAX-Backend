@@ -35,6 +35,13 @@ export const userSchema = Joi.object({
   employeeCode: Joi.string().allow(null),
   preferredLanguage: Joi.string().valid('en', 'te'),
   timezone: Joi.string().example('Asia/Kolkata'),
+  dateOfBirth: Joi.string().allow(null).example('1990-04-12'),
+  gender: Joi.string().allow(null),
+  addresses: Joi.object().unknown(true).allow(null).description('{ current, permanent }: line1, line2, city, district, stateCode, pinCode'),
+  department: Joi.string().allow(null).example('Warehouse Operations'),
+  reportingToUserId: uuid.allow(null),
+  joinedAt: Joi.string().allow(null).example('2024-06-01'),
+  employmentType: Joi.string().allow(null).example('PERMANENT'),
   status: userStatusSchema,
   statusReason: Joi.string().allow(null),
   statusChangedAt: dateTime.allow(null),
@@ -100,10 +107,53 @@ const meSchema = userSchema
       .description('Effective GLOBAL permissions'),
     mfaEnabled: Joi.boolean().description('An authenticator app is set up'),
     mfaRequired: Joi.boolean().description('MFA is mandatory for this account'),
+    reportingTo: Joi.object({ id: uuid, fullName: Joi.string() }).allow(null),
   })
   .meta({ className: 'Me' });
 
+const prefsSchema = Joi.object({
+  defaultWarehouseId: uuid.allow(null),
+  language: Joi.string().example('en'),
+  timezone: Joi.string().example('Asia/Kolkata'),
+  dateFormat: Joi.string().example('DD/MM/YYYY'),
+  version: Joi.number().integer(),
+}).meta({ className: 'MePreferences' });
+
 export const USERS_DOCS = {
+  preferences: {
+    tag: USER_TAG,
+    auth: SELF_AUTH,
+    summary: 'My preferences',
+    description: 'D-78 N28. Default warehouse, language (English only for now), timezone, date format. Theme and display stay in the browser.',
+    success: { status: 200, description: 'Preferences', data: prefsSchema },
+  } satisfies RouteDocs,
+  putPreferences: {
+    tag: USER_TAG,
+    auth: SELF_AUTH,
+    summary: 'Save my preferences',
+    description:
+      'D-78 N34. expectedVersion required (409 on a stale version). timezone = an IANA zone. The warehouse panel uses defaultWarehouseId only when the user can still open that warehouse. Audited (user.preferences_updated).',
+    requestExample: { expectedVersion: 0, defaultWarehouseId: null, language: 'en', timezone: 'Asia/Kolkata', dateFormat: 'DD/MM/YYYY' },
+    success: { status: 200, description: 'Saved', data: prefsSchema },
+    errors: [409, 422],
+  } satisfies RouteDocs,
+  activity: {
+    tag: USER_TAG,
+    auth: SELF_AUTH,
+    summary: 'My account activity',
+    description:
+      'D-78 N26. Newest first: sign-ins (ok / failed), password changes, MFA on / off, session revokes, profile and preference changes. Row: id, at, type, device, browser, city, ipMasked. from / to = India days (default last 30, at most 92). Cursor = the "at" of the last row.',
+    success: { status: 200, description: 'Activity', paginated: true, data: Joi.array().items(Joi.object().unknown(true)) },
+    errors: [422],
+  } satisfies RouteDocs,
+  activityCsv: {
+    tag: USER_TAG,
+    auth: SELF_AUTH,
+    summary: 'Export my account activity (CSV)',
+    description: 'D-78 N27. Same filters as the list, up to 5,000 rows.',
+    success: { status: 200, description: 'CSV file' },
+    errors: [422],
+  } satisfies RouteDocs,
   me: {
     tag: USER_TAG,
     summary: 'My profile',

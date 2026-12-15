@@ -97,6 +97,8 @@ export const carriersQuery = {
     type: CARRIER_TYPE,
     status: FLEET_STATUS,
     q: Joi.string().trim().max(60),
+    minOnTimePct: Joi.number().min(0).max(100),
+    vehicleClass: VEHICLE_CLASS.description('D-78: carriers with an active vehicle of this class'),
   }),
 };
 export const carrierCreate = {
@@ -127,6 +129,7 @@ export const vehiclesQuery = {
     carrierId: ID,
     q: Joi.string().trim().max(20),
     available: Joi.boolean().truthy('1').falsy('0'),
+    vehicleClass: VEHICLE_CLASS,
   }),
 };
 export const vehicleCreate = {
@@ -161,6 +164,7 @@ export const driversQuery = {
     warehouseId: ID,
     status: FLEET_STATUS,
     carrierId: ID,
+    vehicleClass: VEHICLE_CLASS.description('D-78: by the default vehicle'),
     q: Joi.string().trim().max(60),
   }),
 };
@@ -347,8 +351,15 @@ export const bulkOrdersQuery = {
 export const whRequired = { querystring: Joi.object({ warehouseId: ID.required() }) };
 
 // ── D-75 W11 dispatch wizard + courier ──
+/** D-78 C43 */
+const BOARD_FILTERS = {
+  channel: Joi.string().trim().max(12),
+  priority: Joi.string().valid('STANDARD', 'PRIORITY'),
+  zone: Joi.string().trim().min(1).max(80),
+};
 export const boardQuery = {
   querystring: Joi.object({
+    ...BOARD_FILTERS,
     tab: Joi.string().valid('ready', 'assigned', 'in_transit', 'completed').default('ready'),
     warehouseId: ID,
     q: Joi.string().trim().min(1).max(60),
@@ -356,6 +367,7 @@ export const boardQuery = {
   }),
 };
 export const warehouseQuery = { querystring: Joi.object({ warehouseId: ID }) };
+export const boardKpisQuery = { querystring: Joi.object({ warehouseId: ID, ...BOARD_FILTERS }) };
 export const activityQuery = {
   querystring: Joi.object({
     warehouseId: ID,

@@ -74,6 +74,9 @@ export class SettlementRuns {
     return this.deps.runInTransaction(async (tx) => {
       // Job + manual generate of the same vendor-day queue here (unique vendorId+runDate backs it).
       await advisoryXactLock(tx, `vendor-run:${vendorId}:${day}`);
+      // An invoice check of this vendor and a run never interleave: else a run made between its run scan
+      // and its hold of unclaimed sales would take mismatched sales unheld (invoice takes only this lock).
+      await advisoryXactLock(tx, `vendor-invoice:${vendorId}`);
       const runDate = toDateColumn(day);
       const found = await this.repo.runOf(tx, vendorId, runDate);
       // Re-read under the row lock: a submit may have moved it since.

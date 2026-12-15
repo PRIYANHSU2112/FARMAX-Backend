@@ -25,7 +25,11 @@ import {
   creditNoteRequestsModule,
   returnsAdminModule,
 } from '../features/returns/index.js';
-import { ADMIN_PROMOTIONS_TAG, promotionsModule } from '../features/promotions/index.js';
+import {
+  ADMIN_PROMOTIONS_TAG,
+  promotionsInternalModule,
+  promotionsModule,
+} from '../features/promotions/index.js';
 import { settingsModule } from '../features/settings/index.js';
 import { transactionsModule } from '../features/transactions/index.js';
 
@@ -44,6 +48,7 @@ export const features: readonly ServiceModule[] = [
   auditModule,
   projectionsModule,
   promotionsModule,
+  promotionsInternalModule,
   offersModule,
   cartModule,
   cartInternalModule,

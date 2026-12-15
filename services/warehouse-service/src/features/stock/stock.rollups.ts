@@ -160,6 +160,9 @@ export class StockRollups {
   trend(ids: 'ALL' | readonly string[], from: Date, to: Date) {
     return this.repo.trend(ids, from, to);
   }
+  trendOfVariant(ids: 'ALL' | readonly string[], variantId: string, from: Date, to: Date) {
+    return this.repo.trendOfVariant(ids, variantId, from, to);
+  }
   byCategory(ids: 'ALL' | readonly string[], from: Date, to: Date) {
     return this.repo.byCategory(ids, from, to);
   }

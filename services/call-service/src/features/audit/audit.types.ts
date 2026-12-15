@@ -1,6 +1,6 @@
 import type { FastifyRequest } from 'fastify';
 
-export type AuditTarget = 'expert' | 'holiday' | 'option' | 'setting' | 'booking';
+export type AuditTarget = 'expert' | 'holiday' | 'option' | 'setting' | 'booking' | 'assisted_order' | 'dispute';
 
 export interface AuditEntry {
   action: string;

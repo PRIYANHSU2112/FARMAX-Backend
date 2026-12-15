@@ -38,6 +38,14 @@ model AdAdvertiser {
   statusReason       String?            @db.VarChar(500)
   closedAt           DateTime?
   createdBy          String             @db.Uuid
+  /// D-79: the vendor (= warehouse vendor id) of this advertiser; null until linked. Linked →
+  /// legalName / gstin / stateCode / licences / KYC come only from vendor.profile_updated.v1.
+  vendorId           String?            @unique @db.Uuid
+  /// D-79: { categoryId: 'YYYY-MM-DD' | null } licence coverage (null value = uncovered).
+  /// null column = not linked yet (the single licenceValidUntil rule applies).
+  licenceValidity    Json?
+  /// D-79: version of the last applied vendor.profile_updated.v1 (newest wins).
+  profileVersion     Int?
   version            Int                @default(0)
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @default(now()) @updatedAt

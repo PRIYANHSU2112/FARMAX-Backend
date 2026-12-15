@@ -11,7 +11,9 @@ import { actorFromRequest } from '../audit/index.js';
 import type { IdParams } from './users.controller.js';
 import { USERS_DOCS } from './users.docs.js';
 import type {
+  ActivityQuery,
   ChangeStatusInput,
+  PreferencesInput,
   CreateUserInput,
   ReasonInput,
   SetRolesInput,
@@ -21,7 +23,9 @@ import type {
   UserStatsQuery,
 } from './users.types.js';
 import {
+  activityQuery,
   changeStatusSchema,
+  preferencesSchema,
   createUserSchema,
   getUserSchema,
   listUsersSchema,
@@ -188,6 +192,35 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
     },
     async (request) =>
       ok(await profile(request).updateMe(caller(request), request.body, actorFromRequest(request))),
+  );
+  // ── D-78 N28 / N34 preferences, N26 / N27 activity ──
+  app.get('/preferences', { schema: routeDocs(USERS_DOCS.preferences), preHandler: [requireAuth] }, async (request) =>
+    ok(await profile(request).preferences(caller(request).id)),
+  );
+  app.put<{ Body: PreferencesInput }>(
+    '/preferences',
+    { schema: { ...preferencesSchema, ...routeDocs(USERS_DOCS.putPreferences) }, preHandler: [requireAuth] },
+    async (request) => ok(await profile(request).savePreferences(caller(request), request.body, actorFromRequest(request))),
+  );
+  app.get<{ Querystring: ActivityQuery }>(
+    '/activity',
+    { schema: { ...activityQuery, ...routeDocs(USERS_DOCS.activity) }, preHandler: [requireAuth] },
+    async (request) => {
+      const page = await profile(request).activity(caller(request).id, request.query);
+      return { success: true, data: page.items, meta: { nextCursor: page.nextCursor, limit: request.query.limit } };
+    },
+  );
+  app.get<{ Querystring: ActivityQuery }>(
+    '/activity/export.csv',
+    { schema: { ...activityQuery, ...routeDocs(USERS_DOCS.activityCsv) }, preHandler: [requireAuth] },
+    async (request, reply) => {
+      const csv = await profile(request).activityCsv(caller(request).id, request.query);
+      return reply
+        .header('content-type', 'text/csv; charset=utf-8')
+        .header('content-disposition', 'attachment; filename="account-activity.csv"')
+        .header('cache-control', 'no-store')
+        .send(csv);
+    },
   );
   app.post<{ Body: { phone: string } }>(
     '/phone/otp',

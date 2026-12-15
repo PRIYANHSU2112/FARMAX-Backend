@@ -177,12 +177,26 @@ export class LabelsService {
       to?: string;
       cursor?: string;
       limit: number;
+      /** D-78 C17 */
+      grnNo?: string;
+      level?: R.Level;
     },
   ) {
     if (q.warehouseId !== undefined) await this.deps.warehousesService.requireVisible(caller, q.warehouseId, 'inventory.view');
     const status: QueueStatus = q.status ?? 'PENDING';
     const c = decodeCursor(q.cursor);
-    const rows = await this.repo.listConsignments(caller.access.scope('inventory.view'), {
+    const scope = caller.access.scope('inventory.view');
+    let receiptIds: string[] | undefined;
+    if (q.grnNo !== undefined) {
+      const hit = await this.deps.stockInbound.receiptByGrnNo(q.grnNo);
+      receiptIds = hit === null ? [] : [hit];
+    }
+    if (q.level !== undefined) {
+      const ids = await this.repo.receiptIdsWithLevel(scope, q.warehouseId, q.level);
+      receiptIds = receiptIds === undefined ? ids : receiptIds.filter((x) => ids.includes(x));
+    }
+    const rows = await this.repo.listConsignments(scope, {
+      ...(receiptIds === undefined ? {} : { receiptIds }),
       statuses: [status],
       ...istRange(q.from, q.to, status === 'COMPLETED'),
       ...(q.warehouseId === undefined ? {} : { warehouseId: q.warehouseId }),
@@ -203,12 +217,93 @@ export class LabelsService {
 
   async queueKpis(caller: Caller, warehouseId: string | undefined) {
     if (warehouseId !== undefined) await this.deps.warehousesService.requireVisible(caller, warehouseId, 'inventory.view');
-    return this.repo.queueKpis(caller.access.scope('inventory.view'), warehouseId, istToday());
+    const scope = caller.access.scope('inventory.view');
+    const day = istToday();
+    const [base, readyToPrint, reprintRequests, scans] = await Promise.all([
+      this.repo.queueKpis(scope, warehouseId, day),
+      this.repo.readyToPrint(scope, warehouseId),
+      this.repo.countReprintRequests(scope, { ...(warehouseId === undefined ? {} : { warehouseId }), status: 'PENDING' }),
+      this.repo.scanKpis(scope, warehouseId, day, new Date(day.getTime() + 86_400_000)),
+    ]);
+    const scanned = scans.verified + scans.invalid;
+    return {
+      ...base,
+      // D-78 C17
+      readyToPrint,
+      printedToday: base.printed,
+      reprintRequests,
+      scanValidatedPct: scanned === 0 ? null : Math.round((scans.verified / scanned) * 1000) / 10,
+    };
+  }
+
+  /**
+   * D-78 N08 label batch history: jobs with printed / verified / reprinted counts. KPIs cover
+   * the period (default the last 30 days): batches and labels of the filter, scans verified and
+   * labels reprinted in the warehouse scope.
+   */
+  async jobs(
+    caller: Caller,
+    q: { warehouseId?: string; status?: string; variantId?: string; from?: string; to?: string; q?: string; page: number; limit: number },
+  ) {
+    if (q.warehouseId !== undefined) await this.deps.warehousesService.requireVisible(caller, q.warehouseId, 'inventory.view');
+    const scope = caller.access.scope('inventory.view');
+    const picked = istRange(q.from, q.to, false);
+    const day = istToday();
+    const from = picked.from ?? new Date(day.getTime() - 29 * 86_400_000);
+    const to = picked.to ?? new Date(day.getTime() + 86_400_000);
+    const f = {
+      ...(q.warehouseId === undefined ? {} : { warehouseId: q.warehouseId }),
+      ...(q.status === undefined ? {} : { status: q.status }),
+      ...(q.variantId === undefined ? {} : { variantId: q.variantId }),
+      ...(q.q === undefined ? {} : { q: q.q }),
+      from,
+      to,
+    };
+    const [rows, totals, scans, prints] = await Promise.all([
+      this.repo.listJobs(scope, f, q.limit, (q.page - 1) * q.limit),
+      this.repo.jobTotals(scope, f),
+      this.repo.scanKpis(scope, q.warehouseId, from, to),
+      this.repo.printKpis(scope, q.warehouseId, from, to),
+    ]);
+    const [views, reprints, variants, batches] = await Promise.all([
+      this.jobViews(rows),
+      this.repo.reprintsOfJobs(rows.map((j) => j.id)),
+      this.deps.stockService.projection([...new Set(rows.map((j) => j.variantId))]),
+      this.deps.stockService.batchNos([...new Set(rows.map((j) => j.batchId))]),
+    ]);
+    const v = new Map(variants.map((x) => [x.variantId, x]));
+    return {
+      kpis: { batches: totals.batches, labelsGenerated: totals.labelsGenerated, validated: scans.verified, reprints: prints.reprinted },
+      items: views.map((j) => ({
+        id: j.id,
+        jobNo: j.jobNo,
+        warehouseId: j.warehouseId,
+        receiptId: j.receiptId,
+        cnNo: j.cnNo,
+        grnNo: j.grnNo,
+        product: { variantId: j.variantId, sku: v.get(j.variantId)?.sku ?? null, name: v.get(j.variantId)?.name ?? null },
+        batchNo: batches.get(j.batchId) ?? null,
+        labels: j.labelCount,
+        printed: j.progress.printed,
+        verified: j.progress.verified,
+        reprints: reprints.get(j.id) ?? 0,
+        status: j.status,
+        generatedAt: j.generatedAt,
+        createdAt: j.createdAt,
+      })),
+      page: q.page,
+      limit: q.limit,
+      total: totals.batches,
+    };
   }
 
   private async queueRows(items: readonly ConsignmentRow[]) {
     const ids = items.map((c) => c.receiptId);
-    const [lines, jobs] = await Promise.all([this.deps.stockInbound.cnLines(ids), this.repo.jobsOfReceipts(ids)]);
+    const [lines, jobs, heads] = await Promise.all([
+      this.deps.stockInbound.cnLines(ids),
+      this.repo.jobsOfReceipts(ids),
+      this.deps.stockInbound.cnHeads(ids),
+    ]);
     const [variants, batches, vendors] = await Promise.all([
       this.deps.stockService.projection(lines.map((l) => l.variantId)),
       this.deps.stockService.batchFacts(lines.map((l) => l.batchId)),
@@ -223,6 +318,7 @@ export class LabelsService {
         receiptId: c.receiptId,
         cnNo: c.cnNo,
         poNo: c.poNo,
+        grnNo: heads.find((h) => h.id === c.receiptId)?.grnNo ?? null,
         warehouseId: c.warehouseId,
         receivingId: c.receivingId,
         vendor: c.vendorId === null ? null : (vendors.get(c.vendorId) ?? { id: c.vendorId, code: null, name: null }),
@@ -527,6 +623,7 @@ export class LabelsService {
         warehouseId: j.warehouseId,
         receiptId: j.receiptId,
         cnNo: heads.find((h) => h.id === j.receiptId)?.cnNo ?? null,
+        grnNo: heads.find((h) => h.id === j.receiptId)?.grnNo ?? null,
         lineNo: j.lineNo,
         batchId: j.batchId,
         variantId: j.variantId,

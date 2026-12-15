@@ -7,7 +7,17 @@ import { uuidv7 } from './uuid.js';
 
 /** Consumer queue (= inbox consumer name) and the warehouse events vendor-service listens to. */
 export const VENDOR_QUEUE = 'vendor-service.events';
-export const VENDOR_BINDINGS = ['warehouse.title_transferred.v1', 'warehouse.title_reversed.v1', 'warehouse.vendor_charge_raised.v1'];
+export const VENDOR_BINDINGS = [
+  'warehouse.title_transferred.v1',
+  'warehouse.title_reversed.v1',
+  'warehouse.vendor_charge_raised.v1',
+  // D-79 P6: gate paper checks, vendor PO changes and GRNs → vendor notices.
+  'warehouse.vendor_documents_checked.v1',
+  'warehouse.vendor_po_changed.v1',
+  'warehouse.grn_posted.v1',
+  // D-79 P7: damage incidents → vendor notices.
+  'warehouse.vendor_damage_changed.v1',
+];
 
 export type EventHandlerMap = Partial<Record<string, (event: EventEnvelope, tx: Tx) => Promise<void>>>;
 
@@ -50,7 +60,7 @@ export class EventsRuntime {
         consumer: VENDOR_QUEUE,
         runInTransaction,
         claim: claimInboxEvent,
-        handlers: { ...this.cradle.settlementPayables.eventHandlers(), ...this.cradle.settlementDeductions.eventHandlers() },
+        handlers: { ...this.cradle.settlementPayables.eventHandlers(), ...this.cradle.settlementDeductions.eventHandlers(), ...this.cradle.purchaseOrdersService.eventHandlers() },
       }),
       logger,
     });

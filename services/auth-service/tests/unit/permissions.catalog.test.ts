@@ -4,6 +4,8 @@ import {
   PERMISSION_CATALOG,
   PERMISSIONS,
   PERMISSION_KEYS,
+  VENDOR_ADMIN_PERMISSION,
+  VENDOR_ROLE_TEMPLATES,
 } from '../../src/features/access/permissions.catalog.js';
 
 const KEY_FORMAT = /^[a-z][a-z_]*\.[a-z][a-z_]*$/;
@@ -52,5 +54,17 @@ describe('permission catalog (fixed permissions)', () => {
   it('keeps sort order unique and stable', () => {
     const orders = PERMISSIONS.map((p) => p.sortOrder);
     expect(new Set(orders).size).toBe(orders.length);
+  });
+
+  it('D-79: vendor roles grant only VENDOR-scoped catalog keys; only Vendor Admin manages the team', () => {
+    for (const role of VENDOR_ROLE_TEMPLATES)
+      for (const key of role.permissions) {
+        const permission = PERMISSIONS.find((p) => p.key === key);
+        expect(permission?.allowedScopes, key).toEqual(['VENDOR']);
+      }
+    const admins = VENDOR_ROLE_TEMPLATES.filter((r) =>
+      (r.permissions as readonly string[]).includes(VENDOR_ADMIN_PERMISSION),
+    );
+    expect(admins.map((r) => r.key)).toEqual(['vendor_admin']);
   });
 });

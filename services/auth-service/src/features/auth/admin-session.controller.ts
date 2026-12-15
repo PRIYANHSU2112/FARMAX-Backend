@@ -5,9 +5,11 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { byTrustedIp } from '../../middleware/trusted-ip.js';
 import {
+  type AdminCookieConfig,
   adminSessionCookie,
   clearAdminSessionCookie,
   readAdminSessionCookie,
+  vendorCookieConfig,
 } from './admin-session.cookie.js';
 import type { AdminLoginResult, AuthTokens, DevicePlatform, RequestMeta } from './auth.types.js';
 
@@ -30,6 +32,20 @@ const metaOf = (request: FastifyRequest<{ Body?: unknown }>): RequestMeta => {
   };
 };
 
+/** Who may use one cookie session: admin panel = INTERNAL staff, vendor portal = VENDOR users (D-79). */
+export interface WebSessionKind {
+  userType: 'INTERNAL' | 'VENDOR';
+  refusal: string;
+}
+export const ADMIN_WEB: WebSessionKind = {
+  userType: 'INTERNAL',
+  refusal: 'This sign-in is for FarmX staff only',
+};
+export const VENDOR_WEB: WebSessionKind = {
+  userType: 'VENDOR',
+  refusal: 'This sign-in is for vendor portal users only',
+};
+
 /**
  * Admin panel sign-in with an HttpOnly cookie: the same checks as `/auth/admin/login`,
  * `/auth/mfa/verify`, `/auth/refresh` and `/auth/logout`, but the refresh token is only ever in the
@@ -37,32 +53,38 @@ const metaOf = (request: FastifyRequest<{ Body?: unknown }>): RequestMeta => {
  */
 export class AdminSessionController {
   private readonly authService: Cradle['authService'];
-  private readonly config: Cradle['config'];
   private readonly tokenVerifier: Cradle['tokenVerifier'];
 
-  constructor({
-    authService,
-    config,
-    tokenVerifier,
-  }: Pick<Cradle, 'authService' | 'config' | 'tokenVerifier'>) {
+  private readonly kind: WebSessionKind;
+  private readonly cookie: AdminCookieConfig;
+
+  constructor(
+    {
+      authService,
+      config,
+      tokenVerifier,
+    }: Pick<Cradle, 'authService' | 'config' | 'tokenVerifier'>,
+    kind: WebSessionKind = ADMIN_WEB,
+  ) {
     this.authService = authService;
-    this.config = config;
     this.tokenVerifier = tokenVerifier;
+    this.kind = kind;
+    this.cookie = kind.userType === 'VENDOR' ? vendorCookieConfig(config) : config;
   }
 
   /** A session was opened for someone who is not staff: end it and refuse. */
   private async refuse(accessToken: string, meta: RequestMeta): Promise<never> {
     const caller = await this.tokenVerifier(accessToken);
     await this.authService.logout(caller, meta);
-    throw new ForbiddenError('This sign-in is for FarmX staff only');
+    throw new ForbiddenError(this.kind.refusal);
   }
 
   private async open(reply: FastifyReply, tokens: AuthTokens, meta: RequestMeta) {
-    if (tokens.user.userType !== 'INTERNAL') return this.refuse(tokens.accessToken, meta);
+    if (tokens.user.userType !== this.kind.userType) return this.refuse(tokens.accessToken, meta);
     const { refreshToken, ...rest } = tokens;
     void reply.header(
       'set-cookie',
-      adminSessionCookie(this.config, refreshToken, tokens.refreshExpiresAt),
+      adminSessionCookie(this.cookie, refreshToken, tokens.refreshExpiresAt),
     );
     return ok(rest);
   }
@@ -79,21 +101,22 @@ export class AdminSessionController {
       meta,
     );
     if (result.status === 'authenticated') return this.open(reply, result, meta);
-    if (result.status === 'mfa_enrollment_required' && result.user.userType !== 'INTERNAL')
+    if (result.status === 'mfa_enrollment_required' && result.user.userType !== this.kind.userType)
       return this.refuse(result.accessToken, meta);
     return ok(result);
   }
 
   async mfa(
     request: FastifyRequest<{
-      Body: { challengeId: string; code?: string; recoveryCode?: string };
+      Body: { challengeId: string; code?: string; recoveryCode?: string; method?: 'totp' | 'sms' };
     }>,
     reply: FastifyReply,
   ) {
     void reply.header('cache-control', 'no-store');
     const meta = metaOf(request);
-    const { challengeId, code, recoveryCode } = request.body;
-    const input = recoveryCode === undefined ? { code: code ?? '' } : { recoveryCode };
+    const { challengeId, code, recoveryCode, method } = request.body;
+    const input =
+      recoveryCode === undefined ? { code: code ?? '', sms: method === 'sms' } : { recoveryCode };
     return this.open(reply, await this.authService.verifyMfa(challengeId, input, meta), meta);
   }
 
@@ -106,7 +129,7 @@ export class AdminSessionController {
    */
   async refresh(request: FastifyRequest, reply: FastifyReply) {
     void reply.header('cache-control', 'no-store');
-    const token = readAdminSessionCookie(this.config, request.headers.cookie);
+    const token = readAdminSessionCookie(this.cookie, request.headers.cookie);
     if (token === null) throw new UnauthorizedError('Sign in again');
     const meta = metaOf(request);
     const tokens = await this.authService.refresh(token, meta, { retryLost: true });
@@ -117,7 +140,7 @@ export class AdminSessionController {
     if (request.user === null) throw new UnauthorizedError();
     await this.authService.logout(request.user, metaOf(request));
     return reply
-      .header('set-cookie', clearAdminSessionCookie(this.config))
+      .header('set-cookie', clearAdminSessionCookie(this.cookie))
       .header('cache-control', 'no-store')
       .code(204)
       .send();

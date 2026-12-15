@@ -1,5 +1,36 @@
 /** What a settlement audit row is about. */
-export type AuditTarget = 'term' | 'payable' | 'deduction' | 'run' | 'reversal' | 'statement' | 'payee' | 'exposure';
+export type AuditTarget =
+  | 'term'
+  | 'payable'
+  | 'deduction'
+  | 'run'
+  | 'reversal'
+  | 'statement'
+  | 'tax_invoice'
+  | 'payee'
+  | 'exposure'
+  // D-79 vendor platform
+  | 'profile'
+  | 'licence'
+  | 'saga'
+  | 'task'
+  | 'master'
+  | 'application'
+  | 'agreement'
+  | 'quotation'
+  | 'rate_card'
+  | 'po'
+  | 'dispatch'
+  | 'product_info'
+  | 'catalogue_item'
+  | 'correction'
+  | 'invoice'
+  | 'liquidation'
+  | 'report'
+  | 'report_export'
+  | 'report_schedule'
+  | 'replenishment'
+  | 'team';
 
 export interface AuditEntry {
   action: string;

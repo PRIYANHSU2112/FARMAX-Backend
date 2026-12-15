@@ -95,8 +95,8 @@ export const fulfilmentRoutes =
     const M = 'fulfilment.manage';
 
     // ── W3.01 dashboard ──
-    get('/fulfilment/dashboard/status-strip', V.whQuery, D.strip, V_, async (req) =>
-      ok(await qs(req).statusStrip(callerOf(req), wh(req), fresh(req))),
+    get('/fulfilment/dashboard/status-strip', V.stripQuery, D.strip, V_, async (req) =>
+      ok(await qs(req).statusStrip(callerOf(req), wh(req), fresh(req), str(q(req).channel))),
     );
     get('/fulfilment/dashboard/kpis', V.kpisQuery, D.kpis, V_, async (req) =>
       ok(await qs(req).kpis(callerOf(req), wh(req), fresh(req), str(q(req).from), str(q(req).to))),
@@ -107,11 +107,11 @@ export const fulfilmentRoutes =
     get('/fulfilment/dashboard/fulfilment-rate', V.rangeQuery, D.rate, V_, async (req) =>
       ok(await qs(req).fulfilmentRate(callerOf(req), wh(req), str(q(req).from), str(q(req).to))),
     );
-    get('/fulfilment/dashboard/status-mix', V.rangeQuery, D.statusMix, V_, async (req) =>
-      ok(await qs(req).statusMix(callerOf(req), wh(req), str(q(req).from), str(q(req).to))),
+    get('/fulfilment/dashboard/status-mix', V.mixQuery, D.statusMix, V_, async (req) =>
+      ok(await qs(req).statusMix(callerOf(req), wh(req), str(q(req).from), str(q(req).to), str(q(req).channel))),
     );
     get('/fulfilment/dashboard/recent-orders', V.recentQuery, D.recent, V_, async (req) =>
-      ok(await qs(req).recentOrders(callerOf(req), wh(req), Number(q(req).limit))),
+      ok(await qs(req).recentOrders(callerOf(req), wh(req), Number(q(req).limit), str(q(req).channel))),
     );
     get(
       '/fulfilment/dashboard/warehouse-performance',
@@ -375,10 +375,10 @@ export const fulfilmentRoutes =
     );
     post(
       '/fulfilment/shipments/:id/pick/complete',
-      V.emptyBody,
+      V.pickCompleteSchema,
       D.pickComplete,
       'inventory.pick',
-      async (req) => ok(await floor(req).pickComplete(callerOf(req), p(req).id ?? '')),
+      async (req) => ok(await floor(req).pickComplete(callerOf(req), p(req).id ?? '', str(b<{ note?: string }>(req).note))),
     );
     post('/fulfilment/shipments/:id/pack', V.packSchema, D.pack, M, async (req) =>
       ok(await floor(req).pack(callerOf(req), p(req).id ?? '', b(req))),

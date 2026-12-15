@@ -48,6 +48,8 @@ export const WAREHOUSE_BINDINGS = [
   'logistics.eligibility_changed.v1',
   'logistics.trip_response.v1',
   'logistics.custody_changed.v1',
+  // D-79 vendor-service: vendor identity (name, GSTIN, contact, status) of the vendor master.
+  'vendor.profile_updated.v1',
 ];
 
 export type EventHandlerMap = Partial<

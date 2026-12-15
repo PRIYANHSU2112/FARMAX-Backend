@@ -158,6 +158,27 @@ export class OrdersSearchRepository {
   }
 
   /** D-71 referral eligibility: live or past orders (anything but FAILED / REJECTED / CANCELLED). */
+  /** D-79 P10 vendor territory off-take: buyer farm + delivery district of up to 500 orders (no other PII). */
+  async geo(
+    ids: readonly string[],
+  ): Promise<{ orderId: string; farmId: string; district: string | null }[]> {
+    const rows = await this.db.order.findMany({
+      where: { id: { in: [...ids] } },
+      select: { id: true, farmId: true, deliveryAddress: true },
+    });
+    return rows.map((o) => {
+      const d = (o.deliveryAddress ?? {}) as { district?: unknown };
+      return {
+        orderId: o.id,
+        farmId: o.farmId,
+        district:
+          typeof d.district === 'string' && d.district.trim() !== ''
+            ? d.district.trim().slice(0, 80)
+            : null,
+      };
+    });
+  }
+
   async orderHistory(
     userId: string,
   ): Promise<{ openOrPastOrders: number; firstPlacedAt: string | null }> {

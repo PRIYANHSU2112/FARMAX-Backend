@@ -37,6 +37,7 @@ const s = (v: unknown): string | undefined =>
 const paging = (x: Q): Paging => ({
   limit: Number(x.limit ?? 20),
   ...(x.cursor === undefined ? {} : { cursor: String(x.cursor) }),
+  ...(x.page === undefined ? {} : { page: Number(x.page) }),
 });
 const idemKey = (req: FastifyRequest): string | null => {
   const h = req.headers['idempotency-key'];
@@ -145,6 +146,11 @@ export const gateRoutes =
             wh(req),
             (s(q(req).tab) ?? 'AT_GATE') as 'AT_GATE',
             ifNoneMatch(req),
+            {
+              limit: Number(q(req).limit ?? 50),
+              ...(q(req).page === undefined ? {} : { page: Number(q(req).page) }),
+              ...(s(q(req).q) === undefined ? {} : { q: String(q(req).q) }),
+            },
           ),
         ),
     );
@@ -213,6 +219,14 @@ export const gateRoutes =
       '/gate/shipments/:id/lines',
       { schema: { ...V.idParam, ...routeDocs(D.lines) }, preHandler: r() },
       async (req) => ok(await res(req).shipments.lines(callerOf(req), id(req))),
+    );
+    app.post(
+      '/gate/shipments/:id/lines',
+      { schema: { ...V.addLineSchema, ...routeDocs(D.addLine) }, preHandler: w('gate.operate') },
+      async (req, reply) =>
+        sendIdempotent(req, reply, 'gate.shipments.add_line', 201, () =>
+          res(req).shipments.addLine(callerOf(req), id(req), body(req)),
+        ),
     );
     app.patch(
       '/gate/shipments/:id',
@@ -351,6 +365,22 @@ export const gateRoutes =
       async (req) => ok(await res(req).entries.documents(callerOf(req), id(req))),
     );
     app.post(
+      '/gate/entries/:id/verify-documents',
+      { schema: { ...V.verifyDocumentsSchema, ...routeDocs(D.verifyDocuments) }, preHandler: w('gate.operate') },
+      async (req, reply) =>
+        sendIdempotent(req, reply, 'gate.entries.verify_documents', 200, () =>
+          res(req).entries.verifyDocuments(callerOf(req), id(req), body(req)),
+        ),
+    );
+    app.post(
+      '/gate/entries/:id/notify-vendor',
+      { schema: { ...V.notifyVendorSchema, ...routeDocs(D.notifyVendor) }, preHandler: w('gate.operate') },
+      async (req, reply) =>
+        sendIdempotent(req, reply, 'gate.entries.notify_vendor', 200, () =>
+          res(req).entries.notifyVendor(callerOf(req), id(req), body(req)),
+        ),
+    );
+    app.post(
       '/gate/entries/:id/approve',
       { schema: { ...V.approveSchema, ...routeDocs(D.approve) }, preHandler: w('gate.approve') },
       async (req, reply) =>
@@ -471,6 +501,25 @@ export const gateRoutes =
       { schema: { ...V.idParam, ...routeDocs(D.reconciliation) }, preHandler: r() },
       async (req) => ok(await res(req).weigh.reconciliation(callerOf(req), id(req))),
     );
+    app.get(
+      '/gate/weighments',
+      { schema: { ...V.weighHistoryQuery, ...routeDocs(D.weighHistory) }, preHandler: r() },
+      async (req) => {
+        const x = q(req);
+        return pageBody(
+          await res(req).weigh.history(
+            callerOf(req),
+            {
+              warehouseId: wh(req),
+              ...(s(x.from) === undefined ? {} : { from: String(x.from) }),
+              ...(s(x.to) === undefined ? {} : { to: String(x.to) }),
+              ...(s(x.vehicleRegNo) === undefined ? {} : { vehicleRegNo: String(x.vehicleRegNo) }),
+            },
+            paging(x),
+          ),
+        );
+      },
+    );
     app.post(
       '/gate/entries/:id/hold',
       { schema: { ...V.holdSchema, ...routeDocs(D.hold) }, preHandler: w('gate.operate') },
@@ -560,16 +609,26 @@ export const gateRoutes =
       '/gate/appointments',
       { schema: { ...V.apptListQuery, ...routeDocs(D.appointments) }, preHandler: r() },
       async (req) => {
+        const x = q(req);
         const page = await res(req).appts.list(
           callerOf(req),
           wh(req),
-          s(q(req).date),
-          paging(q(req)),
+          {
+            ...(s(x.date) === undefined ? {} : { date: String(x.date) }),
+            ...(s(x.from) === undefined ? {} : { from: String(x.from) }),
+            ...(s(x.to) === undefined ? {} : { to: String(x.to) }),
+          },
+          paging(x),
         );
         return {
           success: true,
           data: page.items,
-          meta: { nextCursor: page.nextCursor, limit: page.limit, total: page.total },
+          meta: {
+            nextCursor: page.nextCursor,
+            limit: page.limit,
+            total: page.total,
+            ...(page.page === undefined ? {} : { page: page.page }),
+          },
         };
       },
     );
@@ -648,6 +707,7 @@ export const gateRoutes =
             {
               warehouseId: wh(req),
               ...(s(x.status) === undefined ? {} : { status: String(x.status) }),
+              ...(s(x.tab) === undefined ? {} : { tab: x.tab as never }),
               ...(s(x.q) === undefined ? {} : { q: String(x.q) }),
               ...(s(x.from) === undefined ? {} : { from: String(x.from) }),
               ...(s(x.to) === undefined ? {} : { to: String(x.to) }),
@@ -661,6 +721,58 @@ export const gateRoutes =
       '/gate/asns/:id',
       { schema: { ...V.idParam, ...routeDocs(D.asn) }, preHandler: r() },
       async (req) => ok(await res(req).asn.get(callerOf(req), id(req))),
+    );
+    // ── D-78: timeline, vendor reminder, hold before arrival, correction request ──
+    app.get(
+      '/gate/asns/:id/timeline',
+      { schema: { ...V.idParam, ...routeDocs(D.asnTimeline) }, preHandler: r() },
+      async (req) => ok(await res(req).asn.timeline(callerOf(req), id(req))),
+    );
+    app.post(
+      '/gate/asns/:id/remind',
+      { schema: { ...V.asnRemindSchema, ...routeDocs(D.asnRemind) }, preHandler: w('gate.operate') },
+      async (req, reply) =>
+        sendIdempotent(req, reply, 'gate.asns.remind', 200, () =>
+          res(req).asn.remind(callerOf(req), id(req), body(req)),
+        ),
+    );
+    app.post(
+      '/gate/purchase-orders/asn-reminder',
+      { schema: { ...V.poRemindSchema, ...routeDocs(D.poRemind) }, preHandler: w('gate.operate') },
+      async (req, reply) =>
+        sendIdempotent(req, reply, 'gate.po.asn_reminder', 200, () =>
+          res(req).asn.remindPurchaseOrder(callerOf(req), body(req)),
+        ),
+    );
+    app.post(
+      '/gate/asns/:id/hold',
+      { schema: { ...V.asnHoldSchema, ...routeDocs(D.asnHold) }, preHandler: w('gate.approve') },
+      async (req, reply) =>
+        sendIdempotent(req, reply, 'gate.asns.hold', 200, () =>
+          res(req).asn.hold(callerOf(req), id(req), body(req)),
+        ),
+    );
+    app.post(
+      '/gate/asns/:id/release-hold',
+      {
+        schema: { ...V.asnReleaseSchema, ...routeDocs(D.asnReleaseHold) },
+        preHandler: w('gate.approve'),
+      },
+      async (req, reply) =>
+        sendIdempotent(req, reply, 'gate.asns.release_hold', 200, () =>
+          res(req).asn.releaseHold(callerOf(req), id(req), s(b(req).note) ?? null),
+        ),
+    );
+    app.post(
+      '/gate/asns/:id/request-correction',
+      {
+        schema: { ...V.asnCorrectionSchema, ...routeDocs(D.asnCorrection) },
+        preHandler: w('gate.operate'),
+      },
+      async (req, reply) =>
+        sendIdempotent(req, reply, 'gate.asns.request_correction', 200, () =>
+          res(req).asn.requestCorrection(callerOf(req), id(req), body(req)),
+        ),
     );
     app.post(
       '/gate/asns',

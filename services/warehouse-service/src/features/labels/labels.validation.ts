@@ -13,6 +13,9 @@ const DATE = Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/);
 const CODE = Joi.string().trim().min(3).max(64);
 const LEVEL = Joi.string().valid(...LEVELS);
 const FORMAT = Joi.string().valid('PDF', 'ZPL');
+/** D-78 C20: copies of every label in the print file. */
+const COPIES = Joi.number().integer().min(1).max(5).default(1);
+const SIZE = Joi.object({ widthMm: Joi.number().min(20).max(150).required(), heightMm: Joi.number().min(10).max(150).required() });
 const LEVELS_BODY = Joi.array()
   .items(Joi.object({ level: LEVEL.required(), qtyPerParent: Joi.number().integer().min(1).max(10_000).allow(null) }))
   .min(1)
@@ -31,9 +34,24 @@ export const queueQuery = {
     vendorId: ID,
     from: DATE,
     to: DATE,
+    grnNo: Joi.string().trim().min(3).max(20),
+    level: LEVEL,
     cursor: PAGING.cursor,
     limit: PAGING.limit,
   }),
+};
+/** D-78 N08 label batch history. */
+export const jobsQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    status: Joi.string().valid('GENERATING', 'GENERATED', 'FAILED', 'CANCELLED'),
+    variantId: ID,
+    from: DATE,
+    to: DATE,
+    q: Joi.string().trim().min(2).max(20),
+    page: PAGING.page.default(1),
+    limit: PAGING.limit,
+  }).and('from', 'to'),
 };
 export const kpisQuery = { querystring: Joi.object({ warehouseId: ID }) };
 export const consignment = receiptParam;
@@ -78,6 +96,7 @@ export const printCreate = {
     onlyUnsent: Joi.boolean().default(true),
     format: FORMAT,
     printerId: Joi.string().trim().max(64),
+    copies: COPIES,
   }).or('labelJobId', 'receiptId', 'codes'),
 };
 export const printJob = idParam;
@@ -107,6 +126,10 @@ export const settingsBody = {
         .max(20)
         .unique('id'),
       defaultPrinterId: Joi.string().trim().max(64).allow(null),
+      // D-78 C19 / D14
+      content: Joi.object({ batchExpiry: Joi.boolean(), coldTag: Joi.boolean(), vendorGrnRef: Joi.boolean() }),
+      templates: Joi.object({ PALLET: SIZE, CARTON: SIZE, CASE: SIZE, UNIT: SIZE }),
+      printAfterGrn: Joi.boolean(),
     }),
     verifyRequired: Joi.boolean(),
   }).or('print', 'verifyRequired'),
@@ -118,9 +141,13 @@ export const logQuery = {
     to: DATE.required(),
     reprints: Joi.boolean(),
     labelJobId: ID,
+    status: Joi.string().valid('QUEUED', 'PRINTING', 'DONE', 'FAILED', 'CANCELLED'),
+    printerId: Joi.string().trim().max(64),
+    q: Joi.string().trim().min(2).max(20),
     cursor: Joi.string().max(200),
+    page: PAGING.page,
     limit: PAGING.limit,
-  }),
+  }).oxor('cursor', 'page'),
 };
 export const logKpisQuery = { querystring: Joi.object({ warehouseId: ID, from: DATE.required(), to: DATE.required() }) };
 export const logCsvQuery = { querystring: Joi.object({ warehouseId: ID, from: DATE.required(), to: DATE.required() }) };
@@ -129,7 +156,7 @@ export const scan = {
 };
 export const reprintOne = {
   ...codeParam,
-  body: Joi.object({ reason: REASON.required(), format: FORMAT, printerId: Joi.string().trim().max(64) }),
+  body: Joi.object({ reason: REASON.required(), format: FORMAT, printerId: Joi.string().trim().max(64), copies: COPIES }),
 };
 export const reprintMany = {
   body: Joi.object({
@@ -137,8 +164,21 @@ export const reprintMany = {
     reason: REASON.required(),
     format: FORMAT,
     printerId: Joi.string().trim().max(64),
+    copies: COPIES,
   }),
 };
+// D-78 (D4) reprint requests
+export const reprintRequestsQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    status: Joi.string().valid('PENDING', 'APPROVED', 'REJECTED'),
+    page: PAGING.page.default(1),
+    limit: PAGING.limit,
+  }),
+};
+export const reprintRequest = idParam;
+export const reprintApprove = { ...idParam, body: Joi.object({ note: Joi.string().trim().max(300).allow(null, '') }).default({}) };
+export const reprintReject = { ...idParam, body: Joi.object({ note: REASON.required() }) };
 export const history = codeParam;
 export const relabel = {
   ...codeParam,

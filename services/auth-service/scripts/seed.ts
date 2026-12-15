@@ -25,7 +25,11 @@ import { createLogger } from '@farmx/common/logger';
 import { closeDatabase, getDatabase } from '@farmx/database/client';
 import argon2 from 'argon2';
 
-import { PERMISSIONS, SUPER_ADMIN_ROLE } from '../src/features/access/permissions.catalog.js';
+import {
+  PERMISSIONS,
+  SUPER_ADMIN_ROLE,
+  VENDOR_ROLE_TEMPLATES,
+} from '../src/features/access/permissions.catalog.js';
 
 /** Actor recorded in audit rows written by the seed itself. */
 const SYSTEM_ACTOR_ID = '00000000-0000-0000-0000-000000000000';
@@ -285,6 +289,35 @@ async function main(): Promise<void> {
           });
         }
         log(`role super_admin ready (${granted.count} permission grants added)`);
+
+        // ── 2b. D-79: the four fixed vendor roles hold exactly their listed permissions ──
+        for (const template of VENDOR_ROLE_TEMPLATES) {
+          const data = {
+            name: template.name,
+            description: template.description,
+            audience: 'VENDOR' as const,
+            isSystem: true,
+            mfaRequired: true,
+            sessionIdleMinutes: null,
+          };
+          const vendorRole = await tx.role.upsert({
+            where: { key: template.key },
+            create: { key: template.key, ...data },
+            update: { ...data, archivedAt: null },
+          });
+          const wanted = await tx.permission.findMany({
+            where: { key: { in: [...template.permissions] }, deprecatedAt: null },
+            select: { id: true },
+          });
+          await tx.rolePermission.deleteMany({
+            where: { roleId: vendorRole.id, permissionId: { notIn: wanted.map((w) => w.id) } },
+          });
+          await tx.rolePermission.createMany({
+            data: wanted.map((w) => ({ roleId: vendorRole.id, permissionId: w.id })),
+            skipDuplicates: true,
+          });
+        }
+        log(`vendor roles ready (${VENDOR_ROLE_TEMPLATES.length})`);
 
         // ── 3. Bootstrap the first Super Admin (never duplicates, never overwrites) ──
         const existing = await tx.userRole.findFirst({

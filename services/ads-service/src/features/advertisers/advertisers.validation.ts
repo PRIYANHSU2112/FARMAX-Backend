@@ -57,6 +57,7 @@ export const listAdvertisersSchema = {
   querystring: Joi.object({
     status: Joi.string().valid('ACTIVE', 'SUSPENDED', 'CLOSED'),
     q: Joi.string().trim().min(2).max(60),
+    linked: Joi.boolean().description('D-79: false = not linked to a vendor yet'),
     ...PAGE,
   }),
 };

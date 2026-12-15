@@ -80,6 +80,17 @@ export class StorageRepository {
     );
   }
 
+  /** D-78 C22: unit capacity of zones (sum of their bins' maxUnits). */
+  async zoneCapacities(zoneIds: readonly string[]): Promise<Map<string, number>> {
+    if (zoneIds.length === 0) return new Map();
+    const rows = await this.db.wmsBin.groupBy({
+      by: ['zoneId'],
+      where: { zoneId: { in: [...zoneIds] } },
+      _sum: { maxUnits: true },
+    });
+    return new Map(rows.map((r) => [r.zoneId, r._sum.maxUnits ?? 0]));
+  }
+
   zone(warehouseId: string, id: string, tx?: Tx): Promise<ZoneRow | null> {
     return withPrismaErrors(() =>
       (tx ?? this.db).wmsZone.findFirst({ where: { id, warehouseId }, select: ZONE }),

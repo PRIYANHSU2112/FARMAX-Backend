@@ -13,6 +13,12 @@ const inScope = (col: string, scope: WarehouseScope, warehouseId?: string): Pris
     ? Prisma.empty
     : Prisma.sql`AND ${Prisma.raw(col)} = ANY(${[...scope]}::uuid[])`;
 };
+/** D-78 C42: shipments of orders from one sales channel. */
+const ofChannel = (channel: string | undefined) =>
+  channel === undefined
+    ? Prisma.empty
+    : Prisma.sql`AND EXISTS (SELECT 1 FROM "warehouse_orders" c WHERE c."orderId" = s."orderId" AND c."channel" = ${channel})`;
+
 const pageSql = (page: { limit: number; offset: number | null }) =>
   Prisma.sql`LIMIT ${page.limit + 1} ${page.offset === null ? Prisma.empty : Prisma.sql`OFFSET ${page.offset}`}`;
 
@@ -24,6 +30,9 @@ export interface OrderFilter {
   pin?: string;
   from?: string;
   to?: string;
+  /** D-78 C04 */
+  channel?: string;
+  held?: boolean;
 }
 
 export interface OrderListRow {
@@ -47,6 +56,9 @@ export interface OrderListRow {
   firstVariantId: string | null;
   firstName: string | null;
   needsAllocation: boolean;
+  channel: string | null;
+  slaDueAt: Date | null;
+  priority: boolean;
 }
 
 export interface ProcessingFilter {
@@ -58,6 +70,8 @@ export interface ProcessingFilter {
   priority?: string;
   operatorId?: string;
   stagingAreaId?: string;
+  /** D-78 C34: who packed (boxed) the shipment. */
+  packerId?: string;
   /** D-75: cold = needs the cold chain, normal = not. */
   type?: string;
 }
@@ -108,6 +122,8 @@ export class FulfilmentReadRepository {
       ${f.payment === 'pending' ? Prisma.sql`AND o."paymentStatus" IN ('PENDING','FAILED')` : Prisma.empty}
       ${f.payment === 'refunded' ? Prisma.sql`AND o."paymentStatus" IN ('REFUNDED','PARTIALLY_REFUNDED')` : Prisma.empty}
       ${f.pin === undefined ? Prisma.empty : Prisma.sql`AND o."pinCode" = ${f.pin}`}
+      ${f.channel === undefined ? Prisma.empty : Prisma.sql`AND o."channel" = ${f.channel}`}
+      ${f.held === undefined ? Prisma.empty : Prisma.sql`AND o."holdActive" = ${f.held}`}
       ${f.from === undefined ? Prisma.empty : Prisma.sql`AND o."placedAt" >= ${new Date(`${f.from}T00:00:00+05:30`)}`}
       ${f.to === undefined ? Prisma.empty : Prisma.sql`AND o."placedAt" < ${new Date(new Date(`${f.to}T00:00:00+05:30`).getTime() + 86_400_000)}`}`;
   }
@@ -124,14 +140,16 @@ export class FulfilmentReadRepository {
     return this.db.$queryRaw<OrderListRow[]>`
       SELECT o."orderId", o."orderNo", o."placedAt", o."customerName", o."farmName", o."segment", o."pinCode",
         o."district", o."itemCount", o."unitCount", o."grandTotal", o."paymentStatus", o."orderStatus",
-        o."complianceStatus"::text AS "complianceStatus", o."holdActive",
+        o."complianceStatus"::text AS "complianceStatus", o."holdActive", o."channel",
+        COALESCE(sh.sla, o."promisedBy") AS "slaDueAt", (o."priority" = 'PRIORITY' OR COALESCE(sh.pri, false)) AS "priority",
         COALESCE(sh.whs, '{}') AS "warehouseIds", COALESCE(sh.sts, '{}') AS "shipmentStatuses",
         fl."variantId" AS "firstVariantId", fl."name" AS "firstName",
         EXISTS (SELECT 1 FROM "warehouse_exceptions" e WHERE e."orderId" = o."orderId"
           AND e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL') AND e."type" IN ('ALLOCATION_ISSUE','SHORTAGE')) AS "needsAllocation"
       FROM "warehouse_orders" o
       LEFT JOIN LATERAL (
-        SELECT array_agg(DISTINCT s."warehouseId"::text) AS whs, array_agg(s."status"::text ORDER BY s."createdAt") AS sts
+        SELECT array_agg(DISTINCT s."warehouseId"::text) AS whs, array_agg(s."status"::text ORDER BY s."createdAt") AS sts,
+          min(s."slaDueAt") AS sla, bool_or(s."priority" = 'PRIORITY') AS pri
         FROM "warehouse_shipments" s WHERE s."orderId" = o."orderId" AND s."status" <> 'CANCELLED'
       ) sh ON true
       LEFT JOIN LATERAL (
@@ -252,6 +270,7 @@ export class FulfilmentReadRepository {
       ${f.customerId === undefined ? Prisma.empty : Prisma.sql`AND o."userId" = ${f.customerId}::uuid`}
       ${f.priority === undefined ? Prisma.empty : Prisma.sql`AND s."priority"::text = ${f.priority}`}
       ${f.stagingAreaId === undefined ? Prisma.empty : Prisma.sql`AND s."stagingAreaId" = ${f.stagingAreaId}::uuid`}
+      ${f.packerId === undefined ? Prisma.empty : Prisma.sql`AND EXISTS (SELECT 1 FROM "warehouse_packages" p WHERE p."shipmentId" = s."id" AND p."createdBy" = ${f.packerId}::uuid)`}
       ${f.operatorId === undefined ? Prisma.empty : Prisma.sql`AND t."assigneeUserId" = ${f.operatorId}::uuid`}
       ${f.type === undefined ? Prisma.empty : Prisma.sql`AND s."coldRequired" = ${f.type === 'cold'}`}`;
   }
@@ -302,6 +321,7 @@ export class FulfilmentReadRepository {
         taskId: string | null;
         assigneeUserId: string | null;
         pickBatchId: string | null;
+        packerId: string | null;
         allocated: number;
         picked: number;
         packed: number;
@@ -312,6 +332,7 @@ export class FulfilmentReadRepository {
         s."priority"::text AS priority, s."holdActive", s."atRisk", s."coldRequired", s."slaDueAt", s."releasedAt", s."lineCount",
         s."unitCount", s."weightKg", s."stagingAreaId", s."routeId", o."customerName", o."farmName", o."segment",
         t."id" AS "taskId", t."assigneeUserId", t."pickBatchId",
+        (SELECT p."createdBy"::text FROM "warehouse_packages" p WHERE p."shipmentId" = s."id" AND p."createdBy" IS NOT NULL ORDER BY p."boxNo" DESC LIMIT 1) AS "packerId",
         COALESCE(ln.allocated, 0)::int AS allocated, COALESCE(ln.picked, 0)::int AS picked,
         COALESCE(ln.packed, 0)::int AS packed, COALESCE(ln.ordered, 0)::int AS ordered
       FROM "warehouse_shipments" s
@@ -340,11 +361,11 @@ export class FulfilmentReadRepository {
   }
 
   /** Current shipments per status (strip, tabs, donut). */
-  statusCounts(scope: WarehouseScope, warehouseId?: string, createdFrom?: Date, createdTo?: Date) {
+  statusCounts(scope: WarehouseScope, warehouseId?: string, createdFrom?: Date, createdTo?: Date, channel?: string) {
     return this.db.$queryRaw<{ status: string; n: number; held: number }[]>`
       SELECT s."status"::text AS status, count(*)::int AS n, count(*) FILTER (WHERE s."holdActive")::int AS held
       FROM "warehouse_shipments" s
-      WHERE true ${inScope('s."warehouseId"', scope, warehouseId)}
+      WHERE true ${inScope('s."warehouseId"', scope, warehouseId)} ${ofChannel(channel)}
         ${createdFrom === undefined ? Prisma.empty : Prisma.sql`AND s."createdAt" >= ${createdFrom}`}
         ${createdTo === undefined ? Prisma.empty : Prisma.sql`AND s."createdAt" < ${createdTo}`}
       GROUP BY 1`;
@@ -435,7 +456,7 @@ export class FulfilmentReadRepository {
     return r ?? { due: 0, onTime: 0, withinWindow: 0, bufferDelay: 0, critical: 0, late: 0 };
   }
 
-  recentShipments(scope: WarehouseScope, warehouseId: string | undefined, limit: number) {
+  recentShipments(scope: WarehouseScope, warehouseId: string | undefined, limit: number, channel?: string) {
     return this.db.$queryRaw<
       {
         id: string;
@@ -460,6 +481,7 @@ export class FulfilmentReadRepository {
       FROM "warehouse_shipments" s JOIN "warehouse_orders" o ON o."orderId" = s."orderId"
       WHERE s."status" IN ('RELEASED','ALLOCATED','ASSIGNED','PICKING','PACKING','QC','READY_TO_DISPATCH','DISPATCHED','OUT_FOR_DELIVERY')
         ${inScope('s."warehouseId"', scope, warehouseId)}
+        ${channel === undefined ? Prisma.empty : Prisma.sql`AND o."channel" = ${channel}`}
       ORDER BY s."createdAt" DESC LIMIT ${limit}`;
   }
 
@@ -530,6 +552,10 @@ export class FulfilmentReadRepository {
       excludeIds?: readonly string[];
       /** D-75: also DELIVERY_FAILED shipments with a re-delivery slot. */
       redelivery?: boolean;
+      /** D-78 C43: sales channel, shipment priority, destination district. */
+      channel?: string;
+      priority?: string;
+      zone?: string;
     },
   ) {
     const status =
@@ -540,6 +566,9 @@ export class FulfilmentReadRepository {
       ${f.ids === undefined ? Prisma.empty : Prisma.sql`AND s."id" = ANY(${[...f.ids]}::uuid[])`}
       ${f.excludeIds === undefined || f.excludeIds.length === 0 ? Prisma.empty : Prisma.sql`AND NOT (s."id" = ANY(${[...f.excludeIds]}::uuid[]))`}
       ${f.bulk === true ? Prisma.sql`AND s."isBulk"` : Prisma.empty}
+      ${f.channel === undefined ? Prisma.empty : Prisma.sql`AND o."channel" = ${f.channel}`}
+      ${f.priority === undefined ? Prisma.empty : Prisma.sql`AND s."priority"::text = ${f.priority}`}
+      ${f.zone === undefined ? Prisma.empty : Prisma.sql`AND lower(o."district") = lower(${f.zone})`}
       ${f.directToFarm === true ? Prisma.sql`AND w."type" = 'MOTHER'` : Prisma.empty}
       ${f.q === undefined ? Prisma.empty : Prisma.sql`AND (o."searchText" ILIKE ${`%${f.q.toLowerCase()}%`} OR s."shipmentNo" ILIKE ${`%${f.q}%`})`}
       ${f.customerId === undefined ? Prisma.empty : Prisma.sql`AND o."userId" = ${f.customerId}::uuid`}
@@ -587,13 +616,17 @@ export class FulfilmentReadRepository {
         rescheduledUntil: Date | null;
         qcPassedAt: Date | null;
         invoiceDocNo: string | null;
+        channel: string | null;
+        priority: string;
+        packages: number;
       }[]
     >`
       SELECT s."id", s."shipmentNo", s."orderId", o."orderNo", s."warehouseId", w."type"::text AS "warehouseType",
         s."status"::text AS status, s."isBulk", s."holdActive", s."weightKg", s."value", s."lineCount", s."unitCount",
         s."palletCount", s."slaDueAt", s."stagedAt", s."dispatchedAt", s."deliveredAt", s."routeId", s."dockBookingId",
         o."customerName", o."farmName", o."district", o."pinCode", s."coldRequired", s."rescheduledFor",
-        s."rescheduledUntil", s."qcPassedAt", s."invoiceDocNo"
+        s."rescheduledUntil", s."qcPassedAt", s."invoiceDocNo", o."channel", s."priority"::text AS priority,
+        (SELECT count(*)::int FROM "warehouse_packages" p WHERE p."shipmentId" = s."id") AS packages
       FROM "warehouse_shipments" s
       JOIN "warehouse_orders" o ON o."orderId" = s."orderId"
       JOIN "warehouse_warehouses" w ON w."id" = s."warehouseId"
@@ -855,6 +888,7 @@ export class FulfilmentReadRepository {
       fromAt?: Date;
       toAt?: Date;
       vendorId?: string;
+      assigneeId?: string;
       refType?: string;
       refId?: string;
       slaState?: string;
@@ -872,6 +906,7 @@ export class FulfilmentReadRepository {
             : Prisma.empty;
     return Prisma.sql`WHERE true ${inScope('e."warehouseId"', scope, f.warehouseId)} ${sla}
       ${f.vendorId === undefined ? Prisma.empty : Prisma.sql`AND e."vendorId" = ${f.vendorId}::uuid`}
+      ${f.assigneeId === undefined ? Prisma.empty : Prisma.sql`AND e."assignedTo" = ${f.assigneeId}::uuid`}
       ${f.refType === undefined || f.refId === undefined ? Prisma.empty : Prisma.sql`AND EXISTS (SELECT 1 FROM "warehouse_exception_links" l WHERE l."exceptionId" = e."id" AND l."refType" = ${f.refType} AND l."refId" = ${f.refId})`}
       ${f.type === undefined || f.type === 'all' ? Prisma.empty : Prisma.sql`AND e."type"::text = ${f.type}`}
       ${f.status === undefined ? Prisma.sql`AND e."status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL')` : f.status === 'all' ? Prisma.empty : Prisma.sql`AND e."status"::text = ${f.status}`}

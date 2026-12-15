@@ -9,6 +9,7 @@ const list = (values: readonly string[]) => Joi.string().pattern(new RegExp(`^($
 
 export const whQuery = { querystring: Joi.object({ warehouseId: ID }) };
 export const rangeQuery = { querystring: Joi.object({ warehouseId: ID, from: DATE, to: DATE }) };
+export const trendQuery = { querystring: rangeQuery.querystring.keys({ variantId: ID.description('One SKU (from the ledger)') }) };
 export const moversQuery = { querystring: Joi.object({ warehouseId: ID, limit: Joi.number().integer().min(1).max(20).default(3) }) };
 export const slaTargets = {
   body: Joi.object({

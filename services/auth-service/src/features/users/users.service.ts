@@ -48,6 +48,8 @@ type Deps = Pick<
 
 const iso = (date: Date | null): string | null => date?.toISOString() ?? null;
 
+const ymd = (d: Date | null): string | null => (d === null ? null : d.toISOString().slice(0, 10));
+
 const toView = (user: UserRecord, roles: readonly RoleAssignment[]): UserView => ({
   id: user.id,
   userType: user.userType,
@@ -62,6 +64,13 @@ const toView = (user: UserRecord, roles: readonly RoleAssignment[]): UserView =>
   employeeCode: user.employeeCode,
   preferredLanguage: user.preferredLanguage,
   timezone: user.timezone,
+  dateOfBirth: ymd(user.dateOfBirth),
+  gender: user.gender,
+  addresses: (user.addresses ?? null) as UserView['addresses'],
+  department: user.department,
+  reportingToUserId: user.reportingToUserId,
+  joinedAt: ymd(user.joinedAt),
+  employmentType: user.employmentType,
   status: user.status,
   statusReason: user.statusReason,
   statusChangedAt: iso(user.statusChangedAt),
@@ -109,6 +118,9 @@ const EDITABLE_FIELDS = [
   'preferredLanguage',
   'timezone',
   'mfaRequired',
+  'department',
+  'reportingToUserId',
+  'employmentType',
 ] as const satisfies readonly (keyof UpdateUserInput & keyof UserRecord)[];
 
 /**
@@ -147,24 +159,32 @@ export class UsersService {
    * The invitation code proves the email when the person accepts.
    */
   async createInvitedStaff(
-    input: { email: string; fullName: string; createdByUserId: string },
+    input: {
+      email: string;
+      fullName: string;
+      createdByUserId: string;
+      vendor?: boolean;
+      phone?: string | null;
+    },
     tx: Tx,
   ): Promise<LoginUserRecord> {
+    // D-79: vendor portal users are invited the same way (VENDOR, mandatory MFA).
+    const userType = input.vendor === true ? 'VENDOR' : 'INTERNAL';
     const created = await this.deps.usersRepository.create(
       {
-        userType: 'INTERNAL',
+        userType,
         email: input.email,
-        phone: null,
+        phone: input.phone ?? null,
         username: null,
         fullName: input.fullName,
         displayName: null,
         employeeCode: null,
         status: 'PENDING_VERIFICATION',
         statusChangedAt: new Date(),
-        mfaRequired: MFA_MANDATORY_TYPES.includes('INTERNAL'),
+        mfaRequired: MFA_MANDATORY_TYPES.includes(userType),
         mustChangePassword: false,
         createdByUserId: input.createdByUserId,
-        registrationSource: 'warehouse_invite',
+        registrationSource: input.vendor === true ? 'vendor_invite' : 'warehouse_invite',
       },
       tx,
     );
@@ -379,6 +399,14 @@ export class UsersService {
       after[field] = next;
       Object.assign(data, { [field]: next });
     }
+    // D-78 C54: joining date is a DATE column (compare as YYYY-MM-DD).
+    if (desired.joinedAt !== undefined && desired.joinedAt !== ymd(current.joinedAt)) {
+      before.joinedAt = ymd(current.joinedAt);
+      after.joinedAt = desired.joinedAt;
+      data.joinedAt = desired.joinedAt === null ? null : new Date(`${desired.joinedAt}T00:00:00Z`);
+    }
+    if (data.reportingToUserId !== undefined && data.reportingToUserId === id)
+      throw new BadRequestError('A user cannot report to themselves');
     if (Object.keys(data).length === 0) return this.view(current);
     // A changed identifier must be verified again.
     if (data.email !== undefined) data.emailVerifiedAt = null;
@@ -417,6 +445,7 @@ export class UsersService {
     const { result, revokedSessions } = await this.deps.runInTransaction(async (tx) => {
       await accessService.lockRoleChanges(tx);
       if (!keepsSuperAdmin) await this.assertNotLastSuperAdmin(id, tx);
+      const adminBefore = await accessService.vendorAdminsOf(id, tx);
 
       const changes: SetUserRolesResult = await accessService.setUserRoles(
         {
@@ -428,6 +457,8 @@ export class UsersService {
         },
         tx,
       );
+      const still = new Set((await accessService.vendorAdminsOf(id, tx)).vendorIds);
+      await this.assertVendorAdminsRemain(adminBefore, (v) => !still.has(v), tx);
       const changed = changes.added.length > 0 || changes.removed.length > 0;
       const sessions = changed
         ? await sessionsService.revokeAllForUser(id, 'ROLE_CHANGED', tx)
@@ -485,8 +516,13 @@ export class UsersService {
       this.deps.accessService.getRolesForUsers([userId]),
       this.deps.mfaService.hasActiveTotp(userId),
     ]);
+    const manager =
+      user.reportingToUserId === null
+        ? null
+        : await this.deps.usersRepository.findById(user.reportingToUserId);
     return {
       ...toView(user, roles.get(userId) ?? []),
+      reportingTo: manager === null ? null : { id: manager.id, fullName: manager.fullName },
       permissions: access.permissions,
       mfaEnabled,
       mfaRequired: user.mfaRequired || access.mfaRequired,
@@ -552,7 +588,10 @@ export class UsersService {
 
     const { user, revokedSessions } = await this.deps.runInTransaction(async (tx) => {
       await accessService.lockRoleChanges(tx);
-      if (input.status !== 'ACTIVE') await this.assertNotLastSuperAdmin(id, tx);
+      if (input.status !== 'ACTIVE') {
+        await this.assertNotLastSuperAdmin(id, tx);
+        await this.assertNotLastVendorAdmin(id, tx);
+      }
 
       const updated = await usersRepository.update(
         id,
@@ -604,6 +643,7 @@ export class UsersService {
     const revokedSessions = await this.deps.runInTransaction(async (tx) => {
       await accessService.lockRoleChanges(tx);
       await this.assertNotLastSuperAdmin(id, tx);
+      await this.assertNotLastVendorAdmin(id, tx);
 
       const now = new Date();
       await usersRepository.update(
@@ -741,6 +781,36 @@ export class UsersService {
   }
 
   /** Refuses a change that would leave no ACTIVE Super Admin (lockout protection). */
+  /**
+   * D-79 Last Vendor Admin rule (409 LAST_VENDOR_ADMIN): the user may not stop being an ACTIVE
+   * Vendor Admin of a vendor that has no other ACTIVE one. Callers hold lockRoleChanges.
+   */
+  async assertNotLastVendorAdmin(userId: string, tx: Tx): Promise<void> {
+    await this.assertVendorAdminsRemain(
+      await this.deps.accessService.vendorAdminsOf(userId, tx),
+      () => true,
+      tx,
+    );
+  }
+
+  /** D-79: callers compare Vendor Admin vendors before / after a change (team role change). */
+  async assertVendorAdminsRemain(
+    held: { vendorIds: string[]; others: { userId: string; vendorId: string }[] },
+    lost: (vendorId: string) => boolean,
+    tx: Tx,
+  ): Promise<void> {
+    for (const vendorId of held.vendorIds.filter(lost)) {
+      const others = held.others.filter((o) => o.vendorId === vendorId).map((o) => o.userId);
+      if ((await this.deps.usersRepository.countActive(others, tx)) === 0)
+        throw new ConflictError(
+          'This is the last Vendor Admin of this vendor. Make someone else Vendor Admin first.',
+          {
+            details: { reason: 'LAST_VENDOR_ADMIN', vendorId },
+          },
+        );
+    }
+  }
+
   private async assertNotLastSuperAdmin(userId: string, tx: Tx): Promise<void> {
     const holders = await this.deps.accessService.listActiveHolderIds(SUPER_ADMIN_ROLE.key, tx);
     if (!holders.includes(userId)) return;

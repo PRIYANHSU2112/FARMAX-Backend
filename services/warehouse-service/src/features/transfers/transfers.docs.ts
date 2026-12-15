@@ -17,6 +17,12 @@ const kpis = Joi.object({
   toComplete: Joi.number().integer().description('Received, not completed yet'),
   openClaims: Joi.number().integer(),
   valueInTransitPaise: Joi.number().integer().description('Issued challan / invoice value of transfers on the way'),
+  from: Joi.string().description('D-78: IST day range of total / completed / exceptions'),
+  to: Joi.string(),
+  total: Joi.number().integer(),
+  completed: Joi.number().integer(),
+  exceptions: Joi.number().integer().description('Transfer claims raised in the range'),
+  delta: Joi.object().unknown(true),
 }).meta({ className: 'TransferKpis' });
 
 const scan = Joi.object({
@@ -115,7 +121,8 @@ const suggestion = Joi.object({
 export const transfersDocs = (aud: 'panel' | 'admin') => {
   const d = (s: string, p: string, o: Parameters<typeof wmsDoc>[4] = {}) => wmsDoc(aud, TRANSFERS_AREA, s, p, o);
   return {
-    kpis: d('W12.01 Transfer KPIs', 'inventory.view', { data: kpis }),
+    kpis: d('W12.01 Transfer KPIs', 'inventory.view', { data: kpis, description: 'D-78: from / to (IST days, default the last 30) add total, completed, exceptions (claims) and delta against the period before.' }),
+    analytics: d('D-78 Transfer analytics', 'inventory.view', { data: any, description: 'Units of non-cancelled transfers dispatched in the range (default 6 months): trend by month (in / out), by type (REFILL or origin), top 5 products, other end warehouses.' }),
     preview: d('W12.02 Transfer preview (stock both ends)', 'inventory.view', {
       data: any,
       errors: [404],

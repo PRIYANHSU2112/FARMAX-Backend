@@ -35,6 +35,9 @@ const BOOKING = {
   vendorId: true,
   asnId: true,
   confirmedAt: true,
+  unloadMinutes: true,
+  storageClass: true,
+  priority: true,
   door: { select: { code: true, name: true } },
 } as const satisfies Prisma.WmsDockBookingSelect;
 

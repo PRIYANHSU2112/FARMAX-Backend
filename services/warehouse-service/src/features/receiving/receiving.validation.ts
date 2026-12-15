@@ -2,7 +2,7 @@ import Joi from 'joi';
 
 import { ID, REASON, VERSION } from '../../middleware/http.js';
 import { PAGING } from '../../middleware/paging.js';
-import { INSPECTION_CHECKS, RESOLUTIONS } from './receiving.rules.js';
+import { GRN_STATUSES, INSPECTION_CHECKS, RESOLUTIONS, STAGES } from './receiving.rules.js';
 
 /** Commands that create documents take an `Idempotency-Key` (handheld retries are safe). */
 export const IDEMPOTENCY = Joi.object({
@@ -24,9 +24,17 @@ export const listQuery = {
     q: Joi.string().trim().min(2).max(40),
     vendorId: ID,
     ...RANGE,
+    // D-78 queue filters + numbered pages
+    stage: Joi.string().valid(...Object.keys(STAGES)),
+    grnStatus: Joi.string().valid(...GRN_STATUSES),
+    scheduledDate: DATE,
+    categoryId: ID,
     cursor: PAGING.cursor,
+    page: PAGING.page,
     limit: PAGING.limit,
-  }),
+  })
+    .oxor('cursor', 'page')
+    .oxor('stage', 'grnStatus'),
 };
 export const countsQuery = { querystring: Joi.object({ warehouseId: ID }) };
 export const exportQuery = {
@@ -81,10 +89,25 @@ export const linesSchema = {
           ownerType: OWNER.allow(null),
           mediaIds: MEDIA,
           remarks: NOTE,
+          tempC: Joi.number().precision(1).min(-40).max(60).allow(null),
         }),
       )
       .required(),
   }),
+};
+/** D-78 (D13) one-form Create GRN (lines as in the count). */
+export const quickSchema = {
+  headers: IDEMPOTENCY,
+  body: Joi.object({
+    warehouseId: ID.required(),
+    restockRequestId: ID.allow(null),
+    vendorId: ID.allow(null),
+    challanNo: Joi.string().trim().min(1).max(40).required(),
+    challanDate: DATE.required(),
+    mediaId: ID.allow(null),
+    dockCode: Joi.string().trim().max(20).allow(null),
+    lines: linesSchema.body.extract('lines'),
+  }).or('restockRequestId', 'vendorId'),
 };
 export const scanSchema = {
   ...idParam,
@@ -115,6 +138,7 @@ export const checksSchema = {
       )
       .required(),
     remarks: NOTE,
+    mediaIds: MEDIA,
   }),
 };
 export const decideSchema = {
@@ -136,6 +160,15 @@ export const decideSchema = {
     remarks: NOTE,
     recordVariance: Joi.boolean().default(false),
   }),
+};
+
+// ── D-78 GRN approval + comments ──
+
+export const grnSubmitSchema = { ...idParam, body: Joi.object({ note: NOTE }).default({}) };
+export const grnRejectSchema = { ...idParam, body: Joi.object({ note: REASON.required() }) };
+export const commentSchema = {
+  ...idParam,
+  body: Joi.object({ body: Joi.string().trim().min(1).max(1000).required() }),
 };
 
 // ── variances / debit notes / disposals ──
@@ -248,7 +281,16 @@ export const disposalsQuery = {
 // ── reports ──
 
 export const overviewQuery = {
-  querystring: Joi.object({ warehouseId: ID.required(), date: DATE }),
+  querystring: Joi.object({ warehouseId: ID.required(), date: DATE, ...RANGE }).and('from', 'to'),
+};
+export const scorecardsQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    from: DATE.required(),
+    to: DATE.required(),
+    page: PAGING.page.default(1),
+    limit: PAGING.limit,
+  }),
 };
 export const topVendorsQuery = {
   querystring: Joi.object({

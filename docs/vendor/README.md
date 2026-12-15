@@ -1,11 +1,11 @@
-# vendor-service (:3020) — D-77 vendor settlement
+# vendor-service (:3020) — D-77 vendor settlement + D-79 vendor platform
 
 vendor-service owns the vendor money side. Its first feature is `settlement` (Figma W19.04, .05, .07, .08 + vendor terms + payout accounts). It owns no stock and never reads warehouse tables. Facts come from warehouse events and internal reads:
 
 - `warehouse.title_transferred.v1` / `warehouse.title_reversed.v1` → a payable per title event, priced after a read of `GET /internal/wms/title-events/:id`.
 - `warehouse.vendor_charge_raised.v1` → a deduction (vendor-borne write-off, SOR storage).
 
-Later vendor work lands here too: vendor master and onboarding, agreements, and the vendor portal routes `/v1/vendor/*`. None of it is built yet.
+D-79 (2026-12-15) adds the vendor platform: one vendor identity, onboarding, agreements, licences, catalogue checks, procurement, liquidation, demand, reports, dashboard and search, plus the vendor portal routes `/v1/vendor/*`. See **D-79 vendor platform** below.
 
 Gateway: `/v1/admin/settlements/*` → `/admin/settlements/*` (admin audience only). `/internal/settlements/*` is never routed (D-27).
 
@@ -96,11 +96,98 @@ No per-minute polling. No HTTP inside DB transactions (the title read happens be
 5. warehouse-service needs `VENDOR_SERVICE_URL` (K5 `sorLossValue`; if vendor-service is down, that tile reads "unavailable" and K5 still shows).
 6. Notification rules: `settlement.exposure_alert.v1` (admin push) and `warehouse.sor_return_due.v1` (warehouse push) reuse the `warehouse.alert_raised` template. No new template migration.
 
+## D-79 vendor platform (built 2026-12-15, P0–P11)
+
+**One vendor id.** `vendorId = WmsVendor.id = vendor_profiles.id = AdAdvertiser.vendorId`. VENDOR grants hold `scopeId = vendorId`. vendor-service owns identity data (names, GSTIN, PAN, signatory, licences, KYC, licence coverage). Every change emits a full `vendor.profile_updated.v1` snapshot; warehouse, ads and product apply the newest `version`. For a linked vendor, the admin edit screens show owned fields locked (`409 OWNED_BY_VENDOR_SERVICE`).
+
+**Guard.** `vendor(perm)` / `vendorWrite(perm)` (60 writes/min per user):
+
+- no grant → 403;
+- unlinked advertiser → 403 `VENDOR_NOT_LINKED`;
+- closed vendor → 403 `VENDOR_INACTIVE`;
+- another vendor's record → 404 (repositories filter by `vendorId`).
+
+No `/vendor/*` route takes a vendor id from the request (checked by `tests/unit/docs.test.ts`).
+
+**Manual everywhere.** Every approve, upload and update is a person, with reason + audit + SoD. Examples: the KYC typer ≠ the approver (`409 SOD_VIOLATION`), licence verify, countersign, rows approved, PO decisions, liquidation proposals, day-180 execution. No outside providers:
+
+- mobile OTP instead of Aadhaar;
+- OTP-confirmed acceptance + countersign instead of eSign;
+- typed KYC, no OCR;
+- monthly registry-check tasks;
+- the farmer phone shown after acknowledge, every reveal audited;
+- `wa.me` links.
+
+KYC files are kept even for incomplete applications (deleted only on the applicant's written request).
+
+| Feature                                                                                   | Owner                                      | Portal ops           | Admin screens                                                          |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------ | -------------------- | ---------------------------------------------------------------------- |
+| profiles, coverage, sagas, tasks, backfill, master #16–20                                 | vendor-service `profiles`                  | 16–20                | Vendors, Setup queue, Tasks, Unlinked advertisers, Listing suspensions |
+| onboarding (public `/vendor-applications`, 30 min HMAC session, 72 h resume link)         | `applications`                             | 21–35                | Applications (KYC entry ≠ decision), registry checks                   |
+| agreements (OTP acceptance, countersign, PDF)                                             | `agreements`                               | 37–41                | Agreements                                                             |
+| product info (CSV/XLSX upload, staff approve rows) + catalogue checks / corrections       | `product-info`, `catalogue`                | 42–46, 48–56         | Product info, Catalogue checks, Corrections                            |
+| quotations, POs (= warehouse PROCUREMENT refill), papers, dispatch → ASN, three-way match | `procurement`                              | 57–68                | Quotes desk, Vendor POs, Rate cards; gate "Check vendor papers"        |
+| stock views: consignments, inventory, expiry, damage + election, storage charges          | warehouse-service `vendorstock`            | 69–78, 87–90, 98–100 | Damage incidents, Dispositions, Storage charges                        |
+| settlement views, tax-invoice check (mismatch holds unpaid runs)                          | `settlement`                               | 79–86                | Vendor invoices                                                        |
+| demand (forecast, territory off-take, seasonal index, replenishment)                      | `insights` (rollups owned by `settlement`) | 91–97                | —                                                                      |
+| reports, export jobs, schedules                                                           | `insights`                                 | 101–107              | —                                                                      |
+| licences, scorecard, team (via auth, Last Vendor Admin)                                   | `profiles`, `scorecard`, `team`            | 108–116              | Licences, Scorecards                                                   |
+| ads (unchanged logic, guard by vendor)                                                    | ads-service                                | 120–163              | (ads screens)                                                          |
+| liquidation ladders, programmes → order-service promotions, day-180                       | `liquidation`                              | 164–183              | Ladders, Programmes, Day-180                                           |
+| leads, reps, assisted orders, field app                                                   | call-service `bookings`                    | 117–119, 184–204     | Sales lead desk, Lead disputes, SLA board                              |
+| dashboard (8 sections, 800 ms each, Redis 60 s) + search (≤ 5 per owner)                  | `insights`                                 | 15, 36               | —                                                                      |
+
+Gateway: `/v1/vendor/*` → vendor-service; the narrower prefixes go to their owners. consignments / inventory / expiry / damage-incidents → warehouse, leads / reps / assisted-orders / field → call, and ads → ads-service. Not built (Future): #47 inbound email, #190 telephony webhook, #272. Warehouse rows #205–272 are mapped in [warehouse-api-audit.md](warehouse-api-audit.md).
+
+### D-79 rules worth knowing
+
+- **Invoice mismatch:** holds only that vendor's **unpaid** runs in the invoice range, plus unclaimed sales there (ON_HOLD with the exact note). Later daily runs keep paying ACCRUED sales. Paid runs in the range open an `INVOICE_RECOVERY` task. Staff release by hand. An alert fires at `SETTLEMENT_HELD_ALERT` held runs. A run and an invoice check of one vendor never interleave (shared advisory lock `vendor-invoice:<id>`, P11 fix).
+- **Lapsed licence:** a category is uncovered when a required licence type has no verified, valid licence listing it. New quotations, POs and dispatches are refused with `409 LICENCE_NOT_COVERED`. Received stock stays sellable. A listing is suspended only when no active supplier covers it AND it has no sellable stock.
+- **Forecast:** seasonal-naive with an 80 % band. Fewer than 52 weeks of sales → `INSUFFICIENT_DATA`. Territory cells under 25 farms → null. Accepting a replenishment suggestion creates a **draft** quotation (needs `vendor_portal.procurement` and a quotable rate, else `409 NO_RATE`).
+- **Reports:** XLSX / PDF built by a job, kept 24 h, downloaded only through `GET /v1/vendor/reports/exports/:id/download` (authenticated stream, permission re-checked). Schedules (≤ 20 per vendor) go to portal members or the company email domain.
+
+### D-79 jobs (same queue)
+
+`saga-run`, `product-info-parse`, `report-export` (on demand) · `vendor-daily` 00:05 IST (coverage, abandoned drafts, agreement and licence reminders, quotation expiry) · `vendor-monthly` 1st 06:00 IST (registry tasks, scorecard rollup) · `vendor-insights` 02:30 IST (order geo from order-service, then sales rollups: 3 weeks + 2 months nightly, a full 156-week rebuild on Sundays or when empty, then replenishment suggestions) · `vendor-sweeper` also retries stuck exports, starts due schedules and expires files.
+
+### D-79 speed and races (DB tests run at the End step)
+
+- `tests/integration/vendor.p95.db.test.ts` (`VENDOR_P95=1`): every GET under `/vendor/` without a path parameter, taken from the Swagger spec. Fails at p95 > 200 ms or on any 5xx.
+- `races.db.test.ts`: invoice hold vs payout run.
+- `insights.db.test.ts`: rollups, forecast, territory suppression, replenishment decisions, export isolation.
+- `liquidation.db.test.ts`.
+- auth-service `vendor-access.db.test.ts`: invite re-run sends one invitation; roll back + next run sends a new one; Last Vendor Admin race.
+- warehouse `vendorstock.db.test.ts`: election race, cross-vendor 404.
+- call-service `leads.db.test.ts`: last free slot race.
+- Load (only on request, stack running): `pnpm --filter @farmx/vendor-service load` with `VENDOR_TOKEN`.
+
+### D-79 deploy checklist
+
+1. Migrations `20261231520000` … `20261231520901` (28 folders, D-79 P0–P10). They are written but **not applied anywhere**: the owner applies them to the local stack DB and the 5434 test DB at the End step. Neon only with the owner's OK. The single-statement `CONCURRENTLY` index files run outside a transaction.
+2. `pnpm db:seed`: `vendor_portal.*`, `vendor_finance.*`, `vendor_leads.*`, `procurement.*`, `liquidation.*`, `leads.*` keys, the 4 fixed vendor roles and the `vendor.notice` template.
+3. Backfill (`vendors.onboard`): `POST /v1/admin/vendors/backfill` with `{ "dryRun": true }` first, review it, then the real run. Every WmsVendor gets a profile. Advertisers link only on an exact single GSTIN match; the rest go to the Unlinked queue.
+4. `.env` keys:
+   - vendor-service: `VENDOR_APPLICATION_SECRET` (prod: its own value), `VENDOR_PORTAL_ORIGIN`, `ONBOARDING_OTP_DAILY_CAP`, `APPLICATION_ABANDON_DAYS`, `AGREEMENT_ACCEPT_DAYS`, `SETTLEMENT_HELD_ALERT`, `SETTLEMENT_INVOICE_TOLERANCE_PAISE`;
+   - the upstream URLs `AUTH_`, `ADS_`, `CALL_`, `PRODUCT_`, `ORDER_` and `MEDIA_SERVICE_URL`;
+   - auth-service: `VENDOR_PORTAL_ORIGIN` (cookie session allowlist).
+5. A real email provider before vendor invites go out (auth still uses the console sender).
+6. Spaces bucket privacy fix before real KYC files (dummy files only until then).
+7. Lawyer check:
+   - OTP-confirmed acceptance for agreements;
+   - keeping incomplete or rejected KYC indefinitely (DPDP);
+   - selling stock received before a licence lapsed.
+
+### D-79 runbook
+
+- **Saga stuck** (`NEEDS_ATTENTION`): Setup queue → Retry, or Roll back. Roll back undoes only what that saga created. The next approve gets a new run number, so it sends a new invite.
+- **Forecast or demand looks empty:** check `vendor_demand_weeks` for the vendor. A Sunday run rebuilds everything; any day, the nightly job keeps the last 3 weeks fresh.
+- **Export stuck in RUNNING:** the sweeper re-runs it after the stale window (3 tries, then FAILED). The vendor can request a new one (≤ 5 open).
+
 ## Future
 
 - RazorpayX vendor payouts (NEFT / RTGS) and payout webhooks.
-- TDS 194Q / TCS 52 (CA sign-off). Vendor tax-invoice match (FR-SET-07).
+- TDS 194Q / TCS 52 (CA sign-off).
 - Partial deductions (a run whose net would go ≤ 0 is skipped whole).
-- Vendor portal `/v1/vendor/*` (payables, runs, statements) once one vendor identity links the auth VENDOR scope to `WmsVendor`.
 - RTV freight and debit-note deductions are entered manually.
 - Commission GST basis needs CA sign-off.
+- D-79: premium-slot dates on the dashboard ads card (`nextPremium` is empty), node fill % and cold flag in stock-by-node, report email bounces, emailing company-domain recipients who are not portal users (no send-to-address channel yet), dashboard cache busting by events (60 s TTL only), #47 / #190 / #272, the Android field app UI, SMS DLT templates, outside providers (Aadhaar, eSign, OCR, telephony).

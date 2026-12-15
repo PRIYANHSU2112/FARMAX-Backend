@@ -65,6 +65,9 @@ export interface WarehouseConfig extends BaseConfig {
   EWAY_BILL_THRESHOLD_PAISE: number;
   /** D-77 W19.06: storage charge per SOR unit per day past the return window + 15 days grace (0 = off until agreed). */
   SOR_STORAGE_PAISE_PER_UNIT_DAY: number;
+  /** D-78 D11: warehouse bank account keys `kid:base64(32 bytes)[,…]`; unset → bank endpoints answer 503. */
+  WAREHOUSE_BANK_KEYS?: string;
+  WAREHOUSE_BANK_KID?: string;
 }
 
 const offInTests = (parent: { NODE_ENV?: string }) => parent.NODE_ENV !== 'test';
@@ -133,6 +136,12 @@ const schema = Joi.object<WarehouseConfig>({
     .when('APP_ENV', { is: 'prod', then: Joi.valid(true) }),
   EWAY_BILL_THRESHOLD_PAISE: Joi.number().integer().min(0).default(5_000_000),
   SOR_STORAGE_PAISE_PER_UNIT_DAY: Joi.number().integer().min(0).max(100_000).default(0),
+  WAREHOUSE_BANK_KEYS: Joi.string()
+    .pattern(/^[A-Za-z0-9_-]{1,16}:[A-Za-z0-9+/]{43}=(,[A-Za-z0-9_-]{1,16}:[A-Za-z0-9+/]{43}=)*$/)
+    .messages({ 'string.pattern.base': 'WAREHOUSE_BANK_KEYS must be "kid:base64[,kid:base64]" (key = 32 bytes base64)' }),
+  WAREHOUSE_BANK_KID: Joi.string()
+    .pattern(/^[A-Za-z0-9_-]{1,16}$/)
+    .when('WAREHOUSE_BANK_KEYS', { is: Joi.exist(), then: Joi.required() }),
 });
 
 /** The root `.env` sets a generic PORT for the gateway; this service reads WAREHOUSE_SERVICE_PORT. */

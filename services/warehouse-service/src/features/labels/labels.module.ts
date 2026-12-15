@@ -2,6 +2,7 @@ import { defineModule } from '@farmx/common/server';
 import { asClass } from 'awilix';
 
 import { LabelsPrint } from './labels.print.js';
+import { LabelsReprints } from './labels.reprints.js';
 import { LabelsRepository } from './labels.repository.js';
 import { labelsRoutes } from './labels.routes.js';
 import { LabelsService } from './labels.service.js';
@@ -11,6 +12,7 @@ declare module '@fastify/awilix' {
     labelsRepository: LabelsRepository;
     labelsService: LabelsService;
     labelsPrint: LabelsPrint;
+    labelsReprints: LabelsReprints;
   }
 }
 
@@ -23,6 +25,7 @@ export const labelsModule = defineModule({
       labelsRepository: asClass(LabelsRepository).singleton(),
       labelsService: asClass(LabelsService).singleton(),
       labelsPrint: asClass(LabelsPrint).singleton(),
+      labelsReprints: asClass(LabelsReprints).singleton(),
     });
   },
   routes: labelsRoutes('panel'),

@@ -68,11 +68,14 @@ export class DispatchFlow {
 
   // ── board (W11.01 / 07) ──
 
-  async board(caller: Caller, f: { tab: BoardTab; warehouseId?: string; q?: string }, p: Paging) {
+  async board(caller: Caller, f: { tab: BoardTab; warehouseId?: string; q?: string; channel?: string; priority?: string; zone?: string }, p: Paging) {
     const scope = this.scope(caller, f.warehouseId);
     const base = {
       ...(f.warehouseId === undefined ? {} : { warehouseId: f.warehouseId }),
       ...(f.q === undefined ? {} : { q: f.q }),
+      ...(f.channel === undefined ? {} : { channel: f.channel }),
+      ...(f.priority === undefined ? {} : { priority: f.priority }),
+      ...(f.zone === undefined ? {} : { zone: f.zone }),
     };
     const fq = this.deps.fulfilmentQueries;
     const page =
@@ -133,6 +136,11 @@ export class DispatchFlow {
           status: s.status,
           holdActive: s.holdActive,
           isBulk: s.isBulk,
+          channel: s.channel,
+          priority: s.priority,
+          packages: s.packages,
+          pallets: s.palletCount,
+          zone: s.district,
           coldRequired: s.coldRequired,
           customer: s.farmName ?? s.customerName,
           destination: { district: s.district, pinCode: s.pinCode },
@@ -172,14 +180,30 @@ export class DispatchFlow {
   }
 
   /** 07 dispatch overview + W11.01 KPIs (on-time % over the last 7 IST days). */
-  async kpis(caller: Caller, warehouseId?: string) {
+  async kpis(caller: Caller, warehouseId?: string, filter: { channel?: string; priority?: string; zone?: string } = {}) {
     const scope = this.scope(caller, warehouseId);
     const today = istDay(new Date());
     const [c, trips, daily] = await Promise.all([
-      this.deps.fulfilmentHandover.boardCounts(scope, warehouseId),
+      this.deps.fulfilmentHandover.boardCounts(scope, warehouseId, filter),
       this.repo.openTripCounts(scope, warehouseId),
       this.deps.fulfilmentQueries.dailyRows(scope, warehouseId, addDays(today, -6), today),
     ]);
+    // D-78 C43. Trip counts and on-time % are per trip / warehouse, so the board filters do not apply to them.
+    const [moves, unplanned] = await Promise.all([
+      this.deps.fulfilmentHandover.dayMoves(scope, warehouseId, filter, new Date(`${today}T00:00:00+05:30`)),
+      this.deps.fulfilmentQueries.shipmentPage(
+        caller,
+        {
+          ...filter,
+          ...(warehouseId === undefined ? {} : { warehouseId }),
+          statuses: ['READY_TO_DISPATCH'],
+          excludeIds: await this.repo.tripShipmentIds(scope, warehouseId, OPEN),
+        },
+        { page: 1, limit: 1 },
+      ),
+    ]);
+    const planned = Math.max(0, c.ready - (unplanned.total ?? 0));
+    const change = (now: number, was: number) => (was === 0 ? null : Math.round(((now - was) / was) * 1000) / 10);
     const delivered = daily.reduce((n, d) => n + d.delivered, 0);
     const onTime = daily.reduce((n, d) => n + d.onTimeDelivery, 0);
     const pipe = (key: string, label: string, done: number, total: number) => ({
@@ -190,6 +214,29 @@ export class DispatchFlow {
     });
     return {
       readyToDispatch: c.ready,
+      dispatchedToday: moves.dispatched.today,
+      delivered: moves.delivered.today,
+      delta: {
+        previous: { dispatchedToday: moves.dispatched.yesterday, delivered: moves.delivered.yesterday },
+        changePct: {
+          dispatchedToday: change(moves.dispatched.today, moves.dispatched.yesterday),
+          delivered: change(moves.delivered.today, moves.delivered.yesterday),
+        },
+        basis: 'YESTERDAY',
+      },
+      statusMix: [
+        { status: 'READY', count: c.ready },
+        { status: 'IN_TRANSIT', count: c.inTransit },
+        { status: 'DELIVERED_TODAY', count: moves.delivered.today },
+        { status: 'FAILED', count: c.failed },
+      ],
+      /** Shipments delivered in the last 7 IST days, by proof. */
+      podMix: [
+        { type: 'OTP', count: moves.pod.otp },
+        { type: 'OVERRIDE', count: moves.pod.override },
+        { type: 'NO_POD', count: moves.pod.none },
+      ],
+      planCoveragePct: c.ready === 0 ? null : Math.round((planned / c.ready) * 1000) / 10,
       redelivery: c.redelivery,
       vehiclesScheduled: (trips.get('PLANNED') ?? 0) + (trips.get('LOADING') ?? 0),
       tripsInTransit: trips.get('DEPARTED') ?? 0,

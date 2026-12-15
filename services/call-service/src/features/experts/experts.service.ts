@@ -52,7 +52,7 @@ const conflict = (message: string, reason: string) =>
 
 /** Business rules of a profile (shape is checked by Joi on the route). Pure. */
 export const checkProfile = (
-  p: Pick<ExpertView, 'type' | 'isBookable' | 'channels' | 'territoryCodes'>,
+  p: Pick<ExpertView, 'type' | 'isBookable' | 'channels' | 'territoryCodes'> & { vendorId?: string | null; backupExpertId?: string | null },
 ): void => {
   const issues: Issue[] = [];
   if (p.type === 'VET' && p.isBookable)
@@ -64,6 +64,10 @@ export const checkProfile = (
     issues.push({ path: 'channels', message: 'a bookable expert needs at least one channel' });
   if (p.channels.includes('FARM_VISIT') && p.territoryCodes.length === 0)
     issues.push({ path: 'territoryCodes', message: 'FARM_VISIT needs at least one territory' });
+  if ((p.vendorId ?? null) !== null && p.type !== 'SALES_REP')
+    issues.push({ path: 'vendorId', message: 'only a SALES_REP can belong to a vendor' });
+  if ((p.backupExpertId ?? null) !== null && (p.vendorId ?? null) === null)
+    issues.push({ path: 'backupExpertId', message: 'only a vendor rep has a back-up rep' });
   if (issues.length > 0) throw new ValidationError(issues);
 };
 
@@ -112,6 +116,7 @@ export class ExpertsService {
     if (!(await this.deps.authDirectory.userExists(input.userId)))
       throw new ValidationError([{ path: 'userId', message: 'no such user' }]);
     const created = await this.deps.runInTransaction(async (tx) => {
+      await this.checkBackup(tx, null, input.vendorId ?? null, input.backupExpertId ?? null);
       const row = await this.deps.expertsRepository.create(tx, { ...input, isBookable });
       await this.audit(tx, actor, 'expert.create', row.id, null, row);
       return row;
@@ -128,6 +133,7 @@ export class ExpertsService {
       const merged = { ...before, ...patch };
       if (patch.type === 'VET' && patch.isBookable === undefined) merged.isBookable = false;
       checkProfile(merged);
+      if (patch.vendorId !== undefined || patch.backupExpertId !== undefined) await this.checkBackup(tx, id, merged.vendorId, merged.backupExpertId);
       if ((patch.isActive === false && before.isActive) || (!merged.isBookable && before.isBookable)) {
         if (reason === undefined)
           throw new ValidationError([{ path: 'reason', message: 'reason is required to deactivate or stop bookings' }]);
@@ -332,6 +338,14 @@ export class ExpertsService {
   }
 
   /** Languages must be LANGUAGE option codes (read BEFORE any transaction). */
+  /** D-79 P9: a back-up rep is another active rep of the SAME vendor. */
+  private async checkBackup(tx: Tx, selfId: string | null, vendorId: string | null, backupId: string | null): Promise<void> {
+    if (backupId === null) return;
+    const backup = await this.deps.expertsRepository.findById(backupId, tx);
+    if (backup === null || backup.id === selfId || backup.vendorId === null || backup.vendorId !== vendorId || !backup.isActive)
+      throw new ValidationError([{ path: 'backupExpertId', message: 'must be another active rep of the same vendor' }]);
+  }
+
   private async checkLanguages(languages: readonly string[]): Promise<void> {
     const known = await this.deps.optionsService.activeCodes('LANGUAGE');
     const unknown = languages.filter((code) => !known.has(code));

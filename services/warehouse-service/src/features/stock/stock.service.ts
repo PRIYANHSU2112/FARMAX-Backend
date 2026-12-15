@@ -97,6 +97,7 @@ export class StockService {
     | 'approvalsService'
     | 'countsService'
     | 'quarantineRepository'
+    | 'authClient'
   >;
 
   constructor(
@@ -122,6 +123,7 @@ export class StockService {
       | 'approvalsService'
       | 'countsService'
       | 'quarantineRepository'
+      | 'authClient'
     >,
   ) {
     this.repo = deps.stockRepository;
@@ -325,6 +327,51 @@ export class StockService {
   }
 
   // ── Unit QR ──
+
+  /**
+   * D-78 (D13): a batch master row made by hand before its stock arrives. The same batch again
+   * returns the existing row (`created: false`); a different expiry → 409 BATCH_MISMATCH.
+   */
+  async createBatch(
+    caller: Caller,
+    input: {
+      variantId: string;
+      batchNo: string;
+      mfgDate?: string | null;
+      expiryDate?: string | null;
+      vendorId?: string | null;
+    },
+  ) {
+    if ((await this.ensureVariants([input.variantId])).length === 0)
+      throw new ValidationError([{ path: 'body.variantId', message: 'product not found' }]);
+    const vendorId = input.vendorId ?? null;
+    if (vendorId !== null && !(await this.vendorNames([vendorId])).has(vendorId))
+      throw new ValidationError([{ path: 'body.vendorId', message: 'vendor not found' }]);
+    return this.runInTransaction(async (tx) => {
+      const before = await this.repo.batchByNo(
+        input.variantId,
+        input.batchNo.trim().toUpperCase(),
+        tx,
+      );
+      const b = await this.upsertBatch(tx, input, vendorId, false, 0);
+      if (before === null)
+        await this.auditService.record(tx, actorOf(caller), {
+          action: 'stock.batch_created',
+          targetType: 'stock_batch',
+          targetId: b.id,
+          after: { variantId: b.variantId, batchNo: b.batchNo, manual: true },
+        });
+      return {
+        id: b.id,
+        variantId: b.variantId,
+        batchNo: b.batchNo,
+        mfgDate: ymd(b.mfgDate),
+        expiryDate: ymd(b.expiryDate),
+        vendorId: b.vendorId,
+        created: before === null,
+      };
+    });
+  }
 
   async generateUnits(caller: Caller, batchId: string, warehouseId: string) {
     await this.lazy.warehousesService.requireVisible(caller, warehouseId, 'inventory.receive');
@@ -774,6 +821,14 @@ export class StockService {
         { path: 'body.cycleCountId', message: 'the count is at another warehouse' },
       ]);
     const value = await this.adjustmentValue(plan.lines);
+    // D-78 C27: the quantity each line had when it was asked for (shown as before → after).
+    const now = new Map(
+      (await this.repo.positionsByIds(plan.lines.flatMap((l) => (l.positionId === null ? [] : [l.positionId])))).map((p) => [p.id, p]),
+    );
+    const beforeOf = (l: AdjustmentLine) => {
+      const p = l.positionId === null ? undefined : now.get(l.positionId);
+      return p === undefined ? 0 : p[COLUMN[l.status as keyof typeof COLUMN]];
+    };
     const tier = await this.lazy.approvalsService.evaluate('STOCK_ADJUSTMENT', {
       units: plan.units,
       pct: plan.pct,
@@ -785,9 +840,11 @@ export class StockService {
       const adj = await this.repo.createAdjustment(tx, {
         adjNo,
         warehouseId: input.warehouseId,
-        lines: plan.lines.map((l) => ({ ...l })),
+        lines: plan.lines.map((l) => ({ ...l, before: beforeOf(l) })),
         totalUnits: plan.units,
         reasonCode: input.reasonCode,
+        reasonCategory: input.reasonCategory ?? null,
+        mediaIds: input.mediaIds ?? [],
         note: input.note ?? null,
         status: 'PENDING_APPROVAL',
         idempotencyKey,
@@ -1021,7 +1078,24 @@ export class StockService {
   async adjustmentView(id: string) {
     const a = await this.repo.adjustment(id);
     if (a === null) throw new NotFoundError('Adjustment');
-    return a;
+    const [view] = await this.adjustmentViews([a]);
+    return view;
+  }
+
+  /** D-78 C27: `requester{id,name}` and before / after per line (null on requests made before D-78). */
+  private async adjustmentViews<T extends { requestedBy: string; lines: unknown }>(rows: readonly T[]) {
+    const names = await this.lazy.authClient
+      .contacts([...new Set(rows.map((r) => r.requestedBy))])
+      .catch(() => new Map<string, { fullName: string }>());
+    return rows.map((r) => ({
+      ...r,
+      requester: { id: r.requestedBy, name: names.get(r.requestedBy)?.fullName ?? null },
+      lines: (r.lines as (AdjustmentLine & { before?: number })[]).map((l) => ({
+        ...l,
+        before: l.before ?? null,
+        after: l.before === undefined ? null : l.before + l.delta,
+      })),
+    }));
   }
 
   /** D-76 #74: stock adjustments waiting for a checker (one working day). */
@@ -1038,7 +1112,7 @@ export class StockService {
     const rows = await this.repo.adjustments(caller.access.scope('inventory.view'), q);
     const items = rows.slice(0, q.limit);
     return {
-      items,
+      items: await this.adjustmentViews(items),
       nextCursor: rows.length > q.limit ? (items.at(-1)?.id ?? null) : null,
       limit: q.limit,
     };
@@ -1545,6 +1619,11 @@ export class StockService {
   /** D-74: projection rows (SKU, name, barcode, MRP / selling price, GST, dims) by id. */
   projection(ids: readonly string[], tx?: Tx) {
     return this.repo.variants(ids, tx);
+  }
+
+  /** D-78: variant ids under a product category (list filters of other features). */
+  variantIdsInCategory(categoryId: string) {
+    return this.repo.variantIdsInCategory(categoryId);
   }
 
   /** D-74: variant by exact barcode (GTIN forms) or SKU (scan resolution). */

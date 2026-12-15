@@ -64,6 +64,9 @@ describe('D-67 logistics purposes + evidence hashes', () => {
     expect(uploads.prefixOf('driver_document')).toBe('farmx/driver/');
     expect(uploads.prefixOf('logistics_evidence')).toBe('farmx/logistics/');
     expect(uploads.prefixOf('bank_proof')).toBe('farmx/bank-proof/');
+    // D-79 vendor-service
+    expect(uploads.prefixOf('vendor_document')).toBe('farmx/vendor-docs/');
+    expect(uploads.prefixOf('vendor_kyc')).toBe('farmx/vendor-kyc/');
   });
 
   it('the receipt carries the hash of the received bytes and of the stored object', async () => {

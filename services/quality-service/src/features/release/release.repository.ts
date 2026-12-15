@@ -214,4 +214,30 @@ export class ReleaseRepository {
     await this.deps.db.qaNotice.updateMany({ where: { decisionId, userId, ackAt: null }, data: { ackAt: new Date() } });
     return (await this.deps.db.qaNotice.count({ where: { decisionId, userId } })) > 0;
   }
+
+  /** D-78 N23 */
+  async stateCounts(batchIds?: readonly string[]): Promise<Map<string, number>> {
+    const rows = await this.deps.db.qaBatchState.groupBy({
+      by: ['state'],
+      where: batchIds === undefined ? {} : { batchId: { in: [...batchIds] } },
+      _count: { _all: true },
+    });
+    return new Map(rows.map((r) => [r.state, r._count._all]));
+  }
+  async batchIdsInState(state: 'QUARANTINED', batchIds?: readonly string[]): Promise<string[]> {
+    const rows = await this.deps.db.qaBatchState.findMany({
+      where: { state, ...(batchIds === undefined ? {} : { batchId: { in: [...batchIds] } }) },
+      select: { batchId: true },
+    });
+    return rows.map((r) => r.batchId);
+  }
+  recallsSince(since: Date, batchIds?: readonly string[]) {
+    return this.deps.db.qaRecall.count({
+      where: {
+        initiatedAt: { gte: since },
+        status: { not: 'REJECTED' },
+        ...(batchIds === undefined ? {} : { batchId: { in: [...batchIds] } }),
+      },
+    });
+  }
 }

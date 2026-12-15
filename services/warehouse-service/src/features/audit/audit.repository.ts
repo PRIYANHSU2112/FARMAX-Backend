@@ -76,4 +76,45 @@ export class AuditRepository {
       }),
     );
   }
+
+  /** D-78 N20 / N25: rows of some target types (optionally only these targets), newest first, page + total. */
+  async search(
+    f: {
+      types: readonly string[] | null;
+      targetIds: readonly string[] | null;
+      from?: Date;
+      to?: Date;
+      actorId?: string;
+      /** D-78 N25: only rows by these people. */
+      actorIds?: readonly string[];
+    },
+    limit: number,
+    offset: number,
+  ) {
+    const where = {
+      ...(f.types === null ? {} : { targetType: { in: [...f.types] } }),
+      ...(f.targetIds === null ? {} : { targetId: { in: [...f.targetIds] } }),
+      ...(f.actorId === undefined
+        ? f.actorIds === undefined
+          ? {}
+          : { actorUserId: { in: [...f.actorIds] } }
+        : { actorUserId: f.actorId }),
+      ...(f.from === undefined && f.to === undefined
+        ? {}
+        : { createdAt: { ...(f.from === undefined ? {} : { gte: f.from }), ...(f.to === undefined ? {} : { lt: f.to }) } }),
+    };
+    const [rows, total] = await Promise.all([
+      withPrismaErrors(() =>
+        this.db.wmsAuditLog.findMany({
+          where,
+          select: { id: true, actorUserId: true, action: true, targetType: true, targetId: true, reason: true, createdAt: true },
+          orderBy: { id: 'desc' },
+          skip: offset,
+          take: limit + 1,
+        }),
+      ),
+      withPrismaErrors(() => this.db.wmsAuditLog.count({ where, take: 10_001 })),
+    ]);
+    return { rows, total };
+  }
 }

@@ -41,6 +41,8 @@ export const VARIANT_SELECT = {
   gstRate: true,
   isDefault: true,
   isActive: true,
+  // D-79: "Unavailable: supplier licence" (LICENCE_UNCOVERED) or a staff hold; null = listed.
+  listingHold: true,
   sortOrder: true,
   version: true,
   price: { select: { sellingPrice: true } },

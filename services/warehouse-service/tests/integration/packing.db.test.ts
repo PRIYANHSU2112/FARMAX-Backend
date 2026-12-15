@@ -191,7 +191,7 @@ const packingOrder = async (lines: { variantId: string; qty: number }[]) => {
       expect(r.statusCode, r.body).toBe(200);
     }
   }
-  const done = await call(app, 'POST', `/wms/fulfilment/shipments/${s.id}/pick/complete`, picker);
+  const done = await call(app, 'POST', `/wms/fulfilment/shipments/${s.id}/pick/complete`, picker, { note: 'left at bay 2' });
   expect(done.statusCode, done.body).toBe(200);
   expect((await shipment(s.id))?.status).toBe('PACKING');
   return s.id;
@@ -313,6 +313,8 @@ describe.skipIf(DB_URL === undefined)('D-75 P3 packing against Postgres', () => 
       await call(app, 'GET', `${url}/cartonisation`, admin),
     );
     expect(c.recommended).toMatchObject({ material: { id: M.box }, packageCount: 1 });
+    // D-78 C38 (this order needs no cold chain).
+    expect(c).toMatchObject({ handlingFlags: [], ruleChecks: [{ key: 'CONTAINER_AVAILABLE', ok: true }, { key: 'COLD_CAPABLE', ok: true }, { key: 'WEIGHT_LIMIT', ok: true }, { key: 'MATERIAL_STOCK', ok: false }] });
     expect(Object.fromEntries(c.requirements.map((r) => [r.materialId, r.required]))).toEqual({ [M.box]: 1, [M.tape]: 2 });
     const applied = await call(app, 'POST', `${url}/cartonisation/apply`, admin, {});
     expect(applied.statusCode, applied.body).toBe(200);
@@ -324,12 +326,19 @@ describe.skipIf(DB_URL === undefined)('D-75 P3 packing against Postgres', () => 
     expect(saved.statusCode, saved.body).toBe(200);
     const v1 = data<PackView>(saved);
     expect(v1.station?.id).toBe(station);
+    // D-78 C39: 2 kg net + 0.5 kg carton; nothing weighed yet, so no range check.
+    expect(v1.packages[0]).toMatchObject({ expectedGrossKg: 2.5, toleranceKg: 0.125, rangeChecks: [] });
     expect(v1.packages.map((p) => [p.boxNo, p.status, p.material?.id, p.lengthCm])).toEqual([
       [1, 'OPEN', M.box, 40],
       [2, 'OPEN', M.box, 40],
     ]);
     expect(v1.packages[0]?.code).toBe(`${v1.shipment.shipmentNo}-01`);
     expect(reason(await complete())).toBe('PACKAGES_NOT_VERIFIED');
+    // D-78 C37: the station shows who is packing on it.
+    const stations = data<{ items: { id: string; state: string; currentPacker: { id: string } | null }[] }>(
+      await call(app, 'GET', `/wms/fulfilment/pack-stations?warehouseId=${W.id}`, admin),
+    );
+    expect(stations.items.find((x) => x.id === station)).toMatchObject({ state: 'ACTIVE', currentPacker: { id: admin } });
 
     const [p1, p2] = v1.packages;
     const checks = (failed: string[] = []) => ['WEIGHT_DIMENSIONS', 'SEAL_CONDITION', 'CONTENTS_MATCH', 'PHOTO_REVIEWED'].map((key) => ({ key, passed: !failed.includes(key) }));
@@ -365,7 +374,12 @@ describe.skipIf(DB_URL === undefined)('D-75 P3 packing against Postgres', () => 
     const alerts = await db().wmsAlert.findMany({ where: { warehouseId: W.id, type: 'PACK_MATERIAL', status: 'OPEN' } });
     expect(alerts.map((a) => a.severity).sort()).toEqual(['HIGH', 'HIGH']);
 
-    const staged = await call(app, 'POST', `${url}/stage`, admin, {});
+    // D-78 C40
+    expect((await call(app, 'POST', `${url}/stage`, admin, { stagingAreaId: randomUUID() })).statusCode).toBe(422);
+    expect((await call(app, 'POST', `${url}/stage`, admin, { dispatcherId: randomUUID() })).statusCode).toBe(422);
+    const staged = await call(app, 'POST', `${url}/stage`, admin, { dispatcherId: picker, handoverChecks: [{ key: 'SEAL_INTACT', ok: true }] });
+    expect(staged.statusCode, staged.body).toBe(200);
+    expect(data<{ dispatcher: { id: string }; handoverChecks: unknown[]; stagingArea: unknown }>(staged)).toMatchObject({ dispatcher: { id: picker }, handoverChecks: [{ key: 'SEAL_INTACT', ok: true }], stagingArea: null });
     expect(staged.statusCode, staged.body).toBe(200);
     expect(data<{ status: string }>(staged).status).toBe('READY_TO_DISPATCH');
     const pdf = await call(app, 'GET', `${url}/manifest.pdf`, admin);

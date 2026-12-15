@@ -5,13 +5,28 @@
 export interface AdminCookieConfig {
   APP_ENV: string;
   ADMIN_COOKIE_PATH: string;
+  /** D-79: set → the vendor portal cookie (its own name and path), same rules. */
+  VENDOR_COOKIE_PATH?: string;
+  vendor?: boolean;
 }
+
+/** The vendor portal variant of a cookie config (D-79). */
+export const vendorCookieConfig = (c: {
+  APP_ENV: string;
+  VENDOR_COOKIE_PATH: string;
+}): AdminCookieConfig => ({
+  APP_ENV: c.APP_ENV,
+  ADMIN_COOKIE_PATH: c.VENDOR_COOKIE_PATH,
+  vendor: true,
+});
 
 /** Plain http on a developer machine cannot set `Secure` / `__Secure-` cookies. */
 const insecure = (config: AdminCookieConfig) => config.APP_ENV === 'local';
 
-export const adminCookieName = (config: AdminCookieConfig): string =>
-  insecure(config) ? 'farmx_admin_rt' : '__Secure-farmx_admin_rt';
+export const adminCookieName = (config: AdminCookieConfig): string => {
+  const base = config.vendor === true ? 'farmx_vendor_rt' : 'farmx_admin_rt';
+  return insecure(config) ? base : `__Secure-${base}`;
+};
 
 const serialize = (config: AdminCookieConfig, value: string, maxAgeSeconds: number): string =>
   [

@@ -6,13 +6,15 @@ import { type Audience, audRead, audWrite, callerOf, rateLimit } from '../../mid
 import { pageBody } from '../../middleware/paging.js';
 import { labelsDocs } from './labels.docs.js';
 import type { PrintInput } from './labels.print.js';
-import type { Level, LevelInput, PrintSettings, RelabelReason } from './labels.rules.js';
+import type { ReprintRequestInput } from './labels.reprints.js';
+import type { Level, LevelInput, PrintSettingsInput, RelabelReason } from './labels.rules.js';
 import * as V from './labels.validation.js';
 import { IDEMPOTENCY } from './labels.validation.js';
 
 type Q = Record<string, string | number | boolean | undefined>;
 const svc = (req: FastifyRequest) => req.diScope.resolve('labelsService');
 const print = (req: FastifyRequest) => req.diScope.resolve('labelsPrint');
+const reprints = (req: FastifyRequest) => req.diScope.resolve('labelsReprints');
 const id = (req: FastifyRequest) => (req.params as { id: string }).id;
 const code = (req: FastifyRequest) => (req.params as { code: string }).code;
 const receiptId = (req: FastifyRequest) => (req.params as { receiptId: string }).receiptId;
@@ -32,6 +34,11 @@ export const labelsRoutes =
     const r = audRead(aud, 'inventory.view');
     const w = audWrite(aud, 'labels.manage');
     const scan = aud === 'admin' ? w : [...w, rateLimit('scan', 10, 1)];
+    /** D-78 (D4): on the warehouse panel a reprint is a request for approval; admin reprints directly. */
+    const askReprint = async (req: FastifyRequest, input: ReprintRequestInput) => ({
+      approvalRequired: true,
+      request: await reprints(req).create(callerOf(req), input),
+    });
 
     // ── queue + hierarchy ──
     app.get('/labels/queue', { schema: { ...V.queueQuery, ...routeDocs(D.queue) }, preHandler: r }, async (req) => {
@@ -48,6 +55,8 @@ export const labelsRoutes =
             from: opt(x.from),
             to: opt(x.to),
             cursor: opt(x.cursor),
+            grnNo: opt(x.grnNo),
+            level: opt(x.level) as Level | undefined,
           }),
         }),
       );
@@ -79,6 +88,23 @@ export const labelsRoutes =
         String(req.headers['idempotency-key']),
       );
       return reply.code(res.status).send(ok(res.job));
+    });
+    app.get('/labels/jobs', { schema: { ...V.jobsQuery, ...routeDocs(D.jobs) }, preHandler: r }, async (req) => {
+      const x = q(req);
+      return ok(
+        await svc(req).jobs(callerOf(req), {
+          page: Number(x.page),
+          limit: Number(x.limit),
+          ...strip({
+            warehouseId: opt(x.warehouseId),
+            status: opt(x.status),
+            variantId: opt(x.variantId),
+            from: opt(x.from),
+            to: opt(x.to),
+            q: opt(x.q),
+          }),
+        }),
+      );
     });
     app.get('/labels/jobs/:id', { schema: { ...V.job, ...routeDocs(D.job) }, preHandler: r }, async (req) => ok(await svc(req).job(callerOf(req), id(req))));
     app.post('/labels/jobs/:id/retry', { schema: { ...V.job, ...routeDocs(D.retryJob) }, preHandler: w }, async (req) =>
@@ -120,9 +146,37 @@ export const labelsRoutes =
     app.get('/labels/resolve', { schema: { ...V.resolveQuery, ...routeDocs(D.resolve) }, preHandler: r }, async (req) =>
       ok(await svc(req).resolve(callerOf(req), String(q(req).code))),
     );
-    app.post('/labels/reprint', { schema: { ...V.reprintMany, ...routeDocs(D.reprintMany) }, preHandler: w }, async (req, reply) =>
-      reply.code(201).send(ok(await print(req).reprint(callerOf(req), req.body as { codes: string[]; reason: string; format?: 'PDF'; printerId?: string }))),
+    app.post('/labels/reprint', { schema: { ...V.reprintMany, ...routeDocs(D.reprintMany) }, preHandler: w }, async (req, reply) => {
+      const b = req.body as ReprintRequestInput;
+      return reply.code(201).send(ok(aud === 'panel' ? await askReprint(req, b) : await print(req).reprint(callerOf(req), b)));
+    });
+
+    // ── D-78 (D4) reprint requests ──
+    app.get('/labels/reprint-requests', { schema: { ...V.reprintRequestsQuery, ...routeDocs(D.reprintRequests) }, preHandler: r }, async (req) => {
+      const x = q(req);
+      return pageBody(
+        await reprints(req).list(callerOf(req), {
+          page: Number(x.page),
+          limit: Number(x.limit),
+          ...strip({ warehouseId: opt(x.warehouseId), status: opt(x.status) }),
+        }),
+      );
+    });
+    app.post('/labels/reprint-requests', { schema: { ...V.reprintMany, ...routeDocs(D.reprintRequestCreate) }, preHandler: w }, async (req, reply) =>
+      reply.code(201).send(ok(await reprints(req).create(callerOf(req), req.body as ReprintRequestInput))),
     );
+    app.get('/labels/reprint-requests/:id', { schema: { ...V.reprintRequest, ...routeDocs(D.reprintRequest) }, preHandler: r }, async (req) =>
+      ok(await reprints(req).get(callerOf(req), id(req))),
+    );
+    if (aud === 'admin') {
+      const approver = audWrite(aud, 'labels.reprint_approve');
+      app.post('/labels/reprint-requests/:id/approve', { schema: { ...V.reprintApprove, ...routeDocs(D.reprintApprove) }, preHandler: approver }, async (req) =>
+        ok(await reprints(req).decide(callerOf(req), id(req), true, (req.body as { note?: string | null }).note ?? null)),
+      );
+      app.post('/labels/reprint-requests/:id/reject', { schema: { ...V.reprintReject, ...routeDocs(D.reprintReject) }, preHandler: approver }, async (req) =>
+        ok(await reprints(req).decide(callerOf(req), id(req), false, (req.body as { note: string }).note)),
+      );
+    }
 
     // ── print jobs ──
     app.post('/labels/print-jobs', { schema: { ...V.printCreate, ...routeDocs(D.printCreate) }, preHandler: w }, async (req, reply) =>
@@ -150,7 +204,7 @@ export const labelsRoutes =
       ok(await print(req).settings(callerOf(req), opt(q(req).warehouseId))),
     );
     app.put('/labels/print-settings', { schema: { ...V.settingsBody, ...routeDocs(D.setSettings) }, preHandler: w }, async (req) =>
-      ok(await print(req).setSettings(callerOf(req), opt(q(req).warehouseId), req.body as { print?: Partial<PrintSettings>; verifyRequired?: boolean })),
+      ok(await print(req).setSettings(callerOf(req), opt(q(req).warehouseId), req.body as { print?: PrintSettingsInput; verifyRequired?: boolean })),
     );
     app.get('/labels/print-log', { schema: { ...V.logQuery, ...routeDocs(D.log) }, preHandler: r }, async (req) => {
       const x = q(req);
@@ -164,6 +218,10 @@ export const labelsRoutes =
             reprints: x.reprints === undefined ? undefined : x.reprints === true || x.reprints === 'true',
             labelJobId: opt(x.labelJobId),
             cursor: opt(x.cursor),
+            status: opt(x.status),
+            printerId: opt(x.printerId),
+            q: opt(x.q),
+            page: x.page === undefined ? undefined : Number(x.page),
           }),
         }),
       );
@@ -204,12 +262,22 @@ export const labelsRoutes =
       ok(await svc(req).history(callerOf(req), code(req))),
     );
     app.post('/labels/:code/reprint', { schema: { ...V.reprintOne, ...routeDocs(D.reprintOne) }, preHandler: w }, async (req, reply) => {
-      const b = req.body as { reason: string; format?: 'PDF' | 'ZPL'; printerId?: string };
-      return reply.code(201).send(ok(await print(req).reprint(callerOf(req), { codes: [code(req)], ...b })));
+      const b = { codes: [code(req)], ...(req.body as Omit<ReprintRequestInput, 'codes'>) };
+      return reply.code(201).send(ok(aud === 'panel' ? await askReprint(req, b) : await print(req).reprint(callerOf(req), b)));
     });
-    app.post('/labels/:code/relabel', { schema: { ...V.relabel, ...routeDocs(D.relabel) }, preHandler: w }, async (req, reply) =>
-      reply
-        .code(201)
-        .send(ok(await svc(req).relabel(callerOf(req), code(req), req.body as { reasonCode: RelabelReason; remarks: string; format?: 'PDF' | 'ZPL'; printerId?: string }))),
-    );
+    app.post('/labels/:code/relabel', { schema: { ...V.relabel, ...routeDocs(D.relabel) }, preHandler: w }, async (req, reply) => {
+      const b = req.body as { reasonCode: RelabelReason; remarks: string; format?: 'PDF' | 'ZPL'; printerId?: string };
+      // A DAMAGED / UNREADABLE relabel is a reprint of the same code: on the panel it needs approval too.
+      if (aud === 'panel' && b.reasonCode !== 'WRONG_DATA')
+        return reply.code(201).send(
+          ok(
+            await askReprint(req, {
+              codes: [code(req)],
+              reason: `RELABEL ${b.reasonCode}: ${b.remarks}`,
+              ...strip({ format: b.format, printerId: b.printerId }),
+            }),
+          ),
+        );
+      return reply.code(201).send(ok(await svc(req).relabel(callerOf(req), code(req), b)));
+    });
   };

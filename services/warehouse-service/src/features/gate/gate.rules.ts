@@ -414,6 +414,19 @@ export const DOC_LABEL: Record<DocType, string> = {
   LR_RECEIPT: 'LR receipt (3PL)',
 };
 
+/** D-79 P6: vendor-portal paper types ↔ gate document types (vendor papers come in with the ASN). */
+export const VENDOR_DOC_TYPES = ['PROFORMA', 'CHALLAN', 'EWAY_BILL', 'GOODS_ON_APPROVAL'] as const;
+export type VendorDocType = (typeof VENDOR_DOC_TYPES)[number];
+export const GATE_DOC_OF: Record<VendorDocType, DocType> = {
+  PROFORMA: 'INVOICE',
+  CHALLAN: 'DELIVERY_CHALLAN',
+  EWAY_BILL: 'EWAY_BILL',
+  GOODS_ON_APPROVAL: 'OTHER',
+};
+/** The vendor type of a gate document type (OTHER = the goods-on-approval note); null = not a vendor paper. */
+export const vendorDocOf = (t: DocType): VendorDocType | null =>
+  (Object.entries(GATE_DOC_OF) as [VendorDocType, DocType][]).find(([, g]) => g === t)?.[0] ?? null;
+
 /** D-74 W5.03: checklist groups (vehicle papers vs shipment papers). */
 export const DOC_GROUP: Record<DocType, 'VEHICLE' | 'SHIPMENT'> = {
   RC_BOOK: 'VEHICLE',
@@ -652,3 +665,13 @@ export const GATE_DEFAULTS: GateSettings = {
 };
 
 export const GATE_SETTING_KEYS = Object.keys(GATE_DEFAULTS) as (keyof GateSettings)[];
+
+/** D-78: reasons for holding an ASN before arrival (code → label). */
+export const ASN_HOLD_REASONS = {
+  DOCUMENTS_MISSING: 'Documents missing',
+  PO_MISMATCH: 'Purchase order mismatch',
+  QUANTITY_MISMATCH: 'Quantity mismatch',
+  QUALITY_CONCERN: 'Quality concern',
+  VENDOR_COMPLIANCE: 'Vendor compliance issue',
+  OTHER: 'Other',
+} as const;

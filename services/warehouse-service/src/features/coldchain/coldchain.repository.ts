@@ -158,11 +158,22 @@ export class ColdchainRepository {
     });
   }
   /** Raw series for the 6 h chart. */
+  /** D-78 C22: the newest humidity reading of each sensor since `since`. */
+  async latestHumidity(deviceIds: readonly string[], since: Date): Promise<Map<string, number>> {
+    if (deviceIds.length === 0) return new Map();
+    const rows = await this.db.$queryRaw<{ deviceId: string; humidity: number }[]>`
+      SELECT DISTINCT ON ("deviceId") "deviceId", "humidity"::float8 AS "humidity"
+      FROM "warehouse_cold_readings"
+      WHERE "deviceId" = ANY(${[...deviceIds]}::uuid[]) AND "at" >= ${since} AND "humidity" IS NOT NULL
+      ORDER BY "deviceId", "at" DESC`;
+    return new Map(rows.map((r) => [r.deviceId, r.humidity]));
+  }
+
   series(deviceIds: readonly string[], from: Date) {
     return this.db.wmsColdReading.findMany({
       where: { deviceId: { in: [...deviceIds] }, at: { gte: from } },
       orderBy: { at: 'asc' },
-      select: { deviceId: true, at: true, tempC: true },
+      select: { deviceId: true, at: true, tempC: true, humidity: true },
       take: 20_000,
     });
   }
@@ -387,5 +398,15 @@ export class ColdchainRepository {
   /** Offline sweep: active sensors silent for longer than their limit (marked once). */
   markOffline(deviceId: string, since: Date) {
     return this.db.wmsColdDevice.updateMany({ where: { id: deviceId, offlineSince: null }, data: { offlineSince: since } });
+  }
+
+  /** D-78 N24: devices in scope and their newest reading. */
+  async gatewayHealth(warehouseIds: 'ALL' | readonly string[]): Promise<{ devices: number; lastReadingAt: Date | null }> {
+    const r = await this.db.wmsColdDevice.aggregate({
+      where: warehouseIds === 'ALL' ? {} : { warehouseId: { in: [...warehouseIds] } },
+      _count: { _all: true },
+      _max: { lastReadingAt: true },
+    });
+    return { devices: r._count._all, lastReadingAt: r._max.lastReadingAt };
   }
 }

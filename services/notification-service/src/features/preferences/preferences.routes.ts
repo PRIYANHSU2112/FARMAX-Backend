@@ -11,7 +11,11 @@ import { updatePreferencesSchema } from './preferences.validation.js';
 /** Mounted at `/notifications/preferences`. The caller's own preferences (all apps). */
 export const preferencesRoutes: FastifyPluginAsync = async (app) => {
   app.get('/', { schema: routeDocs(PREFERENCES_DOCS.get), preHandler: requireUser }, async (req) =>
-    ok(await req.diScope.resolve('preferencesService').getForUser(userOf(req).id)),
+    ok(
+      await req.diScope
+        .resolve('preferencesService')
+        .getForUser(userOf(req).id, userOf(req).userType === 'INTERNAL'),
+    ),
   );
   app.put<{ Body: { changes: PreferenceChange[] } }>(
     '/',
@@ -20,6 +24,10 @@ export const preferencesRoutes: FastifyPluginAsync = async (app) => {
       preHandler: userWrite('preferences', 20),
     },
     async (req) =>
-      ok(await req.diScope.resolve('preferencesService').update(userOf(req).id, req.body.changes)),
+      ok(
+        await req.diScope
+          .resolve('preferencesService')
+          .update(userOf(req).id, req.body.changes, userOf(req).userType === 'INTERNAL'),
+      ),
   );
 };

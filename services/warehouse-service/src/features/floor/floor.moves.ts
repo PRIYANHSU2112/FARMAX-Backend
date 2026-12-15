@@ -4,7 +4,8 @@ import type { Cradle } from '@fastify/awilix';
 
 import { uuidv7 } from '../../adapters/uuid.js';
 import type { Caller } from '../../middleware/guards.js';
-import { decodeCursor, encodeCursor } from '../../middleware/paging.js';
+import { decodeCursor, encodeCursor, offsetOf } from '../../middleware/paging.js';
+import { istRange } from '../../middleware/range.js';
 import type { StockMove } from '../stock/index.js';
 import type { TaskRow } from './floor.repository.js';
 import {
@@ -34,8 +35,12 @@ export interface TransferInput {
   warehouseId: string;
   sourceBinId: string;
   destBinId: string;
-  batchId: string;
-  qty: number;
+  /** One batch (older callers) … */
+  batchId?: string;
+  qty?: number;
+  /** … or D-78 C26: several batches of the source bin in one transfer (one BT task each, one tx). */
+  lines?: { batchId: string; qty: number }[];
+  remarks?: string;
 }
 
 /**
@@ -89,12 +94,13 @@ export class FloorMoves {
   }
 
   async createTransfer(caller: Caller, input: TransferInput, key: string) {
+    if (input.lines !== undefined) return this.createTransferLines(caller, input, input.lines, key);
     const prior = await this.repo.byKey('createKey', key);
     if (prior !== null) return this.get(caller, 'BIN_TRANSFER', prior.id);
     await this.deps.warehousesService.requireVisible(caller, input.warehouseId, 'floor.move');
     if (input.sourceBinId === input.destBinId)
       throw unprocessable('SAME_BIN', 'Source and destination are the same bin');
-    const [batch] = await this.deps.stockService.batchRows([input.batchId]);
+    const [batch] = await this.deps.stockService.batchRows([input.batchId ?? '']);
     if (batch === undefined) throw new NotFoundError('Batch');
     const id = await this.create(
       caller,
@@ -105,11 +111,46 @@ export class FloorMoves {
         batchId: batch.id,
         sourceBinId: input.sourceBinId,
         destBinId: input.destBinId,
-        qty: input.qty,
+        qty: input.qty ?? 0,
+        note: input.remarks ?? null,
       },
       key,
     );
     return this.get(caller, 'BIN_TRANSFER', id);
+  }
+
+  /** D-78 C26: all lines or none (one tx); task i carries create key `<key>:<i>`, so a replay returns the same tasks. */
+  private async createTransferLines(caller: Caller, input: TransferInput, lines: readonly { batchId: string; qty: number }[], key: string) {
+    const keys = lines.map((_, i) => `${key}:${String(i)}`);
+    const prior = await this.repo.byKey('createKey', keys[0] ?? key);
+    if (prior !== null) {
+      const ids = (await Promise.all(keys.map((k) => this.repo.byKey('createKey', k)))).flatMap((t) => (t === null ? [] : [t.id]));
+      return { lines: await Promise.all(ids.map((id) => this.get(caller, 'BIN_TRANSFER', id))), remarks: input.remarks ?? null };
+    }
+    await this.deps.warehousesService.requireVisible(caller, input.warehouseId, 'floor.move');
+    if (input.sourceBinId === input.destBinId)
+      throw unprocessable('SAME_BIN', 'Source and destination are the same bin');
+    const batches = new Map((await this.deps.stockService.batchRows(lines.map((l) => l.batchId))).map((b) => [b.id, b]));
+    const missing = lines.find((l) => !batches.has(l.batchId));
+    if (missing !== undefined) throw new NotFoundError('Batch');
+    const ids = await this.deps.runInTransaction(async (tx) => {
+      const out: string[] = [];
+      for (const [i, l] of lines.entries()) {
+        const b = batches.get(l.batchId);
+        if (b === undefined) throw new NotFoundError('Batch');
+        out.push(
+          await this.insertTask(
+            tx,
+            caller,
+            'BIN_TRANSFER',
+            { warehouseId: input.warehouseId, variantId: b.variantId, batchId: b.id, sourceBinId: input.sourceBinId, destBinId: input.destBinId, qty: l.qty, note: input.remarks ?? null },
+            keys[i] ?? null,
+          ),
+        );
+      }
+      return out;
+    });
+    return { lines: await Promise.all(ids.map((id) => this.get(caller, 'BIN_TRANSFER', id))), remarks: input.remarks ?? null };
   }
 
   /** Replenishment source (FEFO AVAILABLE outside the destination) and quantity (up to max). */
@@ -145,10 +186,21 @@ export class FloorMoves {
       sourceBinId: string;
       destBinId: string;
       qty: number;
+      note?: string | null;
     },
     key: string | null,
   ): Promise<string> {
-    return this.deps.runInTransaction(async (tx) => {
+    return this.deps.runInTransaction((tx) => this.insertTask(tx, caller, kind, p, key));
+  }
+
+  private async insertTask(
+    tx: Tx,
+    caller: Caller | null,
+    kind: MoveKind,
+    p: { warehouseId: string; variantId: string; batchId: string; sourceBinId: string; destBinId: string; qty: number; note?: string | null },
+    key: string | null,
+  ): Promise<string> {
+    {
       await this.deps.storageService.lockBins(tx, [p.sourceBinId, p.destBinId], 'UPDATE');
       const src = await this.source(tx, p.warehouseId, p.batchId, p.sourceBinId, p.qty);
       const dest = await this.deps.floorCompat.require(
@@ -186,6 +238,7 @@ export class FloorMoves {
           assignedAt: caller === null ? null : new Date(),
           createKey: key,
           createdBy: caller?.userId ?? null,
+          note: p.note ?? null,
         },
       ]);
       if (n === 0)
@@ -197,7 +250,7 @@ export class FloorMoves {
         after: { taskNo, ...p },
       });
       return id;
-    });
+    }
   }
 
   /** The source position (largest AVAILABLE of the batch in the bin), locked; 409 when short. */
@@ -252,13 +305,15 @@ export class FloorMoves {
   async list(
     caller: Caller,
     kind: MoveKind,
-    f: { warehouseId?: string; status?: string; cursor?: string; limit: number },
+    f: { warehouseId?: string; status?: string; from?: string; to?: string; cursor?: string; page?: number; limit: number },
   ) {
     if (f.warehouseId !== undefined) caller.access.require('inventory.view', f.warehouseId);
     const after = decodeCursor(f.cursor) as [string, string] | null;
-    const rows = await this.repo.list(caller.access.scope('inventory.view'), {
+    const range = istRange(f.from, f.to, false);
+    const offset = offsetOf(f);
+    const scope = caller.access.scope('inventory.view');
+    const filter = {
       kind,
-      limit: f.limit,
       ...(f.warehouseId === undefined ? {} : { warehouseId: f.warehouseId }),
       ...(f.status === undefined
         ? {}
@@ -266,11 +321,17 @@ export class FloorMoves {
             statuses:
               f.status === 'OPEN_ALL' ? OPEN_STATUSES : (f.status.split(',') as TaskStatus[]),
           }),
-      ...(after === null ? {} : { after }),
-    });
+      ...(range.from === undefined ? {} : { from: range.from, to: range.to }),
+    };
+    const [rows, total] = await Promise.all([
+      this.repo.list(scope, { ...filter, limit: f.limit, ...(offset === null ? {} : { offset }), ...(after === null ? {} : { after }) }),
+      offset === null ? undefined : this.repo.countTasks(scope, filter),
+    ]);
     const page = rows.slice(0, f.limit);
     const last = page.at(-1);
     return {
+      ...(f.page === undefined ? {} : { page: f.page }),
+      ...(total === undefined ? {} : { total: Math.min(total, 10_000), totalIsEstimate: total > 10_000 }),
       items: await this.withCards(page),
       nextCursor:
         rows.length > f.limit && last !== undefined

@@ -1,5 +1,7 @@
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
+
+import { type StatusMap, type TeamTaskCount, type TeamTaskFilter, type TeamTaskRow, rawOf, teamTaskCountSql, teamTaskSql } from '../team/index.js';
 import type { Cradle } from '@fastify/awilix';
 
 import { INVOICEABLE, type ShipmentStatus } from './fulfilment.rules.js';
@@ -44,6 +46,14 @@ export type DailyField =
   | 'scansBad';
 
 /** Only place that writes the fulfilment tables (orders read model, shipments, floor, saga). */
+const PICK_STATUS: StatusMap = {
+  OPEN: ['OPEN'],
+  IN_PROGRESS: ['IN_PROGRESS'],
+  NEEDS_REVIEW: [],
+  DONE: ['DONE'],
+  CANCELLED: ['CANCELLED'],
+};
+
 export class FulfilmentRepository {
   private readonly db: Cradle['db'];
 
@@ -387,7 +397,21 @@ export class FulfilmentRepository {
     pickBatchId?: string;
     cursor?: string;
     limit: number;
+    /** D-78 C33 */
+    band?: 'URGENT' | 'HIGH' | 'STANDARD';
+    type?: string;
+    search?: { q: string; shipmentIds: string[] };
+    createdFrom?: Date;
   }) {
+    const now = new Date();
+    const notLate = { OR: [{ deadlineAt: null }, { deadlineAt: { gte: now } }] };
+    const and: Prisma.WmsTaskWhereInput[] = [];
+    if (q.band === 'URGENT') and.push({ deadlineAt: { lt: now } });
+    if (q.band === 'HIGH') and.push({ priority: 'PRIORITY' }, notLate);
+    if (q.band === 'STANDARD') and.push({ priority: 'STANDARD' }, notLate);
+    if (q.search !== undefined)
+      and.push({ OR: [{ taskNo: { contains: q.search.q, mode: 'insensitive' } }, { shipmentId: { in: q.search.shipmentIds } }] });
+    if (q.createdFrom !== undefined) and.push({ createdAt: { gte: q.createdFrom, lt: new Date(q.createdFrom.getTime() + 86_400_000) } });
     return withPrismaErrors(() =>
       this.db.wmsTask.findMany({
         where: {
@@ -398,11 +422,42 @@ export class FulfilmentRepository {
             : { status: q.status as TaskRow['status'] }),
           ...(q.pickBatchId === undefined ? {} : { pickBatchId: q.pickBatchId }),
           ...(q.cursor === undefined ? {} : { id: { lt: q.cursor } }),
+          ...(q.type === undefined ? {} : { type: q.type as TaskRow['type'] }),
+          ...(and.length === 0 ? {} : { AND: and }),
         },
         orderBy: { id: 'desc' },
         take: q.limit + 1,
       }),
     );
+  }
+
+  /** D-78 C05: pick tasks each user finished since `since`. */
+  async doneTasks(warehouseId: string, since: Date): Promise<Map<string, number>> {
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsTask.groupBy({
+        by: ['assigneeUserId'],
+        where: { warehouseId, status: 'DONE', completedAt: { gte: since } },
+        _count: { _all: true },
+      }),
+    );
+    return new Map(rows.flatMap((r) => (r.assigneeUserId === null ? [] : [[r.assigneeUserId, r._count._all] as const])));
+  }
+
+  /** D-78 C33: shipments whose number or order number matches (task search). shortcut: first 200 matches. */
+  async shipmentIdsLike(q: string): Promise<string[]> {
+    const like = `%${q}%`;
+    const rows = await this.db.$queryRaw<{ id: string }[]>`
+      SELECT s."id"::text AS id FROM "warehouse_shipments" s JOIN "warehouse_orders" o ON o."orderId" = s."orderId"
+      WHERE s."shipmentNo" ILIKE ${like} OR o."orderNo" ILIKE ${like} LIMIT 200`;
+    return rows.map((r) => r.id);
+  }
+
+  async orderNos(orderIds: readonly string[]): Promise<Map<string, string>> {
+    if (orderIds.length === 0) return new Map();
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsFulfilmentOrder.findMany({ where: { orderId: { in: [...new Set(orderIds)] } }, select: { orderId: true, orderNo: true } }),
+    );
+    return new Map(rows.map((r) => [r.orderId, r.orderNo]));
   }
 
   /** Open task count per assignee at a warehouse (operator load). */
@@ -920,5 +975,23 @@ export class FulfilmentRepository {
         select: { id: true, status: true },
       }),
     );
+  }
+
+  // ── D-78 N01 / N02: pick & pack tasks in the team task list ──
+  private teamTaskInner(f: TeamTaskFilter): Prisma.Sql {
+    return Prisma.sql`SELECT t."id"::text AS "taskId", t."taskNo", 'PICK'::text AS type,
+        ('Pick & pack ' || s."shipmentNo") AS title, s."shipmentNo" AS "refNo", t."assigneeUserId"::text AS "assigneeId",
+        (CASE WHEN t."priority"::text = 'PRIORITY' THEN 'HIGH' ELSE 'STANDARD' END) AS priority,
+        (CASE t."status"::text WHEN 'IN_PROGRESS' THEN 'IN_PROGRESS' WHEN 'DONE' THEN 'DONE' WHEN 'CANCELLED' THEN 'CANCELLED' ELSE 'OPEN' END) AS status,
+        t."deadlineAt" AS "dueAt", t."completedAt" AS "doneAt", t."createdAt", t."version", ('fulfilment/tasks/' || t."id") AS "deepLink"
+      FROM "warehouse_tasks" t JOIN "warehouse_shipments" s ON s."id" = t."shipmentId"
+      WHERE t."warehouseId" = ${f.warehouseId}::uuid AND t."type"::text = 'PICK_PACK'
+        AND t."status"::text = ANY(${rawOf(PICK_STATUS, f.statuses)}::text[])`;
+  }
+  teamTasks(f: TeamTaskFilter, take: number): Promise<TeamTaskRow[]> {
+    return this.db.$queryRaw<TeamTaskRow[]>(teamTaskSql(this.teamTaskInner(f), f, take));
+  }
+  teamTaskCounts(f: TeamTaskFilter & { doneSince: Date }, soon: Date): Promise<TeamTaskCount[]> {
+    return this.db.$queryRaw<TeamTaskCount[]>(teamTaskCountSql(this.teamTaskInner(f), f.doneSince, soon));
   }
 }

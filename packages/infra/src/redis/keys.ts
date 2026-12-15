@@ -170,7 +170,7 @@ export const catalogKeys = {
   brands: () => catalogKeyspace.key('brands'),
   /** Snapshot of live placements + their live banners (rows + ETag). TTL 5 min; deleted after any write. */
   banners: () => catalogKeyspace.key('banners'),
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     catalogKeyspace.key('rl', action, dimension, value),
   /** Stored response of an idempotent POST, per user + Idempotency-Key. TTL 24 h. */
   idempotency: (userId: string, key: string) => catalogKeyspace.key('idem', userId, key),
@@ -190,7 +190,7 @@ export const productKeys = {
   filters: (version: string, hash: string) => productKeyspace.key('filters', version, hash),
   /** Public product detail by slug. TTL 10 min; deleted after a write. */
   product: (slug: string) => productKeyspace.key('product', slug),
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     productKeyspace.key('rl', action, dimension, value),
   /** Stored response of an idempotent POST, per user + Idempotency-Key. TTL 24 h. */
   idempotency: (userId: string, key: string) => productKeyspace.key('idem', userId, key),
@@ -213,7 +213,7 @@ export const userKeys = {
   keyspace: userKeyspace,
   /** product-service card (or a 'missing' marker) for wishlist hydration. TTL 120 s. */
   productCard: (productId: string) => userKeyspace.key('product-card', productId),
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     userKeyspace.key('rl', action, dimension, value),
   /** Stored response of an idempotent POST, per user + Idempotency-Key. TTL 24 h. */
   idempotency: (userId: string, key: string) => userKeyspace.key('idem', userId, key),
@@ -261,7 +261,7 @@ const orderKeyspace = createKeyspace({ service: 'order', version: CACHE_VERSIONS
 
 export const orderKeys = {
   keyspace: orderKeyspace,
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     orderKeyspace.key('rl', action, dimension, value),
   /** Public offers page, per category filter ('all' = none). TTL 60 s. */
   publicOffers: (categoryId: string) => orderKeyspace.key('public-offers', categoryId),
@@ -280,7 +280,7 @@ const inventoryKeyspace = createKeyspace({
 
 export const inventoryKeys = {
   keyspace: inventoryKeyspace,
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     inventoryKeyspace.key('rl', action, dimension, value),
   /** Allocation candidates for one PIN code (coverage + warehouse flags) at a coverage version. TTL 60 s. */
   coverage: (version: string, pinCode: string) =>
@@ -295,7 +295,7 @@ const paymentKeyspace = createKeyspace({ service: 'payment', version: CACHE_VERS
 
 export const paymentKeys = {
   keyspace: paymentKeyspace,
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     paymentKeyspace.key('rl', action, dimension, value),
   /** Mock gateway state of one payment (dev / test only). TTL 7 days. */
   mockPayment: (providerPaymentId: string) => paymentKeyspace.key('mock', 'pay', providerPaymentId),
@@ -315,7 +315,7 @@ const notificationKeyspace = createKeyspace({
 
 export const notificationKeys = {
   keyspace: notificationKeyspace,
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     notificationKeyspace.key('rl', action, dimension, value),
   /** Pub/sub channel carrying live inbox events to SSE streams on every replica. */
   liveChannel: () => notificationKeyspace.key('live'),
@@ -332,7 +332,7 @@ const callKeyspace = createKeyspace({ service: 'call', version: CACHE_VERSIONS.c
  */
 export const callKeys = {
   keyspace: callKeyspace,
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     callKeyspace.key('rl', action, dimension, value),
   /** Stored response of an idempotent mutation, per user + Idempotency-Key. TTL 24 h. */
   idempotency: (userId: string, key: string) => callKeyspace.key('idem', userId, key),
@@ -375,7 +375,7 @@ const walletKeyspace = createKeyspace({ service: 'wallet', version: CACHE_VERSIO
  */
 export const walletKeys = {
   keyspace: walletKeyspace,
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     walletKeyspace.key('rl', action, dimension, value),
 };
 
@@ -387,7 +387,7 @@ const supportKeyspace = createKeyspace({ service: 'support', version: CACHE_VERS
  */
 export const supportKeys = {
   keyspace: supportKeyspace,
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     supportKeyspace.key('rl', action, dimension, value),
   /** Generation of the config snapshot (INCR on every admin config write). */
   configGen: () => supportKeyspace.key('config-gen'),
@@ -419,7 +419,7 @@ const warehouseKeyspace = createKeyspace({
 /** warehouse-service (D-56). Master data lives in Postgres; Redis holds limits and caches. */
 export const warehouseKeys = {
   keyspace: warehouseKeyspace,
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     warehouseKeyspace.key('rl', action, dimension, value),
   /** Staff contact (name, email, phone) from auth-service. TTL 5 min. */
   contact: (userId: string) => warehouseKeyspace.key('contact', userId),
@@ -445,7 +445,7 @@ const qualityKeyspace = createKeyspace({ service: 'quality', version: CACHE_VERS
 /** quality-service (D-60). Samples, COAs and decisions live in Postgres; Redis holds limits only. */
 export const qualityKeys = {
   keyspace: qualityKeyspace,
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     qualityKeyspace.key('rl', action, dimension, value),
 };
 
@@ -457,7 +457,7 @@ const logisticsKeyspace = createKeyspace({
 /** logistics-service (D-67, driver app). Postgres is the source of truth; Redis holds limits + caches. */
 export const logisticsKeys = {
   keyspace: logisticsKeyspace,
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     logisticsKeyspace.key('rl', action, dimension, value),
   /** D-76 admin metrics answer, e.g. ('cold-chain', from, to). TTL 60 s (today) / 1 h. */
   metrics: (...parts: string[]) => logisticsKeyspace.key('metrics', ...parts),
@@ -481,7 +481,7 @@ export const searchKeys = {
   keyspace: searchKeyspace,
   /** D-76 admin metrics answer, e.g. ('liquidity', from, to). TTL 1 h. */
   metrics: (...parts: string[]) => searchKeyspace.key('metrics', ...parts),
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     searchKeyspace.key('rl', action, dimension, value),
   /** Query embedding, keyed by sha256(model:dims:maskedQuery) hex. TTL 7 days. */
   queryVector: (hash: string) => searchKeyspace.key('qv', hash),
@@ -497,7 +497,7 @@ const vetKeyspace = createKeyspace({ service: 'vet', version: CACHE_VERSIONS.vet
  */
 export const vetKeys = {
   keyspace: vetKeyspace,
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     vetKeyspace.key('rl', action, dimension, value),
   /**
    * Farm-access decision of one user on one farm. TTL 60 s. A `farm.access_revoked.v1` consumer
@@ -535,7 +535,7 @@ const adsKeyspace = createKeyspace({ service: 'ads', version: CACHE_VERSIONS.ads
  */
 export const adsKeys = {
   keyspace: adsKeyspace,
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     adsKeyspace.key('rl', action, dimension, value),
   /** Stored response of an idempotent write, per user + route + Idempotency-Key. TTL 24 h. */
   idempotency: (userId: string, routeId: string, key: string) =>
@@ -569,7 +569,7 @@ const vendorKeyspace = createKeyspace({ service: 'vendor', version: CACHE_VERSIO
  */
 export const vendorKeys = {
   keyspace: vendorKeyspace,
-  rateLimit: (action: string, dimension: 'user' | 'ip', value: string) =>
+  rateLimit: (action: string, dimension: 'user' | 'ip' | 'phone' | 'app' | 'id', value: string) =>
     vendorKeyspace.key('rl', action, dimension, value),
   /** Stored response of an idempotent write, per user + route + Idempotency-Key. TTL 24 h. */
   idempotency: (userId: string, routeId: string, key: string) =>

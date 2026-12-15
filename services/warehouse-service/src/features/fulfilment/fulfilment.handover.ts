@@ -16,7 +16,7 @@ import type { WarehouseScope } from '../../middleware/access.js';
 import type { Caller } from '../../middleware/guards.js';
 import type { AlertCandidate, AlertSource } from '../dashboard/index.js';
 import type { FlowActor } from './fulfilment.flow.js';
-import type { DocRow, LinkRow, LoadPackageRow } from './fulfilment.handover.repository.js';
+import type { DocRow, LinkRow, LoadPackageRow, RegisterDocRow } from './fulfilment.handover.repository.js';
 import type { ShipmentRow } from './fulfilment.repository.js';
 import {
   type ShipmentStatus,
@@ -817,8 +817,25 @@ export class FulfilmentHandover {
   // ── dispatch board (07 / W11.01) ──
 
   /** Open dispatch counts + document pipeline (dispatch adds the trip counts). */
-  boardCounts(scope: WarehouseScope, warehouseId: string | undefined) {
-    return this.repo.dispatchCounts(scope, warehouseId, this.deps.config.EWAY_BILL_THRESHOLD_PAISE);
+  boardCounts(scope: WarehouseScope, warehouseId: string | undefined, f: { channel?: string; priority?: string; zone?: string } = {}) {
+    return this.repo.dispatchCounts(scope, warehouseId, this.deps.config.EWAY_BILL_THRESHOLD_PAISE, f);
+  }
+
+  dayMoves(scope: WarehouseScope, warehouseId: string | undefined, f: { channel?: string; priority?: string; zone?: string }, today: Date) {
+    return this.repo.dayMoves(scope, warehouseId, f, today);
+  }
+
+  tripCargo(ids: readonly string[]) {
+    return this.repo.tripCargo(ids);
+  }
+
+  registerDocs(
+    scope: WarehouseScope,
+    f: { warehouseId?: string; docType?: string; status?: string; q?: string; from?: Date; to?: Date },
+    limit: number,
+    after: { at: Date; id: string } | null,
+  ): Promise<RegisterDocRow[]> {
+    return this.repo.registerDocs(scope, f, limit, after);
   }
 
   /** Latest dispatch-stage shipment events of the last 2 days. */

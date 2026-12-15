@@ -70,11 +70,11 @@ export const coldchainDocs = (aud: 'panel' | 'admin') => {
   return {
     dashboard: d('W10.01 Cold-chain dashboard', 'cold_chain.view', {
       data: any,
-      description: 'Rooms with live temperature and state (OK / EXCURSION / OFFLINE), open excursions by level, active temperature holds, cold orders queue, sensor health.',
+      description: 'Rooms with live temperature and state (OK / EXCURSION / OFFLINE), open excursions by level, active temperature holds, cold orders queue, sensor health. D-78: each room also has `humidityPct` (mean of the sensors\' newest reading in the last 24 h; null without one), `capacity{units}` (sum of bin capacities) and `occupancy{units,pct}`.',
     }),
     room: d('W10.02 Cold room detail', 'cold_chain.view', {
       data: any,
-      description: 'Limits in force, series (raw readings for 6h; hourly min / max / average for 24h and 7d), bays with stock, sensors, open excursion.',
+      description: 'Limits in force, series (raw readings for 6h; hourly min / max / average for 24h and 7d), bays with stock, sensors, open excursion. D-78: `humidityPct`, `capacity{units}`, `occupancy{units,pct}`; 6h series points carry `humidityPct`.',
     }),
     readings: d('W10.02 Raw readings', 'cold_chain.view', {
       paginated: true,

@@ -36,8 +36,18 @@ export function buildTokenVerifier(
 
 interface CachedAccess {
   v: string;
+  s?: number;
   permissions: string[];
+  vendors?: Record<string, string[]>;
 }
+
+/** Global permission keys + (D-79 P9) VENDOR-scoped keys per vendor id. */
+export interface Grants {
+  permissions: readonly string[];
+  vendors: Readonly<Record<string, readonly string[]>>;
+}
+
+const NONE: Grants = { permissions: [], vendors: {} };
 
 /**
  * Default-deny permission checks (D-23): auth-service's cached access summary in redis-cache
@@ -48,35 +58,33 @@ export class AccessClient {
   constructor(private readonly deps: { config: CallConfig; logger: Logger; redis: () => Redis }) {}
 
   async hasPermission(userId: string, key: string): Promise<boolean> {
-    return (await this.permissions(userId)).includes(key);
+    return (await this.grants(userId)).permissions.includes(key);
   }
 
-  private async permissions(userId: string): Promise<readonly string[]> {
+  async grants(userId: string): Promise<Grants> {
     const { redis, logger, config } = this.deps;
     try {
-      const [version, raw] = await redis().mget(
-        authKeys.rbacVersion(),
-        authKeys.permissions(userId),
-      );
+      const [version, raw] = await redis().mget(authKeys.rbacVersion(), authKeys.permissions(userId));
       if (typeof raw === 'string') {
         const cached = JSON.parse(raw) as CachedAccess;
-        if (cached.v === (version ?? '0')) return cached.permissions;
+        // s: 2 entries carry the scoped maps; an older entry without `vendors` falls through to auth.
+        if (cached.v === (version ?? '0') && cached.vendors !== undefined) return { permissions: cached.permissions, vendors: cached.vendors };
       }
     } catch (err) {
       logger.warn({ err }, 'permission cache unavailable; asking auth-service');
     }
-    if (config.INTERNAL_SERVICE_TOKEN === undefined) return [];
+    if (config.INTERNAL_SERVICE_TOKEN === undefined) return NONE;
     try {
       const res = await fetch(`${config.AUTH_SERVICE_URL}/internal/access/${userId}/permissions`, {
         headers: { [INTERNAL_TOKEN_HEADER]: config.INTERNAL_SERVICE_TOKEN },
         signal: AbortSignal.timeout(1_500),
       });
-      if (!res.ok) return [];
-      const body = (await res.json()) as { data?: { permissions?: string[] } };
-      return body.data?.permissions ?? [];
+      if (!res.ok) return NONE;
+      const body = (await res.json()) as { data?: Partial<Grants> };
+      return { permissions: body.data?.permissions ?? [], vendors: body.data?.vendors ?? {} };
     } catch (err) {
       logger.warn({ err }, 'auth-service permission lookup failed; denying');
-      return [];
+      return NONE;
     }
   }
 }

@@ -1,5 +1,7 @@
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
+
+import { type InboxFilter, type InboxRow, inboxSql } from '../approvals/index.js';
 import type { Cradle } from '@fastify/awilix';
 
 import type { WarehouseScope } from '../../middleware/access.js';
@@ -120,6 +122,27 @@ export class TransfersRepository {
   }
 
   /** D-77 W20.01 queue: issued documents still waiting for their required e-way bill number. */
+  /** D-78 N21: delivery challans / stock-transfer invoices, newest first. */
+  docRegister(scope: WarehouseScope, f: { warehouseId?: string; status?: string; q?: string; from?: Date; to?: Date }, limit: number, after: { at: Date; id: string } | null) {
+    return withPrismaErrors(() =>
+      this.db.$queryRaw<{ id: string; refNo: string; transferId: string; warehouseId: string; status: string; valuePaise: bigint; at: Date }[]>`
+        SELECT d."id", d."docNo" AS "refNo", d."transferId", t."sourceWarehouseId" AS "warehouseId",
+               CASE WHEN d."status" = 'ISSUED' THEN 'ACTIVE' ELSE d."status" END AS status,
+               d."valuePaise" + d."taxPaise" AS "valuePaise", d."issuedAt" AS "at"
+        FROM "warehouse_transfer_docs" d JOIN "warehouse_transfers" t ON t."id" = d."transferId"
+        WHERE true
+          ${f.warehouseId === undefined ? Prisma.empty : Prisma.sql`AND t."sourceWarehouseId" = ${f.warehouseId}::uuid`}
+          ${inScope(scope, 't')}
+          ${f.status === undefined ? Prisma.empty : f.status === 'CANCELLED' ? Prisma.sql`AND d."status" = 'CANCELLED'` : Prisma.sql`AND d."status" = 'ISSUED'`}
+          ${f.q === undefined ? Prisma.empty : Prisma.sql`AND d."docNo" ILIKE ${'%' + f.q + '%'}`}
+          ${f.from === undefined ? Prisma.empty : Prisma.sql`AND d."issuedAt" >= ${f.from}`}
+          ${f.to === undefined ? Prisma.empty : Prisma.sql`AND d."issuedAt" < ${f.to}`}
+          ${after === null ? Prisma.empty : Prisma.sql`AND (d."issuedAt", d."id") < ((${after.at.toISOString()}::timestamptz AT TIME ZONE 'UTC'), ${after.id}::uuid)`}
+        ORDER BY d."issuedAt" DESC, d."id" DESC
+        LIMIT ${limit + 1}`,
+    );
+  }
+
   docsAwaitingEway(scope: WarehouseScope, warehouseId: string | undefined, q: string | undefined, limit: number, after: { at: Date; id: string } | null) {
     return withPrismaErrors(() =>
       this.db.$queryRaw<{ id: string; docNo: string; transferId: string; warehouseId: string; valuePaise: bigint; at: Date }[]>`
@@ -456,5 +479,59 @@ export class TransfersRepository {
       data: { ...data, decidedAt: new Date() },
     });
     return r.count === 1;
+  }
+
+  /** D-78 C47: transfers created / completed and claims raised in [from, to). */
+  async periodCounts(scope: WarehouseScope, warehouseId: string | undefined, from: Date, to: Date) {
+    const wh = warehouseId === undefined ? Prisma.empty : Prisma.sql`AND (t."sourceWarehouseId" = ${warehouseId}::uuid OR t."destWarehouseId" = ${warehouseId}::uuid)`;
+    const [r] = await this.db.$queryRaw<{ total: number; completed: number; exceptions: number }[]>`
+      SELECT
+        (SELECT count(*)::int FROM "warehouse_transfers" t WHERE t."createdAt" >= ${from} AND t."createdAt" < ${to} ${inScope(scope, 't')} ${wh}) AS total,
+        (SELECT count(*)::int FROM "warehouse_transfers" t WHERE t."completedAt" >= ${from} AND t."completedAt" < ${to} ${inScope(scope, 't')} ${wh}) AS completed,
+        (SELECT count(*)::int FROM "warehouse_transfer_claims" c JOIN "warehouse_transfers" t ON t."id" = c."transferId"
+          WHERE c."createdAt" >= ${from} AND c."createdAt" < ${to} ${inScope(scope, 't')} ${wh}) AS exceptions`;
+    return r ?? { total: 0, completed: 0, exceptions: 0 };
+  }
+
+  /** D-78 N17: units of non-cancelled transfers dispatched in [from, to), per month / type / product / other end. */
+  async analytics(scope: WarehouseScope, warehouseId: string | undefined, from: Date, to: Date) {
+    // "in" = received by the warehouse (or by any warehouse in scope); "out" = sent by it.
+    const mine = (col: string) =>
+      warehouseId !== undefined
+        ? Prisma.sql`${Prisma.raw(col)} = ${warehouseId}::uuid`
+        : scope === 'ALL'
+          ? Prisma.sql`true`
+          : Prisma.sql`${Prisma.raw(col)} = ANY(${[...scope]}::uuid[])`;
+    const base = Prisma.sql`FROM "warehouse_transfers" t JOIN "warehouse_transfer_lines" l ON l."transferId" = t."id"
+      WHERE t."status" <> 'CANCELLED' AND t."dispatchedAt" >= ${from} AND t."dispatchedAt" < ${to}
+        AND (${mine('t."destWarehouseId"')} OR ${mine('t."sourceWarehouseId"')})`;
+    const inU = Prisma.sql`sum(l."qty") FILTER (WHERE ${mine('t."destWarehouseId"')})`;
+    const outU = Prisma.sql`sum(l."qty") FILTER (WHERE ${mine('t."sourceWarehouseId"')})`;
+    const [trend, byType, top, ends] = await Promise.all([
+      this.db.$queryRaw<{ month: string; inUnits: number; outUnits: number }[]>`
+        SELECT to_char(t."dispatchedAt" AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM') AS month,
+          COALESCE(${inU}, 0)::int AS "inUnits", COALESCE(${outU}, 0)::int AS "outUnits"
+        ${base} GROUP BY 1 ORDER BY 1`,
+      this.db.$queryRaw<{ type: string; count: number }[]>`
+        SELECT CASE WHEN t."restockRequestId" IS NOT NULL THEN 'REFILL' ELSE t."origin" END AS type, count(DISTINCT t."id")::int AS count
+        ${base} GROUP BY 1 ORDER BY 2 DESC`,
+      this.db.$queryRaw<{ variantId: string; units: number }[]>`
+        SELECT l."variantId"::text AS "variantId", sum(l."qty")::int AS units ${base} GROUP BY 1 ORDER BY 2 DESC LIMIT 5`,
+      this.db.$queryRaw<{ warehouseId: string; inUnits: number; outUnits: number }[]>`
+        SELECT CASE WHEN ${mine('t."destWarehouseId"')} THEN t."sourceWarehouseId" ELSE t."destWarehouseId" END::text AS "warehouseId",
+          COALESCE(${inU}, 0)::int AS "inUnits", COALESCE(${outU}, 0)::int AS "outUnits"
+        ${base} GROUP BY 1 ORDER BY 2 + 3 DESC LIMIT 10`,
+    ]);
+    return { trend, byType, top, ends };
+  }
+
+  /** D-78 N03: the caller's requests in the approvals inbox. */
+  inboxRows(f: InboxFilter, take: number): Promise<InboxRow[]> {
+    return this.db.$queryRaw<InboxRow[]>(inboxSql(Prisma.sql`SELECT 'TRANSFER_CLAIM'::text AS subject, c."id", c."claimNo" AS "refNo",
+        ('Transfer claim · ' || t."trNo") AS title, c."submittedBy" AS "requestedBy", c."submittedAt" AS "requestedAt",
+        (CASE c."status"::text WHEN 'APPROVED' THEN 'APPROVED' WHEN 'REJECTED' THEN 'REJECTED' WHEN 'CANCELLED' THEN 'CANCELLED' ELSE 'PENDING' END) AS status,
+        c."decidedAt", t."destWarehouseId" AS "warehouseId", ('stock/transfers/' || t."id") AS "deepLink"
+      FROM "warehouse_transfer_claims" c JOIN "warehouse_transfers" t ON t."id" = c."transferId"
+      WHERE c."submittedBy" IS NOT NULL`, f, take));
   }
 }

@@ -22,6 +22,15 @@ import {
 } from './fulfilment.rules.js';
 import { FULFILMENT_KEYS } from './fulfilment.settings.js';
 
+/** D-78 C34: what stands between a shipment and a sealed box. */
+const packReadiness = (status: string, held: boolean, boxed: boolean): string => {
+  if (held) return 'HOLD';
+  if (status === 'PACKING') return boxed ? 'PACKING' : 'READY_TO_PACK';
+  if (status === 'QC') return 'IN_QC';
+  if (status === 'ALLOCATED' || status === 'ASSIGNED' || status === 'PICKING') return 'WAITING_PICK';
+  return 'PACKED';
+};
+
 /** D-74 01.07 order status donut buckets; null = every other status. */
 const MIX_BUCKETS: { key: string; label: string; statuses: readonly string[] | null }[] = [
   { key: 'FULFILLED', label: 'Fulfilled', statuses: ['DELIVERED', 'FULFILLED'] },
@@ -171,20 +180,22 @@ export class FulfilmentQueries {
 
   // ── W3.01 dashboard ──
 
-  async statusStrip(caller: Caller, warehouseId: string | undefined, fresh: boolean) {
-    return this.cached(caller, 'strip', warehouseId, fresh, async () => {
+  async statusStrip(caller: Caller, warehouseId: string | undefined, fresh: boolean, channel?: string) {
+    return this.cached(caller, `strip:${channel ?? '-'}`, warehouseId, fresh, async () => {
       const scope = this.scope(caller, warehouseId);
       const [rows, tasks, nav] = await Promise.all([
-        this.read.statusCounts(scope, warehouseId),
+        this.read.statusCounts(scope, warehouseId, undefined, undefined, channel),
         this.read.activePickTasks(scope, warehouseId),
         this.read.navCounts(scope, warehouseId),
       ]);
       const n = (s: readonly string[]) =>
         rows.filter((r) => s.includes(r.status)).reduce((x, r) => x + r.n, 0);
+      // D-78 C42: share of the shipment buckets (exceptions are not shipments → null).
+      const all = STRIP.reduce((x, b) => x + n(b.statuses), 0);
       return {
         buckets: [
-          ...STRIP.map((b) => ({ key: b.key, label: b.label, count: n(b.statuses) })),
-          { key: 'EXCEPTIONS', label: 'Exceptions', count: nav.openExceptions },
+          ...STRIP.map((b) => ({ key: b.key, label: b.label, count: n(b.statuses), pct: pct(n(b.statuses), all) })),
+          { key: 'EXCEPTIONS', label: 'Exceptions', count: nav.openExceptions, pct: null },
         ],
         activePickTasks: tasks,
         trucksInTransit: null,
@@ -378,7 +389,7 @@ export class FulfilmentQueries {
     };
   }
 
-  async statusMix(caller: Caller, warehouseId: string | undefined, from?: string, to?: string) {
+  async statusMix(caller: Caller, warehouseId: string | undefined, from?: string, to?: string, channel?: string) {
     const scope = this.scope(caller, warehouseId);
     const r = this.range(from, to, 30);
     const rows = await this.read.statusCounts(
@@ -386,6 +397,7 @@ export class FulfilmentQueries {
       warehouseId,
       istStart(r.from),
       new Date(istStart(r.to).getTime() + 86_400_000),
+      channel,
     );
     const total = rows.reduce((n, x) => n + x.n, 0);
     return {
@@ -421,16 +433,16 @@ export class FulfilmentQueries {
     };
   }
 
-  async recentOrders(caller: Caller, warehouseId: string | undefined, limit: number) {
+  async recentOrders(caller: Caller, warehouseId: string | undefined, limit: number, channel?: string) {
     const scope = this.scope(caller, warehouseId);
-    const rows = await this.read.recentShipments(scope, warehouseId, limit);
+    const rows = await this.read.recentShipments(scope, warehouseId, limit, channel);
     const names = new Map(
       (
         await this.deps.warehousesService.findMany([...new Set(rows.map((r) => r.warehouseId))])
       ).map((w) => [w.id, w]),
     );
     const [nav, routes] = await Promise.all([
-      this.read.statusCounts(scope, warehouseId),
+      this.read.statusCounts(scope, warehouseId, undefined, undefined, channel),
       this.deps.dispatchService.routeNames(
         rows.flatMap((r) => (r.routeId === null ? [] : [r.routeId])),
       ),
@@ -625,7 +637,7 @@ export class FulfilmentQueries {
       ),
       this.deps.fulfilmentPickingRepository.binsOfShipments(ids),
       this.deps.authClient
-        .contacts(page.items.flatMap((r) => (r.assigneeUserId === null ? [] : [r.assigneeUserId])))
+        .contacts(page.items.flatMap((r) => [r.assigneeUserId, r.packerId].filter((x): x is string => x !== null)))
         .catch(() => new Map<string, { fullName: string | null }>()),
     ]);
     // D-75 06.02: zones still to visit (open allocation bins).
@@ -672,6 +684,9 @@ export class FulfilmentQueries {
         coldRequired: r.coldRequired,
         zoneCodes: (zoneCodes.get(r.id) ?? []).sort(),
         packs: r.unitCount,
+        packer: r.packerId === null ? null : { id: r.packerId, name: names.get(r.packerId)?.fullName ?? null },
+        priorityBand: r.atRisk || (r.slaDueAt !== null && r.slaDueAt.getTime() < now) ? 'URGENT' : r.priority === 'PRIORITY' ? 'HIGH' : 'STANDARD',
+        packReadiness: packReadiness(r.status, r.holdActive, r.packerId !== null),
         taskId: r.taskId,
         pickBatchId: r.pickBatchId,
         stagingAreaId: r.stagingAreaId,
@@ -1020,6 +1035,8 @@ export class FulfilmentQueries {
         outForDeliveryAt: s.outForDeliveryAt,
         deliveredAt: s.deliveredAt,
         stagingAreaId: s.stagingAreaId,
+        dispatcherId: s.dispatcherId,
+        handoverChecks: s.handoverChecks,
         routeId: s.routeId,
         dockBookingId: s.dockBookingId,
         /** D-75 re-delivery slot (DELIVERY_FAILED + REATTEMPT decision). */
@@ -1056,6 +1073,9 @@ export class FulfilmentQueries {
       ids?: readonly string[];
       excludeIds?: readonly string[];
       redelivery?: boolean;
+      channel?: string;
+      priority?: string;
+      zone?: string;
     },
     p: Paging,
   ) {

@@ -50,6 +50,14 @@ model Expert {
   isActive        Boolean       @default(true)
   /// Round-robin cursor: oldest first among equal candidates.
   lastAssignedAt  DateTime?
+  /// D-79 P9: vendor-service vendor id of a vendor field rep (leads go to that vendor); null = FarmX staff.
+  vendorId        String?       @db.Uuid
+  /// D-79 P9: back-up rep of the same vendor who takes this rep's leads during leave.
+  backupExpertId  String?       @db.Uuid
+  /// D-79 P9: pin codes the rep covers (shown to the vendor; farm-visit matching uses territoryCodes).
+  pinCodes        String[]      @default([]) @db.VarChar(6)
+  /// D-79 P9 field-app toggle: off = no new holds for this rep (booked calls stay).
+  onDuty          Boolean       @default(true)
   version         Int           @default(0)
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
@@ -63,6 +71,7 @@ model Expert {
   @@index([brandIds], type: Gin)
   @@index([categoryIds], type: Gin)
   @@index([languages], type: Gin)
+  @@index([vendorId])
   @@map("experts")
 }
 

@@ -255,6 +255,7 @@ export class StockEngine {
         variantId: main.variantId,
         batchId: main.batchId,
         binId: (dst ?? main).binId,
+        fromBinId: src !== undefined && dst !== undefined ? src.binId : null,
         ownerType: (dst ?? main).ownerType,
         type: m.type,
         fromStatus: m.from,

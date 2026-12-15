@@ -120,6 +120,17 @@ export class FulfilmentPackingRepository {
     return new Map(rows.flatMap((r) => (r.packStationId === null ? [] : [[r.packStationId, r._count._all] as const])));
   }
 
+  /** D-78 C37: who boxed last at each station's shipments now in PACKING. */
+  async stationPackers(ids: readonly string[]): Promise<Map<string, string>> {
+    if (ids.length === 0) return new Map();
+    const rows = await this.db.$queryRaw<{ stationId: string; userId: string }[]>`
+      SELECT DISTINCT ON (s."packStationId") s."packStationId"::text AS "stationId", p."createdBy"::text AS "userId"
+      FROM "warehouse_shipments" s JOIN "warehouse_packages" p ON p."shipmentId" = s."id"
+      WHERE s."packStationId" = ANY(${[...ids]}::uuid[]) AND s."status" = 'PACKING' AND p."createdBy" IS NOT NULL
+      ORDER BY s."packStationId", p."createdAt" DESC`;
+    return new Map(rows.map((r) => [r.stationId, r.userId]));
+  }
+
   // ── materials ──
 
   materials(f: { kind?: 'CONTAINER' | 'CONSUMABLE'; active?: boolean }, tx?: Tx): Promise<MaterialRow[]> {

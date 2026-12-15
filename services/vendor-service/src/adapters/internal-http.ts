@@ -42,7 +42,7 @@ export interface InternalTarget {
  */
 export async function callInternal<T>(
   target: InternalTarget,
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PUT',
   path: string,
   body?: object,
 ): Promise<T> {
@@ -52,7 +52,7 @@ export async function callInternal<T>(
 /** The same call, keeping `meta` (paged routes: `{ nextCursor, limit }`). */
 export async function callInternalEnvelope(
   target: InternalTarget,
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PUT',
   path: string,
   body?: object,
 ): Promise<{ data: unknown; meta: Record<string, unknown> }> {

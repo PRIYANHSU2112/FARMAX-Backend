@@ -147,13 +147,24 @@ export class FakeWarehouse {
   }
 }
 
-const users = new Map<string, { user: AuthUser; permissions: string[] }>();
+const users = new Map<string, { user: AuthUser; permissions: string[]; vendors?: Record<string, string[]> }>();
 
 export const staff = (...permissions: string[]): string => {
   const id = randomUUID();
   users.set(id, {
     user: { id, sessionId: 's', jti: 'j', userType: 'INTERNAL', roles: [], scope: 'full', expiresAt: 0 } as unknown as AuthUser,
     permissions,
+  });
+  return id;
+};
+
+/** A vendor portal user holding these permissions at one vendor (the vendor guard reads the grant). */
+export const vendorMember = (vendorId: string, ...permissions: string[]): string => {
+  const id = randomUUID();
+  users.set(id, {
+    user: { id, sessionId: 's', jti: 'j', userType: 'VENDOR', roles: [], scope: 'full', expiresAt: 0 } as unknown as AuthUser,
+    permissions: [],
+    vendors: { [vendorId]: permissions },
   });
   return id;
 };
@@ -170,7 +181,7 @@ export const buildTestApp = async (fakes: Record<string, unknown> = {}): Promise
     redis: asValue(new MemoryRedis() as never),
     accessClient: asValue({
       hasPermission: (userId: string, key: string) => Promise.resolve(users.get(userId)?.permissions.includes(key) ?? false),
-      grants: (userId: string) => Promise.resolve({ permissions: users.get(userId)?.permissions ?? [], vendors: {} }),
+      grants: (userId: string) => Promise.resolve({ permissions: users.get(userId)?.permissions ?? [], vendors: users.get(userId)?.vendors ?? {} }),
     } as never),
     tokenVerifier: asValue((token: string) => {
       const u = users.get(token);

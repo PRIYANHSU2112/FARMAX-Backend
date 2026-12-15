@@ -15,6 +15,7 @@ import type { Cradle } from '@fastify/awilix';
 import type { BrandProduct, FarmTargeting } from '../../adapters/catalog-clients.js';
 import { fromDateColumn, istDay, toDateColumn } from '../../adapters/clock.js';
 import { type EventHandlerMap, emitAdsEvent } from '../../adapters/events.js';
+import { licenceUntilFor } from '../advertisers/index.js';
 import type { Actor } from '../audit/index.js';
 import type { BookingRow } from '../bookings/index.js';
 import type { Rendition } from '../creatives/index.js';
@@ -414,7 +415,8 @@ export class ServingService {
       hasPack: b.variantId !== null,
       state: packOf(states[0]),
       serveNodeIds,
-      licenceValidUntil: advertiser.licenceValidUntil,
+      // D-79: the licence that covers this booking's category (linked vendors).
+      licenceValidUntil: licenceUntilFor(advertiser, b.categoryId),
       today: o.today,
       creativeOk:
         creative?.status === 'READY' &&

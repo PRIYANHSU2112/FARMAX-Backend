@@ -10,6 +10,7 @@ import {
   adminLoginSchema,
   changePasswordSchema,
   forgotPasswordSchema,
+  mfaSmsSendSchema,
   mfaVerifySchema,
   otpSendSchema,
   otpVerifySchema,
@@ -95,6 +96,21 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       }),
     },
     (request) => controller(request).mfaVerify(request),
+  );
+
+  app.post<{ Body: { challengeId: string } }>(
+    '/auth/mfa/sms/send',
+    {
+      schema: { ...mfaSmsSendSchema, ...routeDocs(AUTH_DOCS.mfaSmsSend) },
+      preHandler: rateLimit({
+        action: 'mfa-sms',
+        dimension: 'ip',
+        value: byIp,
+        limit: 10,
+        windowSeconds: QUARTER,
+      }),
+    },
+    (request) => controller(request).mfaSmsSend(request),
   );
 
   app.post<{ Body: { refreshToken: string } }>(

@@ -2,7 +2,7 @@ import { metricValueSchema } from '@farmx/common/metrics';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
-import { ADMIN_SETTLEMENT_TAG, AUTH_ADMIN, IDEMPOTENCY_HEADER, MONEY_IDEMPOTENCY_HEADER } from '../../docs/shared.js';
+import { ADMIN_SETTLEMENT_TAG, AUTH_ADMIN, AUTH_VENDOR, IDEMPOTENCY_HEADER, MONEY_IDEMPOTENCY_HEADER, VENDOR_PORTAL_TAG, docOf } from '../../docs/shared.js';
 
 const id = Joi.string().guid();
 const at = Joi.date().iso();
@@ -390,5 +390,158 @@ export const SETTLEMENT_DOCS = {
     'settlements.manage',
     payee,
     { write: true },
+  ),
+} satisfies Record<string, RouteDocs>;
+
+// ── D-79 vendor portal settlements (#79–#86) + staff invoice-mismatch queue ──
+
+const vdoc = docOf(VENDOR_PORTAL_TAG, AUTH_VENDOR);
+const inr = Joi.string().pattern(/^-?\d+\.\d{2}$/).description('rupees, 2 decimals');
+const runStatus = Joi.string().valid('SCHEDULED', 'PROCESSING', 'PAID', 'HELD', 'FAILED');
+
+const vendorSummary = Joi.object({
+  month: Joi.string().description('current IST month YYYY-MM'),
+  settled: inr.description('paid this month'),
+  pending: inr.description('owed, not paid yet (accrued + runs before approval or on hold)'),
+  inTransit: inr.description('approved runs waiting for the bank transfer'),
+  creditNotes: inr.description('sale reversals this month'),
+  deductions: inr.description('deductions applied this month'),
+  nextPayout: Joi.object({ date: Joi.string(), amount: inr, rail: Joi.valid(null), accountMasked: Joi.string().allow(null), ifsc: Joi.string().allow(null) }).allow(null),
+}).meta({ className: 'VendorSettlementSummary' });
+
+const vendorRun = Joi.object({
+  runId: id,
+  runNo: Joi.string(),
+  runDate: Joi.string(),
+  orders: Joi.number().integer(),
+  units: Joi.number().integer(),
+  gross: inr.description('payables incl. GST'),
+  deductions: inr,
+  tds: Joi.valid(null).description('not computed by FarmX yet'),
+  tcs: Joi.valid(null).description('not computed by FarmX yet'),
+  net: inr,
+  rail: Joi.valid(null).description('manual bank transfer; the rail is not recorded'),
+  status: runStatus,
+  utr: Joi.string().allow(null),
+  heldReason: Joi.string().allow(null),
+  paidAt: at.allow(null),
+}).meta({ className: 'VendorPayoutRun' });
+
+const vendorRunDetail = vendorRun.keys({
+  timeline: Joi.array().items(Joi.object({ at, status: runStatus, note: Joi.string().allow(null) })),
+}).meta({ className: 'VendorPayoutRunDetail' });
+
+const vendorStatement = Joi.object({
+  statementId: Joi.string().description('`statement-YYYY-MM`: download it with #86'),
+  month: Joi.string(),
+  opening: inr,
+  sales: inr,
+  reversals: inr,
+  deductions: inr,
+  tds: Joi.valid(null),
+  tcs: Joi.valid(null),
+  payouts: inr,
+  closing: inr,
+  byProduct: Joi.array().items(Joi.object({ product: Joi.string(), sales: inr })),
+  creditNoteId: Joi.valid(null),
+  gstDocumentId: Joi.valid(null),
+}).meta({ className: 'VendorMonthStatement' });
+
+const vendorDeduction = Joi.object({
+  deductionId: id,
+  dedNo: Joi.string(),
+  type: Joi.string().valid('STORAGE', 'OTHER'),
+  label: Joi.string(),
+  reason: Joi.string(),
+  amount: inr,
+  gst: Joi.valid(null),
+  status: Joi.string().valid('APPROVED', 'APPLIED'),
+  at,
+  documentId: Joi.valid(null),
+}).meta({ className: 'VendorDeduction' });
+
+const vendorInvoice = Joi.object({
+  invoiceId: id,
+  invNo: Joi.string(),
+  number: Joi.string(),
+  invoiceDate: Joi.string(),
+  from: Joi.string(),
+  to: Joi.string(),
+  units: Joi.number().integer(),
+  amount: inr,
+  fileName: Joi.string(),
+  uploadedAt: at,
+  status: Joi.string().valid('CHECKING', 'MATCHED', 'MISMATCH'),
+  resolved: Joi.boolean().description('FarmX finance reviewed the mismatch'),
+  mismatch: Joi.string().allow(null),
+  sold: Joi.object({ units: Joi.number().integer(), amount: inr, unpriced: Joi.number().integer() }),
+  heldRuns: Joi.array().items(Joi.string()).description('run numbers held by this invoice'),
+}).meta({ className: 'VendorTaxInvoice' });
+
+const taxInvoice = Joi.object({
+  id,
+  invNo: Joi.string(),
+  vendorId: id,
+  number: Joi.string(),
+  invoiceDate: at,
+  fromDay: at,
+  toDay: at,
+  units: Joi.number().integer(),
+  amountPaise: paise,
+  fileName: Joi.string().allow(null),
+  fileSha256: Joi.string().allow(null),
+  status: Joi.string().valid('CHECKING', 'MATCHED', 'MISMATCH', 'RESOLVED'),
+  soldUnits: Joi.number().integer(),
+  soldPaise: paise,
+  unpriced: Joi.number().integer(),
+  mismatch: Joi.string().allow(null),
+  holdNote: Joi.string().allow(null),
+  heldRunIds: Joi.array().items(id),
+  heldPayables: Joi.number().integer(),
+  paidRunIds: Joi.array().items(id),
+  uploadedBy: id,
+  checkedAt: at.allow(null),
+  resolvedBy: id.allow(null),
+  resolvedAt: at.allow(null),
+  resolveNote: Joi.string().allow(null),
+  version: Joi.number().integer(),
+  createdAt: at,
+  updatedAt: at,
+}).meta({ className: 'TaxInvoice' });
+
+export const SETTLEMENT_VENDOR_DOCS = {
+  summary: vdoc('Settlement summary', '#79: settled, pending, in transit, reversals and deductions this month, and the next payout (masked account).', 'vendor_finance.view', vendorSummary, { errors: [] }),
+  runs: vdoc('Payout runs', '#80: daily payout runs, newest first. TDS / TCS are null (not computed by FarmX yet).', 'vendor_finance.view', vendorRun, { paginated: true }),
+  run: vdoc('Payout run', '#81: one run with its status steps (staff notes are never shown). Another vendor\'s run answers 404.', 'vendor_finance.view', vendorRunDetail, { errors: [404] }),
+  statement: vdoc('Monthly statement', '#82: opening, sales, reversals, deductions, payouts and closing of an IST month; sales by product (top 20).', 'vendor_finance.view', vendorStatement, { errors: [422] }),
+  deductions: vdoc('Deductions', '#83: approved and applied deductions raised in the month (GST documents: not available yet).', 'vendor_finance.view', Joi.array().items(vendorDeduction), { errors: [422] }),
+  uploadInvoice: vdoc(
+    'Upload a tax invoice',
+    '#84: the invoice for a period (≤ 92 days), the file uploaded first with `POST /v1/upload?purpose=vendor_document`. Checked at once against sales of the period: units equal and total within the tolerance → MATCHED; otherwise MISMATCH and your UNPAID runs holding those sales (and the sales not in a run yet) go on hold until FarmX finance reviews it. Sales not priced yet → CHECKING (no hold). 409 `DUPLICATE_INVOICE`.',
+    'vendor_finance.manage',
+    vendorInvoice,
+    { status: 201, write: true, errors: [409, 422] },
+  ),
+  invoices: vdoc('Tax invoices', '#85: your invoices with the check result and the runs each holds.', 'vendor_finance.view', vendorInvoice, { paginated: true }),
+  document: vdoc(
+    'Download a settlement document',
+    '#86: `statement-YYYY-MM` (the month as a PDF), a statement FarmX issued to you, or one of your uploaded tax invoices. Streamed by vendor-service (no storage link).',
+    'vendor_finance.view',
+    undefined,
+    { errors: [404] },
+  ),
+} satisfies Record<string, RouteDocs>;
+
+export const SETTLEMENT_INVOICE_DOCS = {
+  list: doc('Vendor tax invoices', 'D-79 invoice-mismatch queue: filter `status=MISMATCH` (or CHECKING to re-check after pricing).', 'settlements.view', taxInvoice, { paginated: true }),
+  get: doc('Vendor tax invoice', 'With the run numbers it holds.', 'settlements.view', taxInvoice.keys({ heldRunNos: Joi.array().items(Joi.string()) })),
+  file: doc('Vendor tax invoice file', 'The uploaded file, streamed (no storage link).', 'settlements.view', undefined, { errors: [404] }),
+  recheck: doc('Re-check a tax invoice', 'CHECKING → MATCHED or MISMATCH once the period\'s sales are priced (a mismatch holds, as on upload).', 'settlements.manage', taxInvoice, { write: true }),
+  resolve: doc(
+    'Resolve a tax-invoice mismatch',
+    'MISMATCH → RESOLVED with a reason (corrected invoice, credit note, accepted gap). `releaseRuns: true` gives back exactly what this invoice held (runs to their previous status, payables to ACCRUED); runs paid meanwhile stay paid. Manual and audited; the vendor is told.',
+    'settlements.approve',
+    taxInvoice.keys({ released: Joi.object({ runs: Joi.number().integer(), payables: Joi.number().integer() }) }),
+    { money: true },
   ),
 } satisfies Record<string, RouteDocs>;

@@ -521,4 +521,32 @@ describe.skipIf(DB_URL === undefined)('D-60 quality-service against Postgres', (
       db.$executeRaw`DELETE FROM quality_audit_logs WHERE "targetId" = ${indCoaId}::uuid`,
     ).rejects.toThrow();
   });
+
+  it('D-78 · dashboard cards + trend, COA list product + manufacturer', async () => {
+    const day = new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
+    const d = data<{
+      kpis: Record<string, number | null>;
+      trend: { day: string; approved: number; rejected: number }[];
+      resultMix: { verdict: string; count: number }[];
+      workflow: Record<string, number>;
+      byCategory: null;
+    }>(await call(app, 'GET', `/quality/dashboard?from=${day}&to=${day}&warehouseId=${W1}`, head));
+    expect(d.trend).toHaveLength(1);
+    expect(d.kpis.approved).toBeGreaterThanOrEqual(2);
+    expect(d.kpis.approved).toBe(d.trend[0]?.approved);
+    expect(d.kpis.recallsYtd).toBeGreaterThanOrEqual(1);
+    expect(d.kpis.openIncidents).toBeNull();
+    expect(d.resultMix.map((r) => r.verdict)).toEqual(['PASS', 'FAIL', 'PENDING']);
+    expect(d.resultMix.find((r) => r.verdict === 'FAIL')?.count).toBeGreaterThanOrEqual(1);
+    expect(Object.keys(d.workflow)).toEqual(['received', 'sampling', 'testing', 'review']);
+    expect(d.byCategory).toBeNull();
+    const wide = await call(app, 'GET', '/quality/dashboard?from=2026-01-01&to=2026-12-01', head);
+    expect(wide.statusCode).toBe(422);
+    const coas = data<{ batchId: string | null; product: { sku: string } | null; manufacturer: string | null }[]>(
+      await call(app, 'GET', '/quality/coas?limit=50', head),
+    );
+    const linked = coas.find((c) => c.batchId !== null);
+    expect(linked?.product?.sku).toBe(variant.sku);
+    expect(linked?.manufacturer).toBe(variant.brandName);
+  });
 });

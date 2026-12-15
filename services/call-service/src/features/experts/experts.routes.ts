@@ -53,6 +53,9 @@ const profileFields = {
   maxPerDay: Joi.number().integer().min(1).max(48),
   priority: Joi.number().integer().min(0).max(10),
   isBookable: Joi.boolean(),
+  // D-79 P9: vendor field reps (SALES_REP only) and their back-up rep of the same vendor.
+  vendorId: ID.allow(null),
+  backupExpertId: ID.allow(null),
 };
 
 const createBody = Joi.object<CreateExpertInput>({

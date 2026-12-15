@@ -129,6 +129,34 @@ export const updatePromotionSchema = {
   }).min(2),
 };
 
+/** D-79 P8 internal: a promotion owned by another service (vendor liquidation). */
+const SOURCE = Joi.string()
+  .trim()
+  .pattern(/^[a-z]+:[A-Za-z0-9-]{1,50}$/)
+  .required();
+const ACTOR = Joi.string().guid().required();
+export const bySourceSchema = {
+  params: Joi.object({ sourceRef: SOURCE }),
+  body: Joi.object({
+    actorUserId: ACTOR,
+    activate: Joi.boolean().default(true),
+    promotion: createPromotionSchema.body.fork(['reason'], (s) => s.forbidden()).required(),
+  }),
+};
+export const sourceStatusSchema = {
+  params: Joi.object({ sourceRef: SOURCE }),
+  body: Joi.object({
+    actorUserId: ACTOR,
+    to: Joi.string().valid('ACTIVE', 'PAUSED', 'ARCHIVED').required(),
+    reason: REASON.required(),
+  }),
+};
+export const sourceUsageSchema = {
+  body: Joi.object({
+    sourceRefs: Joi.array().items(Joi.string().max(60)).max(100).unique().required(),
+  }),
+};
+
 export const statusSchema = {
   ...idParams,
   body: Joi.object({

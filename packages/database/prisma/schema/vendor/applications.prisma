@@ -1,0 +1,154 @@
+// D-79 vendor-service `applications`: public vendor onboarding (#21–35). An applicant has no FarmX
+// account: a 30-minute HMAC session (issued on create and after a resume-link + mobile OTP) carries
+// the application id. KYC data is kept indefinitely (user rule 2026-12-14), even for incomplete or
+// abandoned applications; it is erased only on the applicant's written request (staff, SoD).
+// Every approve / return / reject is a staff action with a reason; KYC entry and the decision are
+// made by two different people (409 SOD_VIOLATION).
+
+/// One vendor application. DRAFT → SUBMITTED → IN_REVIEW ⇄ RETURNED → APPROVING → APPROVED;
+/// IN_REVIEW → REJECTED; DRAFT idle → ABANDONED (resumable); APPROVING → IN_REVIEW after a roll back.
+model VndApplication {
+  id                    String    @id @default(uuid(7)) @db.Uuid
+  /// VAP-YYMM-NNNNN
+  appNo                 String    @unique @db.VarChar(20)
+  status                String    @default("DRAFT") @db.VarChar(12)
+  companyName           String    @db.VarChar(160)
+  registeredAddress     String    @db.VarChar(500)
+  companyEmail          String    @db.VarChar(254)
+  /// As typed by the applicant (uppercase); duplicates are checked against vendor profiles
+  gstin                 String    @db.Char(15)
+  contactName           String    @db.VarChar(120)
+  /// The resume link and application emails go here
+  contactEmail          String    @db.VarChar(254)
+  /// E.164 (+91…): the OTP phone; changing it clears mobileVerifiedAt
+  mobile                String    @db.VarChar(16)
+  categoryIds           String[]  @db.Uuid
+  signatoryName         String?   @db.VarChar(120)
+  /// Last 4 digits only; the full Aadhaar number is never sent or stored
+  signatoryAadhaarLast4 String?   @db.Char(4)
+  mobileVerifiedAt      DateTime?
+  /// Reviewer-typed KYC (no OCR): staff A types / verifies, staff B decides
+  pan                   String?   @db.Char(10)
+  cin                   String?   @db.VarChar(21)
+  /// GSTIN as read from the certificate by the reviewer
+  kycGstin              String?   @db.Char(15)
+  stateCode             String?   @db.Char(2)
+  legalName             String?   @db.VarChar(160)
+  /// Reviewer-typed { line1, line2?, city, district?, pinCode, state } from the GST certificate
+  address               Json?
+  kycNote               String?   @db.VarChar(500)
+  kycEnteredBy          String?   @db.Uuid
+  kycEnteredAt          DateTime?
+  identityConfirmedBy   String?   @db.Uuid
+  identityConfirmedAt   DateTime?
+  consentAt             DateTime?
+  consentIp             String?   @db.VarChar(45)
+  submittedAt           DateTime?
+  reviewStartedAt       DateTime?
+  reviewStartedBy       String?   @db.Uuid
+  returnedAt            DateTime?
+  returnNote            String?   @db.VarChar(1000)
+  decidedBy             String?   @db.Uuid
+  decidedAt             DateTime?
+  decisionReason        String?   @db.VarChar(1000)
+  /// Reapply: the rejected application this one continues
+  previousId            String?   @db.Uuid
+  /// = warehouse_vendors.id once the approval saga created it
+  vendorId              String?   @db.Uuid
+  sagaId                String?   @db.Uuid
+  /// The one live resume link (a newer link replaces it); consumed only by a verified OTP
+  resumeJti             String?   @db.VarChar(32)
+  resumeExpiresAt       DateTime?
+  /// Bumped on every resume: older applicant sessions stop working
+  sessionNo             Int       @default(0)
+  lastActivityAt        DateTime  @default(now())
+  /// Written erasure request recorded by one staff member; another one erases (SoD)
+  erasureRequestedBy    String?   @db.Uuid
+  erasureRequestedAt    DateTime?
+  erasureRef            String?   @db.VarChar(120)
+  /// Erased on the applicant's written request (fields blanked, files deleted, row kept)
+  erasedAt              DateTime?
+  erasedBy              String?   @db.Uuid
+  version               Int       @default(0)
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([status, submittedAt, id])
+  @@index([gstin])
+  @@index([mobile, lastActivityAt])
+  @@index([contactEmail, lastActivityAt])
+  @@index([status, lastActivityAt])
+  @@map("vendor_applications")
+}
+
+/// A file on an application: KYC document (#28) or certification (#30). Replaced files stay (history).
+model VndApplicationDocument {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  applicationId String    @db.Uuid
+  /// DOCUMENT · CERTIFICATION
+  kind          String    @db.VarChar(16)
+  /// vendor_document_types.key
+  type          String    @db.VarChar(40)
+  label         String?   @db.VarChar(120)
+  /// Certificate / licence number (certifications)
+  number        String?   @db.VarChar(60)
+  validUntil    DateTime? @db.Date
+  /// media private key (vendor_kyc)
+  fileKey       String    @db.VarChar(300)
+  fileName      String    @db.VarChar(200)
+  fileSha256    String?   @db.Char(64)
+  mime          String    @db.VarChar(60)
+  size          Int
+  /// UPLOADED · ACCEPTED · RETURNED · REPLACED · REMOVED · ERASED
+  status        String    @default("UPLOADED") @db.VarChar(10)
+  /// Reviewer: "pages 2 and 3 are missing"
+  problem       String?   @db.VarChar(300)
+  returnReason  String?   @db.VarChar(500)
+  replacesId    String?   @db.Uuid
+  reviewedBy    String?   @db.Uuid
+  reviewedAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([applicationId, status])
+  @@map("vendor_application_documents")
+}
+
+/// A registry check (GSTIN portal, MCA, drug licence register …) recorded by staff with its source and
+/// time. Application review (#32 tracker) and the monthly vendor registry task (#111). Entry ≠ sign-off.
+model VndRegistryCheck {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  applicationId String?   @db.Uuid
+  vendorId      String?   @db.Uuid
+  /// GSTIN · CIN · PAN · DRUG_LICENCE · FSSAI · OTHER
+  check         String    @db.VarChar(20)
+  /// Where it was checked (portal name / URL)
+  source        String    @db.VarChar(200)
+  /// PASS · FAIL · PENDING
+  result        String    @db.VarChar(8)
+  note          String?   @db.VarChar(500)
+  checkedAt     DateTime
+  enteredBy     String    @db.Uuid
+  signedOffBy   String?   @db.Uuid
+  signedOffAt   DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([applicationId, createdAt])
+  @@index([vendorId, createdAt])
+  @@map("vendor_registry_checks")
+}
+
+/// #35: a vendor user acknowledged the Listing Guide / verification terms (version + time + IP).
+model VndAcknowledgement {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  vendorId        String   @db.Uuid
+  userId          String   @db.Uuid
+  /// LISTING_GUIDE · VERIFICATION_TERMS
+  documentKey     String   @db.VarChar(40)
+  documentVersion String   @db.VarChar(20)
+  ip              String?  @db.VarChar(45)
+  acknowledgedAt  DateTime @default(now())
+
+  @@unique([vendorId, userId, documentKey, documentVersion])
+  @@map("vendor_acknowledgements")
+}

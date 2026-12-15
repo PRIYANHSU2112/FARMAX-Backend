@@ -82,6 +82,11 @@ export const restockRoutes =
           ),
       );
     app.get(
+      '/stock/restock-requests/kpis',
+      { schema: { ...V.kpisQuery, ...routeDocs(D.kpis) }, preHandler: r('inventory.view') },
+      async (req) => ok(await svc(req).requestKpis(callerOf(req), pick(req.query as Q, ['warehouseId', 'month'] as const))),
+    );
+    app.get(
       '/stock/restock-requests',
       { schema: { ...V.listQuery, ...routeDocs(D.list) }, preHandler: r('inventory.view') },
       async (req) => {
@@ -89,7 +94,10 @@ export const restockRoutes =
         return pageBody(
           await svc(req).list(
             callerOf(req),
-            pick(q, ['month', 'status', 'type', 'warehouseId'] as const),
+            {
+              ...pick(q, ['month', 'status', 'type', 'warehouseId', 'priority', 'q'] as const),
+              ...((q.mine as unknown) === true ? { mine: true } : {}),
+            },
             paging(q),
           ),
         );
@@ -150,6 +158,7 @@ export const restockRoutes =
           'q',
           'from',
           'to',
+          'type',
         ] as const);
         const direction = q.direction === 'in' || q.direction === 'out' ? q.direction : undefined;
         return pageBody(
@@ -228,6 +237,14 @@ export const restockRoutes =
           preHandler: w('inventory.restock_approve'),
         },
         async (req) => ok(await svc(req).decide(callerOf(req), id(req), false, req.body)),
+      );
+      app.post<{ Body: { note: string } }>(
+        '/stock/restock-requests/:id/send-back',
+        {
+          schema: { ...V.rejectSchema, ...routeDocs(D.sendBack) },
+          preHandler: w('inventory.restock_approve'),
+        },
+        async (req) => ok(await svc(req).sendBack(callerOf(req), id(req), req.body.note)),
       );
     }
   };

@@ -17,10 +17,14 @@ export const queueConnection = (url: string): ConnectionOptions => {
   };
 };
 
-export interface VendorJob {
-  name: 'price-payable';
-  data: { titleEventId: string };
-}
+export type VendorJob =
+  | { name: 'price-payable'; data: { titleEventId: string } }
+  /** D-79: a saga run (backstop of the in-process kick). */
+  | { name: 'saga-run'; data: { sagaId: string } }
+  /** D-79 P5: parse + validate a product-information file. */
+  | { name: 'product-info-parse'; data: { uploadId: string } }
+  /** D-79 P10: build one report export (#102). */
+  | { name: 'report-export'; data: { exportId: string } };
 
 /** Cron of the daily run: one minute after the IST cut-off (`HH:mm`), so in-flight pricing commits. */
 export const runCron = (cutoff: string): string => {
@@ -34,7 +38,17 @@ export const runCron = (cutoff: string): string => {
  * early or double run is a no-op; Redis only schedules.
  *   price-payable     3 s after a title event   read title facts, price → ACCRUED / ON_HOLD
  *   vendor-sweeper    every 15 min              stuck PENDING_PRICING + exposure alert (once a day)
+ *                                               + P6 dispatches / PO drafts the warehouse has not taken yet
  *   settlement-run    cut-off + 1 min IST       daily run per vendor (DRAFT)
+ *   saga-run          backstop after a kick     D-79 saga pass (idempotent steps)
+ *   product-info-parse right after an upload    D-79 P5 parse + validate the file (the sweeper retries stuck ones)
+ *   vendor-daily      00:05 IST                 D-79 licence coverage recompute (expiry passes at midnight) + idle drafts → ABANDONED
+ *                                               + P4 agreement expiry / term-end reminders + licence 90/60/30 reminders
+ *                                               + P6 quotations past their validity → EXPIRED
+ *   vendor-monthly    1st 06:00 IST             D-79 #111 registry-check task per ACTIVE vendor + P4 scorecard rollup (previous month)
+ *   vendor-insights   02:30 IST                 D-79 P10 order geo + sales rollups (full on Sundays) → replenishment suggestions
+ *   report-export     right after a request     D-79 P10 build one export (the sweeper retries lost / crashed ones,
+ *                                               starts due report schedules and drops files past 24 h)
  */
 export class JobsRuntime {
   private queue: Queue | undefined;
@@ -47,6 +61,9 @@ export class JobsRuntime {
     const connection = queueConnection(config.REDIS_QUEUE_URL);
     this.queue = new Queue(JOBS_QUEUE, { connection, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
     await this.queue.upsertJobScheduler('vendor-sweeper', { every: 15 * 60_000 }, { name: 'vendor-sweeper' });
+    await this.queue.upsertJobScheduler('vendor-daily', { pattern: '5 0 * * *', tz: 'Asia/Kolkata' }, { name: 'vendor-daily' });
+    await this.queue.upsertJobScheduler('vendor-monthly', { pattern: '0 6 1 * *', tz: 'Asia/Kolkata' }, { name: 'vendor-monthly' });
+    await this.queue.upsertJobScheduler('vendor-insights', { pattern: '30 2 * * *', tz: 'Asia/Kolkata' }, { name: 'vendor-insights' });
     await this.queue.upsertJobScheduler('settlement-run', { pattern: runCron(config.SETTLEMENT_CUTOFF_IST), tz: 'Asia/Kolkata' }, { name: 'settlement-run' });
     this.worker = new Worker(
       JOBS_QUEUE,
@@ -57,7 +74,30 @@ export class JobsRuntime {
             return c.settlementPayables.priceByTitle((job.data as { titleEventId: string }).titleEventId);
           case 'vendor-sweeper':
             await c.settlementPayables.pricingSweep();
+            await c.sagasService.sweep();
+            await c.productInfoService.parseStuck();
+            await c.purchaseOrdersService.retryDispatches();
+            await c.quotationsService.retryPos();
+            await c.reportsService.sweep();
             return c.settlementPayees.exposureCheck();
+          case 'product-info-parse':
+            return c.productInfoService.parse((job.data as { uploadId: string }).uploadId);
+          case 'report-export':
+            return c.reportsService.run((job.data as { exportId: string }).exportId);
+          case 'vendor-insights':
+            await c.settlementSales.nightly();
+            return c.demandService.replenishAll();
+          case 'saga-run':
+            return c.sagasService.run((job.data as { sagaId: string }).sagaId);
+          case 'vendor-daily':
+            await c.applicationsService.abandonIdle();
+            await c.profilesService.dailyRecompute();
+            await c.agreementsService.daily();
+            await c.quotationsService.expire();
+            return c.licencesService.reminders();
+          case 'vendor-monthly':
+            await c.tasksService.monthlyRegistryTasks();
+            return c.scorecardService.rollup();
           case 'settlement-run':
             return c.settlementRuns.generateDue();
           default:

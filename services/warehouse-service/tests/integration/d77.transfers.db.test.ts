@@ -276,6 +276,23 @@ describe.skipIf(DB_URL === undefined)('D-77 W12 transfers (Postgres)', () => {
     expect(tl.documents).toHaveLength(2);
     const k = data<Record<string, number>>(await call(app, 'GET', `/wms/stock/transfers/kpis?warehouseId=${D.id}`, admin));
     expect(k.receivedToday).toBeGreaterThanOrEqual(1);
+    // D-78 C47 / N17
+    expect(k.total).toBeGreaterThanOrEqual(1);
+    expect(k.completed).toBeGreaterThanOrEqual(1);
+    expect((k as unknown as { delta: { basis: string } }).delta.basis).toBe('PREVIOUS_PERIOD');
+    const row = data<{ id: string; type: string; itemsCount: number; firstProduct: { sku: string } | null }[]>(
+      await call(app, 'GET', `/wms/stock/transfers?warehouseId=${D.id}&type=REFILL`, admin),
+    ).find((x) => x.id === tr.id);
+    expect(row).toMatchObject({ type: 'REFILL', itemsCount: 1 });
+    expect(row?.firstProduct?.sku).toBeTruthy();
+    expect(data<unknown[]>(await call(app, 'GET', `/wms/stock/transfers?warehouseId=${D.id}&type=ENGINE`, admin)).some((x) => (x as { id: string }).id === tr.id)).toBe(false);
+    const an = data<{ trend: { inUnits: number }[]; byType: { type: string }[]; topProducts: unknown[]; byWarehouse: { warehouse: { id: string } }[] }>(
+      await call(app, 'GET', `/wms/stock/transfers/analytics?warehouseId=${D.id}`, admin),
+    );
+    expect(an.trend.reduce((n, x) => n + x.inUnits, 0)).toBeGreaterThan(0);
+    expect(an.byType.map((x) => x.type)).toContain('REFILL');
+    expect(an.byWarehouse.map((x) => x.warehouse.id)).toContain(S.id);
+    expect((await call(app, 'GET', `/wms/stock/transfers/kpis?from=2026-02-01&to=2026-01-01`, admin)).statusCode).toBe(422);
   });
 
   it('cancel before departure: stock back to its bin, request re-opens; 10 parallel cancels → 1', async () => {

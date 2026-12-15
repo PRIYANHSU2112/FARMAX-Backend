@@ -1,0 +1,86 @@
+// D-79 P10 vendor insights (vendor-service): replenishment suggestions, report exports (private
+// bytes, 24 h) and report schedules. Sales rollups live with settlement (it owns the payables).
+
+/// #95–97 Replenishment suggestion per node (nightly): 4-week forecast − sellable stock at the node.
+/// Accept creates a DRAFT FORECAST quotation; reject needs a reason. Older OPEN rows → EXPIRED.
+model VndReplenishment {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  vendorId     String    @db.Uuid
+  warehouseId  String    @db.Uuid
+  node         String    @db.VarChar(120)
+  variantId    String    @db.Uuid
+  item         String    @db.VarChar(200)
+  suggestedQty Int
+  forecastQty  Int
+  stockQty     Int
+  reason       String    @db.VarChar(300)
+  /// OPEN · ACCEPTED · REJECTED · EXPIRED
+  status       String    @default("OPEN") @db.VarChar(10)
+  /// IST day of the run that made it
+  runDay       DateTime  @db.Date
+  quotationId  String?   @db.Uuid
+  decidedBy    String?   @db.Uuid
+  decidedAt    DateTime?
+  rejectReason String?   @db.VarChar(500)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([vendorId, warehouseId, variantId, runDay])
+  @@index([vendorId, status, createdAt(sort: Desc), id])
+  @@index([status, runDay])
+  @@map("vendor_replenishments")
+}
+
+/// #102–103 Report export job. The file is kept here (never in a public bucket) for 24 h and
+/// streamed through an authenticated, vendor-checked route; a cleanup job drops expired bytes.
+model VndReportExport {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  vendorId    String    @db.Uuid
+  reportKey   String    @db.VarChar(40)
+  /// XLSX · PDF
+  format      String    @db.VarChar(4)
+  params      Json
+  /// QUEUED · RUNNING · READY · FAILED · EXPIRED
+  status      String    @default("QUEUED") @db.VarChar(8)
+  /// null = made by a schedule
+  requestedBy String?   @db.Uuid
+  scheduleId  String?   @db.Uuid
+  fileName    String?   @db.VarChar(120)
+  mime        String?   @db.VarChar(100)
+  body        Bytes?
+  rowCount    Int?
+  error       String?   @db.VarChar(300)
+  attempts    Int       @default(0)
+  expiresAt   DateTime?
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([vendorId, reportKey, createdAt(sort: Desc)])
+  @@index([status, createdAt])
+  @@index([expiresAt])
+  @@map("vendor_report_exports")
+}
+
+/// #104–107 Scheduled report: recipients are this vendor's portal users or its company email domain.
+model VndReportSchedule {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  vendorId   String    @db.Uuid
+  reportKey  String    @db.VarChar(40)
+  /// DAILY · WEEKLY · MONTHLY (07:00 IST; weekly on Monday, monthly on the 1st)
+  frequency  String    @db.VarChar(8)
+  format     String    @db.VarChar(4)
+  recipients String[]
+  /// Recipients whose last email bounced (from notification-service; empty until it reports bounces)
+  bounced    String[]  @default([])
+  nextRunAt  DateTime
+  lastRunAt  DateTime?
+  createdBy  String    @db.Uuid
+  version    Int       @default(0)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([vendorId, createdAt])
+  @@index([nextRunAt])
+  @@map("vendor_report_schedules")
+}

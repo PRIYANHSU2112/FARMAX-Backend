@@ -1,9 +1,20 @@
 import type { SlaRow } from '@farmx/common/metrics';
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
+
+import { type InboxFilter, type InboxRow, inboxSql } from '../approvals/index.js';
 import type { Cradle } from '@fastify/awilix';
 import type { WarehouseScope } from '../../middleware/access.js';
 
+export interface RequestFilter {
+  month?: string;
+  status?: string;
+  type?: string;
+  warehouseId?: string;
+  priority?: string;
+  createdBy?: string;
+  q?: string;
+}
 const REQUEST = {
   id: true,
   requestNo: true,
@@ -14,6 +25,7 @@ const REQUEST = {
   requiredBy: true,
   periodMonth: true,
   notes: true,
+  priority: true,
   status: true,
   createdBy: true,
   submittedAt: true,
@@ -196,6 +208,35 @@ export class RestockRepository {
     return new Map(rows.map((r) => [r.id, r.poNo ?? '']));
   }
 
+  /** D-79 P6: the PO made from one vendor quotation (`vq:<id>`). */
+  requestBySource(sourceRef: string): Promise<RequestRow | null> {
+    return withPrismaErrors(() =>
+      this.db.wmsRestockRequest.findUnique({ where: { sourceRef }, select: REQUEST }),
+    );
+  }
+
+  /**
+   * D-79 P6 vendor PO list (index vendorId, createdAt DESC): submitted POs plus drafts made from
+   * the vendor's quotations; keyset on id after (createdAt, id) DESC; limit + 1 rows.
+   */
+  vendorRequests(vendorId: string, q: { limit: number; cursor?: string; status?: string }) {
+    return withPrismaErrors(() =>
+      this.db.wmsRestockRequest.findMany({
+        where: {
+          vendorId,
+          type: 'PROCUREMENT',
+          ...(q.status === undefined
+            ? { OR: [{ status: { not: 'DRAFT' } }, { sourceRef: { not: null } }] }
+            : { status: q.status as RequestRow['status'] }),
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: q.limit + 1,
+        ...(q.cursor === undefined ? {} : { cursor: { id: q.cursor }, skip: 1 }),
+        select: REQUEST,
+      }),
+    );
+  }
+
   async lockRequest(tx: Tx, id: string): Promise<RequestRow | null> {
     await tx.$queryRaw`SELECT 1 FROM "warehouse_restock_requests" WHERE "id" = ${id}::uuid FOR UPDATE`;
     return this.request(id, tx);
@@ -239,11 +280,14 @@ export class RestockRepository {
     });
   }
 
-  private requestsWhere(
-    scope: WarehouseScope,
-    q: { month?: string; status?: string; type?: string; warehouseId?: string },
-  ): Prisma.WmsRestockRequestWhereInput {
+  private requestsWhere(scope: WarehouseScope, q: RequestFilter): Prisma.WmsRestockRequestWhereInput {
+    const term = q.q?.trim().toUpperCase();
     return {
+      ...(q.priority === undefined ? {} : { priority: q.priority }),
+      ...(q.createdBy === undefined ? {} : { createdBy: q.createdBy }),
+      ...(term === undefined || term === ''
+        ? {}
+        : { AND: [{ OR: [{ requestNo: { startsWith: term } }, { poNo: { startsWith: term } }] }] }),
       ...(q.warehouseId !== undefined
         ? { OR: [{ destWarehouseId: q.warehouseId }, { sourceWarehouseId: q.warehouseId }] }
         : scope === 'ALL'
@@ -262,15 +306,7 @@ export class RestockRepository {
 
   requests(
     scope: WarehouseScope,
-    q: {
-      month?: string;
-      status?: string;
-      type?: string;
-      warehouseId?: string;
-      cursor?: string;
-      limit: number;
-      offset: number | null;
-    },
+    q: RequestFilter & { cursor?: string; limit: number; offset: number | null },
   ) {
     return withPrismaErrors(() =>
       this.db.wmsRestockRequest.findMany({
@@ -287,13 +323,61 @@ export class RestockRepository {
   }
 
   /** Exact count up to 10,001 (numbered pager). */
-  countRequests(
-    scope: WarehouseScope,
-    q: { month?: string; status?: string; type?: string; warehouseId?: string },
-  ) {
+  countRequests(scope: WarehouseScope, q: RequestFilter) {
     return withPrismaErrors(() =>
       this.db.wmsRestockRequest.count({ where: this.requestsWhere(scope, q), take: 10_001 }),
     );
+  }
+
+  /** D-78 C32: ETA of the newest shipment of each transfer request. */
+  async etaByRequest(ids: readonly string[]): Promise<Map<string, Date | null>> {
+    if (ids.length === 0) return new Map();
+    const rows = await this.db.wmsTransfer.findMany({
+      where: { restockRequestId: { in: [...ids] } },
+      select: { restockRequestId: true, etaAt: true },
+      orderBy: { dispatchedAt: 'asc' },
+    });
+    return new Map(rows.map((r) => [r.restockRequestId ?? '', r.etaAt]));
+  }
+
+  /** D-78 N16: request + PO figures of one plan month (scope = destination warehouses). */
+  async requestKpis(scope: WarehouseScope, warehouseId: string | undefined, month: Date, prevMonth: Date) {
+    const wh =
+      warehouseId !== undefined
+        ? Prisma.sql`AND r."destWarehouseId" = ${warehouseId}::uuid`
+        : scope === 'ALL'
+          ? Prisma.empty
+          : Prisma.sql`AND r."destWarehouseId" = ANY(${[...scope]}::uuid[])`;
+    const rows = await withPrismaErrors(
+      () => this.db.$queryRaw<
+        {
+          total: number; draft: number; underReview: number; approved: number; rejected: number; previous: number;
+          created: number; inTransit: number; received: number; cancelled: number; expectedNext7d: number; pendingValue: string;
+        }[]
+      >`
+        SELECT
+          count(*) FILTER (WHERE m)::int AS "total",
+          count(*) FILTER (WHERE m AND s = 'DRAFT')::int AS "draft",
+          count(*) FILTER (WHERE m AND s = 'PENDING_APPROVAL')::int AS "underReview",
+          count(*) FILTER (WHERE m AND s IN ('APPROVED','IN_TRANSIT','PARTIALLY_RECEIVED','RECEIVED','CLOSED'))::int AS "approved",
+          count(*) FILTER (WHERE m AND s = 'REJECTED')::int AS "rejected",
+          count(*) FILTER (WHERE NOT m)::int AS "previous",
+          count(*) FILTER (WHERE m AND "poNo" IS NOT NULL)::int AS "created",
+          count(*) FILTER (WHERE m AND "poNo" IS NOT NULL AND s IN ('IN_TRANSIT','PARTIALLY_RECEIVED'))::int AS "inTransit",
+          count(*) FILTER (WHERE m AND "poNo" IS NOT NULL AND s IN ('RECEIVED','CLOSED'))::int AS "received",
+          count(*) FILTER (WHERE m AND "poNo" IS NOT NULL AND s = 'CANCELLED')::int AS "cancelled",
+          count(*) FILTER (WHERE s IN ('APPROVED','IN_TRANSIT','PARTIALLY_RECEIVED') AND "requiredBy" >= CURRENT_DATE AND "requiredBy" < CURRENT_DATE + 7)::int AS "expectedNext7d",
+          COALESCE(sum(value) FILTER (WHERE m AND s = 'PENDING_APPROVAL'), 0)::text AS "pendingValue"
+        FROM (
+          SELECT r."status"::text AS s, r."poNo", r."requiredBy", r."periodMonth" = ${month}::date AS m,
+            (SELECT sum(l."requestedQty" * l."unitPrice") FROM "warehouse_restock_lines" l WHERE l."requestId" = r."id") AS value
+          FROM "warehouse_restock_requests" r
+          WHERE (r."periodMonth" IN (${month}::date, ${prevMonth}::date)
+            OR r."status"::text IN ('APPROVED','IN_TRANSIT','PARTIALLY_RECEIVED')) ${wh}
+        ) x
+        WHERE true`,
+    );
+    return rows[0];
   }
 
   transfer(id: string, tx?: Tx): Promise<TransferRow | null> {
@@ -442,6 +526,8 @@ export class RestockRepository {
       to?: Date;
       cursor?: string;
       limit: number;
+      /** D-78 C47: REFILL (from a restock request) or the origin (MANUAL · RULE · ENGINE). */
+      type?: string;
     },
   ) {
     const own =
@@ -469,6 +555,11 @@ export class RestockRepository {
             q.q === undefined ? {} : { trNo: { startsWith: q.q.toUpperCase() } },
             q.from === undefined ? {} : { createdAt: { gte: q.from } },
             q.to === undefined ? {} : { createdAt: { lt: q.to } },
+            q.type === undefined
+              ? {}
+              : q.type === 'REFILL'
+                ? { restockRequestId: { not: null } }
+                : { restockRequestId: null, origin: q.type },
           ],
           ...(q.status === undefined ? {} : { status: q.status as TransferRow['status'] }),
           ...(q.cursor === undefined ? {} : { id: { lt: q.cursor } }),
@@ -488,5 +579,15 @@ export class RestockRepository {
       WHERE t."status" IN ('PICKING', 'READY', 'IN_TRANSIT', 'PARTIALLY_RECEIVED') AND COALESCE(t."etaAt", now()) <= ${until}
       ${warehouseIds === 'ALL' ? Prisma.empty : Prisma.sql`AND t."destWarehouseId" = ANY(${[...warehouseIds]}::uuid[])`}
       GROUP BY 1, 2`;
+  }
+
+  /** D-78 N03: the caller's requests in the approvals inbox. */
+  inboxRows(f: InboxFilter, take: number): Promise<InboxRow[]> {
+    return this.db.$queryRaw<InboxRow[]>(inboxSql(Prisma.sql`SELECT 'RESTOCK'::text AS subject, q."id", q."requestNo" AS "refNo",
+        ('Refill request · ' || q."type"::text) AS title, q."submittedBy" AS "requestedBy", q."submittedAt" AS "requestedAt",
+        (CASE q."status"::text WHEN 'PENDING_APPROVAL' THEN 'PENDING' WHEN 'REJECTED' THEN 'REJECTED' WHEN 'CANCELLED' THEN 'CANCELLED'
+          WHEN 'DRAFT' THEN 'REJECTED' ELSE 'APPROVED' END) AS status,
+        q."decidedAt", q."destWarehouseId" AS "warehouseId", ('stock/restock-requests/' || q."id") AS "deepLink"
+      FROM "warehouse_restock_requests" q WHERE q."submittedBy" IS NOT NULL`, f, take));
   }
 }

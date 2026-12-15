@@ -4,12 +4,19 @@ import type { Cradle } from '@fastify/awilix';
 
 import type { Caller } from '../../middleware/guards.js';
 import { num } from '../../middleware/http.js';
-import { type Paging, decodeCursor, toPageResult } from '../../middleware/paging.js';
+import { type Paging, decodeCursor, offsetOf, toPageResult } from '../../middleware/paging.js';
 import { dayBounds, localTime } from '../../middleware/time.js';
 import { isOverlapViolation } from '../docks/index.js';
 import type { WarehouseRecord } from '../warehouses/index.js';
 import type { AsnRow } from './gate.registers.repository.js';
-import { formatRegNo, maskMobile, normalizeRegNo } from './gate.rules.js';
+import {
+  ASN_HOLD_REASONS,
+  GATE_DOC_OF,
+  type VendorDocType,
+  formatRegNo,
+  maskMobile,
+  normalizeRegNo,
+} from './gate.rules.js';
 import type { DocumentInput } from './gate.shipments.service.js';
 import { conflict, isDuplicate } from './gate.support.js';
 
@@ -36,6 +43,16 @@ export interface AsnInput {
     uom?: string | null;
     ownerType?: 'FARMX' | 'SOR' | 'JIT' | null;
     description?: string | null;
+  }[];
+  /** D-79 P6: the vendor's papers for this dispatch (vendor portal only), PENDING gate documents. */
+  documents?: {
+    type: VendorDocType;
+    docNo?: string | null;
+    validUntil?: string | null;
+    fileKey: string;
+    fileName: string;
+    size: number;
+    mime: string;
   }[];
 }
 
@@ -74,6 +91,44 @@ const ACTION: Record<string, string> = {
   CANCELLED: 'VIEW',
 };
 
+/** D-78 list tabs → statuses (ON_HOLD is the hold flag, ALL is no filter). */
+export const ASN_TABS = {
+  ASN_SUBMITTED: ['RECEIVED'],
+  UNDER_VERIFICATION: ['PENDING', 'UNMATCHED'],
+  VERIFIED: ['MATCHED'],
+  EXPECTED: ['PARTIALLY_CONVERTED', 'CONVERTED'],
+} as const;
+export type AsnTab = keyof typeof ASN_TABS | 'ALL' | 'ON_HOLD';
+
+const DOC_STATE_LABEL = {
+  DOCS_PENDING: 'Docs pending',
+  LR_PENDING: 'LR pending',
+  IN_TRANSIT: 'In transit',
+  READY: 'Ready',
+} as const;
+/** Minimum gap between two reminders about the same ASN / PO. */
+const REMINDER_GAP_MS = 30 * 60_000;
+const CLOSED = ['CANCELLED', 'CONVERTED'];
+
+type Fact = Record<string, unknown>;
+const str = (v: unknown) => (typeof v === 'string' ? v : null);
+/** Timeline text of an ASN audit row (D-78 N04). */
+const TIMELINE: Record<string, (after: Fact) => string> = {
+  'gate.asn_received': (a) =>
+    a.source === 'VENDOR_API' ? 'ASN submitted by the vendor' : 'ASN recorded',
+  'gate.asn_matched': (a) => (a.result === 'MATCHED' ? 'PO matched' : 'PO match failed'),
+  'gate.asn_document_requested': (a) =>
+    `${(str(a.docType) ?? 'Document').replaceAll('_', ' ')} requested`,
+  'gate.asn_document_attached': (a) =>
+    `${(str(a.docType) ?? 'Document').replaceAll('_', ' ')} attached`,
+  'gate.asn_linked': () => 'Linked to a shipment',
+  'gate.asn_converted': () => 'Shipment created',
+  'gate.asn_reminder_sent': () => 'Reminder sent to the vendor',
+  'gate.asn_held': () => 'Placed on hold',
+  'gate.asn_hold_released': () => 'Hold released',
+  'gate.asn_correction_requested': () => 'Correction requested from the vendor',
+};
+
 /**
  * Vendor ASN (W5.12, D-62): staff entry now, vendor portal / EDI later (internal API, idempotent
  * on vendor + ASN ref). Matching locks the PO (approved procurement request) and checks vendor,
@@ -91,6 +146,8 @@ export class GateAsnService {
       | 'restockService'
       | 'runInTransaction'
       | 'gateRepository'
+      | 'auditService'
+      | 'authClient'
     >,
   ) {}
 
@@ -101,10 +158,21 @@ export class GateAsnService {
     return this.deps.gateSupport;
   }
 
-  private view(a: AsnRow, w: Pick<WarehouseRecord, 'timezone'>) {
+  /** `hasLr`: an LR copy is on file (see `asnsWithLr`). */
+  private view(a: AsnRow, w: Pick<WarehouseRecord, 'timezone'>, hasLr = false) {
     const expectedUnits = a.lines.reduce((n, l) => n + l.qty, 0);
     const converted = a.lines.reduce((n, l) => n + l.convertedQty, 0);
     const issues = (a.matchIssues ?? []) as unknown as MatchIssue[];
+    const onHold = a.holdAt !== null;
+    // D-78: "Verified" = matched to its PO, documents in, not on hold.
+    const verified = a.status === 'MATCHED' && !a.awaitingDocuments && !onHold;
+    const documentState: keyof typeof DOC_STATE_LABEL = a.awaitingDocuments
+      ? 'DOCS_PENDING'
+      : a.is3pl && !hasLr
+        ? 'LR_PENDING'
+        : a.status === 'CONVERTED' || a.status === 'PARTIALLY_CONVERTED'
+          ? 'IN_TRANSIT'
+          : 'READY';
     return {
       id: a.id,
       asnRef: a.vendorAsnRef,
@@ -121,8 +189,32 @@ export class GateAsnService {
       declaredNetKg: a.declaredNetKg === null ? null : num(a.declaredNetKg),
       dockBookingId: a.dockBookingId,
       status: a.status,
-      statusLabel: STATUS_LABEL[a.status] ?? a.status,
+      statusLabel: verified ? 'Verified' : (STATUS_LABEL[a.status] ?? a.status),
       action: ACTION[a.status] ?? 'VIEW',
+      verified,
+      documentState,
+      documentStateLabel: DOC_STATE_LABEL[documentState],
+      hold: {
+        active: onHold,
+        reason: a.holdReason,
+        reasonLabel:
+          a.holdReason === null
+            ? null
+            : ((ASN_HOLD_REASONS as Record<string, string | undefined>)[a.holdReason] ?? a.holdReason),
+        note: a.holdNote,
+        at: a.holdAt?.toISOString() ?? null,
+        by: a.holdBy,
+      },
+      // The vendor channel (portal / e-mail delivery) is Future: the reminder is recorded only.
+      reminder: {
+        lastAt: a.lastReminderAt?.toISOString() ?? null,
+        count: a.reminderCount,
+        delivery: 'NOT_AVAILABLE' as const,
+      },
+      correction:
+        a.correctionRequestedAt === null
+          ? null
+          : { requestedAt: a.correctionRequestedAt.toISOString(), note: a.correctionNote },
       source: a.source,
       notes: a.notes,
       // D-74 W5.02 / W5.12 review header
@@ -183,12 +275,16 @@ export class GateAsnService {
     const w = await this.support.warehouse(caller, warehouseId, 'gate.view');
     const d = date ?? this.support.today(w).date;
     const b = dayBounds(d, w.timezone);
-    const m = await this.repo.asnCounts(w.id, b.from, b.to);
+    const [m, verified] = await Promise.all([
+      this.repo.asnCounts(w.id, b.from, b.to),
+      this.repo.verifiedAsnCount(w.id, b.from, b.to),
+    ]);
     const n = (...s: string[]) => s.reduce((x, k) => x + (m.get(k) ?? 0), 0);
     return {
       date: d,
       received: { value: n(...Object.keys(STATUS_LABEL)), caption: 'Today' },
       matched: { value: n('MATCHED'), caption: 'PO validated' },
+      verified: { value: verified, caption: 'Ready for gate entry' },
       unmatched: { value: n('UNMATCHED', 'PENDING', 'RECEIVED'), caption: 'Review required' },
       converted: { value: n('CONVERTED', 'PARTIALLY_CONVERTED'), caption: 'Shipment created' },
     };
@@ -196,32 +292,260 @@ export class GateAsnService {
 
   async list(
     caller: Caller,
-    q: { warehouseId: string; status?: string; q?: string; from?: string; to?: string },
+    q: {
+      warehouseId: string;
+      status?: string;
+      tab?: AsnTab;
+      q?: string;
+      from?: string;
+      to?: string;
+    },
     p: Paging,
   ) {
     const w = await this.support.warehouse(caller, q.warehouseId, 'gate.view');
-    const c = decodeCursor(p.cursor);
+    const offset = offsetOf(p);
+    const c = offset === null ? decodeCursor(p.cursor) : null;
     const after = c === null ? null : { at: new Date(String(c[0])), id: String(c[1]) };
-    const rows = await this.repo.listAsns(
-      {
-        warehouseId: w.id,
-        ...(q.status === undefined ? {} : { status: q.status }),
-        ...(q.q === undefined ? {} : { q: q.q }),
-        ...(q.from === undefined ? {} : { from: dayBounds(q.from, w.timezone).from }),
-        ...(q.to === undefined ? {} : { to: dayBounds(q.to, w.timezone).to }),
-      },
-      after,
-      p.limit,
-    );
-    const page = toPageResult(rows, p, (r) => [r.createdAt.toISOString(), r.id]);
-    return { ...page, items: page.items.map((a) => this.view(a, w)) };
+    const tab = q.tab ?? 'ALL';
+    const filters = {
+      warehouseId: w.id,
+      ...(q.status === undefined ? {} : { status: q.status }),
+      ...(tab === 'ALL' ? {} : tab === 'ON_HOLD' ? { onHold: true } : { statuses: ASN_TABS[tab] }),
+      ...(q.q === undefined ? {} : { q: q.q }),
+      ...(q.from === undefined ? {} : { from: dayBounds(q.from, w.timezone).from }),
+      ...(q.to === undefined ? {} : { to: dayBounds(q.to, w.timezone).to }),
+    };
+    const [rows, total] = await Promise.all([
+      this.repo.listAsns(filters, after, p.limit, offset),
+      offset === null ? undefined : this.repo.countAsns(filters),
+    ]);
+    const page = toPageResult(rows, p, (r) => [r.createdAt.toISOString(), r.id], total);
+    const lr = await this.repo.asnsWithLr(page.items.filter((a) => a.is3pl).map((a) => a.id));
+    return { ...page, items: page.items.map((a) => this.view(a, w, lr.has(a.id))) };
+  }
+
+  /** One ASN as the API shows it (LR lookup only for a 3PL consignment). */
+  private async one(a: AsnRow, w: Pick<WarehouseRecord, 'timezone'>) {
+    return this.view(a, w, a.is3pl && (await this.repo.asnsWithLr([a.id])).has(a.id));
   }
 
   async get(caller: Caller, id: string) {
     const a = await this.repo.asn(id);
     if (a === null) throw new NotFoundError('ASN');
     const w = await this.support.warehouse(caller, a.warehouseId, 'gate.view');
-    return this.view(a, w);
+    return this.one(a, w);
+  }
+
+  // ── D-78: timeline, vendor reminder, hold before arrival, correction request ──
+
+  /** N04: the ASN's audit trail, oldest first, with who did it and the next step. */
+  async timeline(caller: Caller, id: string) {
+    const a = await this.repo.asn(id);
+    if (a === null) throw new NotFoundError('ASN');
+    await this.support.warehouse(caller, a.warehouseId, 'gate.view');
+    const rows = (await this.deps.auditService.forTargets([id], null, 200))
+      .filter((r) => r.targetType === 'asn')
+      .reverse();
+    const names = await this.deps.authClient
+      .contacts(rows.flatMap((r) => (r.actorUserId === null ? [] : [r.actorUserId])))
+      .catch(() => new Map<string, { fullName: string }>());
+    const onHold = a.holdAt !== null;
+    const next = onHold
+      ? 'Release the hold'
+      : a.correctionRequestedAt !== null
+        ? 'Wait for the vendor correction, then match the PO again'
+        : a.status === 'RECEIVED' || a.status === 'UNMATCHED' || a.status === 'PENDING'
+          ? 'Match the ASN to its purchase order'
+          : a.status === 'MATCHED'
+            ? a.awaitingDocuments
+              ? 'Collect the pending documents'
+              : 'Create the inbound shipment'
+            : a.status === 'PARTIALLY_CONVERTED'
+              ? 'Create a shipment for the remaining lines'
+              : a.status === 'CONVERTED'
+                ? 'Record arrival at the gate'
+                : null;
+    return {
+      asnId: a.id,
+      asnRef: a.vendorAsnRef,
+      items: rows.map((r) => {
+        const after = (r.after ?? {}) as Fact;
+        return {
+          id: r.id,
+          type: r.action.replace('gate.asn_', '').toUpperCase(),
+          label: TIMELINE[r.action]?.(after) ?? r.action,
+          at: r.createdAt.toISOString(),
+          by:
+            r.actorUserId === null
+              ? null
+              : { id: r.actorUserId, name: names.get(r.actorUserId)?.fullName ?? null },
+          note: r.reason ?? str(after.note),
+        };
+      }),
+      next: next === null ? null : { label: next, deepLink: `/gate/asns/${a.id}` },
+    };
+  }
+
+  /** Locks the ASN, refuses a closed one, runs `change`, then returns the fresh view. */
+  private async mutate(
+    caller: Caller,
+    id: string,
+    key: string,
+    change: (tx: Tx, a: AsnRow) => Promise<void>,
+  ) {
+    const a0 = await this.repo.asn(id);
+    if (a0 === null) throw new NotFoundError('ASN');
+    const w = await this.support.warehouse(caller, a0.warehouseId, key);
+    await this.deps.runInTransaction(async (tx) => {
+      const a = await this.repo.lockAsn(tx, id);
+      if (a === null) throw new NotFoundError('ASN');
+      if (CLOSED.includes(a.status))
+        throw conflict('STALE_STATE', `The ASN is ${a.status.toLowerCase()}`, { status: a.status });
+      await change(tx, a);
+    });
+    await this.support.bump(w.id);
+    return this.get(caller, id);
+  }
+
+  /**
+   * N30: reminder to the vendor about an ASN (pending documents, correction). Recorded with its
+   * channel and message; delivery itself (vendor portal / e-mail) is Future.
+   */
+  remind(caller: Caller, id: string, input: { channel: string; message?: string | null }) {
+    return this.mutate(caller, id, 'gate.operate', async (tx, a) => {
+      const now = new Date();
+      if (a.lastReminderAt !== null && now.getTime() - a.lastReminderAt.getTime() < REMINDER_GAP_MS)
+        throw conflict('REMINDER_TOO_SOON', 'A reminder was sent in the last 30 minutes', {
+          lastReminderAt: a.lastReminderAt.toISOString(),
+        });
+      await this.repo.updateAsn(tx, id, { lastReminderAt: now, reminderCount: { increment: 1 } });
+      await this.support.audit(
+        tx,
+        caller,
+        'gate.asn_reminder_sent',
+        'asn',
+        id,
+        { channel: input.channel, vendorId: a.vendorId },
+        null,
+        input.message ?? null,
+      );
+    });
+  }
+
+  /**
+   * Figma E03: reminder to the vendor of an open PO that has no ASN yet. Nothing to update on the
+   * PO (restock owns it): the audit row is the record and the 30-minute guard reads it back.
+   */
+  async remindPurchaseOrder(
+    caller: Caller,
+    input: { warehouseId: string; restockRequestId: string; channel: string; message?: string | null },
+  ) {
+    const w = await this.support.warehouse(caller, input.warehouseId, 'gate.operate');
+    const sentAt = await this.deps.runInTransaction(async (tx) => {
+      const po = await this.deps.restockService.lockProcurement(tx, input.restockRequestId);
+      if (po?.type !== 'PROCUREMENT' || po.destWarehouseId !== w.id)
+        throw new ValidationError([
+          { path: 'body.restockRequestId', message: 'is not a purchase order of this warehouse' },
+        ]);
+      if (po.status !== 'APPROVED' && po.status !== 'PARTIALLY_RECEIVED')
+        throw conflict('PO_NOT_OPEN', `${po.requestNo} is not approved / open`, { status: po.status });
+      const last = (await this.deps.auditService.forTargets([po.id], null, 50)).find(
+        (r) => r.action === 'gate.asn_reminder_sent',
+      );
+      const now = new Date();
+      if (last !== undefined && now.getTime() - last.createdAt.getTime() < REMINDER_GAP_MS)
+        throw conflict('REMINDER_TOO_SOON', 'A reminder was sent in the last 30 minutes', {
+          lastReminderAt: last.createdAt.toISOString(),
+        });
+      await this.support.audit(
+        tx,
+        caller,
+        'gate.asn_reminder_sent',
+        'restock_request',
+        po.id,
+        { channel: input.channel, vendorId: po.vendorId, poNo: po.requestNo },
+        null,
+        input.message ?? null,
+      );
+      return { at: now, poNo: po.requestNo, vendorId: po.vendorId };
+    });
+    return {
+      restockRequestId: input.restockRequestId,
+      poNo: sentAt.poNo,
+      vendorId: sentAt.vendorId,
+      channel: input.channel,
+      sentAt: sentAt.at.toISOString(),
+      delivery: 'NOT_AVAILABLE' as const,
+    };
+  }
+
+  /** N31: hold an ASN before arrival (no shipment can be made from it until released). */
+  hold(caller: Caller, id: string, input: { reasonCode: string; note?: string | null }) {
+    return this.mutate(caller, id, 'gate.approve', async (tx, a) => {
+      if (a.holdAt !== null) throw conflict('ALREADY_ON_HOLD', 'The ASN is already on hold');
+      await this.repo.updateAsn(tx, id, {
+        holdReason: input.reasonCode,
+        holdNote: input.note ?? null,
+        holdAt: new Date(),
+        holdBy: caller.userId,
+      });
+      await this.support.audit(
+        tx,
+        caller,
+        'gate.asn_held',
+        'asn',
+        id,
+        { reasonCode: input.reasonCode },
+        null,
+        input.note ?? null,
+      );
+    });
+  }
+
+  /** N32: release the hold (the audit trail keeps who held it and why). */
+  releaseHold(caller: Caller, id: string, note: string | null) {
+    return this.mutate(caller, id, 'gate.approve', async (tx, a) => {
+      if (a.holdAt === null) throw conflict('NOT_ON_HOLD', 'The ASN is not on hold');
+      await this.repo.updateAsn(tx, id, {
+        holdReason: null,
+        holdNote: null,
+        holdAt: null,
+        holdBy: null,
+      });
+      await this.support.audit(
+        tx,
+        caller,
+        'gate.asn_hold_released',
+        'asn',
+        id,
+        { reasonCode: a.holdReason },
+        null,
+        note,
+      );
+    });
+  }
+
+  /**
+   * N33: ask the vendor to correct the ASN. Blocks conversion until the ASN is matched again
+   * (the vendor channel is Future: staff re-match after the vendor confirms).
+   */
+  requestCorrection(caller: Caller, id: string, input: { note: string; fields?: string[] }) {
+    return this.mutate(caller, id, 'gate.operate', async (tx) => {
+      await this.repo.updateAsn(tx, id, {
+        correctionRequestedAt: new Date(),
+        correctionNote: input.note,
+      });
+      await this.support.audit(
+        tx,
+        caller,
+        'gate.asn_correction_requested',
+        'asn',
+        id,
+        { fields: input.fields ?? [] },
+        null,
+        input.note,
+      );
+    });
   }
 
   /**
@@ -338,6 +662,11 @@ export class GateAsnService {
         });
         if ((input.restockRequestId ?? null) !== null) {
           const m = await this.matchInTx(tx, a, input.restockRequestId ?? '');
+          // D-79 P6: a vendor-portal dispatch must fit its PO exactly (rolls the ASN back).
+          if (source === 'VENDOR_API' && m.issues.length > 0)
+            throw conflict('ASN_NOT_MATCHED', m.issues.map((i) => i.message).join('; '), {
+              issues: m.issues,
+            });
           await this.repo.updateAsn(tx, a.id, {
             restockRequestId: input.restockRequestId,
             restockRequestNo: m.poNo,
@@ -345,6 +674,24 @@ export class GateAsnService {
             matchIssues: m.issues as unknown as object,
           });
         }
+        for (const d of input.documents ?? [])
+          await this.deps.gateRepository.createDocument(tx, {
+            shipmentId: a.id,
+            asnId: a.id,
+            warehouseId: w.id,
+            gateEntryId: null,
+            docType: GATE_DOC_OF[d.type],
+            refNo: d.docNo ?? null,
+            validUntil:
+              (d.validUntil ?? null) === null ? null : new Date(`${d.validUntil ?? ''}T00:00:00.000Z`),
+            mediaKey: d.fileKey,
+            fileName: d.fileName,
+            sizeBytes: d.size,
+            contentType: d.mime,
+            required: false,
+            note: d.type === 'GOODS_ON_APPROVAL' ? 'Goods-on-approval note (vendor)' : 'From the vendor portal',
+            uploadedBy: null,
+          });
         await this.support.audit(tx, caller, 'gate.asn_received', 'asn', a.id, {
           vendorAsnRef: a.vendorAsnRef,
           vendorId: vendor.id,
@@ -360,7 +707,7 @@ export class GateAsnService {
     } catch (error) {
       if (isDuplicate(error)) {
         const prev = await this.repo.asnByRef(vendor.id, input.vendorAsnRef.trim().toUpperCase());
-        if (prev !== null && source === 'VENDOR_API') return this.view(prev, w);
+        if (prev !== null && source === 'VENDOR_API') return this.one(prev, w);
         throw conflict('DUPLICATE_ASN', `ASN ${input.vendorAsnRef} of this vendor already exists`, {
           id: prev?.id ?? null,
         });
@@ -394,6 +741,9 @@ export class GateAsnService {
         restockRequestNo: m.poNo,
         status: m.issues.length === 0 ? 'MATCHED' : 'UNMATCHED',
         matchIssues: m.issues as unknown as object,
+        // D-78: a re-match closes an open correction request.
+        correctionRequestedAt: null,
+        correctionNote: null,
       });
       await this.support.audit(tx, caller, 'gate.asn_matched', 'asn', id, {
         restockRequestId,
@@ -422,7 +772,14 @@ export class GateAsnService {
     const a = await this.repo.asn(id);
     if (a === null) throw new NotFoundError('ASN');
     if (a.status === 'CANCELLED') throw conflict('STALE_STATE', 'The ASN is cancelled');
-    return this.deps.gateShipments.attachAsnDocument(caller, a, input);
+    const doc = await this.deps.gateShipments.attachAsnDocument(caller, a, input);
+    // D-78 timeline: the document audit row targets the document, so the ASN gets its own.
+    await this.deps.runInTransaction((tx) =>
+      this.support.audit(tx, caller, 'gate.asn_document_attached', 'asn', id, {
+        docType: input.docType,
+      }),
+    );
+    return doc;
   }
 
   /** Asks the vendor for a document (flag + audit; the vendor channel is Future). */
@@ -453,6 +810,7 @@ export class GateAsnService {
       if (a === null) throw new NotFoundError('ASN');
       if (a.status === 'CANCELLED' || a.status === 'CONVERTED')
         throw conflict('STALE_STATE', 'The ASN is closed', { status: a.status });
+      this.assertFree(a);
       const s = await this.deps.gateRepository.lockShipment(tx, shipmentId);
       if (s?.warehouseId !== a.warehouseId) throw new NotFoundError('Inbound shipment');
       if (s.vendorId !== a.vendorId)
@@ -480,6 +838,16 @@ export class GateAsnService {
     });
     await this.support.bump(w.id);
     return this.get(caller, id);
+  }
+
+  /** D-78: no shipment from an ASN that is on hold or waiting for a vendor correction. */
+  private assertFree(a: AsnRow): void {
+    if (a.holdAt !== null)
+      throw conflict('ASN_ON_HOLD', 'The ASN is on hold; release it first', {
+        holdReason: a.holdReason,
+      });
+    if (a.correctionRequestedAt !== null)
+      throw conflict('CORRECTION_PENDING', 'A vendor correction is pending; match the ASN again');
   }
 
   async convert(caller: Caller, id: string, input: ConvertInput) {
@@ -525,6 +893,7 @@ export class GateAsnService {
           throw conflict('ASN_NOT_MATCHED', 'Match the ASN to its purchase order first', {
             status: a.status,
           });
+        this.assertFree(a);
         for (const p of pick) {
           const l = a.lines.find((x) => x.lineNo === p.lineNo);
           if (l === undefined || p.qty > l.qty - l.convertedQty)

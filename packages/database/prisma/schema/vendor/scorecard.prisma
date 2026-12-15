@@ -1,0 +1,18 @@
+// D-79 P4 vendor-service `scorecard` (#108).
+
+/// Monthly scorecard of one vendor (#108): 7 measures, score 0–100, grade. Written by the monthly
+/// rollup (1st of the month, previous month) or a staff re-run; the portal reads the last six.
+model VndScorecardMonth {
+  vendorId   String   @db.Uuid
+  /// YYYY-MM (IST)
+  month      String   @db.Char(7)
+  /// [{ key, label, value | null, target, unit, higherIsBetter }]
+  measures   Json
+  score      Int?
+  grade      String?  @db.Char(1)
+  computedAt DateTime @default(now())
+
+  @@id([vendorId, month])
+  @@index([month, grade])
+  @@map("vendor_scorecard_months")
+}

@@ -57,8 +57,19 @@ export class FulfilmentPackingSetup {
   async stations(caller: Caller, q: { warehouseId?: string; active?: boolean }) {
     const scope = this.deps.fulfilmentQueries.scope(caller, q.warehouseId);
     const rows = await this.repo.stations(scope, q);
-    const load = await this.repo.stationLoad(rows.map((r) => r.id));
-    return { items: rows.map((r) => this.stationView(r, load.get(r.id) ?? 0)) };
+    const [load, packers] = await Promise.all([this.repo.stationLoad(rows.map((r) => r.id)), this.repo.stationPackers(rows.map((r) => r.id))]);
+    const names = await this.deps.authClient.contacts([...new Set(packers.values())]).catch(() => new Map<string, { fullName: string | null }>());
+    return {
+      items: rows.map((r) => {
+        const packer = packers.get(r.id);
+        const packing = load.get(r.id) ?? 0;
+        return {
+          ...this.stationView(r, packing),
+          state: packing > 0 ? 'ACTIVE' : 'IDLE',
+          currentPacker: packer === undefined ? null : { id: packer, name: names.get(packer)?.fullName ?? null },
+        };
+      }),
+    };
   }
 
   async createStation(caller: Caller, input: { warehouseId: string; code: string; name: string; coldCapable?: boolean; note?: string | null }) {

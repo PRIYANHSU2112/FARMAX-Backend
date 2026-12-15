@@ -242,6 +242,9 @@ export const entryView = (
       declaredNetKg: unknown;
       invoiceNetKg?: unknown;
     } | null;
+    /** D-78 seal check: who verified it and a short-lived link to the photo. */
+    sealVerifierName?: string | null;
+    sealPhotoUrl?: string | null;
   },
 ) => ({
   id: e.id,
@@ -332,11 +335,27 @@ export const entryView = (
           statusDetail: BLOCK_STATUS_DETAIL[e.blockReason] ?? 'Awaiting resolution',
           nextAction: 'Re-verify before issuing gate pass',
         },
+  // D-78 arrival check-in + seal verification
+  transporterName: e.transporterName,
+  appointmentId: e.appointmentId,
+  seal: {
+    no: e.sealNo,
+    condition: e.sealCondition,
+    hasPhoto: e.sealPhotoKey !== null,
+    photoUrl: extra.sealPhotoUrl ?? null,
+    verifiedBy:
+      e.sealVerifiedBy === null
+        ? null
+        : { id: e.sealVerifiedBy, name: extra.sealVerifierName ?? null },
+    verifiedAt: iso(e.sealVerifiedAt),
+  },
   hold:
     e.holdReason === null
       ? null
       : {
           reason: e.holdReason,
+          varianceType: e.holdVarianceType,
+          varianceReason: e.holdVarianceReason,
           note: e.holdNote,
           at: iso(e.heldAt),
           resolution: e.holdResolution,

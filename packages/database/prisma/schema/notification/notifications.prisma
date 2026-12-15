@@ -24,6 +24,12 @@ enum NotificationCategory {
   SYSTEM
   /// News feed, disease alerts, knowledge (opt-out; farm-service content events).
   CONTENT
+  /// D-78 C55 warehouse staff categories (opt-out).
+  STOCK
+  TRANSFER
+  RECEIVING
+  DISPATCH
+  ADJUSTMENT
 }
 
 /// D-74 warehouse inbox tabs: ALERT / ANNOUNCEMENT / INFO (everything else).

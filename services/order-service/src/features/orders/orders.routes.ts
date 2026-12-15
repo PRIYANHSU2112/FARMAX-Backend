@@ -25,6 +25,7 @@ import {
   complianceRejectSchema,
   cancelUnpaidSchema,
   directOrderSchema,
+  directQuoteSchema,
   shortageRefundSchema,
   cancelLinesSchema,
   internalDeliverySchema,
@@ -37,6 +38,7 @@ import {
   searchDocsSchema,
   statusesSchema,
   loyaltyFactsSchema,
+  orderGeoSchema,
   orderHistorySchema,
   salesReportSchema,
 } from './orders.validation.js';
@@ -170,6 +172,12 @@ export const ordersInternalRoutes: FastifyPluginAsync = async (app) => {
     async (req) =>
       ok({ orders: await req.diScope.resolve('ordersMetricsService').orderCount(req.query) }),
   );
+  // D-79 P10 vendor-service territory off-take: farm id + delivery district only.
+  app.post<{ Body: { ids: string[] } }>(
+    '/geo',
+    { schema: { hide: true, ...orderGeoSchema }, onRequest: [guard] },
+    async (req) => ok(await req.diScope.resolve('ordersSearchRepository').geo(req.body.ids)),
+  );
   app.get<{ Params: { userId: string } }>(
     '/users/:userId/order-history',
     { schema: { hide: true, ...orderHistorySchema }, onRequest: [guard] },
@@ -186,6 +194,12 @@ export const ordersInternalRoutes: FastifyPluginAsync = async (app) => {
     '/direct',
     { schema: { hide: true, ...directOrderSchema }, onRequest: [guard] },
     async (req) => ok(await svc(req).placeDirect(req.body, ctx(req))),
+  );
+  // D-79 P9 call-service assisted order: the checkout price (list → membership → offers) of explicit lines.
+  app.post<{
+    Body: { userId: string; farmId: string; lines: { variantId: string; qty: number }[] };
+  }>('/quote', { schema: { hide: true, ...directQuoteSchema }, onRequest: [guard] }, async (req) =>
+    ok(await svc(req).quoteDirect(req.body)),
   );
   // D-63: stop an unpaid cycle order; refund a prescription line that may not ship.
   app.post<{ Params: IdParams; Body: { userId: string; reasonCode: string } }>(

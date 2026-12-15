@@ -86,6 +86,7 @@ export class FulfilmentDelivery {
       | 'fulfilmentSettings'
       | 'fulfilmentExceptions'
       | 'mediaClient'
+      | 'assetsService'
       | 'orderClient'
       | 'config'
       | 'runInTransaction'
@@ -818,7 +819,30 @@ export class FulfilmentDelivery {
     ];
     const urls = await this.deps.mediaClient.signRead(keys);
     const weigh = await this.deps.dispatchService.weighSlipOf(shipmentId);
+    // D-78 C46: what came back, what was refused, and the (prepaid) payment.
+    const [returnedAssets, [order]] = await Promise.all([
+      this.deps.assetsService.returnedOfShipment(s.id),
+      this.repo.ordersByIds([s.orderId]),
+    ]);
+    const received = new Map(((pod.receivedLines ?? []) as { lineNo: number; qty: number }[]).map((l) => [l.lineNo, l.qty]));
+    const rejectedLines = s.lines.flatMap((l) => {
+      const qty = received.get(l.lineNo);
+      return qty === undefined || qty >= l.packedQty ? [] : [{ lineNo: l.lineNo, variantId: l.variantId, sentQty: l.packedQty, receivedQty: qty, rejectedQty: l.packedQty - qty }];
+    });
+    const paid = order?.paymentStatus === 'PAID';
     return {
+      returnedAssets,
+      rejectedLines,
+      payment:
+        order === undefined
+          ? null
+          : {
+              orderValue: order.grandTotal.toFixed(2),
+              // Prepaid only: a PAID order owes nothing; other states are settled in order-service.
+              paid: paid ? order.grandTotal.toFixed(2) : null,
+              balance: paid ? '0.00' : null,
+              status: order.paymentStatus,
+            },
       shipmentId,
       delivered: true,
       receiverName: pod.receiverName,

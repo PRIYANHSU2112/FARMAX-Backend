@@ -2,6 +2,10 @@ import type { SlaRow } from '@farmx/common/metrics';
 import { ConflictError } from '@farmx/common/errors';
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
+
+import { type InboxFilter, type InboxRow, inboxSql } from '../approvals/index.js';
+
+import { type StatusMap, type TeamTaskCount, type TeamTaskFilter, type TeamTaskRow, rawOf, teamTaskCountSql, teamTaskSql } from '../team/index.js';
 import type { Cradle } from '@fastify/awilix';
 
 import { OPEN_STATUSES, type TaskKind, type TaskStatus } from './floor.rules.js';
@@ -31,9 +35,20 @@ export interface TaskFilter {
   to?: Date;
   after?: [string, string];
   limit: number;
+  /** D-78: task or CN number prefix; numbered page. */
+  q?: string;
+  offset?: number;
 }
 
 /** Only place that touches the floor tables (D-74 W8). */
+const FLOOR_STATUS: StatusMap = {
+  OPEN: ['OPEN', 'ASSIGNED'],
+  IN_PROGRESS: ['IN_PROGRESS'],
+  NEEDS_REVIEW: ['PENDING_APPROVAL'],
+  DONE: ['DONE'],
+  CANCELLED: ['CANCELLED'],
+};
+
 export class FloorRepository {
   private readonly db: Cradle['db'];
 
@@ -92,20 +107,30 @@ export class FloorRepository {
     return (tx ?? this.db).wmsFloorTask.findMany({ where: { receiptId, kind: 'PUTAWAY' } });
   }
 
+  private taskWhere(scope: Scope, f: Omit<TaskFilter, 'after' | 'limit' | 'offset'>): Prisma.WmsFloorTaskWhereInput {
+    const q = f.q?.trim().toUpperCase();
+    return {
+      ...inScope(scope, f.warehouseId),
+      kind: f.kind,
+      ...(f.statuses === undefined ? {} : { status: { in: [...f.statuses] } }),
+      ...(f.storageClass === undefined ? {} : { storageClass: f.storageClass }),
+      ...(f.receiptId === undefined ? {} : { receiptId: f.receiptId }),
+      ...(f.batchIds === undefined ? {} : { batchId: { in: [...f.batchIds] } }),
+      ...(f.assigneeId === undefined ? {} : { assigneeId: f.assigneeId }),
+      ...(f.from === undefined
+        ? {}
+        : { createdAt: { gte: f.from, ...(f.to === undefined ? {} : { lt: f.to }) } }),
+      ...(q === undefined || q === ''
+        ? {}
+        : { AND: [{ OR: [{ taskNo: { startsWith: q } }, { cnNo: { startsWith: q } }] }] }),
+    };
+  }
+
   list(scope: Scope, f: TaskFilter): Promise<TaskRow[]> {
     return withPrismaErrors(() =>
       this.db.wmsFloorTask.findMany({
         where: {
-          ...inScope(scope, f.warehouseId),
-          kind: f.kind,
-          ...(f.statuses === undefined ? {} : { status: { in: [...f.statuses] } }),
-          ...(f.storageClass === undefined ? {} : { storageClass: f.storageClass }),
-          ...(f.receiptId === undefined ? {} : { receiptId: f.receiptId }),
-          ...(f.batchIds === undefined ? {} : { batchId: { in: [...f.batchIds] } }),
-          ...(f.assigneeId === undefined ? {} : { assigneeId: f.assigneeId }),
-          ...(f.from === undefined
-            ? {}
-            : { createdAt: { gte: f.from, ...(f.to === undefined ? {} : { lt: f.to }) } }),
+          ...this.taskWhere(scope, f),
           ...(f.after === undefined
             ? {}
             : {
@@ -117,8 +142,28 @@ export class FloorRepository {
         },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: f.limit + 1,
+        ...(f.offset === undefined ? {} : { skip: f.offset }),
       }),
     );
+  }
+
+  countTasks(scope: Scope, f: Omit<TaskFilter, 'after' | 'limit' | 'offset'>): Promise<number> {
+    return this.db.wmsFloorTask.count({ where: this.taskWhere(scope, f), take: 10_001 });
+  }
+
+  /**
+   * D-78 C21: tasks finished today / yesterday (IST `dayStart`).
+   * shortcut: only tasks created in the last 30 days are counted, so the status + createdAt index serves it.
+   */
+  async doneCounts(scope: Scope, kind: TaskKind, warehouseId: string | undefined, dayStart: Date) {
+    const rows = await this.db.$queryRaw<{ today: number; yesterday: number }[]>`
+      SELECT count(*) FILTER (WHERE "completedAt" >= ${dayStart})::int AS "today",
+        count(*) FILTER (WHERE "completedAt" >= ${new Date(dayStart.getTime() - 86_400_000)} AND "completedAt" < ${dayStart})::int AS "yesterday"
+      FROM "warehouse_floor_tasks"
+      WHERE "kind" = ${kind}::"WmsFloorTaskKind" AND "status" = 'DONE'
+        AND "createdAt" >= ${new Date(dayStart.getTime() - 30 * 86_400_000)}
+      ${warehouseId !== undefined ? Prisma.sql`AND "warehouseId" = ${warehouseId}::uuid` : scope === 'ALL' ? Prisma.empty : Prisma.sql`AND "warehouseId" = ANY(${[...scope]}::uuid[])`}`;
+    return rows[0] ?? { today: 0, yesterday: 0 };
   }
 
   async summary(scope: Scope, kind: TaskKind, warehouseId?: string) {
@@ -130,6 +175,7 @@ export class FloorRepository {
         ready: number;
         inProgress: number;
         pendingApproval: number;
+        exceptions: number;
       }[]
     >`
       SELECT count(*) FILTER (WHERE "status" = 'OPEN')::int AS "awaiting",
@@ -137,12 +183,21 @@ export class FloorRepository {
         count(*) FILTER (WHERE "assigneeId" IS NOT NULL)::int AS "assigned",
         count(*) FILTER (WHERE "scannedQty" < "qty" AND "status" IN ('ASSIGNED', 'IN_PROGRESS'))::int AS "ready",
         count(*) FILTER (WHERE "status" = 'IN_PROGRESS')::int AS "inProgress",
-        count(*) FILTER (WHERE "status" = 'PENDING_APPROVAL')::int AS "pendingApproval"
+        count(*) FILTER (WHERE "status" = 'PENDING_APPROVAL')::int AS "pendingApproval",
+        count(*) FILTER (WHERE "status" = 'PENDING_APPROVAL' OR "dueAt" < now())::int AS "exceptions"
       FROM "warehouse_floor_tasks"
       WHERE "kind" = ${kind}::"WmsFloorTaskKind" AND "status"::text = ANY(${OPEN}::text[])
       ${warehouseId !== undefined ? Prisma.sql`AND "warehouseId" = ${warehouseId}::uuid` : scope === 'ALL' ? Prisma.empty : Prisma.sql`AND "warehouseId" = ANY(${[...scope]}::uuid[])`}`;
     return (
-      rows[0] ?? { awaiting: 0, cold: 0, assigned: 0, ready: 0, inProgress: 0, pendingApproval: 0 }
+      rows[0] ?? {
+        awaiting: 0,
+        cold: 0,
+        assigned: 0,
+        ready: 0,
+        inProgress: 0,
+        pendingApproval: 0,
+        exceptions: 0,
+      }
     );
   }
 
@@ -206,6 +261,16 @@ export class FloorRepository {
       out.set(r.assigneeId, m);
     }
     return out;
+  }
+
+  /** D-78 C05: floor tasks each user finished since `since`. */
+  async doneSince(warehouseId: string, since: Date): Promise<Map<string, number>> {
+    const rows = await this.db.wmsFloorTask.groupBy({
+      by: ['assigneeId'],
+      where: { warehouseId, status: 'DONE', completedAt: { gte: since }, assigneeId: { not: null } },
+      _count: { _all: true },
+    });
+    return new Map(rows.flatMap((r) => (r.assigneeId === null ? [] : [[r.assigneeId, r._count._all] as const])));
   }
 
   /** The caller's open tasks + tasks finished since `since` (my tasks / my stats). */
@@ -370,5 +435,34 @@ export class FloorRepository {
         details: { reason: 'VERSION_CONFLICT' },
       });
     return tx.wmsPutawayStrategy.findUniqueOrThrow({ where: { warehouseId } });
+  }
+
+  // ── D-78 N01 / N02: put-away, replenishment and bin transfer tasks in the team task list ──
+  private teamTaskInner(f: TeamTaskFilter, kinds: readonly string[]): Prisma.Sql {
+    return Prisma.sql`SELECT f."id"::text AS "taskId", f."taskNo", f."kind"::text AS type,
+        ((CASE f."kind"::text WHEN 'PUTAWAY' THEN 'Put away ' WHEN 'REPLENISH' THEN 'Replenish ' ELSE 'Bin transfer ' END) || f."qty" || ' units') AS title,
+        COALESCE(f."cnNo", f."taskNo") AS "refNo", f."assigneeId"::text AS "assigneeId",
+        (CASE f."priority" WHEN 'URGENT' THEN 'URGENT' WHEN 'HIGH' THEN 'HIGH' ELSE 'STANDARD' END) AS priority,
+        (CASE f."status"::text WHEN 'IN_PROGRESS' THEN 'IN_PROGRESS' WHEN 'PENDING_APPROVAL' THEN 'NEEDS_REVIEW' WHEN 'DONE' THEN 'DONE' WHEN 'CANCELLED' THEN 'CANCELLED' ELSE 'OPEN' END) AS status,
+        f."dueAt", f."completedAt" AS "doneAt", f."createdAt", f."version", ('floor/tasks/' || f."id") AS "deepLink"
+      FROM "warehouse_floor_tasks" f
+      WHERE f."warehouseId" = ${f.warehouseId}::uuid AND f."kind"::text = ANY(${[...kinds]}::text[])
+        AND f."status"::text = ANY(${rawOf(FLOOR_STATUS, f.statuses)}::text[])`;
+  }
+  teamTasks(f: TeamTaskFilter, kinds: readonly string[], take: number): Promise<TeamTaskRow[]> {
+    return this.db.$queryRaw<TeamTaskRow[]>(teamTaskSql(this.teamTaskInner(f, kinds), f, take));
+  }
+  teamTaskCounts(f: TeamTaskFilter & { doneSince: Date }, soon: Date): Promise<TeamTaskCount[]> {
+    return this.db.$queryRaw<TeamTaskCount[]>(
+      teamTaskCountSql(this.teamTaskInner(f, ['PUTAWAY', 'REPLENISH', 'BIN_TRANSFER']), f.doneSince, soon),
+    );
+  }
+
+  /** D-78 N03: the caller's requests in the approvals inbox. */
+  inboxRows(f: InboxFilter, take: number): Promise<InboxRow[]> {
+    return this.db.$queryRaw<InboxRow[]>(inboxSql(Prisma.sql`SELECT 'PUTAWAY_OVERRIDE'::text AS subject, a."id", a."approvalNo" AS "refNo",
+        ('Put-away ' || lower(a."type") || ' · ' || a."reasonCode") AS title, a."requestedBy", a."createdAt" AS "requestedAt",
+        a."status"::text AS status, a."decidedAt", a."warehouseId", ('floor/approvals/' || a."id") AS "deepLink"
+      FROM "warehouse_floor_approvals" a`, f, take));
   }
 }

@@ -98,10 +98,11 @@ const day = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'A
 const time = new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', timeZone: 'Asia/Kolkata' });
 const dayText = (value: string) => day.format(new Date(`${value}T12:00:00+05:30`));
 
-const vendor = (advertiserId: string) => ({
+/** D-79: ads events carry vendorId (the advertiser's vendor; its own id while unlinked). */
+const vendor = (d: { advertiserId: string; vendorId?: string }) => ({
   kind: 'permission' as const,
   permission: 'vendor_ads.view',
-  vendorId: advertiserId,
+  vendorId: d.vendorId ?? d.advertiserId,
 });
 const bookingData = (bookingId: string, bookingNo: string) => ({
   entityType: 'ad_booking',
@@ -124,7 +125,7 @@ export const ADS_RULES: Readonly<Record<string, Rule>> = {
           category: tpl.category,
           priority: tpl.high === true ? 'HIGH' : 'NORMAL',
           app: 'VENDOR',
-          audience: vendor(d.advertiserId),
+          audience: vendor(d),
           channels: ['PUSH'],
           templateKey: tpl.key,
           vars: { bookingNo: d.bookingNo, reasons: reasons(d.codes) },
@@ -181,7 +182,7 @@ export const ADS_RULES: Readonly<Record<string, Rule>> = {
           category: 'ORDER',
           priority: 'HIGH',
           app: 'VENDOR',
-          audience: vendor(d.advertiserId),
+          audience: vendor(d),
           channels: ['PUSH'],
           templateKey: 'ads.hold_expiring',
           vars: { bookingNo: d.bookingNo, time: time.format(new Date(d.holdExpiresAt)) },
@@ -203,7 +204,7 @@ export const ADS_RULES: Readonly<Record<string, Rule>> = {
           category: 'ACCOUNT',
           priority: expired ? 'HIGH' : 'NORMAL',
           app: 'VENDOR',
-          audience: vendor(d.advertiserId),
+          audience: vendor(d),
           channels: ['PUSH'],
           templateKey: expired ? 'ads.licence_expired' : 'ads.licence_expiring',
           vars: {
@@ -261,7 +262,7 @@ export const ADS_RULES: Readonly<Record<string, Rule>> = {
           category: 'REFUND',
           priority: 'NORMAL',
           app: 'VENDOR',
-          audience: vendor(d.advertiserId),
+          audience: vendor(d),
           templateKey: key,
         },
       ];

@@ -73,12 +73,25 @@ export const mfaVerifySchema = {
       .trim()
       .max(20)
       .description('One of your recovery codes (single use)'),
+    method: Joi.string()
+      .valid('totp', 'sms')
+      .default('totp')
+      .description('D-79: \`sms\` = the code from /auth/mfa/sms/send (vendor accounts only)'),
   })
     .xor('code', 'recoveryCode')
     .messages({
       'object.xor': 'Send either code or recoveryCode',
       'object.missing': 'Send either code or recoveryCode',
     }),
+};
+
+/** D-79 #6: SMS code for an open MFA challenge (vendor accounts with a mobile number). */
+export const mfaSmsSendSchema = {
+  body: Joi.object({
+    challengeId: Joi.string()
+      .pattern(/^[A-Za-z0-9_-]{32}$/)
+      .required(),
+  }),
 };
 
 export const refreshSchema = {

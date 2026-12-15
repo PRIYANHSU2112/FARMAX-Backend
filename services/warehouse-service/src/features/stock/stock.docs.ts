@@ -125,6 +125,27 @@ export const stockDocs = (aud: 'panel' | 'admin') => {
       data: Joi.array().items(Joi.object().unknown(true)),
     }),
     receipt: d(STOCK_AREA, 'Receipt detail', 'inventory.view', { data: receipt }),
+    createBatch: d(STOCK_AREA, 'Create a batch by hand', 'inventory.receive', {
+      status: 201,
+      data: Joi.object({
+        id: Joi.string(),
+        variantId: Joi.string(),
+        batchNo: Joi.string().example('LF-2612'),
+        mfgDate: Joi.string().allow(null),
+        expiryDate: Joi.string().allow(null),
+        vendorId: Joi.string().allow(null),
+        created: Joi.boolean(),
+      }),
+      errors: [404, 409, 422],
+      description:
+        'D-78: a batch record before its stock arrives (no quantity). Sending the same batch again returns it with 200 and `created: false`; a different expiry → 409 `BATCH_MISMATCH`. Stock still enters only through receiving.',
+      requestExample: {
+        variantId: '01940000-0000-7000-8000-000000000001',
+        batchNo: 'LF-2612',
+        mfgDate: '2026-12-01',
+        expiryDate: '2027-11-30',
+      },
+    }),
     generateUnits: d(STOCK_AREA, 'Generate unit QR for a batch', 'inventory.receive', {
       status: 201,
       data: Joi.object({

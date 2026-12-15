@@ -157,4 +157,48 @@ export const lossTotalsSchema = {
   querystring: Joi.object({ from: Joi.date().iso().required(), to: Joi.date().iso().required() }),
 };
 
+export const settledUnitsSchema = {
+  body: Joi.object({
+    vendorId: Joi.string().guid().required(),
+    batchIds: Joi.array().items(Joi.string().guid()).max(100).unique().required(),
+  }),
+};
+
 export { decide as decideSchema, decideWithReason as decideWithReasonSchema, idParams as idSchema };
+
+// ── D-79 vendor portal settlements + invoice queue ──
+
+const MONTH = Joi.string().pattern(/^\d{4}-(0[1-9]|1[0-2])$/);
+
+export const vendorRunsSchema = {
+  querystring: Joi.object({
+    ...PAGE,
+    status: Joi.string().valid('SCHEDULED', 'PROCESSING', 'PAID', 'HELD', 'FAILED'),
+    from: DAY,
+    to: DAY,
+  }),
+};
+export const vendorPageSchema = { querystring: Joi.object(PAGE) };
+export const vendorMonthSchema = { querystring: Joi.object({ month: MONTH.required() }) };
+export const documentParams = { params: Joi.object({ id: Joi.string().max(40).pattern(/^(statement-\d{4}-\d{2}|[0-9a-fA-F-]{36})$/).required() }) };
+
+export const uploadInvoiceSchema = {
+  body: Joi.object({
+    number: Joi.string().trim().min(1).max(40).pattern(/^[A-Za-z0-9/_-]+$/).required().description('Your invoice number (letters, digits, / - _)'),
+    invoiceDate: DAY.required(),
+    from: DAY.required(),
+    to: DAY.required(),
+    units: Joi.number().integer().min(-1_000_000).max(10_000_000).required().description('Units invoiced (net of returns)'),
+    amountPaise: Joi.number().integer().min(0).max(100_000_000_000).required().description('Invoice total incl. GST, integer paise'),
+    receipt: Joi.string().max(4000).required().description('`receipt` of `POST /v1/upload?purpose=vendor_document`'),
+  }),
+};
+
+export const listInvoicesSchema = {
+  querystring: Joi.object({ ...PAGE, status: Joi.string().valid('CHECKING', 'MATCHED', 'MISMATCH', 'RESOLVED'), vendorId: ID }),
+};
+export const recheckInvoiceSchema = { ...idParams, body: Joi.object({ expectedVersion: EXPECTED_VERSION }) };
+export const resolveInvoiceSchema = {
+  ...idParams,
+  body: Joi.object({ expectedVersion: EXPECTED_VERSION, note: REASON.required(), releaseRuns: Joi.boolean().required() }),
+};

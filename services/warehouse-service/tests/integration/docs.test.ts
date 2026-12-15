@@ -99,14 +99,21 @@ describe('OpenAPI spec (merged by the gateway)', () => {
         expect(Object.keys(op.responses ?? {}).some((c) => c.startsWith('2')), `${m} ${p}`).toBe(true);
       }
     expect(paths).toContain('/iot/coldchain/readings');
-    // D-77 W17 returns (both audiences): 9 routes each.
+    // D-77 W17 returns (both audiences): 9 routes each, + D-78 kpis and analytics.
     const ret = Object.entries(spec.paths).filter(([p]) => /^\/(admin\/)?wms\/returns/.test(p));
-    expect(ret.flatMap(([, ops]) => Object.keys(ops)).length).toBe(18);
+    expect(ret.flatMap(([, ops]) => Object.keys(ops)).length).toBe(22);
     for (const [p, ops] of ret)
       for (const [m, op] of Object.entries(ops)) {
         expect(op.summary, `${m} ${p}`).toBeTruthy();
         expect(op.tags?.length, `${m} ${p}`).toBe(1);
       }
+    // D-79 P7 vendor portal stock views (18 ops) + staff damage / storage routes (7 per audience).
+    const vend = Object.entries(spec.paths).filter(([p]) => p.startsWith('/vendor/'));
+    expect(vend.flatMap(([, ops]) => Object.keys(ops)).length).toBe(18);
+    for (const [p, ops] of vend)
+      for (const [m, op] of Object.entries(ops)) expect(op.tags, `${m} ${p}`).toEqual(['Vendor Portal · Stock']);
+    for (const p of ['/wms/stock/damage-incidents/{id}/cancel', '/admin/wms/dispositions/{id}/execute', '/wms/nodes/{nodeId}/storage-charges'])
+      expect(paths).toContain(p);
     expect(Object.keys(spec.paths).some((p) => p.startsWith('/internal/'))).toBe(false);
   });
 });

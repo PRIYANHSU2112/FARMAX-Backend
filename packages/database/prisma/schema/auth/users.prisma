@@ -43,6 +43,19 @@ model User {
   /// en | te (NFR-06).
   preferredLanguage String  @default("en")
   timezone          String  @default("Asia/Kolkata")
+  /// D-78 N28: date format and default warehouse of the panels; version guards PUT /me/preferences.
+  dateFormat         String    @default("DD/MM/YYYY") @db.VarChar(10)
+  defaultWarehouseId String?   @db.Uuid
+  preferencesVersion Int       @default(0)
+  /// D-78 C54: personal details (self-service) and work details (set by an administrator).
+  dateOfBirth        DateTime? @db.Date
+  gender             String?   @db.VarChar(16)
+  /// { current: Address | null, permanent: Address | null }
+  addresses          Json?
+  department         String?   @db.VarChar(80)
+  reportingToUserId  String?   @db.Uuid
+  joinedAt           DateTime? @db.Date
+  employmentType     String?   @db.VarChar(20)
 
   // ── State ──
   status             UserStatus @default(PENDING_VERIFICATION)

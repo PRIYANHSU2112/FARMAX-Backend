@@ -252,6 +252,20 @@ describe.skipIf(DB_URL === undefined)('D-77 W17 returns (warehouse side)', () =>
       await call(app, 'GET', `/wms/returns?warehouseId=${W}&status=EXPECTED,PICKUP_SCHEDULED`, admin),
     );
     expect(listed.map((x) => x.id)).toContain(id);
+    // D-78 C51 / N18 / N19
+    const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+    const row = data<{ id: string; productSummary: string | null; valuePaise: number | null; refund: null; reason: string | null }[]>(
+      await call(app, 'GET', `/wms/returns?warehouseId=${W}&from=${today}&to=${today}`, admin),
+    ).find((x) => x.id === id);
+    expect(row).toMatchObject({ refund: null, reason: null });
+    expect(row?.productSummary).toBeTruthy();
+    expect(data<unknown[]>(await call(app, 'GET', `/wms/returns?warehouseId=${W}&from=2020-01-01&to=2020-01-02`, admin))).toHaveLength(0);
+    const rk = data<{ total: number; refundCreditPaise: null; delta: { basis: string } }>(await call(app, 'GET', `/wms/returns/kpis?warehouseId=${W}`, admin));
+    expect(rk.total).toBeGreaterThanOrEqual(1);
+    expect(rk).toMatchObject({ refundCreditPaise: null, delta: { basis: 'PREVIOUS_PERIOD' } });
+    const ra = data<{ trend: unknown[]; reasons: { reason: string }[]; flow: unknown[] }>(await call(app, 'GET', `/wms/returns/analytics?warehouseId=${W}`, admin));
+    expect(ra.reasons.map((x) => x.reason)).toContain('CUSTOMER_RETURN');
+    expect(ra.flow).toHaveLength(5);
 
     const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
     const badDriver = await post(id, 'pickup', { expectedVersion: 0, pickupDate: tomorrow, driverId: randomUUID() });

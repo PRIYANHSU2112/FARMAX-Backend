@@ -15,7 +15,7 @@ export const complianceDocs = (aud: 'panel' | 'admin') => {
     kpis: d('Compliance tab counts + KPI chips', 'fulfilment.view', {
       data: any,
       description:
-        'Pending (incl. flagged), flagged, on hold, approved, rejected; auto-audit SLA (avg created → decided, 30 days). State portal / OCR / WhatsApp are `modules` flags (not integrated).',
+        'D-78: coverage { coaVerifiedPct, licencesValidPct, rxDocumentedPct } (null = nothing to measure). Pending (incl. flagged), flagged, on hold, approved, rejected; auto-audit SLA (avg created → decided, 30 days). State portal / OCR / WhatsApp are `modules` flags (not integrated).',
     }),
     cases: d('Compliance cases', 'fulfilment.view', {
       paginated: true,
@@ -103,6 +103,24 @@ export const complianceDocs = (aud: 'panel' | 'admin') => {
       data: Joi.array().items(any),
       meta: PAGE_META,
       description: 'Drug licences / permits verified on a case (number + validity), reused on the same buyer\'s later orders while valid (the check opens verified; the case still needs a decision). `state` VALID / EXPIRED (IST date). GLOBAL compliance.review.',
+    }),
+    auditList: d('Compliance audit trail', 'fulfilment.view', {
+      paginated: true,
+      data: Joi.array().items(any),
+      meta: PAGE_META,
+      description: 'D-78: cases, e-way bills and (callers with every warehouse only) rule changes; from / to IST days (default 30, at most 92), entityType, actorId; page + total. actor.role is not resolved (null).',
+    }),
+    prescriptions: d('Prescription register', 'fulfilment.view', {
+      paginated: true,
+      data: Joi.array().items(any),
+      meta: PAGE_META,
+      description: 'D-78: VET_RX checks of compliance cases with farm, doctor, Rx ref, validity and product. status VALID (verified / waived, not expired) · EXPIRED · PENDING · REJECTED. farm.code is Future (farm-service).',
+    }),
+    documents: d('Document register (invoices, challans, e-way bills, LR copies)', 'fulfilment.view', {
+      paginated: true,
+      data: Joi.array().items(any),
+      meta: PAGE_META,
+      description: 'D-78: read-only, newest first, cursor paged. Filters warehouseId, docType, status (ACTIVE | CANCELLED), q (document number), from / to (IST days). Challans belong to the source warehouse.',
     }),
     queue: d('Compliance queue', 'fulfilment.view', {
       paginated: true,

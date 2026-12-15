@@ -2,6 +2,7 @@ import Joi from 'joi';
 
 import { ID, REASON, RES_CODE, VERSION } from '../../middleware/http.js';
 import { PAGING } from '../../middleware/paging.js';
+import { ASN_HOLD_REASONS, VENDOR_DOC_TYPES } from './gate.rules.js';
 
 /** Joi request schemas of the gate & weighbridge routes (D-62). */
 
@@ -58,6 +59,8 @@ const RECEIPT = Joi.string()
   .max(2048)
   .description('Signed receipt of `POST /v1/upload?purpose=gate_document`.');
 const PAGE = { cursor: PAGING.cursor, limit: PAGING.limit };
+/** D-78: lists the Figma shows with page numbers also take `page` (then `meta.total` is returned). */
+const PAGED = { ...PAGE, page: PAGING.page };
 
 const wh = { warehouseId: ID.required() };
 export const whQuery = { querystring: Joi.object(wh) };
@@ -65,7 +68,13 @@ export const whDateQuery = { querystring: Joi.object({ ...wh, date: DATE }) };
 export const liveQuery = {
   querystring: Joi.object({
     ...wh,
-    tab: Joi.string().valid('AT_GATE', 'WEIGHBRIDGE', 'BLOCKED').default('AT_GATE'),
+    tab: Joi.string()
+      .valid('AT_GATE', 'WEIGHBRIDGE', 'BLOCKED', 'ON_HOLD', 'CLEARED')
+      .default('AT_GATE'),
+    // D-78 gate queue: search + numbered pages (default: the latest 50, as before).
+    q: Joi.string().trim().max(60),
+    page: PAGING.page,
+    limit: Joi.number().integer().min(1).max(100).default(50),
   }),
 };
 export const whPageQuery = { querystring: Joi.object({ ...wh, ...PAGE }) };
@@ -126,7 +135,7 @@ const listFilters = {
   from: DATE,
   to: DATE,
 };
-export const shipmentsQuery = { querystring: Joi.object({ ...listFilters, tab: TAB, ...PAGE }) };
+export const shipmentsQuery = { querystring: Joi.object({ ...listFilters, tab: TAB, ...PAGED }) };
 export const countsQuery = { querystring: Joi.object(listFilters) };
 
 // ── shipments ──
@@ -244,6 +253,23 @@ const GROSS = Joi.object({
 });
 /** Manual reefer reading (°C, one decimal). */
 const TEMP_C = Joi.number().min(-40).max(40).precision(1).allow(null);
+const TRANSPORTER = Joi.string().trim().max(120).allow(null, '');
+const SEAL_NO = Joi.string()
+  .trim()
+  .max(40)
+  .pattern(/^[A-Za-z0-9/_ -]+$/)
+  .allow(null, '')
+  .messages({ 'string.pattern.base': 'letters, digits, space, "-", "_" or "/"' });
+export const SEAL_CONDITIONS = ['INTACT', 'BROKEN', 'MISSING'] as const;
+export const VARIANCE_TYPES = ['OVERWEIGHT', 'UNDERWEIGHT', 'EXCESS_LOAD'] as const;
+export const VARIANCE_REASONS = [
+  'MOISTURE',
+  'PACKAGING_WEIGHT',
+  'SHORT_LOADED',
+  'EXTRA_MATERIAL',
+  'SCALE_DIFFERENCE',
+  'OTHER',
+] as const;
 export const entrySchema = {
   body: Joi.object({
     shipmentId: ID.required(),
@@ -258,6 +284,9 @@ export const entrySchema = {
     arrivedAt: ISO,
     dockDoorId: ID.required().description('D-74 W5.05: the bay is required'),
     plateNote: Joi.string().trim().max(300).allow(null, ''),
+    transporterName: TRANSPORTER,
+    sealNo: SEAL_NO,
+    appointmentId: ID.allow(null).description('D-78: the dock appointment the truck came for'),
     gross: GROSS,
   }),
 };
@@ -275,6 +304,14 @@ export const entryPatchSchema = {
     driverVerified: Joi.boolean(),
     dockDoorId: ID,
     plateNote: Joi.string().trim().max(300).allow(null, ''),
+    transporterName: TRANSPORTER,
+    sealNo: SEAL_NO,
+    seal: Joi.object({
+      condition: Joi.string()
+        .valid(...SEAL_CONDITIONS)
+        .required(),
+      photoReceipt: RECEIPT.allow(null),
+    }).description('D-78 seal check; the caller is recorded as the verifier'),
   }).min(2),
 };
 export const entriesQuery = {
@@ -295,6 +332,31 @@ export const approveSchema = {
     }).allow(null),
   }),
 };
+/** D-79 P6 #214 / #215. */
+export const verifyDocumentsSchema = {
+  ...idParam,
+  body: Joi.object({
+    rejected: Joi.array()
+      .items(Joi.object({ docId: ID.required(), note: REASON.required() }))
+      .max(20),
+    note: NOTE,
+  })
+    .empty(null)
+    .default({}),
+};
+export const notifyVendorSchema = {
+  ...idParam,
+  body: Joi.object({
+    docTypes: Joi.array()
+      .items(Joi.string().valid(...VENDOR_DOC_TYPES))
+      .min(1)
+      .max(4)
+      .unique()
+      .required(),
+    note: REASON.required(),
+  }),
+};
+
 export const blockSchema = {
   ...idParam,
   body: Joi.object({
@@ -347,6 +409,20 @@ export const weighSchema = {
     slipReceipt: RECEIPT.allow(null),
   }),
 };
+/** D-78 N05 weighbridge history (range defaults to the last 7 days). */
+export const weighHistoryQuery = {
+  querystring: Joi.object({ ...wh, from: DATE, to: DATE, vehicleRegNo: REG, ...PAGED }),
+};
+/** D-78 (D13): one more product on a shipment that is already at the gate. */
+export const addLineSchema = {
+  ...idParam,
+  body: Joi.object({
+    variantId: ID.required(),
+    expectedQty: QTY.required(),
+    expectedVersion: VERSION.required(),
+    reason: REASON.required(),
+  }),
+};
 export const holdSchema = {
   ...idParam,
   body: Joi.object({
@@ -355,6 +431,12 @@ export const holdSchema = {
       is: 'WEIGHT_VARIANCE',
       otherwise: REASON.required(),
     }),
+    varianceType: Joi.string()
+      .valid(...VARIANCE_TYPES)
+      .allow(null),
+    varianceReason: Joi.string()
+      .valid(...VARIANCE_REASONS)
+      .allow(null),
   }),
 };
 export const OVERRIDE_REASONS = ['SENSOR_UNAVAILABLE', 'SCALE_ERROR', 'CORRECTION', 'OTHER'] as const;
@@ -408,6 +490,10 @@ export const bookSchema = {
     slotStart: ISO.required(),
     dockDoorId: ID.required(),
     loadQty: Joi.number().positive().max(100_000).allow(null),
+    // D-78 dock board card (information only: the booked window stays the slot length)
+    unloadMinutes: Joi.number().integer().min(5).max(720).allow(null),
+    storageClass: Joi.string().valid('AMB', 'AMB_CTL', 'CC_REF', 'CC_FRZ', 'HAZ').allow(null),
+    priority: Joi.string().valid('HIGH', 'NORMAL', 'LOW').allow(null),
   }).custom((v: { restockRequestId?: string | null; asnId?: string | null; inboundShipmentId?: string | null }, h) =>
     (v.restockRequestId ?? v.asnId ?? v.inboundShipmentId ?? null) === null
       ? h.message({ custom: 'link a PO (restockRequestId), an ASN or a shipment' })
@@ -415,7 +501,9 @@ export const bookSchema = {
   ),
 };
 export const apptQuery = { ...idParam, querystring: Joi.object(wh) };
-export const apptListQuery = { querystring: Joi.object({ ...wh, date: DATE, ...PAGE }) };
+export const apptListQuery = {
+  querystring: Joi.object({ ...wh, date: DATE, from: DATE, to: DATE, ...PAGED }).oxor('date', 'from'),
+};
 export const rescheduleSchema = {
   ...idParam,
   body: Joi.object({ ...wh, slotStart: ISO.required(), dockDoorId: ID.allow(null) }),
@@ -441,10 +529,60 @@ export const asnListQuery = {
   querystring: Joi.object({
     ...wh,
     status: ASN_STATUS,
+    tab: Joi.string().valid(
+      'ALL',
+      'ASN_SUBMITTED',
+      'UNDER_VERIFICATION',
+      'VERIFIED',
+      'EXPECTED',
+      'ON_HOLD',
+    ),
     q: Joi.string().trim().max(60),
     from: DATE,
     to: DATE,
-    ...PAGE,
+    ...PAGED,
+  }),
+};
+// D-78 vendor reminder / hold before arrival / correction request
+const REMINDER = {
+  channel: Joi.string().valid('VENDOR_PORTAL', 'EMAIL').default('VENDOR_PORTAL'),
+  message: NOTE,
+};
+export const asnRemindSchema = { ...idParam, body: Joi.object(REMINDER).empty(null).default({}) };
+export const poRemindSchema = {
+  body: Joi.object({ ...wh, restockRequestId: ID.required(), ...REMINDER }),
+};
+export const asnHoldSchema = {
+  ...idParam,
+  body: Joi.object({
+    reasonCode: Joi.string()
+      .valid(...Object.keys(ASN_HOLD_REASONS))
+      .required(),
+    note: NOTE.when('reasonCode', { is: 'OTHER', then: REASON.required() }),
+  }),
+};
+export const asnReleaseSchema = {
+  ...idParam,
+  body: Joi.object({ note: NOTE }).empty(null).default({}),
+};
+export const asnCorrectionSchema = {
+  ...idParam,
+  body: Joi.object({
+    note: REASON.required(),
+    fields: Joi.array()
+      .items(
+        Joi.string().valid(
+          'VEHICLE',
+          'QUANTITY',
+          'PO_REFERENCE',
+          'ETA',
+          'CARRIER',
+          'DOCUMENTS',
+          'OTHER',
+        ),
+      )
+      .unique()
+      .max(7),
   }),
 };
 const asnBody = {
@@ -482,7 +620,28 @@ const asnBody = {
     .required(),
 };
 export const asnSchema = { body: Joi.object({ ...wh, ...asnBody }) };
-export const asnInternalSchema = { body: Joi.object({ ...wh, ...asnBody }) };
+export const asnInternalSchema = {
+  body: Joi.object({
+    ...wh,
+    ...asnBody,
+    // D-79 P6: vendor-portal papers (media keys already checked by vendor-service).
+    documents: Joi.array()
+      .items(
+        Joi.object({
+          type: Joi.string()
+            .valid(...VENDOR_DOC_TYPES)
+            .required(),
+          docNo: Joi.string().trim().max(60).allow(null, ''),
+          validUntil: DATE.allow(null),
+          fileKey: Joi.string().trim().max(300).required(),
+          fileName: Joi.string().trim().max(160).required(),
+          size: Joi.number().integer().min(1).required(),
+          mime: Joi.string().trim().max(60).required(),
+        }),
+      )
+      .max(8),
+  }),
+};
 export const matchSchema = { ...idParam, body: Joi.object({ restockRequestId: ID.required() }) };
 export const linkShipmentSchema = { ...idParam, body: Joi.object({ shipmentId: ID.required() }) };
 export const requestDocSchema = {

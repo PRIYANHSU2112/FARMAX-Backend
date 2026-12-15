@@ -28,8 +28,18 @@ const plugin: FastifyPluginAsync<SecurityOptions> = async (app, opts) => {
       'Idempotency-Key',
       'X-Request-Id',
       'X-Cart-Token',
+      // D-79: vendor portal (several vendors), applicant session, applicant upload ticket (media).
+      'X-Vendor-Id',
+      'X-Application-Token',
+      'X-Applicant-Ticket',
     ],
-    exposedHeaders: ['X-Request-Id', 'Retry-After', 'X-Cart-Token', 'X-Cart-Merged'],
+    exposedHeaders: [
+      'X-Request-Id',
+      'Retry-After',
+      'X-Cart-Token',
+      'X-Cart-Merged',
+      'X-Application-Token',
+    ],
     maxAge: 600,
   });
 };

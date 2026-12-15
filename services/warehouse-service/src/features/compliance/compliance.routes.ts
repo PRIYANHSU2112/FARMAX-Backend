@@ -114,6 +114,16 @@ export const complianceRoutes =
     get('/compliance/buyer-licences', V.licencesQuery, D.licences, async (req) =>
       pageBody(await reg(req).licences(callerOf(req), pick(req, ['customerUserId', 'q'] as const), paging(req))),
     );
+    const pageOf = (req: FastifyRequest) => ({ page: Number(q(req).page ?? 1), limit: Number(q(req).limit ?? 20) });
+    get('/compliance/audit', V.auditListQuery, D.auditList, async (req) =>
+      pageBody(await svc(req).auditTrail(callerOf(req), pick(req, ['warehouseId', 'from', 'to', 'entityType', 'actorId'] as const), pageOf(req))),
+    );
+    get('/compliance/prescriptions', V.rxQuery, D.prescriptions, async (req) =>
+      pageBody(await svc(req).prescriptions(callerOf(req), pick(req, ['warehouseId', 'q', 'validOn'] as const), pageOf(req))),
+    );
+    get('/compliance/documents', V.documentsQuery, D.documents, async (req) =>
+      pageBody(await reg(req).documents(callerOf(req), pick(req, ['warehouseId', 'docType', 'status', 'q', 'from', 'to'] as const), paging(req))),
+    );
     get('/compliance/queue', V.queueQuery, D.queue, async (req) =>
       pageBody(await reg(req).queue(callerOf(req), pick(req, ['warehouseId', 'type', 'q'] as const), paging(req))),
     );

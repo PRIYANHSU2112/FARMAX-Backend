@@ -14,6 +14,39 @@ const inScope = (col: string, scope: WarehouseScope, warehouseId?: string): Pris
     ? Prisma.empty
     : Prisma.sql`AND ${Prisma.raw(col)} = ANY(${[...scope]}::uuid[])`;
 };
+export interface RegisterFilter {
+  warehouseId?: string;
+  docType?: string;
+  status?: string;
+  q?: string;
+  from?: Date;
+  to?: Date;
+}
+export interface RegisterDocRow {
+  id: string;
+  docType: string;
+  refNo: string;
+  warehouseId: string;
+  status: string;
+  at: Date;
+  shipmentId: string | null;
+  valuePaise: bigint | null;
+}
+
+/** D-78 C43: the dispatch board filters. */
+export interface BoardFilter {
+  channel?: string;
+  priority?: string;
+  zone?: string;
+}
+const ofBoard = (f: BoardFilter): Prisma.Sql => Prisma.sql`
+  ${f.priority === undefined ? Prisma.empty : Prisma.sql`AND s."priority"::text = ${f.priority}`}
+  ${f.channel === undefined && f.zone === undefined
+    ? Prisma.empty
+    : Prisma.sql`AND EXISTS (SELECT 1 FROM "warehouse_orders" o WHERE o."orderId" = s."orderId"
+        ${f.channel === undefined ? Prisma.empty : Prisma.sql`AND o."channel" = ${f.channel}`}
+        ${f.zone === undefined ? Prisma.empty : Prisma.sql`AND lower(o."district") = lower(${f.zone})`})`}`;
+
 /** Statuses the dispatch activity feed shows (notes written in them included). */
 const DISPATCH_FEED = [
   'READY_TO_DISPATCH',
@@ -254,7 +287,7 @@ export class FulfilmentHandoverRepository {
   // ── dispatch board (07 / W11.01) ──
 
   /** One scan of the open dispatch shipments: ready, re-delivery, on the road, documents. */
-  async dispatchCounts(scope: WarehouseScope, warehouseId: string | undefined, ewayPaise: number) {
+  async dispatchCounts(scope: WarehouseScope, warehouseId: string | undefined, ewayPaise: number, f: BoardFilter = {}) {
     const [r] = await this.db.$queryRaw<
       {
         ready: number;
@@ -280,7 +313,7 @@ export class FulfilmentHandoverRepository {
         count(*) FILTER (WHERE s."status" = 'READY_TO_DISPATCH' AND NOT s."holdActive" AND s."qcPassedAt" IS NOT NULL)::int AS "readyQcPassed"
       FROM "warehouse_shipments" s
       WHERE s."status" IN ('PACKING','QC','READY_TO_DISPATCH','DISPATCHED','OUT_FOR_DELIVERY','DELIVERY_FAILED')
-        ${inScope('s."warehouseId"', scope, warehouseId)}`;
+        ${inScope('s."warehouseId"', scope, warehouseId)} ${ofBoard(f)}`;
     return (
       r ?? {
         ready: 0,
@@ -318,5 +351,63 @@ export class FulfilmentHandoverRepository {
       WHERE e."at" >= ${since} AND e."toStatus" = ANY(${DISPATCH_FEED})
         ${inScope('s."warehouseId"', scope, warehouseId)}
       ORDER BY e."at" DESC LIMIT ${limit}`;
+  }
+
+  /** D-78 C43: dispatched / delivered today and yesterday (IST), and the POD mix of 7 days. */
+  async dayMoves(scope: WarehouseScope, warehouseId: string | undefined, f: BoardFilter, today: Date) {
+    const yesterday = new Date(today.getTime() - 86_400_000);
+    const week = new Date(today.getTime() - 6 * 86_400_000);
+    const where = Prisma.sql`${inScope('s."warehouseId"', scope, warehouseId)} ${ofBoard(f)}`;
+    const [[d], [v], [p]] = await Promise.all([
+      this.db.$queryRaw<{ today: number; yesterday: number }[]>`
+        SELECT count(*) FILTER (WHERE s."dispatchedAt" >= ${today})::int AS today,
+          count(*) FILTER (WHERE s."dispatchedAt" < ${today})::int AS yesterday
+        FROM "warehouse_shipments" s WHERE s."dispatchedAt" >= ${yesterday} ${where}`,
+      this.db.$queryRaw<{ today: number; yesterday: number }[]>`
+        SELECT count(*) FILTER (WHERE s."deliveredAt" >= ${today})::int AS today,
+          count(*) FILTER (WHERE s."deliveredAt" < ${today})::int AS yesterday
+        FROM "warehouse_shipments" s WHERE s."deliveredAt" >= ${yesterday} ${where}`,
+      this.db.$queryRaw<{ otp: number; override: number; none: number }[]>`
+        SELECT count(*) FILTER (WHERE p."byOtp")::int AS otp, count(*) FILTER (WHERE NOT p."byOtp")::int AS override,
+          count(*) FILTER (WHERE p."shipmentId" IS NULL)::int AS none
+        FROM "warehouse_shipments" s LEFT JOIN "warehouse_pods" p ON p."shipmentId" = s."id"
+        WHERE s."deliveredAt" >= ${week} ${where}`,
+    ]);
+    return {
+      dispatched: d ?? { today: 0, yesterday: 0 },
+      delivered: v ?? { today: 0, yesterday: 0 },
+      pod: p ?? { otp: 0, override: 0, none: 0 },
+    };
+  }
+
+  /** D-78 C45: delivered flag and box count per shipment (trip progress). */
+  tripCargo(ids: readonly string[]) {
+    if (ids.length === 0) return Promise.resolve([] as { id: string; delivered: boolean; packages: number }[]);
+    return this.db.$queryRaw<{ id: string; delivered: boolean; packages: number }[]>`
+      SELECT s."id"::text AS id, s."deliveredAt" IS NOT NULL AS delivered,
+        (SELECT count(*)::int FROM "warehouse_packages" p WHERE p."shipmentId" = s."id") AS packages
+      FROM "warehouse_shipments" s WHERE s."id" = ANY(${[...ids]}::uuid[])`;
+  }
+
+  /** D-78 N21: invoices and LR copies, newest first (keyset on at, id). */
+  registerDocs(scope: WarehouseScope, f: RegisterFilter, limit: number, after: { at: Date; id: string } | null) {
+    return this.db.$queryRaw<RegisterDocRow[]>`
+      SELECT x.* FROM (
+        SELECT s."id"::text AS id, 'INVOICE' AS "docType", s."invoiceDocNo" AS "refNo", s."warehouseId"::text AS "warehouseId",
+          'ACTIVE' AS status, s."invoiceIssuedAt" AS at, s."id"::text AS "shipmentId", round(s."value" * 100)::bigint AS "valuePaise"
+        FROM "warehouse_shipments" s WHERE s."invoiceDocNo" IS NOT NULL AND s."invoiceIssuedAt" IS NOT NULL
+        UNION ALL
+        SELECT d."id"::text, d."docType"::text, d."refNo", d."warehouseId"::text, d."status"::text, d."createdAt",
+          d."shipmentId"::text, NULL::bigint
+        FROM "warehouse_shipment_documents" d WHERE d."docType" = 'LR_COPY'
+      ) x
+      WHERE true ${inScope('x."warehouseId"::uuid', scope, f.warehouseId)}
+        ${f.docType === undefined ? Prisma.empty : Prisma.sql`AND x."docType" = ${f.docType}`}
+        ${f.status === undefined ? Prisma.empty : Prisma.sql`AND x.status = ${f.status}`}
+        ${f.q === undefined ? Prisma.empty : Prisma.sql`AND x."refNo" ILIKE ${'%' + f.q + '%'}`}
+        ${f.from === undefined ? Prisma.empty : Prisma.sql`AND x.at >= ${f.from}`}
+        ${f.to === undefined ? Prisma.empty : Prisma.sql`AND x.at < ${f.to}`}
+        ${after === null ? Prisma.empty : Prisma.sql`AND (x.at, x.id) < ((${after.at.toISOString()}::timestamptz AT TIME ZONE 'UTC'), ${after.id})`}
+      ORDER BY x.at DESC, x.id DESC LIMIT ${limit + 1}`;
   }
 }

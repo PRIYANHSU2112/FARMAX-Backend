@@ -27,6 +27,16 @@ export const usersInternalRoutes: FastifyPluginAsync = async (app) => {
     },
   );
 
+  // D-78 C53: warehouse-service `me` (preferences + employee code).
+  app.get<{ Params: { id: string } }>(
+    '/:id/panel-profile',
+    { schema: { hide: true, params: Joi.object({ id: ID.required() }) }, onRequest: [guard] },
+    async (request) => ({
+      success: true,
+      data: await request.diScope.resolve('profileService').panelProfile(request.params.id),
+    }),
+  );
+
   // D-71 wallet-service referral claim: account age + latest device hashes (no PII).
   app.get<{ Params: { id: string } }>(
     '/:id/risk',

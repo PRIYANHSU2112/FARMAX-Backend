@@ -20,8 +20,13 @@ import type {
 
 type StaffActor = Actor & { userId: string };
 
+/** D-79: what vendor-service owns on a linked advertiser. */
+export const VENDOR_OWNED_FIELDS = ['legalName', 'gstin', 'stateCode', 'licences', 'kycVerified'] as const;
+
 const toView = (row: AdvertiserRow): AdvertiserView => ({
   ...row,
+  licenceValidity: row.licenceValidity as Record<string, string | null> | null,
+  lockedFields: row.vendorId === null ? [] : [...VENDOR_OWNED_FIELDS],
   billingAddress: row.billingAddress as unknown as BillingAddress,
   licences: row.licences as unknown as Licence[],
   licenceValidUntil: row.licenceValidUntil === null ? null : fromDateColumn(row.licenceValidUntil),
@@ -190,6 +195,13 @@ export class AdvertisersService {
       if (current === null) throw new NotFoundError('Advertiser');
       if (current.status === 'CLOSED')
         throw new ConflictError('This advertiser is closed', { details: { reason: 'CLOSED' } });
+      if (current.vendorId !== null) {
+        const owned = VENDOR_OWNED_FIELDS.filter((f) => input[f] !== undefined);
+        if (owned.length > 0)
+          throw new ConflictError('These fields are managed in the vendor profile', {
+            details: { reason: 'OWNED_BY_VENDOR_SERVICE', fields: owned },
+          });
+      }
       const before = toView(current);
       const tax =
         input.gstin !== undefined || input.stateCode !== undefined

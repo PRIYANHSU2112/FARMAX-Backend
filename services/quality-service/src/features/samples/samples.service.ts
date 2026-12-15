@@ -333,6 +333,14 @@ export class SamplesService {
 
   // ── For other features (inside their transactions) ──
 
+  /** D-78 N23: samples per status in these warehouses (all when undefined). */
+  async statusCounts(warehouseIds?: readonly string[]): Promise<Map<string, number>> {
+    const rows = await this.repo.countByStatus(
+      warehouseIds === undefined ? {} : { warehouseId: { in: [...warehouseIds] } },
+    );
+    return new Map(rows.map((r) => [r.status, r._count._all]));
+  }
+
   /** A sample row (COA feature). */
   async raw(id: string) {
     return this.repo.byId(id);

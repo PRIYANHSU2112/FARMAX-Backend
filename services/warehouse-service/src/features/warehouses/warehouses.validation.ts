@@ -11,6 +11,7 @@ import {
   idParams,
 } from '../../middleware/http.js';
 import {
+  WAREHOUSE_DOC_TYPES,
   REVIEWABLE_FIELDS,
   TEMP_CLASSES,
   WAREHOUSE_STATUSES,
@@ -34,6 +35,28 @@ const CAPACITY = Joi.object({
   value: Joi.number().positive().max(1_000_000_000).required(),
   unit: Joi.string().valid('KG', 'TONNES').default('KG'),
 }).description('Storage capacity; stored in kg');
+
+const RECEIPT = Joi.string().max(4000).description('media-service upload receipt (purpose wms_document)');
+
+const DOCUMENTS = Joi.array()
+  .items(
+    Joi.object({
+      docType: Joi.string().valid(...WAREHOUSE_DOC_TYPES).required(),
+      receipt: RECEIPT.required(),
+    }),
+  )
+  .max(WAREHOUSE_DOC_TYPES.length)
+  .unique('docType')
+  .description('D-78: firm documents; a type sent again replaces its file');
+
+const BANK = {
+  holderName: Joi.string().trim().min(2).max(120).required(),
+  accountNumber: Joi.string().trim().pattern(/^\d{9,18}$/).required()
+    .messages({ 'string.pattern.base': 'must be 9–18 digits' }),
+  ifsc: Joi.string().trim().uppercase().pattern(/^[A-Z]{4}0[A-Z0-9]{6}$/).required()
+    .messages({ 'string.pattern.base': 'must be a valid IFSC (e.g. SBIN0001234)' }),
+  proofReceipt: RECEIPT.allow(null).description('Cancelled cheque / passbook; omitted keeps the stored file'),
+};
 
 const fields = {
   name: Joi.string().trim().min(3).max(120),
@@ -88,6 +111,8 @@ export const createWarehouseSchema = {
     stateCode: fields.stateCode.required(),
     pinCode: fields.pinCode.required(),
     temperatureClasses: fields.temperatureClasses.required(),
+    documents: DOCUMENTS,
+    bankAccount: Joi.object(BANK).description('D-78 D11: needs GLOBAL warehouse.bank_manage'),
   }),
 };
 
@@ -96,6 +121,7 @@ export const updateWarehouseSchema = {
   body: Joi.object({
     ...fields,
     district: DISTRICT,
+    documents: DOCUMENTS.min(1),
     expectedVersion: VERSION.required(),
     confirm: Joi.array()
       .items(Joi.string().valid(...REVIEWABLE_FIELDS))
@@ -103,7 +129,7 @@ export const updateWarehouseSchema = {
       .description('Imported values confirmed as correct (removed from reviewFields)'),
     reason: REASON,
   })
-    .or(...Object.keys(fields), 'district', 'confirm')
+    .or(...Object.keys(fields), 'district', 'confirm', 'documents')
     .messages({ 'object.missing': 'change or confirm at least one field' }),
 };
 
@@ -115,4 +141,15 @@ export const statusSchema = {
 export const discardSchema = {
   ...idParams,
   querystring: Joi.object({ expectedVersion: VERSION.required() }),
+};
+
+/** D-78 D11. */
+export const bankAccountGetSchema = idParams;
+export const bankAccountPutSchema = {
+  ...idParams,
+  body: Joi.object({
+    ...BANK,
+    expectedVersion: Joi.number().integer().min(0).required().description('0 when there is no account yet'),
+    reason: REASON.required(),
+  }),
 };

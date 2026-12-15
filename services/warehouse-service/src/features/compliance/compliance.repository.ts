@@ -224,7 +224,7 @@ export class ComplianceRepository {
   /** status: ACTIVE (valid or no validity) · EXPIRING (≤ 24 h) · EXPIRED · CANCELLED. */
   ewayBills(
     scope: WarehouseScope,
-    f: { warehouseId?: string; status?: string; subjectType?: string; q?: string },
+    f: { warehouseId?: string; status?: string; subjectType?: string; q?: string; from?: Date; to?: Date },
     limit: number,
     after: { at: Date; id: string } | null,
   ) {
@@ -243,6 +243,9 @@ export class ComplianceRepository {
     return withPrismaErrors(() =>
       this.db.wmsEwayBill.findMany({
         where: {
+          ...(f.from === undefined && f.to === undefined
+            ? {}
+            : { createdAt: { ...(f.from === undefined ? {} : { gte: f.from }), ...(f.to === undefined ? {} : { lt: f.to }) } }),
           AND: [
             scoped(scope, f.warehouseId),
             status,
@@ -448,5 +451,72 @@ export class ComplianceRepository {
     return withPrismaErrors(() =>
       this.db.wmsComplianceWaiver.findMany({ where: { caseId }, orderBy: { createdAt: 'desc' } }),
     );
+  }
+
+  /** D-78 C48: buyer licences on file, and how many are still valid. */
+  async licenceCoverage(today: Date) {
+    const [total, valid] = await Promise.all([
+      this.db.wmsBuyerLicence.count(),
+      this.db.wmsBuyerLicence.count({ where: { validUntil: { gte: today } } }),
+    ]);
+    return { total, valid };
+  }
+
+  /** D-78 C48: Rx checks of cases created since `since`, and how many are documented (verified or waived). */
+  async rxCoverage(scope: WarehouseScope, warehouseId: string | undefined, since: Date) {
+    const base = { type: 'VET_RX' as const, case: { ...scoped(scope, warehouseId), createdAt: { gte: since } } };
+    const [total, documented] = await Promise.all([
+      this.db.wmsComplianceCheck.count({ where: base }),
+      this.db.wmsComplianceCheck.count({ where: { ...base, status: { in: ['VERIFIED', 'WAIVED'] } } }),
+    ]);
+    return { total, documented };
+  }
+
+  /** D-78 N22: Rx checks (newest case first), page + total. */
+  async rxRegister(
+    scope: WarehouseScope,
+    f: { warehouseId?: string; q?: string; validOn?: Date },
+    limit: number,
+    offset: number,
+  ) {
+    const where = {
+      type: 'VET_RX' as const,
+      case: scoped(scope, f.warehouseId),
+      ...(f.validOn === undefined ? {} : { validUntil: { gte: f.validOn } }),
+      ...(f.q === undefined
+        ? {}
+        : { OR: [{ documentNo: { contains: f.q, mode: 'insensitive' as const } }, { issuerName: { contains: f.q, mode: 'insensitive' as const } }] }),
+    };
+    const [rows, total] = await Promise.all([
+      this.db.wmsComplianceCheck.findMany({
+        where,
+        include: { case: { select: { id: true, caseNo: true, orderId: true, warehouseId: true } } },
+        orderBy: { id: 'desc' },
+        skip: offset,
+        take: limit + 1,
+      }),
+      this.db.wmsComplianceCheck.count({ where, take: 10_001 }),
+    ]);
+    return { rows, total };
+  }
+
+  /** D-78 N20: cases and e-way bills of the scope created in the range (audit targets). shortcut: 5,000 each. */
+  async auditTargets(scope: WarehouseScope, warehouseId: string | undefined, from: Date, to: Date) {
+    const range = { createdAt: { gte: from, lt: to } };
+    const [cases, bills] = await Promise.all([
+      this.db.wmsComplianceCase.findMany({ where: { ...scoped(scope, warehouseId), ...range }, select: { id: true }, take: 5000 }),
+      this.db.wmsEwayBill.findMany({ where: { ...scoped(scope, warehouseId), ...range }, select: { id: true }, take: 5000 }),
+    ]);
+    return [...cases, ...bills].map((x) => x.id);
+  }
+
+  /** D-78 N20: case / e-way bill numbers of audit targets. */
+  async refNos(ids: readonly string[]) {
+    if (ids.length === 0) return new Map<string, string>();
+    const [cases, bills] = await Promise.all([
+      this.db.wmsComplianceCase.findMany({ where: { id: { in: [...ids] } }, select: { id: true, caseNo: true } }),
+      this.db.wmsEwayBill.findMany({ where: { id: { in: [...ids] } }, select: { id: true, ewbNo: true } }),
+    ]);
+    return new Map([...cases.map((c) => [c.id, c.caseNo] as const), ...bills.map((b) => [b.id, b.ewbNo] as const)]);
   }
 }

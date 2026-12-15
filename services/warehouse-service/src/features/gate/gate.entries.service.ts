@@ -2,6 +2,7 @@ import { ConflictError, NotFoundError, ValidationError } from '@farmx/common/err
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
+import { emitWarehouseEvent } from '../../adapters/events.js';
 import type { Caller } from '../../middleware/guards.js';
 import { num } from '../../middleware/http.js';
 import { isOverlapViolation } from '../docks/index.js';
@@ -9,13 +10,20 @@ import type { WarehouseRecord } from '../warehouses/index.js';
 import type { EntryRow, ShipmentRow } from './gate.repository.js';
 import {
   type Action,
+  DOC_LABEL,
+  type DocType,
   type EntryStatus,
+  FROM,
+  GATE_DOC_OF,
   type GateSettings,
+  type VendorDocType,
   canLinkReceipt,
   checklist,
   formatRegNo,
+  maskMobile,
   normalizeRegNo,
   transition,
+  vendorDocOf,
 } from './gate.rules.js';
 import { conflict, stale, isDuplicate } from './gate.support.js';
 import { docView, entryView, eventView } from './gate.views.js';
@@ -33,6 +41,10 @@ export interface EntryInput {
   arrivedAt?: string;
   dockDoorId?: string | null;
   plateNote?: string | null;
+  /** D-78 arrival check-in. */
+  transporterName?: string | null;
+  sealNo?: string | null;
+  appointmentId?: string | null;
   gross?: {
     weightKg: number;
     scaleId?: string | null;
@@ -53,6 +65,10 @@ export interface EntryPatch {
   driverVerified?: boolean;
   dockDoorId?: string | null;
   plateNote?: string | null;
+  transporterName?: string | null;
+  sealNo?: string | null;
+  /** D-78 seal check at gate approval (the caller becomes the verifier). */
+  seal?: { condition: 'INTACT' | 'BROKEN' | 'MISSING'; photoReceipt?: string | null };
 }
 const dateOf = (s: string | null | undefined) =>
   s === undefined ? undefined : s === null ? null : new Date(`${s}T00:00:00.000Z`);
@@ -77,6 +93,9 @@ export class GateEntriesService {
       | 'docksService'
       | 'runInTransaction'
       | 'receivingService'
+      | 'authClient'
+      | 'mediaClient'
+      | 'gateRegistersRepository'
     >,
   ) {}
 
@@ -104,6 +123,63 @@ export class GateEntriesService {
       total: c.required,
       complete: c.complete,
       pendingLabel: c.pendingLabel,
+    };
+  }
+
+  /** D-78: `docsReady().complete` for many shipments at once (receiving list / GRN queue). */
+  async docsCompleteMany(shipmentIds: readonly string[]): Promise<Map<string, boolean>> {
+    const [ships, docs] = await Promise.all([
+      this.repo.shipmentPurposes(shipmentIds),
+      this.repo.documentsOfMany(shipmentIds),
+    ]);
+    const today = this.support.today({ timezone: 'Asia/Kolkata' }).date;
+    const out = new Map<string, boolean>();
+    for (const s of ships) {
+      const settings = await this.support.settings(s.warehouseId);
+      const c = checklist(
+        settings['gate.requiredDocs'][s.purpose],
+        docs
+          .filter((d) => d.shipmentId === s.id)
+          .map((d) => ({
+            docType: d.docType,
+            status: d.status,
+            required: d.required,
+            validUntil: ymd(d.validUntil),
+          })),
+        today,
+      );
+      out.set(s.id, c.complete);
+    }
+    return out;
+  }
+
+  /** D-78 receiving timeline: the gate events of a shipment (labelled). */
+  async eventsOfShipment(shipmentId: string) {
+    return (await this.repo.eventsOf(shipmentId)).map(eventView);
+  }
+
+  /** D-78 consignment detail: the gate documents of a shipment + driver (masked) and bay. */
+  async consignmentFacts(shipmentId: string, gateEntryId: string | null) {
+    const [docs, e] = await Promise.all([
+      this.repo.documentsOf(shipmentId),
+      gateEntryId === null ? null : this.repo.entry(gateEntryId),
+    ]);
+    const today = this.support.today({ timezone: 'Asia/Kolkata' }).date;
+    return {
+      documents: docs.map((d) => docView(d, today)),
+      driver:
+        e === null
+          ? null
+          : { name: e.driverName, phoneMasked: maskMobile(e.driverMobile) },
+      dock:
+        e === null
+          ? null
+          : {
+              code: e.bayCode,
+              dockInAt: e.dockInAt?.toISOString() ?? null,
+              dockOutAt: e.dockOutAt?.toISOString() ?? null,
+              arrivedAt: e.arrivedAt.toISOString(),
+            },
     };
   }
 
@@ -157,11 +233,22 @@ export class GateEntriesService {
   async out(id: string) {
     const e = await this.repo.entry(id);
     if (e === null) throw new NotFoundError('Gate entry');
-    const [s, lastTare] = await Promise.all([
+    const [s, lastTare, names, urls] = await Promise.all([
       this.repo.shipment(e.shipmentId),
       this.repo.lastTare(e.vehicleRegNo),
+      e.sealVerifiedBy === null
+        ? null
+        : this.deps.authClient.contacts([e.sealVerifiedBy]).catch(() => null),
+      e.sealPhotoKey === null ? null : this.deps.mediaClient.signRead([e.sealPhotoKey]),
     ]);
-    return entryView(e, { shipmentNo: s?.shipmentNo ?? '', lastTare, shipment: s });
+    return entryView(e, {
+      shipmentNo: s?.shipmentNo ?? '',
+      lastTare,
+      shipment: s,
+      sealVerifierName:
+        e.sealVerifiedBy === null ? null : (names?.get(e.sealVerifiedBy)?.fullName ?? null),
+      sealPhotoUrl: e.sealPhotoKey === null ? null : (urls?.[e.sealPhotoKey] ?? null),
+    });
   }
 
   async view(caller: Caller, id: string) {
@@ -303,6 +390,15 @@ export class GateEntriesService {
       input.dockDoorId ?? shipment.dockDoorId,
       shipment.purpose === 'DISPATCH_TRIP',
     );
+    // D-78: the dock appointment the truck came for (defaults to the shipment's booking).
+    const appointmentId = input.appointmentId ?? shipment.dockBookingId;
+    if ((input.appointmentId ?? null) !== null) {
+      const booking = await this.deps.docksService.booking(w.id, input.appointmentId ?? '');
+      if (booking === null || booking.status === 'CANCELLED')
+        throw new ValidationError([
+          { path: 'body.appointmentId', message: 'is not an open dock appointment here' },
+        ]);
+    }
     const settings = await this.support.settings(w.id);
     try {
       const id = await this.deps.runInTransaction(async (tx) => {
@@ -338,6 +434,9 @@ export class GateEntriesService {
           arrivedAt,
           dockDoorId: door?.id ?? null,
           bayCode: door?.code ?? null,
+          transporterName: input.transporterName ?? null,
+          sealNo: input.sealNo ?? null,
+          appointmentId: appointmentId ?? null,
           idempotencyKey,
           createdBy: caller.userId,
         });
@@ -410,6 +509,15 @@ export class GateEntriesService {
             input.dockDoorId,
             (await this.repo.shipment(e.shipmentId))?.purpose === 'DISPATCH_TRIP',
           );
+    const sealPhoto =
+      (input.seal?.photoReceipt ?? null) === null
+        ? null
+        : this.deps.mediaClient.verify(
+            input.seal?.photoReceipt ?? '',
+            caller.userId,
+            'body.seal.photoReceipt',
+            'gate_document',
+          );
     try {
       await this.deps.runInTransaction(async (tx) => {
         const cur = await this.repo.lockEntry(tx, id);
@@ -447,6 +555,18 @@ export class GateEntriesService {
             : { dockDoorId: door?.id ?? null, bayCode: door?.code ?? null }),
           plateMatched,
           plateNote: note,
+          ...(input.transporterName === undefined
+            ? {}
+            : { transporterName: input.transporterName }),
+          ...(input.sealNo === undefined ? {} : { sealNo: input.sealNo }),
+          ...(input.seal === undefined
+            ? {}
+            : {
+                sealCondition: input.seal.condition,
+                ...(sealPhoto === null ? {} : { sealPhotoKey: sealPhoto.key }),
+                sealVerifiedBy: caller.userId,
+                sealVerifiedAt: new Date(),
+              }),
         });
         if (updated === null) throw stale(cur.status);
         await this.support.syncEntry(tx, updated, cur.status, s);
@@ -540,6 +660,109 @@ export class GateEntriesService {
       },
       items: docs.map((d) => docView(d, today)),
     };
+  }
+
+  /**
+   * D-79 P6 #214: check the papers of a vendor dispatch in one go. Every PENDING document turns
+   * VERIFIED, except those in `rejected` (reason) and an e-way bill past its date (auto-rejected).
+   * Then, if a required paper is still missing or rejected, the entry is BLOCKED (when it can be).
+   * A vendor-portal dispatch tells the vendor the result (outbox → vendor-service).
+   */
+  async verifyDocuments(
+    caller: Caller,
+    id: string,
+    input: { rejected?: { docId: string; note: string }[]; note?: string | null },
+  ) {
+    const { e, w } = await this.load(caller, id, 'gate.operate');
+    const docs = await this.repo.documentsOf(e.shipmentId);
+    const rejected = new Map((input.rejected ?? []).map((r) => [r.docId, r.note]));
+    const unknown = [...rejected.keys()].filter((d) => !docs.some((x) => x.id === d));
+    if (unknown.length > 0)
+      throw new ValidationError([{ path: 'body.rejected', message: 'name documents of this entry' }]);
+    const today = this.support.today(w).date;
+    for (const d of docs) {
+      if (d.status !== 'PENDING') continue;
+      const expired = d.docType === 'EWAY_BILL' && (ymd(d.validUntil) ?? today) < today;
+      const note = rejected.get(d.id) ?? (expired ? `E-way bill expired on ${ymd(d.validUntil) ?? ''}` : null);
+      await this.verifyDocument(
+        caller,
+        d.id,
+        note === null ? { decision: 'VERIFIED' } : { decision: 'REJECTED', note },
+      );
+    }
+    const view = await this.documents(caller, id);
+    const cur = await this.repo.entry(id);
+    const anyRejected = view.items.some((d) => d.status === 'REJECTED');
+    if (!view.clearance.complete && cur !== null && FROM.BLOCK.includes(cur.status))
+      await this.block(caller, id, {
+        reason: anyRejected ? 'INVALID_DOCUMENT' : 'MISSING_DOCUMENT',
+        remarks: `Papers missing or rejected: ${view.clearance.missing.map((t) => DOC_LABEL[t]).join(', ')}`,
+      });
+    await this.tellVendor(caller, e.shipmentId, {
+      missing: view.clearance.missing,
+      note: input.note ?? null,
+      notify: false,
+    });
+    return this.documents(caller, id);
+  }
+
+  /** D-79 P6 #215: ask the vendor for missing papers (vendor-portal dispatch only; audited). */
+  async notifyVendor(caller: Caller, id: string, input: { docTypes: VendorDocType[]; note: string }) {
+    const { e } = await this.load(caller, id, 'gate.operate');
+    const sent = await this.tellVendor(caller, e.shipmentId, {
+      missing: input.docTypes.map((t) => GATE_DOC_OF[t]),
+      note: input.note,
+      notify: true,
+    });
+    if (!sent)
+      throw conflict('NOT_PORTAL_DISPATCH', 'This truck is not a vendor-portal dispatch: call the vendor');
+    await this.support.bump(e.warehouseId);
+    return { notified: true, docTypes: input.docTypes, at: new Date().toISOString() };
+  }
+
+  /** Outbox event to vendor-service for a vendor-portal ASN; false when the shipment has none. */
+  private async tellVendor(
+    caller: Caller,
+    shipmentId: string,
+    o: { missing: readonly DocType[]; note: string | null; notify: boolean },
+  ): Promise<boolean> {
+    const s = await this.repo.shipment(shipmentId);
+    if (s?.vendorId === null || s?.vendorId === undefined || s.asnId === null) return false;
+    const a = await this.deps.gateRegistersRepository.asn(s.asnId);
+    if (a?.source !== 'VENDOR_API') return false;
+    const docs = await this.repo.documentsOf(shipmentId);
+    const vendorId = s.vendorId;
+    const asnId = a.id;
+    await this.deps.runInTransaction(async (tx) => {
+      await emitWarehouseEvent(
+        tx,
+        'warehouse.vendor_documents_checked.v1',
+        {
+          vendorId,
+          asnId,
+          vendorAsnRef: a.vendorAsnRef,
+          results: docs.flatMap((d) => {
+            const t = d.asnId === asnId && d.uploadedBy === null ? vendorDocOf(d.docType) : null;
+            return t === null || d.status === 'PENDING'
+              ? []
+              : [{ docType: t, status: d.status === 'REJECTED' ? ('REJECTED' as const) : ('ACCEPTED' as const), note: d.note }];
+          }),
+          missing: o.missing.flatMap((t) => vendorDocOf(t) ?? []),
+          note: o.note,
+          notify: o.notify,
+          at: new Date().toISOString(),
+        },
+        caller.requestId,
+      );
+      if (o.notify) {
+        await this.deps.gateRegistersRepository.updateAsn(tx, asnId, { awaitingDocuments: true });
+        await this.support.audit(tx, caller, 'gate.vendor_notified', 'asn', asnId, {
+          missing: o.missing,
+          note: o.note,
+        });
+      }
+    });
+    return true;
   }
 
   async verifyDocument(

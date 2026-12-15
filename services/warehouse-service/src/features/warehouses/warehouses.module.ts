@@ -1,6 +1,7 @@
 import { defineModule } from '@farmx/common/server';
 import { asClass } from 'awilix';
 
+import { WarehouseFirm } from './warehouses.firm.js';
 import { WarehousesRepository } from './warehouses.repository.js';
 import { warehousesRoutes } from './warehouses.routes.js';
 import { WarehousesSearchRepository } from './warehouses.search.repository.js';
@@ -10,6 +11,7 @@ declare module '@fastify/awilix' {
   interface Cradle {
     warehousesRepository: WarehousesRepository;
     warehousesService: WarehousesService;
+    warehouseFirm: WarehouseFirm;
     /** D-66 search-service hydration (`/internal/wms/warehouses/search-docs`). */
     warehousesSearchRepository: WarehousesSearchRepository;
   }
@@ -23,6 +25,7 @@ export const warehousesModule = defineModule({
     container.register({
       warehousesRepository: asClass(WarehousesRepository).singleton(),
       warehousesService: asClass(WarehousesService).singleton(),
+      warehouseFirm: asClass(WarehouseFirm).singleton(),
       warehousesSearchRepository: asClass(WarehousesSearchRepository).singleton(),
     });
   },

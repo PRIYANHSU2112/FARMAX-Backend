@@ -225,8 +225,16 @@ export class DispatchService {
 
   // ── carriers / vehicles / drivers ──
 
-  carriers(q: { type?: string; status?: string; q?: string }) {
-    return this.repo.carriers(q);
+  async carriers(q: { type?: string; status?: string; q?: string; minOnTimePct?: number; vehicleClass?: string }) {
+    const rows = await this.repo.carriers(q);
+    const stats = await this.repo.carrierStats(rows.map((r) => r.id), q.vehicleClass);
+    return rows.flatMap((r) => {
+      const s = stats.get(r.id);
+      const onTimePct = s?.onTimePct ?? null;
+      if (s?.hasClass !== true || (q.minOnTimePct !== undefined && (onTimePct ?? -1) < q.minOnTimePct)) return [];
+      // Future: no rate card or carrier rating is recorded yet.
+      return [{ ...r, onTimePct, capacityKg: s.capacityKg, ratePerTonnePaise: null, rating: null }];
+    });
   }
 
   async createCarrier(
@@ -288,6 +296,7 @@ export class DispatchService {
       carrierId?: string;
       q?: string;
       available?: boolean;
+      vehicleClass?: string;
     },
   ) {
     const rows = await this.repo.vehicles(this.scope(caller, q.warehouseId), q);
@@ -314,6 +323,8 @@ export class DispatchService {
                   ? 'ON_TRIP'
                   : 'AVAILABLE',
           nextServiceDue: st?.nextDue == null ? null : st.nextDue.toISOString().slice(0, 10),
+          /** Future: vehicle papers are held by logistics-service, not mirrored here. */
+          documents: { rc: null, insurance: null, fitness: null },
         };
       });
   }
@@ -411,7 +422,7 @@ export class DispatchService {
 
   async drivers(
     caller: Caller,
-    q: { warehouseId?: string; status?: string; carrierId?: string; q?: string },
+    q: { warehouseId?: string; status?: string; carrierId?: string; q?: string; vehicleClass?: string },
   ) {
     const rows = await this.repo.drivers(this.scope(caller, q.warehouseId), q);
     const [busy, vehicles] = await Promise.all([
@@ -423,8 +434,12 @@ export class DispatchService {
         rows.flatMap((d) => (d.defaultVehicleId === null ? [] : [d.defaultVehicleId])),
       ),
     ]);
-    return rows.map((d) => ({
+    const ofClass = (id: string | null) => q.vehicleClass === undefined || vehicles.find((v) => v.id === id)?.vehicleClass === q.vehicleClass;
+    return rows.filter((d) => ofClass(d.defaultVehicleId)).map((d) => ({
       ...this.driverView(d),
+      /** Future: licence validity and ID proof live in logistics-service KYC. */
+      licenceValidUntil: null,
+      idProofMasked: null,
       busy: busy.has(d.id),
       currentTripNo: busy.get(d.id) ?? null,
       /** D-75 W18.03: ON_TRIP · AVAILABLE · OFF (not ACTIVE). */
@@ -1937,6 +1952,10 @@ export class DispatchService {
       this.repo.routesByIds(rows.flatMap((t) => (t.routeId === null ? [] : [t.routeId]))),
       this.deps.warehousesService.findMany([...new Set(rows.map((t) => t.warehouseId))]),
     ]);
+    // D-78 C45: progress = shipments delivered; position = the last GPS ping.
+    const cargo = new Map(
+      (await this.deps.fulfilmentHandover.tripCargo(rows.flatMap((t) => t.shipments.map((s) => s.shipmentId)))).map((c) => [c.id, c]),
+    );
     return rows.map((t) => {
       const stops = t.routeStops as unknown as Stop[];
       const v = vehicles.find((x) => x.id === t.vehicleId);
@@ -1972,6 +1991,10 @@ export class DispatchService {
         netKg: num(t.netKg),
         weightVerified: t.weightVerified,
         lastPingAt: t.lastPingAt,
+        position: t.lastLat === null || t.lastLng === null ? null : { lat: Number(t.lastLat), lng: Number(t.lastLng) },
+        stopsTotal: t.shipments.length,
+        stopsDone: t.shipments.filter((s) => cargo.get(s.shipmentId)?.delivered === true).length,
+        packages: t.shipments.reduce((n, s) => n + (cargo.get(s.shipmentId)?.packages ?? 0), 0),
         /** D-67: the app driver's answer (ACCEPTED · DECLINED · null = not yet). */
         driverResponse: t.driverResponse,
         driverResponseAt: t.driverResponseAt,

@@ -457,6 +457,17 @@ export class ReleaseService {
     return this.repo.decisionsOf(batchIds, ['RECALL', 'QUARANTINE']);
   }
 
+  /** D-78 N23: dashboard facts (batch states, quarantined batches, recalls since a day). */
+  stateCounts(batchIds?: readonly string[]) {
+    return this.repo.stateCounts(batchIds);
+  }
+  quarantinedBatchIds(batchIds?: readonly string[]) {
+    return this.repo.batchIdsInState('QUARANTINED', batchIds);
+  }
+  recallsSince(since: Date, batchIds?: readonly string[]): Promise<number> {
+    return this.repo.recallsSince(since, batchIds);
+  }
+
   /** Every batch of a receipt gets a PENDING state row (receipt event). */
   async ensureStates(tx: Tx, batchIds: readonly string[]): Promise<void> {
     if (batchIds.length > 0) await this.repo.ensureStates(tx, batchIds);

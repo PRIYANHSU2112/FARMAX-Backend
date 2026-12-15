@@ -23,6 +23,9 @@ import type { SetupFacts } from './warehouses.rules.js';
 import { num } from '../../middleware/http.js';
 import type { StockFigures } from '../stats/index.js';
 import {
+  type BankAccountFull,
+  type BankAccountMasked,
+  type SetBankAccountInput,
   type CapacityInput,
   type CreateWarehouseInput,
   type StatusAction,
@@ -140,6 +143,8 @@ export class WarehousesService {
   private readonly runInTransaction: Cradle['runInTransaction'];
   private readonly auditService: Cradle['auditService'];
   private readonly authClient: Cradle['authClient'];
+  /** D-78 C52 documents + D11 bank account. */
+  private readonly firm: Cradle['warehouseFirm'];
   /** Lazy (awilix proxy): service areas depend on warehouses, resolved at call time. */
   private readonly lazy: Pick<
     Cradle,
@@ -153,6 +158,7 @@ export class WarehousesService {
       | 'runInTransaction'
       | 'auditService'
       | 'authClient'
+      | 'warehouseFirm'
       | 'serviceAreasService'
       | 'storageService'
       | 'calendarService'
@@ -165,6 +171,7 @@ export class WarehousesService {
     this.runInTransaction = deps.runInTransaction;
     this.auditService = deps.auditService;
     this.authClient = deps.authClient;
+    this.firm = deps.warehouseFirm;
   }
 
   // ── Reads ────────────────────────────────────────────────────────────────────────────────
@@ -317,6 +324,11 @@ export class WarehousesService {
     const code = input.code.trim().toUpperCase();
     if (await this.repo.codeExists(code)) throw DUPLICATE_CODE();
     if (input.type === 'MOTHER' && (await this.repo.liveMother()) !== null) throw CENTRAL_EXISTS();
+    if (input.bankAccount !== undefined && !caller.access.isGlobal('warehouse.bank_manage'))
+      throw new ForbiddenError('Saving a bank account needs warehouse.bank_manage');
+    const docs = this.firm.verifyDocs(caller, input.documents);
+    const bank =
+      input.bankAccount === undefined ? null : this.firm.sealBank(caller, input.bankAccount, 'body.bankAccount');
     try {
       const created = await this.runInTransaction(async (tx) => {
         const parentWarehouseId = await this.parentFor(tx, input.type, input.parentWarehouseId);
@@ -363,6 +375,8 @@ export class WarehousesService {
           targetId: w.id,
           after: w,
         });
+        await this.firm.saveDocs(tx, caller, w.id, docs);
+        if (bank !== null) await this.firm.saveBank(tx, caller, w.id, bank, 0, null);
         await this.emitUpserted(tx, w, caller.requestId);
         return w;
       });
@@ -375,7 +389,8 @@ export class WarehousesService {
   /** Edit details (W2.03 "Edit warehouse", wizard step 1 revisits). Code never changes. */
   async update(caller: Caller, id: string, input: UpdateWarehouseInput): Promise<WarehouseView> {
     caller.access.require('warehouse.configure', id);
-    const { expectedVersion, confirm, reason, capacity, phone, ...rest } = input;
+    const { expectedVersion, confirm, reason, capacity, phone, documents, ...rest } = input;
+    const docs = this.firm.verifyDocs(caller, documents);
     if (rest.stateCode !== undefined) this.assertState(rest.stateCode);
     if (rest.managerUserId != null)
       await this.authClient.requireStaffUser(rest.managerUserId, 'body.managerUserId');
@@ -405,6 +420,8 @@ export class WarehousesService {
         ]);
         const reviewFields = before.reviewFields.filter((f) => !touched.has(f));
         if (reviewFields.length !== before.reviewFields.length) changes.reviewFields = reviewFields;
+        // Documents are not master data: no version bump, no upserted event.
+        await this.firm.saveDocs(tx, caller, id, docs);
         if (Object.keys(changes).length === 0) return before;
         const name = rest.name ?? before.name;
         const city = rest.city ?? before.city;
@@ -520,6 +537,34 @@ export class WarehousesService {
   // ── For other features (through index.ts) ──────────────────────────────────────────────
 
   /** The warehouse if the caller holds `key` there; 404 when invisible, 403 when not allowed. */
+  /** D-78 D11: full account number. GLOBAL warehouse.bank_manage; every read is audited. */
+  async bankAccount(caller: Caller, id: string): Promise<BankAccountFull> {
+    if (!caller.access.isGlobal('warehouse.bank_manage')) throw new ForbiddenError();
+    await this.requireVisible(caller, id, 'warehouse.view');
+    const full = await this.firm.full(id);
+    if (full === null) throw new NotFoundError('Bank account');
+    await this.runInTransaction((tx) =>
+      this.auditService.record(tx, actorOf(caller), {
+        action: 'warehouse.bank_account_viewed',
+        targetType: 'warehouse',
+        targetId: id,
+      }),
+    );
+    return full;
+  }
+
+  /** D-78 D11: add (expectedVersion 0) or replace the bank account; answers the masked view. */
+  async setBankAccount(caller: Caller, id: string, input: SetBankAccountInput): Promise<BankAccountMasked> {
+    if (!caller.access.isGlobal('warehouse.bank_manage')) throw new ForbiddenError();
+    await this.requireVisible(caller, id, 'warehouse.view');
+    const { expectedVersion, reason, ...account } = input;
+    const data = this.firm.sealBank(caller, account, 'body');
+    await this.runInTransaction((tx) => this.firm.saveBank(tx, caller, id, data, expectedVersion, reason));
+    const { bankAccount } = await this.firm.views(id);
+    if (bankAccount === null) throw new NotFoundError('Bank account');
+    return bankAccount;
+  }
+
   async requireVisible(caller: Caller, id: string, key: string): Promise<WarehouseRecord> {
     caller.access.require(key, id);
     const w = await this.repo.find(id);
@@ -550,10 +595,11 @@ export class WarehousesService {
   // ── Helpers ──────────────────────────────────────────────────────────────────────────────
 
   private async view(w: WarehouseRecord): Promise<WarehouseView> {
-    const [contacts, facts, stock] = await Promise.all([
+    const [contacts, facts, stock, firm] = await Promise.all([
       this.authClient.contacts(w.managerUserId === null ? [] : [w.managerUserId]),
       this.setupFacts([w.id]),
       this.lazy.statsService.figures([w.id]),
+      this.firm.views(w.id),
     ]);
     const steps = setupSteps(w, facts.get(w.id) ?? NO_FACTS);
     const figures = stock.get(w.id) ?? null;
@@ -566,6 +612,7 @@ export class WarehousesService {
       setup: { ...setupProgress(steps), steps },
       stock: figures,
       capacityUsedPct: stockColumns(w, figures ?? undefined).capacityUsedPct,
+      ...firm,
     };
   }
 

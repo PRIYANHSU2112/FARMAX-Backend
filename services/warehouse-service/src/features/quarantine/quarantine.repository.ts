@@ -1,5 +1,7 @@
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
+
+import { type InboxFilter, type InboxRow, inboxSql } from '../approvals/index.js';
 import type { Cradle } from '@fastify/awilix';
 
 import type { WarehouseScope } from '../../middleware/access.js';
@@ -370,5 +372,15 @@ export class QuarantineRepository {
         GROUP BY "reasonCode" ORDER BY holds DESC`,
     ]);
     return { e, d, reasons };
+  }
+
+  /** D-78 N03: the caller's requests in the approvals inbox. */
+  inboxRows(f: InboxFilter, take: number): Promise<InboxRow[]> {
+    return this.db.$queryRaw<InboxRow[]>(inboxSql(Prisma.sql`SELECT 'WRITE_OFF'::text AS subject, w."id", w."woNo" AS "refNo",
+        ('Write-off · ' || w."qty" || ' units') AS title, w."submittedBy" AS "requestedBy", w."submittedAt" AS "requestedAt",
+        (CASE w."status"::text WHEN 'PENDING_QA' THEN 'PENDING' WHEN 'PENDING_FINANCE' THEN 'PENDING' WHEN 'APPROVED' THEN 'APPROVED'
+          WHEN 'POSTED' THEN 'APPROVED' WHEN 'CANCELLED' THEN 'CANCELLED' ELSE 'REJECTED' END) AS status,
+        COALESCE(w."rejectedAt", w."financeAt", w."cancelledAt") AS "decidedAt", w."warehouseId", ('quarantine/write-offs/' || w."id") AS "deepLink"
+      FROM "warehouse_write_offs" w WHERE w."submittedBy" IS NOT NULL`, f, take));
   }
 }

@@ -74,6 +74,17 @@ export const idParam = { params: Joi.object({ id: ID.required() }) };
 
 export const batchParam = { params: Joi.object({ batchId: ID.required() }) };
 
+/** D-78 (D13) batch by hand. */
+export const createBatchSchema = {
+  body: Joi.object({
+    variantId: ID.required(),
+    batchNo: BATCH_NO.required(),
+    mfgDate: DATE.allow(null),
+    expiryDate: DATE.allow(null),
+    vendorId: ID.allow(null),
+  }).custom(expiryAfterMfg),
+};
+
 export const generateUnitsSchema = {
   ...batchParam,
   body: Joi.object({ warehouseId: ID.required() }),
@@ -162,6 +173,8 @@ export const ADJUSTMENT_REASONS = [
   'SYSTEM_ERROR',
   'FOUND_STOCK',
   'LOST',
+  'SPOILAGE',
+  'EXPIRED',
   'OTHER',
 ] as const;
 
@@ -173,6 +186,8 @@ export const adjustmentSchema = {
       .valid(...ADJUSTMENT_REASONS)
       .required(),
     note: Joi.string().trim().max(500).allow(null),
+    reasonCategory: Joi.string().trim().max(40),
+    mediaIds: Joi.array().items(ID).max(10).unique().description('Evidence photos / documents'),
     lines: Joi.array()
       .items(
         Joi.object({

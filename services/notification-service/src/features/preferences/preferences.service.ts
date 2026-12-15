@@ -3,7 +3,10 @@ import type { Cradle } from '@fastify/awilix';
 
 import type { NotificationCategory, NotificationPriority } from '../../domain.js';
 import type { ExternalChannel } from '../templates/index.js';
+import { ValidationError } from '@farmx/common/errors';
+
 import {
+  WAREHOUSE_CATEGORIES,
   CONFIGURABLE_CATEGORIES,
   allowedChannels,
   defaultEnabled,
@@ -59,26 +62,37 @@ export class PreferencesService {
     );
   }
 
-  /** The full matrix with defaults filled in (one query). */
-  async getForUser(userId: string): Promise<PreferenceView[]> {
+  /** The full matrix with defaults filled in (one query). Warehouse categories: staff only. */
+  async getForUser(userId: string, staff = false): Promise<PreferenceView[]> {
     const rows = await this.deps.preferencesRepository.findForUser(userId);
     const choice = new Map(rows.map((r) => [`${r.category}|${r.channel}`, r.enabled]));
     const on = (category: NotificationCategory, channel: ExternalChannel) =>
       choice.get(`${category}|${channel}`) ?? defaultEnabled(category);
     return [
-      ...CONFIGURABLE_CATEGORIES.map((category) => ({
-        category,
-        mandatory: false,
-        push: on(category, 'PUSH'),
-        email: on(category, 'EMAIL'),
-        sms: on(category, 'SMS'),
-      })),
+      ...CONFIGURABLE_CATEGORIES.filter((c) => staff || !WAREHOUSE_CATEGORIES.includes(c)).map(
+        (category) => ({
+          category,
+          mandatory: false,
+          push: on(category, 'PUSH'),
+          email: on(category, 'EMAIL'),
+          sms: on(category, 'SMS'),
+        }),
+      ),
       { category: 'SECURITY', mandatory: true, push: true, email: true, sms: true },
     ];
   }
 
-  async update(userId: string, changes: readonly PreferenceChange[]): Promise<PreferenceView[]> {
+  async update(
+    userId: string,
+    changes: readonly PreferenceChange[],
+    staff = false,
+  ): Promise<PreferenceView[]> {
+    const i = staff ? -1 : changes.findIndex((c) => WAREHOUSE_CATEGORIES.includes(c.category));
+    if (i >= 0)
+      throw new ValidationError([
+        { path: `body.changes[${String(i)}].category`, message: 'is for warehouse staff only' },
+      ]);
     await this.deps.preferencesRepository.upsert(userId, changes);
-    return this.getForUser(userId);
+    return this.getForUser(userId, staff);
   }
 }

@@ -38,7 +38,7 @@ const opened = Joi.object({
 const challenge = Joi.object({
   status: Joi.string().valid('mfa_required'),
   challengeId: Joi.string(),
-  methods: Joi.array().items(Joi.string().valid('totp', 'recovery_code')),
+  methods: Joi.array().items(Joi.string().valid('totp', 'sms', 'recovery_code')),
   expiresIn: Joi.number().integer().example(300),
 });
 const enrol = Joi.object({
@@ -97,3 +97,48 @@ export const ADMIN_SESSION_DOCS = {
     errors: [401, 403],
   },
 } as const satisfies Record<string, RouteDocs>;
+
+const VENDOR_HEADERS: Record<string, DocHeader> = {
+  'X-FarmX-Vendor': {
+    description: 'Always `1`. Cookie routes refuse requests without it (CSRF).',
+    required: true,
+    schema: { type: 'string', enum: ['1'] },
+  },
+  Origin: {
+    description: 'Sent by the browser; must be exactly one of `VENDOR_PORTAL_ORIGIN`.',
+    required: true,
+  },
+};
+const vendorDoc = (d: RouteDocs, summary: string, description: string): RouteDocs => ({
+  ...d,
+  headers: VENDOR_HEADERS,
+  summary,
+  description,
+});
+
+/** D-79: the vendor portal cookie session (VENDOR users only, cookie `farmx_vendor_rt`). */
+export const VENDOR_SESSION_DOCS = {
+  login: vendorDoc(
+    ADMIN_SESSION_DOCS.login,
+    'Vendor portal sign-in (cookie session)',
+    'Same checks and limits as /auth/admin/login, for vendor portal users (VENDOR) only. The refresh token is set as an HttpOnly cookie.',
+  ),
+  mfa: vendorDoc(
+    ADMIN_SESSION_DOCS.mfa,
+    'Vendor portal sign-in — verify MFA (cookie session)',
+    'Authenticator or recovery code for the challenge. Vendor users only.',
+  ),
+  refresh: vendorDoc(
+    ADMIN_SESSION_DOCS.refresh,
+    'Vendor portal — new access token from the cookie',
+    ADMIN_SESSION_DOCS.refresh.description,
+  ),
+  logout: {
+    ...vendorDoc(
+      ADMIN_SESSION_DOCS.logout,
+      'Vendor portal sign-out',
+      ADMIN_SESSION_DOCS.logout.description,
+    ),
+    auth: 'VENDOR, any token scope',
+  },
+} satisfies Record<keyof typeof ADMIN_SESSION_DOCS, RouteDocs>;

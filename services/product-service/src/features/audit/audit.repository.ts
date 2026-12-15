@@ -43,4 +43,16 @@ export class AuditRepository {
     );
     return toPage(rows, query.limit);
   }
+
+  /** D-79 #55/#56: changes of several targets with before / after, oldest first (at most `limit`). */
+  changesFor(targets: readonly { targetType: string; targetId: string }[], limit: number) {
+    return withPrismaErrors(() =>
+      this.db.productAuditLog.findMany({
+        where: { OR: targets.map((t) => ({ targetType: t.targetType, targetId: t.targetId })) },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+        select: { id: true, actorUserId: true, action: true, targetType: true, before: true, after: true, reason: true, createdAt: true },
+      }),
+    );
+  }
 }

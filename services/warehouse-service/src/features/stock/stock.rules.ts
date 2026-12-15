@@ -133,6 +133,9 @@ export type DocKind =
   | 'SHP'
   | 'BLK'
   | 'TSK'
+  // D-78 (D12) free-form team task; (D5) supplier invoice.
+  | 'TT'
+  | 'SI'
   | 'EX'
   | 'B'
   | 'CMP'
@@ -183,7 +186,65 @@ export type DocKind =
   // D-77 W17: customer return / RTO record.
   | 'RX'
   // D-77 W19.02: ownership rule version.
-  | 'OWR';
+  | 'OWR'
+  // D-79 P7: damage incident on vendor-owned stock.
+  | 'DMG';
+/** D-78 N29: what each number series is (read-only settings screen). */
+export const DOC_SERIES: Record<DocKind, string> = {
+  CN: 'Consignment note (goods received)',
+  RT: 'Return receipt',
+  ADJ: 'Stock adjustment',
+  RST: 'Refill request',
+  TR: 'Stock transfer',
+  SHP: 'Shipment',
+  BLK: 'Bulk shipment',
+  TSK: 'Pick & pack task',
+  TT: 'Team task',
+  SI: 'Supplier invoice',
+  EX: 'Stock exception',
+  B: 'System batch number',
+  CMP: 'Compliance case',
+  RLC: 'Reallocation',
+  TRP: 'Dispatch trip',
+  INB: 'Inbound shipment',
+  GE: 'Gate entry',
+  GPI: 'Inward gate pass',
+  GPO: 'Outward gate pass',
+  RCV: 'Receiving',
+  VIS: 'Visitor pass',
+  OM: 'Outward material',
+  GRN: 'Goods receipt note',
+  VAR: 'Receiving variance',
+  DN: 'Debit note',
+  QC: 'QC inspection',
+  LBL: 'Label job',
+  PRJ: 'Label print job',
+  PA: 'Put-away task',
+  RP: 'Replenishment task',
+  BT: 'Bin transfer task',
+  SP: 'Short pick',
+  WV: 'Pick wave',
+  RQ: 'Packing material request',
+  SRV: 'Vehicle service',
+  OVR: 'Put-away override',
+  CC: 'Cycle count',
+  RC: 'Recount',
+  RULE: 'Storage rule change',
+  PO: 'Purchase order',
+  DSP: 'Disposal',
+  TCL: 'Transfer claim',
+  DC: 'Delivery challan',
+  STI: 'Stock-transfer invoice',
+  QH: 'Quality hold',
+  QI: 'Investigation',
+  EXC: 'Cold-chain excursion',
+  WO: 'Write-off',
+  RTV: 'Return to vendor',
+  RX: 'Customer return / RTO',
+  OWR: 'Ownership rule version',
+  DMG: 'Vendor damage incident',
+};
+
 export const docNo = (kind: DocKind, period: number, n: number): string =>
   `${kind}-${String(period).padStart(4, '0')}-${String(n).padStart(4, '0')}`;
 

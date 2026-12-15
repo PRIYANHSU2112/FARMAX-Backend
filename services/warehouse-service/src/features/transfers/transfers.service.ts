@@ -1,4 +1,4 @@
-import { AppError, ConflictError, ErrorCode, NotFoundError } from '@farmx/common/errors';
+import { AppError, ConflictError, ErrorCode, NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
@@ -31,6 +31,19 @@ export interface ScanInput {
  * bin), scan-in at the destination, cancel before departure, completion, timeline and KPIs.
  * Stock left AVAILABLE at pick time (restock dispatch), so ATP never sells picked units.
  */
+const addIstDays = (ymd: string, n: number) => new Date(Date.parse(`${ymd}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+const changePct = (now: number, was: number) => (was === 0 ? null : Math.round(((now - was) / was) * 1000) / 10);
+/** IST day range [from, to] (default the last 30 days) and the equally long period before it. */
+const periodOf = (from: string | undefined, to: string | undefined) => {
+  const t = to ?? istDay(new Date());
+  const f = from ?? addIstDays(t, -29);
+  const start = new Date(`${f}T00:00:00+05:30`);
+  const end = new Date(Date.parse(`${t}T00:00:00+05:30`) + 86_400_000);
+  if (end <= start || end.getTime() - start.getTime() > 400 * 86_400_000)
+    throw new ValidationError([{ path: 'querystring.from', message: 'from must be on or before to, at most 400 days' }]);
+  return { from: f, to: t, start, end, prevStart: new Date(start.getTime() - (end.getTime() - start.getTime())) };
+};
+
 export class TransfersService {
   constructor(
     private readonly deps: Pick<
@@ -44,6 +57,7 @@ export class TransfersService {
       | 'assetsService'
       | 'runInTransaction'
       | 'auditService'
+      | 'warehousesService'
     >,
   ) {}
 
@@ -255,15 +269,29 @@ export class TransfersService {
   }
 
   /** W12.01 tiles. */
-  async kpis(caller: Caller, warehouseId?: string) {
+  async kpis(caller: Caller, warehouseId?: string, range: { from?: string; to?: string } = {}) {
     if (warehouseId !== undefined) caller.access.require('inventory.view', warehouseId);
     const scope = caller.access.scope('inventory.view');
     const dayStart = new Date(`${istDay(new Date())}T00:00:00+05:30`);
-    const [k, pendingApproval] = await Promise.all([
+    // D-78 C47: period counts (default the last 30 IST days) against the period before.
+    const r = periodOf(range.from, range.to);
+    const [k, pendingApproval, now, before] = await Promise.all([
       this.repo.kpis(scope, warehouseId, dayStart),
       this.repo.pendingApproval(scope, warehouseId),
+      this.repo.periodCounts(scope, warehouseId, r.start, r.end),
+      this.repo.periodCounts(scope, warehouseId, r.prevStart, r.start),
     ]);
     return {
+      from: r.from,
+      to: r.to,
+      total: now.total,
+      completed: now.completed,
+      exceptions: now.exceptions,
+      delta: {
+        previous: before,
+        changePct: { total: changePct(now.total, before.total), completed: changePct(now.completed, before.completed) },
+        basis: 'PREVIOUS_PERIOD',
+      },
       pendingApproval,
       picking: k?.picking ?? 0,
       readyToShip: k?.ready ?? 0,
@@ -272,6 +300,35 @@ export class TransfersService {
       toComplete: k?.toComplete ?? 0,
       openClaims: k?.openClaims ?? 0,
       valueInTransitPaise: Number(k?.valueInTransitPaise ?? 0),
+    };
+  }
+
+  /** D-78 N17 transfers analytics (default the last 6 months). */
+  async analytics(caller: Caller, warehouseId: string | undefined, range: { from?: string; to?: string }) {
+    if (warehouseId !== undefined) caller.access.require('inventory.view', warehouseId);
+    const r = periodOf(range.from ?? addIstDays(istDay(new Date()), -182), range.to);
+    const a = await this.repo.analytics(caller.access.scope('inventory.view'), warehouseId, r.start, r.end);
+    const [variants, whs] = await Promise.all([
+      this.deps.stockService.projection(a.top.map((x) => x.variantId)),
+      this.deps.warehousesService.findMany(a.ends.map((x) => x.warehouseId)),
+    ]);
+    const types = a.byType.reduce((n, x) => n + x.count, 0);
+    const units = a.top.reduce((n, x) => n + x.units, 0);
+    const pctOf = (n: number, of: number) => (of === 0 ? 0 : Math.round((n / of) * 1000) / 10);
+    return {
+      from: r.from,
+      to: r.to,
+      trend: a.trend,
+      byType: a.byType.map((x) => ({ ...x, pct: pctOf(x.count, types) })),
+      // pct = share of the top-5 units.
+      topProducts: a.top.map((x) => {
+        const v = variants.find((y) => y.variantId === x.variantId);
+        return { variantId: x.variantId, sku: v?.sku ?? null, name: v?.name ?? null, units: x.units, pct: pctOf(x.units, units) };
+      }),
+      byWarehouse: a.ends.map((x) => {
+        const w = whs.find((y) => y.id === x.warehouseId);
+        return { warehouse: { id: x.warehouseId, code: w?.code ?? null, name: w?.name ?? null }, inUnits: x.inUnits, outUnits: x.outUnits };
+      }),
     };
   }
 

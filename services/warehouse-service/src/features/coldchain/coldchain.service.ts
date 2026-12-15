@@ -246,6 +246,24 @@ export class ColdchainService {
 
   // ── W10.01 dashboard + W10.02 room ──
 
+  /** D-78 C22: mean of the sensors' newest humidity (last 24 h), capacity and occupancy in units. */
+  private roomFacts(
+    deviceIds: readonly string[],
+    zoneId: string,
+    humidity: ReadonlyMap<string, number>,
+    capacity: ReadonlyMap<string, number>,
+    units: ReadonlyMap<string, number>,
+  ) {
+    const hs = deviceIds.flatMap((d) => (humidity.has(d) ? [humidity.get(d) ?? 0] : []));
+    const cap = capacity.get(zoneId) ?? 0;
+    const used = units.get(zoneId) ?? 0;
+    return {
+      humidityPct: hs.length === 0 ? null : Math.round((hs.reduce((a, b) => a + b, 0) / hs.length) * 10) / 10,
+      capacity: { units: cap },
+      occupancy: { units: used, pct: cap === 0 ? null : Math.round((used / cap) * 1000) / 10 },
+    };
+  }
+
   async dashboard(caller: Caller, warehouseId: string) {
     caller.access.require('cold_chain.view', warehouseId);
     const end = new Date(Date.now() + 86_400_000);
@@ -258,6 +276,12 @@ export class ColdchainService {
       this.deps.fulfilmentReadRepository.queueCounts([warehouseId], warehouseId, end),
     ]);
     const soon = Date.now() + 30 * 86_400_000;
+    const coldZones = zones.filter((z) => sensors.some((s) => s.zoneId === z.id)).map((z) => z.id);
+    const [humidity, capacity, units] = await Promise.all([
+      this.repo.latestHumidity(sensors.map((s) => s.id), new Date(Date.now() - 86_400_000)),
+      this.deps.storageRepository.zoneCapacities(coldZones),
+      this.deps.stockRepository.zoneUnits(coldZones),
+    ]);
     const rooms = zones
       .filter((z) => sensors.some((s) => s.zoneId === z.id))
       .map((z) => {
@@ -277,6 +301,7 @@ export class ColdchainService {
           openExcursion: exc === null ? null : { id: exc.id, excNo: exc.excNo, level: exc.level, startedAt: exc.startedAt },
           sensors: ds.length,
           sensorsOffline: ds.length - online.length,
+          ...this.roomFacts(ds.map((s) => s.id), z.id, humidity, capacity, units),
         };
       });
     return {
@@ -303,14 +328,21 @@ export class ColdchainService {
     const ds = (await this.repo.sensors([warehouseId])).filter((s) => s.zoneId === zoneId);
     const ids = ds.map((d) => d.id);
     const from = new Date(Date.now() - WINDOWS[window] * 3_600_000);
-    const [limits, stock, excursions] = await Promise.all([
+    const [limits, stock, excursions, humidity, capacity] = await Promise.all([
       ds[0] === undefined ? null : this.deps.coldExcursions.limits(ds[0]),
       this.deps.stockRepository.zoneStock(zoneId),
       this.repo.excursionsIn(ids, from, new Date()),
+      this.repo.latestHumidity(ids, new Date(Date.now() - 86_400_000)),
+      this.deps.storageRepository.zoneCapacities([zoneId]),
     ]);
     const series =
       window === '6h'
-        ? (await this.repo.series(ids, from)).map((r) => ({ deviceId: r.deviceId, at: r.at, tempC: Number(r.tempC) }))
+        ? (await this.repo.series(ids, from)).map((r) => ({
+            deviceId: r.deviceId,
+            at: r.at,
+            tempC: Number(r.tempC),
+            humidityPct: r.humidity === null ? null : Number(r.humidity),
+          }))
         : (await this.repo.hours(ids, from, new Date())).map((h) => ({
             deviceId: h.deviceId,
             at: h.hour,
@@ -329,6 +361,7 @@ export class ColdchainService {
       code: zone.code,
       name: zone.name,
       temperatureClass: zone.temperatureClass,
+      ...this.roomFacts(ids, zoneId, humidity, capacity, new Map([[zoneId, stock.reduce((n, s) => n + s.onHand, 0)]])),
       limits,
       window,
       sensors: ds.map((d) => this.deviceView(d)),

@@ -39,6 +39,16 @@ export interface UserRecord {
   employeeCode: string | null;
   preferredLanguage: string;
   timezone: string;
+  dateFormat: string;
+  defaultWarehouseId: string | null;
+  preferencesVersion: number;
+  dateOfBirth: Date | null;
+  gender: string | null;
+  addresses: unknown;
+  department: string | null;
+  reportingToUserId: string | null;
+  joinedAt: Date | null;
+  employmentType: string | null;
   status: UserStatus;
   statusReason: string | null;
   statusChangedAt: Date | null;
@@ -74,6 +84,15 @@ export interface UserView {
   employeeCode: string | null;
   preferredLanguage: string;
   timezone: string;
+  /** D-78 C54 personal (self-service). */
+  dateOfBirth: string | null;
+  gender: string | null;
+  addresses: Addresses | null;
+  /** D-78 C54 work details (administrator only). */
+  department: string | null;
+  reportingToUserId: string | null;
+  joinedAt: string | null;
+  employmentType: string | null;
   status: UserStatus;
   statusReason: string | null;
   statusChangedAt: string | null;
@@ -142,6 +161,8 @@ export interface UserNameView {
 
 /** GET /me: profile + roles + effective permissions + security flags. */
 export interface MeView extends UserView {
+  /** D-78 C54: the manager named in reportingToUserId. */
+  reportingTo: { id: string; fullName: string } | null;
   permissions: string[];
   mfaEnabled: boolean;
   mfaRequired: boolean;
@@ -176,6 +197,10 @@ export interface UpdateUserInput {
   preferredLanguage?: string;
   timezone?: string;
   mfaRequired?: boolean;
+  department?: string | null;
+  reportingToUserId?: string | null;
+  joinedAt?: string | null;
+  employmentType?: string | null;
   reason?: string;
 }
 
@@ -218,4 +243,46 @@ export interface UpdateMeInput {
   fullName?: string;
   email?: string;
   avatarUrl?: string | null;
+  /** D-78 C54: any account type. */
+  dateOfBirth?: string | null;
+  gender?: string | null;
+  addresses?: Addresses | null;
+}
+
+export interface Address {
+  line1: string;
+  line2?: string | null;
+  city: string;
+  district?: string | null;
+  stateCode?: string | null;
+  pinCode: string;
+}
+export interface Addresses {
+  current: Address | null;
+  permanent: Address | null;
+}
+
+/** D-78 N28 / N34. Language: English only for now. */
+export interface PreferencesView {
+  defaultWarehouseId: string | null;
+  language: string;
+  timezone: string;
+  dateFormat: string;
+  version: number;
+}
+export interface PreferencesInput {
+  expectedVersion: number;
+  defaultWarehouseId?: string | null;
+  language?: string;
+  timezone?: string;
+  dateFormat?: string;
+}
+
+/** D-78 N26 / N27 query. */
+export interface ActivityQuery {
+  from?: string;
+  to?: string;
+  type?: string;
+  cursor?: string;
+  limit: number;
 }

@@ -497,6 +497,15 @@ export class StockInbound {
     return this.repo.receivingsOfBatch(warehouseId, batchId);
   }
 
+  async latestCnOfBatches(warehouseId: string, batchIds: readonly string[]) {
+    const rows = await this.repo.latestCnOfBatches(warehouseId, batchIds);
+    return new Map(rows.map((r) => [r.batchId, r]));
+  }
+
+  receiptByGrnNo(grnNo: string) {
+    return this.repo.idByGrnNo(grnNo.trim().toUpperCase());
+  }
+
   cnHeads(receiptIds: readonly string[], tx?: Tx) {
     return this.repo.headsOf(receiptIds, tx);
   }

@@ -19,6 +19,7 @@ const result = Joi.object({
 const results = Joi.array().items(result).max(60).required();
 
 export const statsSchema = { querystring: statsQuery() };
+export const dashboardSchema = { querystring: statsQuery({ warehouseId: ID }) };
 
 export const listSchema = {
   querystring: Joi.object({

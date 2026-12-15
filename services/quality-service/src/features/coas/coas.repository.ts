@@ -1,6 +1,6 @@
 import type { SlaRow } from '@farmx/common/metrics';
 import type { Tx } from '@farmx/database';
-import type { Database, Prisma } from '@farmx/database/client';
+import { type Database, Prisma } from '@farmx/database/client';
 
 type CoaStatus = 'UPLOADED' | 'LINKED' | 'RESULTS_ENTERED' | 'APPROVED' | 'REJECTED' | 'EXPIRED';
 const ordered = { orderBy: [{ sortOrder: 'asc' as const }, { paramCode: 'asc' as const }] };
@@ -108,5 +108,36 @@ export class CoasRepository {
       data: { status: 'EXPIRED', version: { increment: 1 } },
     });
     return n.count === 1;
+  }
+
+  /** D-78 N23: approved / rejected certificates per India day of review. */
+  reviewTrend(range: { gte: Date; lt: Date }, batchIds?: readonly string[]) {
+    return this.deps.db.$queryRaw<{ day: string; status: string; n: number }[]>`
+      SELECT to_char(("reviewedAt" AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD') AS day,
+             status::text AS status, count(*)::int AS n
+      FROM "quality_coas"
+      WHERE status IN ('APPROVED', 'REJECTED') AND "reviewedAt" >= ${range.gte} AND "reviewedAt" < ${range.lt}
+      ${batchIds === undefined ? Prisma.empty : Prisma.sql`AND "batchId" = ANY(${[...batchIds]}::uuid[])`}
+      GROUP BY 1, 2`;
+  }
+  async verdictMix(range: { gte: Date; lt: Date }, batchIds?: readonly string[]) {
+    const rows = await this.deps.db.qaCoa.groupBy({
+      by: ['verdict'],
+      where: { createdAt: range, ...(batchIds === undefined ? {} : { batchId: { in: [...batchIds] } }) },
+      _count: { _all: true },
+    });
+    return new Map(rows.map((r) => [r.verdict as string, r._count._all]));
+  }
+  countIn(status: CoaStatus, batchIds?: readonly string[]) {
+    return this.deps.db.qaCoa.count({
+      where: { status, ...(batchIds === undefined ? {} : { batchId: { in: [...batchIds] } }) },
+    });
+  }
+  async approvedBatches(batchIds?: readonly string[]): Promise<number> {
+    const [r] = await this.deps.db.$queryRaw<{ n: number }[]>`
+      SELECT count(DISTINCT "batchId")::int AS n FROM "quality_coas"
+      WHERE status = 'APPROVED' AND "batchId" IS NOT NULL
+      ${batchIds === undefined ? Prisma.empty : Prisma.sql`AND "batchId" = ANY(${[...batchIds]}::uuid[])`}`;
+    return r?.n ?? 0;
   }
 }

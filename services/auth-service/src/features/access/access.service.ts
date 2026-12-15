@@ -23,7 +23,7 @@ import {
   type UserAccess,
   type WarehouseRoleTemplate,
 } from './access.types.js';
-import { PERMISSION_CATALOG } from './permissions.catalog.js';
+import { PERMISSION_CATALOG, VENDOR_ADMIN_PERMISSION } from './permissions.catalog.js';
 
 type Deps = Pick<
   Cradle,
@@ -289,6 +289,49 @@ export class AccessService {
   }
 
   /** Drops one user's cached access (after their assignments changed and the tx committed). */
+  /** D-79: one VENDOR-scoped assignment, idempotent like grantWarehouseRole (caller audits, invalidates). */
+  async grantVendorRole(
+    grant: {
+      userId: string;
+      roleId: string;
+      vendorId: string;
+      actorUserId: string;
+      reason: string;
+    },
+    tx: Tx,
+  ): Promise<{ assignment: RoleAssignment; added: boolean }> {
+    const { accessRepository } = this.deps;
+    const existing = (await accessRepository.listActiveAssignments([grant.userId], new Date(), tx))
+      .map((row) => row.assignment)
+      .find(
+        (a) =>
+          a.roleId === grant.roleId && a.scopeType === 'VENDOR' && a.scopeId === grant.vendorId,
+      );
+    if (existing !== undefined) return { assignment: existing, added: false };
+    const assignment = await accessRepository.createAssignment(
+      {
+        userId: grant.userId,
+        roleId: grant.roleId,
+        scopeType: 'VENDOR',
+        scopeId: grant.vendorId,
+        assignedByUserId: grant.actorUserId,
+        reason: grant.reason,
+      },
+      tx,
+    );
+    return { assignment, added: true };
+  }
+
+  /** D-79: vendors where the user is a Vendor Admin, and the other admins there (caller holds lockRoleChanges). */
+  vendorAdminsOf(userId: string, tx: Tx) {
+    return this.deps.accessRepository.vendorHolders(
+      userId,
+      VENDOR_ADMIN_PERMISSION,
+      new Date(),
+      tx,
+    );
+  }
+
   async invalidateUser(userId: string): Promise<void> {
     try {
       await this.deps.redis.del(authKeys.permissions(userId));

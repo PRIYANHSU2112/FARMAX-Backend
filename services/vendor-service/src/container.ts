@@ -11,6 +11,8 @@ import { EventsRuntime } from './adapters/events.js';
 import { JobsRuntime } from './adapters/jobs.js';
 import { PayeeCipher } from './adapters/payee-cipher.js';
 import { createVendorTransactionRunner } from './adapters/transaction.js';
+import { MediaFiles } from './adapters/media.js';
+import { Upstreams } from './adapters/upstreams.js';
 import { WarehouseClient } from './adapters/warehouse-client.js';
 import type { VendorConfig } from './config/index.js';
 
@@ -27,6 +29,9 @@ declare module '@fastify/awilix' {
     tokenVerifier: TokenVerifier;
     /** warehouse-service internal reads (title events, vendor master). */
     warehouseClient: WarehouseClient;
+    /** D-79: warehouse / ads / auth / catalog / farm internal routes (sagas, master data, backfill). */
+    upstreams: Upstreams;
+    mediaFiles: MediaFiles;
     /** Vendor payout account cipher (VENDOR_PAYEE_KEYS, VENDOR_PAYEE_KID). */
     payeeCipher: PayeeCipher;
     /** Outbox relay + warehouse-event consumer (server.ts starts it when EVENTS_ENABLED). */
@@ -59,6 +64,8 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     accessClient: asFunction((cradle: Cradle) => new AccessClient({ config: cradle.config, logger: cradle.logger, redis: () => cradle.redis })).singleton(),
     tokenVerifier: asFunction((cradle: Cradle) => buildTokenVerifier(cradle.config, cradle.logger, () => cradle.redis)).singleton(),
     warehouseClient: asFunction((cradle: Cradle) => new WarehouseClient({ config: cradle.config, logger: cradle.logger })).singleton(),
+    upstreams: asFunction((cradle: Cradle) => new Upstreams({ config: cradle.config, logger: cradle.logger })).singleton(),
+    mediaFiles: asFunction((cradle: Cradle) => new MediaFiles({ config: cradle.config, logger: cradle.logger })).singleton(),
     payeeCipher: asFunction(({ config: cfg }: Cradle) => new PayeeCipher(cfg.VENDOR_PAYEE_KEYS, cfg.VENDOR_PAYEE_KID)).singleton(),
     jobsRuntime: asFunction((cradle: Cradle) => new JobsRuntime(cradle))
       .singleton()

@@ -227,7 +227,24 @@ export class QuarantineService {
       limit: p.limit,
     });
     const page = toPageResult(rows, { limit: p.limit }, (h) => [h.id]);
-    return { ...page, items: page.items.map((h) => this.holdSummary(h)) };
+    // D-78 C49: product and batch on each row.
+    const [variants, batches] = await Promise.all([
+      this.deps.stockService.projection(page.items.map((h) => h.variantId)),
+      this.deps.stockService.batchFacts(page.items.flatMap((h) => (h.batchId === null ? [] : [h.batchId]))),
+    ]);
+    return {
+      ...page,
+      items: page.items.map((h) => {
+        const v = variants.find((x) => x.variantId === h.variantId);
+        const b = batches.find((x) => x.id === h.batchId);
+        return {
+          ...this.holdSummary(h),
+          product: v === undefined ? null : { sku: v.sku, name: v.name },
+          batchNo: b?.batchNo ?? null,
+          expiryDate: b?.expiryDate ?? null,
+        };
+      }),
+    };
   }
 
   /** "Escalate to QA": one W15 QUALITY exception per hold (deduped), linked back to it. */

@@ -303,6 +303,8 @@ model ProductVariant {
   /// Exactly one live default per product (service invariant + partial unique index).
   isDefault       Boolean   @default(false)
   isActive        Boolean   @default(true)
+  /// D-79: reason of the oldest open listing suspension (LICENCE_UNCOVERED, STAFF); null = listed.
+  listingHold     String?   @db.VarChar(30)
   sortOrder       Int       @default(0)
   version         Int       @default(0)
   createdByUserId String    @db.Uuid

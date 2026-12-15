@@ -1,10 +1,10 @@
 import { ForbiddenError, RateLimitError, UnauthorizedError } from '@farmx/common/errors';
-import { authenticate } from '@farmx/common/middleware';
+import { VENDOR_ID_HEADER, authenticate, resolveVendorScope } from '@farmx/common/middleware';
 import { callKeys, hitRateLimit } from '@farmx/infra/redis';
-import type { preHandlerAsyncHookHandler } from 'fastify';
+import type { FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 
 /** Permission keys this service checks (all exist in auth's permissions.catalog.ts). */
-export const CALL_PERMISSIONS = new Set(['sales.view', 'sales.manage', 'sales.configure']);
+export const CALL_PERMISSIONS = new Set(['sales.view', 'sales.manage', 'sales.configure', 'leads.view', 'leads.manage']);
 
 /** preHandler: valid, non-revoked access token with FULL scope (any user type). */
 const requireUser: preHandlerAsyncHookHandler = async function (request, reply) {
@@ -94,3 +94,70 @@ export const adminWrite = (permission: string) => [
   requirePermission(permission),
   rateLimit('admin-write', 60, 60),
 ];
+
+// ── D-79 P9 vendor portal + field app (`/vendor/leads|reps|assisted-orders`, `/field`) ─────────
+
+/** Valid, non-revoked access token of a VENDOR (portal / field app) user with FULL scope. */
+const requireVendorUser: preHandlerAsyncHookHandler = async function (request, reply) {
+  const verify = request.diScope.resolve('tokenVerifier');
+  await authenticate(verify).call(this, request, reply);
+  const user = request.user;
+  if (user?.scope !== 'full') throw new ForbiddenError('Finish MFA enrolment first');
+  if (user.userType !== 'VENDOR') throw new ForbiddenError('This route is for vendor portal users');
+};
+
+/** Who acts and for which vendor; `has` = the caller's keys at THAT vendor only. */
+export interface VendorCaller {
+  userId: string;
+  vendorId: string;
+  ip: string;
+  requestId: string;
+  has: (key: string) => boolean;
+}
+
+const VENDOR_OF = new WeakMap<FastifyRequest, VendorCaller>();
+const LINKED = new Map<string, { status: string | null; at: number }>();
+
+/**
+ * Shared vendor guard (D-79 decision 6): the grant names the vendor (X-Vendor-Id when the user has
+ * several). No grant → 403; vendor not set up (advertiser not linked yet) → 403 VENDOR_NOT_LINKED;
+ * INACTIVE → 403 VENDOR_INACTIVE. Status cached 30 s per instance; vendor-service down → allowed
+ * (every query still filters by the grant's vendorId, so isolation never depends on this lookup).
+ */
+const resolveVendor =
+  (permission: string): preHandlerAsyncHookHandler =>
+  async (request) => {
+    const user = request.user;
+    if (user === null) throw new UnauthorizedError();
+    const grants = await request.diScope.resolve('accessClient').grants(user.id);
+    const header = request.headers[VENDOR_ID_HEADER];
+    const vendorId = resolveVendorScope(grants.vendors, permission, typeof header === 'string' ? header : undefined);
+    let hit = LINKED.get(vendorId);
+    if (hit === undefined || Date.now() - hit.at > 30_000) {
+      try {
+        hit = { status: await request.diScope.resolve('vendorDirectory').status(vendorId), at: Date.now() };
+        if (LINKED.size > 5_000) LINKED.clear();
+        LINKED.set(vendorId, hit);
+      } catch (err) {
+        request.log.warn({ err }, 'vendor status unavailable; allowing (queries are vendor-filtered)');
+        hit = { status: 'ACTIVE', at: 0 };
+      }
+    }
+    if (hit.status === null)
+      throw new ForbiddenError('Your company is not set up as a FarmX vendor yet', { details: { reason: 'VENDOR_NOT_LINKED' } });
+    if (hit.status === 'INACTIVE') throw new ForbiddenError('This vendor account is closed', { details: { reason: 'VENDOR_INACTIVE' } });
+    const keys = grants.vendors[vendorId] ?? [];
+    VENDOR_OF.set(request, { userId: user.id, vendorId, ip: request.ip, requestId: request.id, has: (key) => keys.includes(key) });
+  };
+
+/** Vendor reads: VENDOR user + the permission at one vendor + 120 / min. */
+export const vendorRead = (permission: string) => [requireVendorUser, resolveVendor(permission), rateLimit('vendor-read', 120, 60)];
+
+/** Vendor writes: the same + 60 writes / minute per user. */
+export const vendorWrite = (permission: string) => [requireVendorUser, resolveVendor(permission), rateLimit('vendor-write', 60, 60)];
+
+export const vendorCallerOf = (request: FastifyRequest): VendorCaller => {
+  const caller = VENDOR_OF.get(request);
+  if (caller === undefined) throw new Error('vendorCallerOf: route is missing the vendor guard');
+  return caller;
+};

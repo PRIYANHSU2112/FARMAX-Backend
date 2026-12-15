@@ -62,6 +62,9 @@ model WmsFloorTask {
   cancelledAt     DateTime?
   cancelledBy     String?            @db.Uuid
   cancelReason    String?            @db.VarChar(300)
+  /// D-78: expected completion and a note from the person who assigns the task.
+  dueAt           DateTime?
+  note            String?            @db.VarChar(500)
   createKey       String?            @unique @db.VarChar(80)
   confirmKey      String?            @unique @db.VarChar(80)
   createdBy       String?            @db.Uuid

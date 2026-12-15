@@ -47,7 +47,10 @@ export const countsRoutes =
             q: opt(x.q),
             from: opt(x.from),
             to: opt(x.to),
+            zoneId: opt(x.zoneId),
+            categoryId: opt(x.categoryId),
             cursor: opt(x.cursor),
+            page: x.page === undefined ? undefined : Number(x.page),
           }),
         }),
       );
@@ -78,7 +81,23 @@ export const countsRoutes =
 
     app.get('/counts/:id', { schema: { ...V.byId, ...routeDocs(D.detail) }, preHandler: r }, async (req) => ok(await svc(req).detail(callerOf(req), id(req))));
     app.post('/counts/:id/assign', { schema: { ...V.assign, ...routeDocs(D.assign) }, preHandler: manage }, async (req) =>
-      ok(await svc(req).assign(callerOf(req), id(req), body<{ counterId: string; remarks?: string }>(req))),
+      ok(await svc(req).assign(callerOf(req), id(req), body<{ counterId?: string; counterIds?: string[]; remarks?: string }>(req))),
+    );
+    // D-78 D6: pause / resume the count session (a counter of the count, or counts.manage).
+    app.post('/counts/:id/pause', { schema: { ...V.pause, ...routeDocs(D.pause) }, preHandler: countW }, async (req) =>
+      ok(await svc(req).pause(callerOf(req), id(req), body<{ reason: string }>(req).reason)),
+    );
+    app.post('/counts/:id/resume', { schema: { ...V.byId, ...routeDocs(D.resume) }, preHandler: countW }, async (req) =>
+      ok(await svc(req).resume(callerOf(req), id(req))),
+    );
+    // D-78 N14: count history of one SKU (the counts feature owns the count tables).
+    app.get('/stock/products/:variantId/counts', { schema: { ...V.productHistory, ...routeDocs(D.productHistory) }, preHandler: r }, async (req) =>
+      ok(
+        await svc(req).productHistory(callerOf(req), (req.params as { variantId: string }).variantId, {
+          limit: Number(q(req).limit),
+          ...strip({ warehouseId: opt(q(req).warehouseId) }),
+        }),
+      ),
     );
     app.post('/counts/:id/freeze', { schema: { ...V.freeze, ...routeDocs(D.freeze) }, preHandler: manage }, async (req) =>
       ok(await svc(req).freeze(callerOf(req), id(req), body<{ remarks?: string }>(req).remarks)),

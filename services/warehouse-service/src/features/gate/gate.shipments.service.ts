@@ -9,6 +9,7 @@ import { isOverlapViolation } from '../docks/index.js';
 import type { WarehouseRecord } from '../warehouses/index.js';
 import type { ShipmentRow } from './gate.repository.js';
 import {
+  ASN_HOLD_REASONS,
   DOC_GROUP,
   DOC_LABEL,
   type DocType,
@@ -137,6 +138,26 @@ export class GateShipmentsService {
         { value: 'CORRECTION', label: 'Correction' },
         { value: 'OTHER', label: 'Other' },
       ],
+      // D-78 variance form, seal check, ASN hold
+      varianceTypes: [
+        { value: 'OVERWEIGHT', label: 'Overweight' },
+        { value: 'UNDERWEIGHT', label: 'Underweight' },
+        { value: 'EXCESS_LOAD', label: 'Excess load' },
+      ],
+      varianceReasons: [
+        { value: 'MOISTURE', label: 'Moisture' },
+        { value: 'PACKAGING_WEIGHT', label: 'Packaging weight variance' },
+        { value: 'SHORT_LOADED', label: 'Short loaded' },
+        { value: 'EXTRA_MATERIAL', label: 'Extra material on the vehicle' },
+        { value: 'SCALE_DIFFERENCE', label: 'Scale difference' },
+        { value: 'OTHER', label: 'Other' },
+      ],
+      sealConditions: [
+        { value: 'INTACT', label: 'Intact' },
+        { value: 'BROKEN', label: 'Broken' },
+        { value: 'MISSING', label: 'Missing' },
+      ],
+      asnHoldReasons: Object.entries(ASN_HOLD_REASONS).map(([value, label]) => ({ value, label })),
       holdResolutions: [
         { value: 'ACCEPT_VARIANCE', label: 'Accept variance' },
         { value: 'REWEIGH', label: 'Re-weigh' },
@@ -745,6 +766,80 @@ export class GateShipmentsService {
   async lines(caller: Caller, id: string) {
     const s = await this.load(caller, id);
     return { shipmentId: s.id, shipmentNo: s.shipmentNo, ...manifestOf(s) };
+  }
+
+  /**
+   * D-78 (D13): one more product on a shipment that is expected or already at the gate, before it
+   * is approved for unloading. Same product → the quantity is added. PO-backed shipments re-check
+   * the open PO quantity under the PO lock.
+   */
+  async addLine(
+    caller: Caller,
+    id: string,
+    input: { variantId: string; expectedQty: number; expectedVersion: number; reason: string },
+  ) {
+    const current = await this.load(caller, id, 'gate.operate');
+    const merged = (rows: readonly { variantId: string; expectedQty: number }[]) => {
+      const out = rows.map((l) => ({ variantId: l.variantId, expectedQty: l.expectedQty }));
+      const hit = out.find((l) => l.variantId === input.variantId);
+      if (hit === undefined) out.push({ variantId: input.variantId, expectedQty: input.expectedQty });
+      else hit.expectedQty += input.expectedQty;
+      return out;
+    };
+    const check = await this.enrich([
+      { variantId: input.variantId, expectedQty: input.expectedQty },
+    ]);
+    if (check.issues.length > 0)
+      throw new ValidationError([{ path: 'body.variantId', message: 'unknown or inactive SKU' }]);
+    await this.deps.runInTransaction(async (tx) => {
+      const row = await this.repo.lockShipment(tx, id);
+      if (row === null) throw new NotFoundError('Inbound shipment');
+      if (row.version !== input.expectedVersion)
+        throw new ConflictError('The shipment was changed by someone else; reload it', {
+          details: { reason: 'VERSION_CONFLICT', currentVersion: row.version },
+        });
+      if (!['EXPECTED', 'ARRIVED', 'WEIGHED_IN', 'BLOCKED', 'HELD'].includes(row.stage))
+        throw conflict('STALE_STATE', 'Products can be added only before unloading is approved', {
+          status: row.stage,
+        });
+      if (row.purpose === 'DISPATCH_TRIP')
+        throw conflict('STALE_STATE', 'An outbound trip truck carries no inbound products');
+      const next = merged(row.lines);
+      if (next.length > 100)
+        throw new ValidationError([{ path: 'body.variantId', message: 'at most 100 products' }]);
+      if (row.restockRequestId !== null)
+        await this.checkPoLocked(tx, row.restockRequestId, row.warehouseId, row.vendorId, next, {
+          shipmentId: row.id,
+        });
+      const lines = await this.enrich(next);
+      await this.repo.updateShipment(tx, id, {
+        totalUnits: lines.units,
+        declaredNetKg: lines.declared,
+        payloadLabel: lines.label,
+        updatedBy: caller.userId,
+      });
+      await this.repo.replaceLines(tx, id, lines.rows);
+      await this.support.event(tx, {
+        warehouseId: row.warehouseId,
+        shipmentId: id,
+        gateEntryId: row.activeEntryId,
+        type: 'SHIPMENT_UPDATED',
+        byUserId: caller.userId,
+        data: { addedVariantId: input.variantId, qty: input.expectedQty },
+      });
+      await this.support.audit(
+        tx,
+        caller,
+        'gate.shipment_line_added',
+        'gate_shipment',
+        id,
+        { variantId: input.variantId, expectedQty: input.expectedQty, stage: row.stage },
+        { totalUnits: row.totalUnits },
+        input.reason,
+      );
+    });
+    await this.support.bump(current.warehouseId);
+    return this.view(caller, id);
   }
 
   /** Edit while EXPECTED (W5.01 pencil). Line changes re-check the PO under its lock. */

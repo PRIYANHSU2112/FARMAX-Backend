@@ -1,0 +1,130 @@
+// D-79 P8 vendor-service `liquidation` (#164–183). Batch facts (stock, expiry, off-take) are read
+// from warehouse-service; promotions are created in order-service only after a FarmX approval.
+// Every vendor edit is a proposal: no auto-approval (user rule 2026-12-15).
+// Ladder change: PENDING → APPROVED (applied to the ladder) | REJECTED | WITHDRAWN (a newer change).
+// Programme: PENDING_APPROVAL → APPROVED (order-service promotion live; SCHEDULED / LIVE / ENDED by
+// date) ⇄ PAUSED; PENDING_APPROVAL → REJECTED; APPROVED / PAUSED → ENDED (staff end early).
+// Day-180 decision: SUBMITTED → APPROVED (EXTEND) / EXECUTED (RETURN · DESTROY, staff link the
+// document) | REJECTED.
+
+/// The vendor's expiry discount ladder for one category (three tiers, inside the guardrails).
+model VndLiqLadder {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  vendorId   String   @db.Uuid
+  categoryId String   @db.Uuid
+  /// [{ tier: 1|2|3, daysToExpiry, discountPct }]
+  tiers      Json
+  /// The change that set it
+  changeId   String?  @db.Uuid
+  version    Int      @default(0)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([vendorId, categoryId])
+  @@map("vendor_liq_ladders")
+}
+
+/// A ladder edit waiting for FarmX (Tier 3 changes need the category manager).
+model VndLiqLadderChange {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  /// LDC-YYMM-NNNNN
+  changeNo    String    @unique @db.VarChar(20)
+  vendorId    String    @db.Uuid
+  categoryId  String    @db.Uuid
+  tiers       Json
+  /// Ladder before the change (null = first ladder of the category)
+  before      Json?
+  /// A Tier 3 value changed: liquidation.approve_deep decides
+  deep        Boolean   @default(false)
+  /// PENDING · APPROVED · REJECTED · WITHDRAWN
+  status      String    @default("PENDING") @db.VarChar(10)
+  note        String?   @db.VarChar(500)
+  requestedBy String    @db.Uuid
+  decidedBy   String?   @db.Uuid
+  decidedAt   DateTime?
+  reason      String?   @db.VarChar(500)
+  version     Int       @default(0)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([status, createdAt])
+  @@index([vendorId, categoryId, status])
+  @@map("vendor_liq_ladder_changes")
+}
+
+/// A liquidation programme (flash sale, combo, buy-X-get-Y, territory event, year-end sale).
+model VndLiqProgramme {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  /// LIQ-YYMM-NNNNN
+  programmeNo    String    @unique @db.VarChar(20)
+  vendorId       String    @db.Uuid
+  /// FLASH_SALE · COMBO · BXGY · TERRITORY_EVENT · YEAR_END
+  tool           String    @db.VarChar(16)
+  name           String    @db.VarChar(120)
+  /// PENDING_APPROVAL · APPROVED · PAUSED · REJECTED · ENDED
+  state          String    @default("PENDING_APPROVAL") @db.VarChar(16)
+  /// First and last IST day
+  startOn        DateTime  @db.Date
+  endOn          DateTime  @db.Date
+  discountPct    Decimal?  @db.Decimal(5, 2)
+  /// [{ batchId, warehouseId, variantId, item, batch, units }]
+  lines          Json
+  /// District names (empty = everywhere)
+  territories    String[]
+  /// Tool settings: combo { pairVariantId, bundlePrice }, BXGY { buyQty, getQty }, year-end { periodId }
+  config         Json      @default("{}")
+  /// Money per unit at submit (simulation snapshot)
+  simulation     Json?
+  /// Who must approve: LIQUIDATION (liquidation.approve) · CATEGORY_MANAGER (liquidation.approve_deep)
+  approverRole   String    @db.VarChar(16)
+  note           String?   @db.VarChar(500)
+  requestedBy    String    @db.Uuid
+  decidedBy      String?   @db.Uuid
+  decidedAt      DateTime?
+  decisionReason String?   @db.VarChar(500)
+  /// order-service promotion (sourceRef `liq:<id>`)
+  promotionId    String?   @db.Uuid
+  pausedAt       DateTime?
+  endedAt        DateTime?
+  version        Int       @default(0)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([vendorId, createdAt(sort: Desc), id])
+  @@index([state, createdAt])
+  @@map("vendor_liq_programmes")
+}
+
+/// The vendor's choice for a sale-or-return lot at day 180 (one per lot).
+model VndDay180Decision {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  vendorId    String    @db.Uuid
+  /// `<batchId>:<warehouseId>`
+  lotKey      String    @db.VarChar(80)
+  batchId     String    @db.Uuid
+  warehouseId String    @db.Uuid
+  variantId   String    @db.Uuid
+  units       Int
+  /// RETURN · EXTEND · DESTROY
+  choice      String    @db.VarChar(8)
+  /// EXTEND: days asked for
+  extendDays  Int?
+  note        String?   @db.VarChar(500)
+  /// SUBMITTED · APPROVED · EXECUTED · REJECTED
+  status      String    @default("SUBMITTED") @db.VarChar(10)
+  requestedBy String    @db.Uuid
+  decidedBy   String?   @db.Uuid
+  decidedAt   DateTime?
+  reason      String?   @db.VarChar(500)
+  /// The warehouse document that carried it out (RTV- / WO-), entered by staff
+  documentNo  String?   @db.VarChar(30)
+  executedBy  String?   @db.Uuid
+  executedAt  DateTime?
+  version     Int       @default(0)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([vendorId, lotKey])
+  @@index([status, createdAt])
+  @@map("vendor_day180_decisions")
+}

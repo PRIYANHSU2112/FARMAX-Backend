@@ -23,9 +23,18 @@ export const list = {
     q: Joi.string().trim().min(2).max(40),
     from: DATE,
     to: DATE,
+    zoneId: ID.description('Counts scoped to this zone'),
+    categoryId: ID.description('SKU counts of products under this category'),
     cursor: PAGING.cursor,
+    page: PAGING.page,
     limit: PAGING.limit,
-  }),
+  }).oxor('cursor', 'page'),
+};
+const TEAM = Joi.array().items(ID).min(1).max(20).unique().description('The count team; counterId (or the first id) leads');
+export const pause = { ...idParam, body: Joi.object({ reason: REASON.required() }) };
+export const productHistory = {
+  params: Joi.object({ variantId: ID.required() }),
+  querystring: Joi.object({ warehouseId: ID, limit: Joi.number().integer().min(1).max(100).default(20) }),
 };
 export const whQuery = { querystring: Joi.object({ warehouseId: ID }) };
 
@@ -50,13 +59,14 @@ export const create = {
       .when('countType', { is: 'SKU', then: Joi.object({ variantId: ID.required() }) })
       .when('countType', { is: 'ABC', then: Joi.object({ abcClass: Joi.string().required() }) }),
     counterId: ID,
+    counterIds: TEAM,
     blind: Joi.boolean().default(false),
     dueAt: Joi.string().isoDate(),
     remarks: REMARKS,
   }),
 };
 
-export const assign = { ...idParam, body: Joi.object({ counterId: ID.required(), remarks: REMARKS }) };
+export const assign = { ...idParam, body: Joi.object({ counterId: ID, counterIds: TEAM, remarks: REMARKS }).or('counterId', 'counterIds') };
 export const freezePreview = {
   querystring: Joi.object({
     countId: ID,

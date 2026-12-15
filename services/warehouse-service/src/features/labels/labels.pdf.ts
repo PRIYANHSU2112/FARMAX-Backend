@@ -1,7 +1,7 @@
 import PDFDocument from 'pdfkit';
 import QRCode from 'qrcode';
 
-import type { LabelFace, PrintSettings } from './labels.rules.js';
+import { type LabelFace, type PrintSettings, sizeOf } from './labels.rules.js';
 
 const PT = 72 / 25.4;
 const ymd = (d: Date | null) => (d === null ? '—' : d.toISOString().slice(0, 10));
@@ -27,13 +27,17 @@ export function renderLabelsPdf(faces: readonly LabelFace[], s: PrintSettings, t
     });
     doc.on('error', reject);
   });
-  const pad = Math.min(w, h) * 0.06;
-  const qrSide = h - 2 * pad;
-  const textX = pad * 2 + qrSide;
-  const textW = Math.max(10, w - textX - pad);
-  const fs = Math.max(4, Math.min(9, h / 9));
   for (const f of faces) {
-    doc.addPage({ size: [w, h], margin: 0 });
+    // D-78: a level may have its own label size (print settings templates).
+    const size = sizeOf(s, f.level);
+    const fw = size.widthMm * PT;
+    const fh = size.heightMm * PT;
+    const pad = Math.min(fw, fh) * 0.06;
+    const qrSide = fh - 2 * pad;
+    const textX = pad * 2 + qrSide;
+    const textW = Math.max(10, fw - textX - pad);
+    const fs = Math.max(4, Math.min(9, fh / 9));
+    doc.addPage({ size: [fw, fh], margin: 0 });
     const qr = QRCode.create(f.code, { errorCorrectionLevel: 'M' });
     const n = qr.modules.size;
     const cell = qrSide / n;
@@ -55,8 +59,9 @@ export function renderLabelsPdf(faces: readonly LabelFace[], s: PrintSettings, t
       f.code,
       f.level === 'UNIT' ? (f.sku ?? '') : `${f.level} · ${f.qty} ${f.uom ?? 'units'}`,
       f.name ?? '',
-      `Batch ${f.batchNo ?? '—'} · Exp ${ymd(f.expiry)}`,
+      f.hideBatch === true ? '' : `Batch ${f.batchNo ?? '—'} · Exp ${ymd(f.expiry)}`,
       f.gs1 ?? '',
+      f.extra ?? '',
     ].filter((l) => l !== '');
     doc.font('Helvetica-Bold').fontSize(fs).text(lines[0] ?? '', textX, pad, { width: textW, lineBreak: false, ellipsis: true });
     doc.font('Helvetica').fontSize(fs * 0.85);

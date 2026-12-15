@@ -178,6 +178,13 @@ model WmsVendor {
   email            String?           @db.VarChar(254)
   defaultOwnership WmsOwnerType      @default(FARMX)
   status           WmsResourceStatus @default(ACTIVE)
+  /// D-79: idempotency key of the saga that created it (`app:<applicationId>`, `adv:<advertiserId>`).
+  sourceKey        String?           @unique @db.VarChar(60)
+  /// D-79: version of the last applied vendor.profile_updated.v1. Set → name / gstin / phone /
+  /// email / status are owned by vendor-service (PATCH refuses them, 409 OWNED_BY_VENDOR_SERVICE).
+  profileVersion   Int?
+  /// D-79: version of the last warehouse.vendor_supply_changed.v1 sent for this vendor.
+  supplyVersion    Int               @default(0)
   version          Int               @default(0)
   createdByUserId  String?           @db.Uuid
   updatedByUserId  String?           @db.Uuid
@@ -278,6 +285,8 @@ model WmsStockPosition {
   updatedAt    DateTime     @updatedAt
 
   @@index([warehouseId, variantId])
+  /// D-79 P7 vendor portal stock views (own positions only).
+  @@index([vendorId, warehouseId])
   @@index([batchId])
   @@index([binId])
   @@index([warehouseId, expiryDate, id])
@@ -329,6 +338,8 @@ model WmsStockMovement {
   variantId     String          @db.Uuid
   batchId       String          @db.Uuid
   binId         String?         @db.Uuid
+  /// D-78: source bin of a move inside the warehouse (binId is the destination). null on older rows.
+  fromBinId     String?         @db.Uuid
   ownerType     WmsOwnerType
   type          WmsMovementType
   fromStatus    WmsStockStatus?
@@ -452,6 +463,9 @@ model WmsStockAdjustment {
   lines              Json
   totalUnits         Int
   reasonCode         String            @db.VarChar(40)
+  /// D-78: grouping the requester picks, and evidence photos / documents (media ids).
+  reasonCategory     String?           @db.VarChar(40)
+  mediaIds           String[]          @default([]) @db.Uuid
   note               String?           @db.VarChar(500)
   status             WmsApprovalStatus
   idempotencyKey     String            @unique @db.VarChar(64)
@@ -607,6 +621,8 @@ model WmsRestockRequest {
   /// First day of the plan month.
   periodMonth       DateTime         @db.Date
   notes             String?          @db.VarChar(500)
+  /// D-78: LOW · NORMAL · HIGH · URGENT.
+  priority          String           @default("NORMAL") @db.VarChar(10)
   status            WmsRestockStatus @default(DRAFT)
   createdBy         String           @db.Uuid
   submittedAt       DateTime?
@@ -623,6 +639,8 @@ model WmsRestockRequest {
   closedAt          DateTime?
   closedBy          String?          @db.Uuid
   closeReason       String?          @db.VarChar(500)
+  /// D-79 P6: idempotent creator key (`vq:<quotationId>` = made from an accepted vendor quotation).
+  sourceRef         String?          @unique @db.VarChar(64)
   version           Int              @default(0)
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
@@ -631,6 +649,7 @@ model WmsRestockRequest {
 
   @@index([destWarehouseId, periodMonth, status])
   @@index([status, createdAt(sort: Desc)])
+  @@index([vendorId, createdAt(sort: Desc)])
   @@map("warehouse_restock_requests")
 }
 

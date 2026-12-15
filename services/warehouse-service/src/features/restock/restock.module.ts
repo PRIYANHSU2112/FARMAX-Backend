@@ -1,6 +1,7 @@
 import { defineModule } from '@farmx/common/server';
 import { asClass } from 'awilix';
 import { RestockRepository } from './restock.repository.js';
+import { restockInternalRoutes } from './restock.internal.routes.js';
 import { restockRoutes } from './restock.routes.js';
 import { RestockService } from './restock.service.js';
 
@@ -29,4 +30,11 @@ export const restockAdminModule = defineModule({
   name: 'restock-admin',
   prefix: '/admin/wms',
   routes: restockRoutes('admin'),
+});
+
+/** D-79 P6 `/internal/wms/vendor-pos/*`: vendor-service PO draft + the vendor's POs (service token). */
+export const restockInternalModule = defineModule({
+  name: 'restock-internal',
+  prefix: '/internal/wms',
+  routes: restockInternalRoutes,
 });

@@ -3,6 +3,7 @@ import { asClass } from 'awilix';
 
 import { PromotionsController } from './promotions.controller.js';
 import { PromotionsRepository } from './promotions.repository.js';
+import { promotionsInternalRoutes } from './promotions.internal.js';
 import { promotionsRoutes } from './promotions.routes.js';
 import { PromotionsService } from './promotions.service.js';
 
@@ -25,4 +26,11 @@ export const promotionsModule = defineModule({
     });
   },
   routes: promotionsRoutes,
+});
+
+/** D-79 P8 `/internal/promotions/*` for vendor liquidation programmes (service token). */
+export const promotionsInternalModule = defineModule({
+  name: 'promotions-internal',
+  prefix: '/internal/promotions',
+  routes: promotionsInternalRoutes,
 });

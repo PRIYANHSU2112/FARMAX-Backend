@@ -14,7 +14,9 @@ const EVIDENCE = Joi.array().items(Joi.string().trim().max(300)).max(12).default
 export const idParam = { params: Joi.object({ id: ID.required() }) };
 const docParams = { params: Joi.object({ id: ID.required(), docId: ID.required() }) };
 
-export const kpisQuery = { querystring: Joi.object({ warehouseId: ID }) };
+const YMD = Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).message('use YYYY-MM-DD');
+/** D-78: KPIs and analytics take an optional IST day range. */
+export const kpisQuery = { querystring: Joi.object({ warehouseId: ID, from: YMD, to: YMD }) };
 export const previewQuery = {
   querystring: Joi.object({
     sourceWarehouseId: ID.required(),

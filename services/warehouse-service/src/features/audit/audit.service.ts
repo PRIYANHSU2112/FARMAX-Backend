@@ -24,4 +24,12 @@ export class AuditService {
   forTypes(types: readonly AuditTarget[], before: string | null, limit: number) {
     return this.auditRepository.forTypes(types, before, limit);
   }
+
+  search(
+    f: Parameters<Cradle['auditRepository']['search']>[0],
+    limit: number,
+    offset: number,
+  ) {
+    return this.auditRepository.search(f, limit, offset);
+  }
 }

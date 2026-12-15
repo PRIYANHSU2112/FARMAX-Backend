@@ -18,7 +18,13 @@ const count = Joi.object({
   blind: Joi.boolean(),
   abcClass: Joi.string().allow(null).example('A'),
   status: STATUS,
-  counter: Joi.object({ id, name: Joi.string().allow(null) }).allow(null),
+  counter: Joi.object({ id, name: Joi.string().allow(null) }).allow(null).description('The lead counter'),
+  counters: Joi.array().items(Joi.object({ id, name: Joi.string().allow(null) })).description('The whole team, lead first'),
+  paused: Joi.boolean(),
+  pausedAt: Joi.string().allow(null),
+  itemsToCount: Joi.number().integer().allow(null).description('Lines of the count; null until the freeze takes the snapshot'),
+  systemUnits: Joi.number().integer().allow(null).description('null in a blind count or before the freeze'),
+  category: Joi.object({ id, name: Joi.string().allow(null) }).allow(null).description('SKU counts only'),
   dueAt: Joi.string().allow(null),
   scheduleId: id.allow(null),
   createdAt: Joi.string(),
@@ -30,6 +36,8 @@ const detail = count.keys({
   binIds: Joi.array().items(id),
   frozenBins: Joi.number().integer(),
   remarks: Joi.string().allow(null),
+  pauseReason: Joi.string().allow(null),
+  pausedBy: id.allow(null),
   frozenAt: Joi.string().allow(null),
   startedAt: Joi.string().allow(null),
   submittedAt: Joi.string().allow(null),
@@ -79,20 +87,55 @@ export const countsDocs = (aud: Audience) => {
   const d = (summary: string, perm: string, o: Parameters<typeof wmsDoc>[4] = {}) => wmsDoc(aud, COUNTS_AREA, summary, perm, o);
   return {
     kpis: d('Cycle count KPIs (03.12)', 'inventory.view', {
-      data: Joi.object({ scheduled: Joi.number(), inProgress: Joi.number(), variance: Joi.number(), pendingApproval: Joi.number() }),
+      data: Joi.object({
+        scheduled: Joi.number(),
+        inProgress: Joi.number(),
+        variance: Joi.number(),
+        pendingApproval: Joi.number(),
+        paused: Joi.number(),
+        dueThisWeek: Joi.number().description('Open counts still due before Sunday midnight IST'),
+        overdue: Joi.number(),
+        totalUnits: Joi.number().description('System units on the lines of open counts (frozen ones)'),
+        abcFocusPct: Joi.number().allow(null).description('Share of open counts that are class A'),
+        completed7d: Joi.number(),
+        delta: Joi.object({ previous: Joi.number(), changePct: Joi.number().allow(null), basis: Joi.string().valid('PREVIOUS_PERIOD') }).description('completed7d vs the 7 days before'),
+      }),
+    }),
+    pause: d('Pause a count session', 'counts.count', {
+      data: detail,
+      errors: [404, 409, 422],
+      description:
+        'A counter of the count, or a holder of counts.manage. Only FROZEN / IN_PROGRESS / RECOUNT (409 NOT_COUNTING). The bins stay frozen; progress, submit and recount submit answer 409 COUNT_PAUSED until resume. A repeat is a no-op.',
+    }),
+    resume: d('Resume a paused count session', 'counts.count', { data: detail, errors: [404, 409] }),
+    productHistory: d('Count history of one SKU', 'inventory.view', {
+      data: Joi.array().items(
+        Joi.object({
+          countId: id,
+          countNo: Joi.string(),
+          countType: Joi.string(),
+          warehouseId: id,
+          countedAt: Joi.string(),
+          systemQty: Joi.number().integer(),
+          countedQty: Joi.number().integer(),
+          variance: Joi.number().integer(),
+          countedBy: Joi.object({ id, name: Joi.string().allow(null) }).allow(null),
+        }),
+      ),
+      description: 'Submitted counts that had this SKU on a line, newest first; quantities are summed over the bins and batches of the count. A recount replaces the first count.',
     }),
     list: d('Cycle counts (03.12)', 'inventory.view', {
       data: Joi.array().items(count),
       paginated: true,
       errors: [422],
-      description: 'Default = every open status. `from` + `to` (IST days, max 92) are required when the status filter includes COMPLETED or CANCELLED (422 RANGE_REQUIRED / RANGE_TOO_LONG). `q` matches the CC number or scope label.',
+      description: '`page` (with `total`) or `cursor`. `zoneId` = counts scoped to a zone; `categoryId` = SKU counts of that category. Default = every open status. `from` + `to` (IST days, max 92) are required when the status filter includes COMPLETED or CANCELLED (422 RANGE_REQUIRED / RANGE_TOO_LONG). `q` matches the CC number or scope label.',
     }),
     create: d('Create a count (03.40 / 03.41)', 'counts.manage', {
       status: 201,
       data: detail,
       errors: [404, 409, 422],
       description:
-        'CC-YYMM-NNNN, SCHEDULED. Scope by type: BIN `binIds` (≤ 500), RACK `rackId`, ZONE `zoneId`, SKU `variantId` (bins holding it), ABC `abcClass` (SKUs of that class, set by the nightly velocity job). The counter must be on the warehouse team (422 NOT_A_MEMBER). Idempotent on `Idempotency-Key`.',
+        'CC-YYMM-NNNN, SCHEDULED. Scope by type: BIN `binIds` (≤ 500), RACK `rackId`, ZONE `zoneId`, SKU `variantId` (bins holding it), ABC `abcClass` (SKUs of that class, set by the nightly velocity job). `counterIds` names a team (lead = `counterId` or the first id); every counter must be on the warehouse team (422 NOT_A_MEMBER). Idempotent on `Idempotency-Key`.',
     }),
     detail: d('Count detail', 'inventory.view', { data: detail, errors: [404] }),
     assign: d('Assign a counter (03.42)', 'counts.manage', {

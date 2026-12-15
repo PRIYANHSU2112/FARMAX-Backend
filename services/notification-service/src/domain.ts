@@ -17,6 +17,12 @@ export const CATEGORIES = [
   'PROMO',
   'SYSTEM',
   'CONTENT',
+  // D-78 C55: warehouse staff categories.
+  'STOCK',
+  'TRANSFER',
+  'RECEIVING',
+  'DISPATCH',
+  'ADJUSTMENT',
 ] as const;
 export type NotificationCategory = (typeof CATEGORIES)[number];
 

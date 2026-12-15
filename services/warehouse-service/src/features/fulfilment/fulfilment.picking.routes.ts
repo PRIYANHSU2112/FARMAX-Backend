@@ -71,8 +71,13 @@ export const pickingRoutes =
     app.get('/fulfilment/shipments/:id/pick-path', { schema: { ...V.idParams, ...routeDocs(D.pickPath) }, preHandler: R }, async (req) =>
       ok(await picking(req).pickPath(callerOf(req), p(req).id ?? '')),
     );
-    app.get('/fulfilment/pnp/summary', { schema: { ...V.whQuery, ...routeDocs(D.pnpSummary) }, preHandler: R }, async (req) =>
-      ok(await picking(req).summary(callerOf(req), str(q(req).warehouseId), q(req).fresh === true)),
+    app.get('/fulfilment/pnp/summary', { schema: { ...V.pnpQuery, ...routeDocs(D.pnpSummary) }, preHandler: R }, async (req) =>
+      ok(
+        await picking(req).summary(callerOf(req), str(q(req).warehouseId), q(req).fresh === true, {
+          ...(q(req).from === undefined ? {} : { from: String(q(req).from) }),
+          ...(q(req).to === undefined ? {} : { to: String(q(req).to) }),
+        }),
+      ),
     );
     app.get('/fulfilment/processing/by-zone', { schema: { ...V.whQuery, ...routeDocs(D.byZone) }, preHandler: R }, async (req) =>
       ok(await picking(req).byZone(callerOf(req), str(q(req).warehouseId))),

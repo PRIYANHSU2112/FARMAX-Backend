@@ -1,6 +1,8 @@
 import { ConflictError } from '@farmx/common/errors';
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
+
+import { type StatusMap, type TeamTaskCount, type TeamTaskFilter, type TeamTaskRow, rawOf, teamTaskCountSql, teamTaskSql } from '../team/index.js';
 import type { Cradle } from '@fastify/awilix';
 
 import type { CountStatus } from './counts.rules.js';
@@ -21,10 +23,27 @@ export interface CountFilter {
   from?: Date;
   to?: Date;
   after?: [string, string];
+  /** D-78 C29: counts of one zone (scope) / of these ids (category filter, resolved by the service). */
+  zoneId?: string;
+  ids?: readonly string[];
+  offset?: number | null;
   limit: number;
 }
+const OPEN: Prisma.WmsCountTaskWhereInput = { status: { notIn: ['COMPLETED', 'CANCELLED'] } };
+const scoped = (warehouseIds: 'ALL' | readonly string[], warehouseId?: string): Prisma.WmsCountTaskWhereInput => ({
+  ...(warehouseIds === 'ALL' ? {} : { warehouseId: { in: [...warehouseIds] } }),
+  ...(warehouseId === undefined ? {} : { warehouseId }),
+});
 
 /** D-74 W13: only this feature touches the warehouse_count_* tables. */
+const COUNT_STATUS: StatusMap = {
+  OPEN: ['SCHEDULED', 'FROZEN'],
+  IN_PROGRESS: ['IN_PROGRESS', 'RECOUNT'],
+  NEEDS_REVIEW: ['VARIANCE', 'PENDING_APPROVAL'],
+  DONE: ['COMPLETED'],
+  CANCELLED: ['CANCELLED'],
+};
+
 export class CountsRepository {
   private readonly db: Cradle['db'];
 
@@ -85,10 +104,11 @@ export class CountsRepository {
     if (r.count === 0) throw new ConflictError('The count changed', { details: { reason: 'VERSION_CONFLICT' } });
   }
 
-  list(f: CountFilter) {
+  private listWhere(f: CountFilter): Prisma.WmsCountTaskWhereInput {
     const q = f.q?.trim();
-    return this.db.wmsCountTask.findMany({
-      where: {
+    return {
+        ...(f.zoneId === undefined ? {} : { scope: { path: ['zoneId'], equals: f.zoneId } }),
+        ...(f.ids === undefined ? {} : { id: { in: [...f.ids] } }),
         ...(f.warehouseIds === 'ALL' ? {} : { warehouseId: { in: [...f.warehouseIds] } }),
         ...(f.warehouseId === undefined ? {} : { warehouseId: f.warehouseId }),
         ...(f.statuses === undefined ? {} : { status: { in: [...f.statuses] } }),
@@ -98,10 +118,104 @@ export class CountsRepository {
         ...(f.after === undefined
           ? {}
           : { AND: [{ OR: [{ createdAt: { lt: new Date(f.after[0]) } }, { createdAt: new Date(f.after[0]), id: { lt: f.after[1] } }] }] }),
-      },
+    };
+  }
+
+  list(f: CountFilter) {
+    return this.db.wmsCountTask.findMany({
+      where: this.listWhere(f),
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      ...(typeof f.offset === 'number' ? { skip: f.offset } : {}),
       take: f.limit + 1,
     });
+  }
+
+  /** Page-number total (capped at 10,000). */
+  async countList(f: CountFilter): Promise<number> {
+    return (await this.db.wmsCountTask.findMany({ where: this.listWhere(f), select: { id: true }, take: 10_001 })).length;
+  }
+
+  /** D-78 C29: SKU counts of these variants (category filter). shortcut: newest 1,000 counts, add a variantId column when a category holds more. */
+  async idsOfVariants(variantIds: readonly string[]): Promise<string[]> {
+    if (variantIds.length === 0) return [];
+    const rows = await this.db.$queryRaw<{ id: string }[]>`SELECT "id"::text AS id FROM "warehouse_count_tasks"
+      WHERE "countType"::text = 'SKU' AND "scope"->>'variantId' = ANY(${[...variantIds]}::text[])
+      ORDER BY "createdAt" DESC LIMIT 1000`;
+    return rows.map((r) => r.id);
+  }
+
+  /** D-78 C02: when each position was last counted (variant index first, then the positions). */
+  async lastCounted(variantIds: readonly string[], positionIds: readonly string[]) {
+    if (positionIds.length === 0) return new Map<string, Date>();
+    const rows = await this.db.wmsCountLine.groupBy({
+      by: ['positionId'],
+      where: { variantId: { in: [...new Set(variantIds)] }, positionId: { in: [...positionIds] }, countedAt: { not: null } },
+      _max: { countedAt: true },
+    });
+    return new Map(rows.flatMap((r) => (r.positionId === null || r._max.countedAt === null ? [] : [[r.positionId, r._max.countedAt] as const])));
+  }
+
+  /** D-78 N13: newest open SKU count per variant. */
+  async openSkuCounts(variantIds: readonly string[], warehouseIds: 'ALL' | readonly string[], warehouseId?: string) {
+    if (variantIds.length === 0) return new Map<string, string>();
+    const wh =
+      warehouseId !== undefined
+        ? Prisma.sql`AND "warehouseId" = ${warehouseId}::uuid`
+        : warehouseIds === 'ALL'
+          ? Prisma.empty
+          : Prisma.sql`AND "warehouseId" = ANY(${[...warehouseIds]}::uuid[])`;
+    const rows = await this.db.$queryRaw<{ id: string; variantId: string }[]>`
+      SELECT "id"::text AS "id", "scope"->>'variantId' AS "variantId" FROM "warehouse_count_tasks"
+      WHERE "status"::text NOT IN ('COMPLETED', 'CANCELLED') AND "countType"::text = 'SKU'
+        AND "scope"->>'variantId' = ANY(${[...variantIds]}::text[]) ${wh}
+      ORDER BY "createdAt"`;
+    return new Map(rows.map((r) => [r.variantId, r.id]));
+  }
+
+  /** D-78 C29: lines and system units per count (items to count). */
+  async lineTotals(countIds: readonly string[]) {
+    if (countIds.length === 0) return new Map<string, { lines: number; units: number }>();
+    const rows = await this.db.wmsCountLine.groupBy({ by: ['countId'], where: { countId: { in: [...countIds] } }, _count: { _all: true }, _sum: { systemQty: true } });
+    return new Map(rows.map((r) => [r.countId, { lines: r._count._all, units: r._sum.systemQty ?? 0 }]));
+  }
+
+  /** D-78 C29 planner KPIs: due / overdue / ABC focus of open counts, units under count, completed vs the 7 days before. */
+  async planner(warehouseIds: 'ALL' | readonly string[], warehouseId: string | undefined, weekEnd: Date, now: Date) {
+    const w = scoped(warehouseIds, warehouseId);
+    const d7 = new Date(now.getTime() - 7 * 86_400_000);
+    const d14 = new Date(now.getTime() - 14 * 86_400_000);
+    const t = this.db.wmsCountTask;
+    const [open, classA, dueThisWeek, overdue, paused, done, donePrev, openIds] = await Promise.all([
+      t.count({ where: { ...w, ...OPEN } }),
+      t.count({ where: { ...w, ...OPEN, abcClass: 'A' } }),
+      t.count({ where: { ...w, ...OPEN, dueAt: { gte: now, lt: weekEnd } } }),
+      t.count({ where: { ...w, ...OPEN, dueAt: { lt: now } } }),
+      t.count({ where: { ...w, ...OPEN, pausedAt: { not: null } } }),
+      t.count({ where: { ...w, status: 'COMPLETED', completedAt: { gte: d7 } } }),
+      t.count({ where: { ...w, status: 'COMPLETED', completedAt: { gte: d14, lt: d7 } } }),
+      // shortcut: units of the 2,000 newest open counts; a warehouse never has that many open.
+      t.findMany({ where: { ...w, ...OPEN }, select: { id: true }, orderBy: { createdAt: 'desc' }, take: 2_000 }),
+    ]);
+    const units = await this.db.wmsCountLine.aggregate({ where: { countId: { in: openIds.map((c) => c.id) } }, _sum: { systemQty: true } });
+    return { open, classA, dueThisWeek, overdue, paused, done, donePrev, totalUnits: units._sum.systemQty ?? 0 };
+  }
+
+  /** D-78 N14: submitted counts of one SKU, newest first (one row per count). */
+  history(variantId: string, warehouseIds: 'ALL' | readonly string[], warehouseId: string | undefined, limit: number) {
+    const wh =
+      warehouseId !== undefined
+        ? Prisma.sql`AND t."warehouseId" = ${warehouseId}::uuid`
+        : warehouseIds === 'ALL'
+          ? Prisma.empty
+          : Prisma.sql`AND t."warehouseId" = ANY(${[...warehouseIds]}::uuid[])`;
+    return this.db.$queryRaw<
+      { countId: string; countNo: string; countType: string; warehouseId: string; countedAt: Date; systemQty: number; countedQty: number; countedBy: string | null }[]
+    >`SELECT t."id"::text AS "countId", t."countNo", t."countType"::text AS "countType", t."warehouseId"::text AS "warehouseId",
+        MAX(l."countedAt") AS "countedAt", SUM(l."systemQty")::int AS "systemQty",
+        SUM(COALESCE(l."recountQty", l."countedQty", 0))::int AS "countedQty", MAX(l."countedBy"::text) AS "countedBy"
+      FROM "warehouse_count_lines" l JOIN "warehouse_count_tasks" t ON t."id" = l."countId"
+      WHERE l."variantId" = ${variantId}::uuid AND l."countedAt" IS NOT NULL AND t."submittedAt" IS NOT NULL AND t."status"::text <> 'CANCELLED' ${wh}
+      GROUP BY t."id" ORDER BY MAX(l."countedAt") DESC LIMIT ${limit}`;
   }
 
   /** Open counts per status (KPI cards). */
@@ -135,14 +249,25 @@ export class CountsRepository {
     return out;
   }
 
+  /** D-78 C05: counts each user finished since `since`. */
+  async doneSince(warehouseId: string, since: Date): Promise<Map<string, number>> {
+    const rows = await this.db.wmsCountTask.groupBy({
+      by: ['counterId'],
+      where: { warehouseId, completedAt: { gte: since }, counterId: { not: null } },
+      _count: { _all: true },
+    });
+    return new Map(rows.flatMap((r) => (r.counterId === null ? [] : [[r.counterId, r._count._all] as const])));
+  }
+
   /** Counts a user counts (open, or closed since `since`) — "my tasks". */
   mine(userId: string, warehouseIds: 'ALL' | readonly string[], since: Date, warehouseId?: string) {
     return this.db.wmsCountTask.findMany({
       where: {
-        counterId: userId,
-        ...(warehouseIds === 'ALL' ? {} : { warehouseId: { in: [...warehouseIds] } }),
-        ...(warehouseId === undefined ? {} : { warehouseId }),
-        OR: [{ status: { in: ['SCHEDULED', 'FROZEN', 'IN_PROGRESS'] } }, { submittedAt: { gte: since } }],
+        ...scoped(warehouseIds, warehouseId),
+        AND: [
+          { OR: [{ counterId: userId }, { counterIds: { has: userId } }] },
+          { OR: [{ status: { in: ['SCHEDULED', 'FROZEN', 'IN_PROGRESS'] } }, { submittedAt: { gte: since } }] },
+        ],
       },
       orderBy: { createdAt: 'asc' },
       take: 200,
@@ -236,5 +361,24 @@ export class CountsRepository {
       data: { ...data, version: { increment: 1 } },
     });
     if (r.count === 0) throw new ConflictError('The schedule changed', { details: { reason: 'VERSION_CONFLICT' } });
+  }
+
+  // ── D-78 N01 / N02: cycle counts in the team task list (lead counter = assignee) ──
+  private teamTaskInner(f: TeamTaskFilter): Prisma.Sql {
+    return Prisma.sql`SELECT c."id"::text AS "taskId", c."countNo" AS "taskNo", 'COUNT'::text AS type,
+        ('Cycle count · ' || c."scopeLabel") AS title, c."scopeLabel" AS "refNo", c."counterId"::text AS "assigneeId",
+        'STANDARD'::text AS priority,
+        (CASE c."status"::text WHEN 'IN_PROGRESS' THEN 'IN_PROGRESS' WHEN 'RECOUNT' THEN 'IN_PROGRESS'
+          WHEN 'VARIANCE' THEN 'NEEDS_REVIEW' WHEN 'PENDING_APPROVAL' THEN 'NEEDS_REVIEW'
+          WHEN 'COMPLETED' THEN 'DONE' WHEN 'CANCELLED' THEN 'CANCELLED' ELSE 'OPEN' END) AS status,
+        c."dueAt", c."completedAt" AS "doneAt", c."createdAt", c."version", ('counts/' || c."id") AS "deepLink"
+      FROM "warehouse_count_tasks" c
+      WHERE c."warehouseId" = ${f.warehouseId}::uuid AND c."status"::text = ANY(${rawOf(COUNT_STATUS, f.statuses)}::text[])`;
+  }
+  teamTasks(f: TeamTaskFilter, take: number): Promise<TeamTaskRow[]> {
+    return this.db.$queryRaw<TeamTaskRow[]>(teamTaskSql(this.teamTaskInner(f), f, take));
+  }
+  teamTaskCounts(f: TeamTaskFilter & { doneSince: Date }, soon: Date): Promise<TeamTaskCount[]> {
+    return this.db.$queryRaw<TeamTaskCount[]>(teamTaskCountSql(this.teamTaskInner(f), f.doneSince, soon));
   }
 }

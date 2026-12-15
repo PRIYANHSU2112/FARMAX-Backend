@@ -145,10 +145,14 @@ export const adminListSchema = {
     inGmv: Joi.boolean()
       .valid(true)
       .description('true = only orders counted in GMV (paid, not rejected / cancelled / failed)'),
-    channel: Joi.string().valid('APP', 'WEB', 'ASSISTED').description('K9 drill: ASSISTED = placed by staff'),
+    channel: Joi.string()
+      .valid('APP', 'WEB', 'ASSISTED')
+      .description('K9 drill: ASSISTED = placed by staff'),
     pharma: Joi.boolean()
       .valid(true)
-      .description('K4 drill: orders with a prescription-only line or a line in the pharma categories'),
+      .description(
+        'K4 drill: orders with a prescription-only line or a line in the pharma categories',
+      ),
   }),
 };
 
@@ -327,6 +331,24 @@ export const internalDeliverySchema = {
 };
 
 /** D-63 internal: a direct order (auto-repeat cycle). */
+/** D-79 P9 call-service assisted order: price explicit lines for a customer's farm (no order). */
+export const directQuoteSchema = {
+  body: Joi.object({
+    userId: Joi.string().guid().required(),
+    farmId: Joi.string().guid().required(),
+    lines: Joi.array()
+      .items(
+        Joi.object({
+          variantId: Joi.string().guid().required(),
+          qty: Joi.number().integer().min(1).max(9999).required(),
+        }),
+      )
+      .min(1)
+      .max(20)
+      .required(),
+  }),
+};
+
 export const directOrderSchema = {
   body: Joi.object({
     userId: Joi.string().guid().required(),
@@ -393,6 +415,11 @@ export const loyaltyFactsSchema = {
 
 /** D-71 internal: referral eligibility of one user. */
 export const orderHistorySchema = { params: Joi.object({ userId: ID.required() }) };
+
+/** D-79 P10 internal: buyer farm + district of up to 500 orders (vendor-service territory off-take). */
+export const orderGeoSchema = {
+  body: Joi.object({ ids: Joi.array().items(ID.required()).min(1).max(500).unique().required() }),
+};
 
 /** D-66 internal: search-service hydration (`ids` ≤ 100, or reindex paging with `after`). */
 export const searchDocsSchema = {

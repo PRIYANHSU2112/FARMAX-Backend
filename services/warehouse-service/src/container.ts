@@ -10,6 +10,7 @@ import { withAfterCommit } from './adapters/after-commit.js';
 import { AuthClient } from './adapters/auth-client.js';
 import { AccessClient, buildTokenVerifier } from './adapters/auth.js';
 import { CatalogClient } from './adapters/catalog-client.js';
+import { BankCipher } from './adapters/bank-cipher.js';
 import { MediaClient } from './adapters/media-client.js';
 import { NotificationClient } from './adapters/notification-client.js';
 import { VendorClient } from './adapters/vendor-client.js';
@@ -36,6 +37,8 @@ declare module '@fastify/awilix' {
     authClient: AuthClient;
     catalogClient: CatalogClient;
     mediaClient: MediaClient;
+    /** D-78 D11: warehouse bank account cipher; null when WAREHOUSE_BANK_KEYS is unset. */
+    bankCipher: BankCipher | null;
     inventoryClient: InventoryClient;
     productClient: ProductClient;
     orderClient: OrderClient;
@@ -100,6 +103,11 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     ).singleton(),
     mediaClient: asFunction(
       (cradle: Cradle) => new MediaClient({ config: cradle.config, logger: cradle.logger }),
+    ).singleton(),
+    bankCipher: asFunction(({ config: cfg }: Cradle) =>
+      cfg.WAREHOUSE_BANK_KEYS === undefined || cfg.WAREHOUSE_BANK_KID === undefined
+        ? null
+        : new BankCipher(cfg.WAREHOUSE_BANK_KEYS, cfg.WAREHOUSE_BANK_KID),
     ).singleton(),
     inventoryClient: asFunction(
       (cradle: Cradle) => new InventoryClient({ config: cradle.config, logger: cradle.logger }),

@@ -94,6 +94,11 @@ export class SettlementPayables {
     return rows.map((x) => ({ warehouseId: x.warehouseId, amountPaise: Number(x.amountPaise), qty: x.qty }));
   }
 
+  /** D-79 P7 internal read for the warehouse consignment view (≤ 100 batches of one vendor). */
+  async settledUnits(vendorId: string, batchIds: readonly string[]): Promise<{ batchId: string; settled: number }[]> {
+    return batchIds.length === 0 ? [] : this.repo.settledUnits(vendorId, batchIds);
+  }
+
   /** Stuck PENDING_PRICING rows (lost job, missing term, warehouse down), oldest first. */
   async pricingSweep(): Promise<number> {
     const due = await this.repo.pricingDue(200);

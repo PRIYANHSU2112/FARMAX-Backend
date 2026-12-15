@@ -97,6 +97,11 @@ export const snapshotSchema = {
   params: Joi.object({ userId: ID.required(), id: ID.required() }),
 };
 
+/** D-79 P9 call-service assisted order: the farmer's default (else newest) live address. */
+export const defaultSnapshotSchema = {
+  params: Joi.object({ userId: ID.required() }),
+};
+
 /** `If-Match: 3`, `"3"` or `W/"3"` → 3. Anything else is ignored (no check). */
 export const parseIfMatch = (header: string | string[] | undefined): number | undefined => {
   const raw = Array.isArray(header) ? header[0] : header;

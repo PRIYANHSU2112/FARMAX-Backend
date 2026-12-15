@@ -45,6 +45,25 @@ export class StockInboundRepository {
     this.db = db;
   }
 
+  /** D-78 C23: the newest consignment (not void) each batch came in on at a warehouse. */
+  async latestCnOfBatches(warehouseId: string, batchIds: readonly string[]) {
+    if (batchIds.length === 0) return [];
+    return this.db.$queryRaw<
+      { batchId: string; receiptId: string; cnNo: string; grnNo: string | null; receivingId: string | null }[]
+    >`
+      SELECT DISTINCT ON (l."batchId") l."batchId", r."id" AS "receiptId", r."cnNo", r."grnNo", r."receivingId"
+      FROM "warehouse_receipt_lines" l JOIN "warehouse_receipts" r ON r."id" = l."receiptId"
+      WHERE l."batchId" = ANY(${[...new Set(batchIds)]}::uuid[]) AND r."warehouseId" = ${warehouseId}::uuid
+        AND r."voidedAt" IS NULL
+      ORDER BY l."batchId", r."receivedAt" DESC`;
+  }
+
+  /** D-78: the consignment a GRN number belongs to. */
+  async idByGrnNo(grnNo: string): Promise<string | null> {
+    const r = await this.db.wmsReceipt.findUnique({ where: { grnNo }, select: { id: true } });
+    return r?.id ?? null;
+  }
+
   async lockCn(tx: Tx, receiptId: string): Promise<{ head: CnHeadRow; lines: CnLineRow[] } | null> {
     const heads = await tx.$queryRaw<CnHeadRow[]>`
       SELECT "id", "cnNo", "warehouseId", "vendorId", "restockRequestId", "receivingId", "grnNo", "voidedAt", "receivedAt"

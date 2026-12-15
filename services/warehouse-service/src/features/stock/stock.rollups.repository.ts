@@ -141,6 +141,21 @@ export class StockRollupsRepository {
     }));
   }
 
+  /** D-78 C31: one SKU per IST day, from the ledger (the daily rollup is per category only). */
+  async trendOfVariant(ids: 'ALL' | readonly string[], variantId: string, from: Date, to: Date) {
+    const inside = Prisma.sql`('QC_HOLD','AVAILABLE','RESERVED','PICKED','PACKED','QUARANTINED','DAMAGED','EXPIRED','RETURNED')`;
+    const rows = await this.db.$queryRaw<{ day: string; i: bigint; o: bigint }[]>(Prisma.sql`
+      SELECT to_char(("createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS "day",
+        COALESCE(SUM("qty") FILTER (WHERE COALESCE("toStatus"::text, '') IN ${inside} AND NOT COALESCE("fromStatus"::text, '') IN ${inside}), 0) AS "i",
+        COALESCE(SUM("qty") FILTER (WHERE COALESCE("fromStatus"::text, '') IN ${inside} AND NOT COALESCE("toStatus"::text, '') IN ${inside}), 0) AS "o"
+      FROM "warehouse_stock_movements"
+      WHERE "variantId" = ${variantId}::uuid
+        AND "createdAt" >= ${from}::date - INTERVAL '330 minutes' AND "createdAt" < ${to}::date + 1 - INTERVAL '330 minutes'
+        AND ${whIn(Prisma.sql`"warehouseId"`, ids)}
+      GROUP BY 1 ORDER BY 1`);
+    return rows.map((r) => ({ day: r.day, inbound: n(r.i), outbound: n(r.o) }));
+  }
+
   async byCategory(ids: 'ALL' | readonly string[], from: Date, to: Date) {
     const rows = await this.db.$queryRaw<
       { rootCategoryId: string; i: bigint; o: bigint }[]

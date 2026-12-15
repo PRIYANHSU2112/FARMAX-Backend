@@ -55,3 +55,40 @@ model WmsStaffDocument {
   @@unique([warehouseId, userId, docType])
   @@map("warehouse_staff_documents")
 }
+
+/// D-78 (D12): a free-form team task (no stock effect). Typed tasks (pick, put-away, count …) stay
+/// in their own features; GET team/tasks lists them all.
+model WmsTeamTask {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  taskNo       String    @unique @db.VarChar(20)
+  warehouseId  String    @db.Uuid
+  title        String    @db.VarChar(160)
+  description  String?   @db.VarChar(1000)
+  /// [{ label, qty, done }]
+  items        Json      @default("[]")
+  /// [{ mediaKey, mime, sizeBytes }]
+  documents    Json      @default("[]")
+  refNo        String?   @db.VarChar(40)
+  assigneeId   String?   @db.Uuid
+  /// URGENT · HIGH · STANDARD
+  priority     String    @default("STANDARD") @db.VarChar(10)
+  /// OPEN · IN_PROGRESS · NEEDS_REVIEW · DONE · CANCELLED
+  status       String    @default("OPEN") @db.VarChar(12)
+  dueAt        DateTime?
+  startedAt    DateTime?
+  submittedAt  DateTime?
+  completedAt  DateTime?
+  completedBy  String?   @db.Uuid
+  cancelledAt  DateTime?
+  cancelledBy  String?   @db.Uuid
+  cancelReason String?   @db.VarChar(500)
+  createKey    String?   @unique @db.VarChar(64)
+  createdBy    String    @db.Uuid
+  version      Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([warehouseId, status, dueAt])
+  @@index([assigneeId, status])
+  @@map("warehouse_team_tasks")
+}

@@ -29,6 +29,7 @@
     "ffmpeg-static": "catalog:",
     "ioredis": "catalog:",
     "joi": "catalog:",
+    "luxon": "^3.7.2",
     "joi-to-swagger": "catalog:",
     "pino": "catalog:",
     "pino-pretty": "catalog:",

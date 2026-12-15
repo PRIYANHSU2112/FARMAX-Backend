@@ -403,6 +403,11 @@ export class AssetsService {
   }
 
   /** What a trip took and brought back. */
+  /** D-78 C46 (the caller is already authorised). */
+  returnedOfShipment(shipmentId: string): Promise<{ assetId: string; tag: string; kind: string; at: Date }[]> {
+    return this.repo.returnedOfShipment(shipmentId);
+  }
+
   async ofTrip(tripId: string) {
     const rows = await this.repo.ofTrip(tripId);
     return {

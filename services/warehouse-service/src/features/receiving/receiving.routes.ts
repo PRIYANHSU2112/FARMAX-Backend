@@ -6,11 +6,12 @@ import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 
 import { type Audience, audRead, audWrite, callerOf, rateLimit } from '../../middleware/guards.js';
+import { sendIdempotent } from '../../middleware/idempotency.js';
 import { pageBody } from '../../middleware/paging.js';
 import type { DecideLine, LineInput } from './receiving.service.js';
 import type { DnInput, DnLineInput } from './receiving.claims.js';
 import { receivingDocs } from './receiving.docs.js';
-import type { Resolution } from './receiving.rules.js';
+import type { GrnStatus, Resolution, Stage } from './receiving.rules.js';
 import * as V from './receiving.validation.js';
 import { IDEMPOTENCY } from './receiving.validation.js';
 
@@ -66,6 +67,11 @@ export const receivingRoutes =
               from: opt(x.from),
               to: opt(x.to),
               cursor: opt(x.cursor),
+              stage: opt(x.stage) as Stage | undefined,
+              grnStatus: opt(x.grnStatus) as GrnStatus | undefined,
+              scheduledDate: opt(x.scheduledDate),
+              categoryId: opt(x.categoryId),
+              page: x.page === undefined ? undefined : Number(x.page),
             }),
           }),
         );
@@ -102,6 +108,7 @@ export const receivingRoutes =
           callerOf(req),
           String(q(req).warehouseId),
           typeof h === 'string' ? h : undefined,
+          strip({ from: opt(q(req).from), to: opt(q(req).to) }),
         );
         if (res.etag !== null)
           void reply.header('etag', res.etag).header('cache-control', 'private, no-cache');
@@ -121,6 +128,25 @@ export const receivingRoutes =
           await reports(req).topVendors(callerOf(req), {
             from: String(x.from),
             to: String(x.to),
+            limit: Number(x.limit),
+            ...strip({ warehouseId: opt(x.warehouseId) }),
+          }),
+        );
+      },
+    );
+    app.get(
+      '/receiving/vendor-scorecards',
+      {
+        schema: { ...V.scorecardsQuery, ...routeDocs(D.scorecards) },
+        preHandler: r('inventory.view'),
+      },
+      async (req) => {
+        const x = q(req);
+        return pageBody(
+          await reports(req).scorecards(callerOf(req), {
+            from: String(x.from),
+            to: String(x.to),
+            page: Number(x.page),
             limit: Number(x.limit),
             ...strip({ warehouseId: opt(x.warehouseId) }),
           }),
@@ -464,6 +490,24 @@ export const receivingRoutes =
       decide('/receiving/disposals/:id/reject', D.rejectDisposal, 'inventory.write_off', (req, n) =>
         claims(req).decideDisposal(callerOf(req), id(req), false, n),
       );
+      // D-78 GRN approval (approve = generate the GRN)
+      app.post<{ Body: { note?: string | null } }>(
+        '/receiving/:id/grn/approve',
+        {
+          schema: { ...V.decisionSchema, headers: IDEMPOTENCY, ...routeDocs(D.grnApprove) },
+          preHandler: w('receiving.grn_approve'),
+        },
+        async (req) =>
+          ok(await svc(req).grnApprove(callerOf(req), id(req), idem(req), req.body.note ?? null)),
+      );
+      app.post<{ Body: { note: string } }>(
+        '/receiving/:id/grn/reject',
+        {
+          schema: { ...V.grnRejectSchema, ...routeDocs(D.grnReject) },
+          preHandler: w('receiving.grn_approve'),
+        },
+        async (req) => ok(await svc(req).grnReject(callerOf(req), id(req), req.body.note)),
+      );
     }
 
     // ── one receiving ──
@@ -478,6 +522,14 @@ export const receivingRoutes =
       '/receiving',
       { schema: { ...V.startSchema, ...routeDocs(D.start) }, preHandler: w('inventory.receive') },
       async (req, reply) => reply.code(201).send(ok(await svc(req).start(callerOf(req), req.body))),
+    );
+    app.post<{ Body: Parameters<ReturnType<typeof svc>['quickCreate']>[1] }>(
+      '/receiving/quick',
+      { schema: { ...V.quickSchema, ...routeDocs(D.quick) }, preHandler: w('inventory.receive') },
+      async (req, reply) =>
+        sendIdempotent(req, reply, 'receiving.quick', 201, () =>
+          svc(req).quickCreate(callerOf(req), req.body),
+        ),
     );
     app.get(
       '/receiving/:id',
@@ -539,6 +591,11 @@ export const receivingRoutes =
       async (req) => ok(await svc(req).blindSubmit(callerOf(req), id(req))),
     );
     app.get(
+      '/receiving/:id/three-way-match',
+      { schema: { ...V.detailSchema, ...routeDocs(D.threeWayMatch) }, preHandler: r('inventory.view') },
+      async (req) => ok(await svc(req).threeWayMatch(callerOf(req), id(req))),
+    );
+    app.get(
       '/receiving/:id/summary',
       { schema: { ...V.detailSchema, ...routeDocs(D.summary) }, preHandler: r('inventory.view') },
       async (req) => ok(await svc(req).summary(callerOf(req), id(req))),
@@ -568,6 +625,7 @@ export const receivingRoutes =
       Body: {
         checks: { code: string; passed: boolean; note?: string | null }[];
         remarks?: string | null;
+        mediaIds?: string[];
       };
     }>(
       '/receiving/:id/inspection',
@@ -597,6 +655,35 @@ export const receivingRoutes =
         preHandler: w('receiving.grn'),
       },
       async (req) => ok(await svc(req).grn(callerOf(req), id(req), idem(req))),
+    );
+    app.post<{ Body: { note?: string | null } }>(
+      '/receiving/:id/grn/submit',
+      {
+        schema: { ...V.grnSubmitSchema, ...routeDocs(D.grnSubmit) },
+        preHandler: w('receiving.grn'),
+      },
+      async (req) => ok(await svc(req).grnSubmit(callerOf(req), id(req), req.body.note ?? null)),
+    );
+    app.get(
+      '/receiving/:id/comments',
+      { schema: { ...V.detailSchema, ...routeDocs(D.comments) }, preHandler: r('inventory.view') },
+      async (req) => ok(await svc(req).comments(callerOf(req), id(req))),
+    );
+    app.post<{ Body: { body: string } }>(
+      '/receiving/:id/comments',
+      {
+        schema: { ...V.commentSchema, ...routeDocs(D.addComment) },
+        preHandler: w('inventory.view'),
+      },
+      async (req, reply) =>
+        reply
+          .code(201)
+          .send(ok(await svc(req).addComment(callerOf(req), id(req), req.body.body))),
+    );
+    app.get(
+      '/receiving/:id/timeline',
+      { schema: { ...V.detailSchema, ...routeDocs(D.timeline) }, preHandler: r('inventory.view') },
+      async (req) => ok(await svc(req).timeline(callerOf(req), id(req))),
     );
     app.get(
       '/receiving/:id/grn.pdf',

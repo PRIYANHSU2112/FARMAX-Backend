@@ -387,6 +387,28 @@ export class OrdersService {
     );
   }
 
+  /** D-79 P9: what `placeDirect` would charge for these lines (the farmer's own price; nothing is held). */
+  quoteDirect(input: {
+    userId: string;
+    farmId: string;
+    lines: { variantId: string; qty: number }[];
+  }) {
+    const user = {
+      id: input.userId,
+      userType: 'CUSTOMER',
+      roles: [],
+      scope: 'full',
+      sessionId: 'direct',
+      jti: 'direct',
+      expiresAt: 0,
+    } as unknown as AuthUser;
+    return this.deps.offersService.preview(user, {
+      farmId: input.farmId,
+      lines: input.lines,
+      billToGst: false,
+    });
+  }
+
   private async reserveRx(
     orderId: string,
     farmId: string,

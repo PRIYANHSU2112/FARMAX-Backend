@@ -590,7 +590,7 @@ export const gateDocs = (aud: 'panel' | 'admin') => {
       GATE_ENTRY_AREA,
       'D-74 W5.05a Live vehicle register (at gate / weighbridge / blocked)',
       obj,
-      '`tab` AT_GATE (arrived → approved), WEIGHBRIDGE (waiting for gross or tare), BLOCKED (blocked + weight hold). Latest 50 + counts per tab. ETag; every gate write invalidates it.',
+      '`tab` AT_GATE (arrived → approved), WEIGHBRIDGE (waiting for gross or tare), BLOCKED (blocked + weight hold); D-78 adds ON_HOLD (weight hold only) and CLEARED (gate-approved today). `q` searches vehicle, entry no, vendor / PO / shipment. Latest 50 by default; `page` + `limit` for numbered pages (`total` in the body). Counts for every tab. ETag; every gate write invalidates it.',
     ),
     statusMix: cachedRead(
       GATE_AREA,
@@ -705,6 +705,17 @@ export const gateDocs = (aud: 'panel' | 'admin') => {
       'gate.view',
       { data: obj },
     ),
+    verifyDocuments: w(GATE_ENTRY_AREA, 'D-79 #214 Verify the vendor papers in one go', 'gate.operate', {
+      data: obj,
+      description:
+        'Every PENDING document → VERIFIED, except those in `rejected` (reason ≥ 5 chars) and an e-way bill past its date (auto-rejected). A required paper still missing or rejected BLOCKS the entry (MISSING_DOCUMENT / INVALID_DOCUMENT) when it is ARRIVED, WEIGHED_IN or APPROVED. A vendor-portal dispatch tells the vendor the result. Returns the document checklist.',
+      examples: { 409: [ERR.stale] },
+    }),
+    notifyVendor: w(GATE_ENTRY_AREA, 'D-79 #215 Ask the vendor for missing papers', 'gate.operate', {
+      data: obj,
+      description:
+        'Vendor-portal dispatch only (409 NOT_PORTAL_DISPATCH otherwise: call the vendor). The vendor gets an in-app + email notice naming the papers; the ASN is flagged awaiting documents. Audited.',
+    }),
     approve: w(GATE_ENTRY_AREA, 'W5.06b Approve entry → inward gate pass', 'gate.approve', {
       data: obj,
       description:
@@ -784,7 +795,42 @@ export const gateDocs = (aud: 'panel' | 'admin') => {
       'gate.view',
       { data: reconciliation },
     ),
-    hold: w(GATE_WEIGH_AREA, 'W5.10b Record a weight hold', 'gate.operate', { data: entry }),
+    hold: w(GATE_WEIGH_AREA, 'W5.10b Record a weight hold', 'gate.operate', {
+      data: entry,
+      description:
+        'D-78 variance form: optional `varianceType` (OVERWEIGHT · UNDERWEIGHT · EXCESS_LOAD) and `varianceReason`; both come back in `hold`. Lists are in `GET gate/lookups`.',
+    }),
+    weighHistory: d(GATE_WEIGH_AREA, 'D-78 Weighbridge measurement history', 'gate.view', {
+      data: Joi.array().items(
+        Joi.object({
+          id: Joi.string(),
+          entryId: Joi.string(),
+          entryNo: Joi.string().example('GE-2611-0041'),
+          slipNo: Joi.string().allow(null),
+          vehicleDisplay: Joi.string().example('AP 37 BC 2210'),
+          grossKg: Joi.number().allow(null),
+          tareKg: Joi.number().allow(null),
+          netKg: Joi.number().allow(null),
+          expectedKg: Joi.number().allow(null),
+          varianceKg: Joi.number().allow(null),
+          variancePct: Joi.number().allow(null),
+          status: Joi.string().valid(
+            'WITHIN',
+            'BREACH',
+            'NO_DECLARED_WEIGHT',
+            'AWAITING_TARE',
+            'CAPTURED',
+          ),
+          method: Joi.string().allow(null),
+          capturedAt: Joi.string(),
+          capturedBy: Joi.object({ id: Joi.string(), name: Joi.string().allow(null) }).allow(null),
+        }),
+      ),
+      paginated: true,
+      meta: pageMeta,
+      description:
+        'One row per weighed vehicle visit, newest first. `from` / `to` are local days (default the last 7, at most 92); `vehicleRegNo` filters by a part of the number. `page` for numbered pages (`meta.total`), or `cursor`.',
+    }),
     resolveHold: w(
       GATE_WEIGH_AREA,
       'Resolve a hold (accept / reweigh / debit note)',
@@ -841,6 +887,8 @@ export const gateDocs = (aud: 'panel' | 'admin') => {
       data: Joi.array().items(appointment),
       paginated: true,
       meta: pageMeta,
+      description:
+        'One day (`date`, default today) or, for the month calendar, `from`–`to` (local days, at most 62). D-78: each row carries `vehicleRegNo`, `asnRef`, `skuCount`, `units` (from the linked shipment, else the ASN; null when neither is linked), `unloadMinutes`, `storageClass` and `priority`. `page` gives numbered pages; `meta.total` is always returned.',
     }),
     apptBays: d(GATE_YARD_AREA, 'W5.11 Bay cards', 'gate.view', { data: Joi.array().items(obj) }),
     book: w(GATE_YARD_AREA, 'W5.11a Book a dock appointment', 'gate.operate', {
@@ -861,13 +909,73 @@ export const gateDocs = (aud: 'panel' | 'admin') => {
       data: appointment,
     }),
     // ASN
+    addLine: w(GATE_AREA, 'D-78 Add a product to a shipment at the gate', 'gate.operate', {
+      status: 201,
+      data: obj,
+      description:
+        'For a shipment that is expected or at the gate and not yet approved for unloading (EXPECTED · ARRIVED · WEIGHED_IN · BLOCKED · HELD). A product already on the shipment gets the quantity added. With a PO, the PO row is locked and the open quantity re-checked (409 `OVER_PO_QTY` / `SKU_NOT_ON_PO`). Totals and the declared weight are recalculated; the reason goes to the audit trail and the timeline.',
+      examples: { 409: [ERR.version, ERR.overPo, ERR.stale] },
+    }),
     asnSummary: d(GATE_YARD_AREA, 'W5.12 ASN KPI cards', 'gate.view', { data: obj }),
     asns: d(GATE_YARD_AREA, 'W5.12 Incoming advance shipping notices', 'gate.view', {
       data: Joi.array().items(asn),
       paginated: true,
       meta: pageMeta,
+      description:
+        'D-78: `tab` ALL · ASN_SUBMITTED (received) · UNDER_VERIFICATION (pending, unmatched) · VERIFIED (matched) · EXPECTED (shipment created) · ON_HOLD. Each row carries `verified`, `documentState` (DOCS_PENDING · LR_PENDING · IN_TRANSIT · READY), `hold`, `reminder` and `correction`. Send `page` for numbered pages (`meta.total`), or `cursor` to scroll.',
     }),
     asn: d(GATE_YARD_AREA, 'W5.12 ASN detail card', 'gate.view', { data: asn }),
+    asnTimeline: d(GATE_YARD_AREA, 'D-78 Consignment timeline of an ASN', 'gate.view', {
+      data: Joi.object({
+        asnId: Joi.string(),
+        asnRef: Joi.string(),
+        items: Joi.array().items(
+          Joi.object({
+            id: Joi.string(),
+            type: Joi.string().example('MATCHED'),
+            label: Joi.string().example('PO matched'),
+            at: Joi.string(),
+            by: Joi.object({ id: Joi.string(), name: Joi.string().allow(null) }).allow(null),
+            note: Joi.string().allow(null),
+          }),
+        ),
+        next: Joi.object({ label: Joi.string(), deepLink: Joi.string() }).allow(null),
+      }),
+      description:
+        'Oldest first, from the audit trail (so ASNs recorded before D-78 have history too). `by` is null for a vendor / system action; `next` is the next step for the gate team.',
+    }),
+    asnRemind: w(GATE_YARD_AREA, 'D-78 Send a reminder to the vendor about an ASN', 'gate.operate', {
+      data: asn,
+      description:
+        'Records the reminder (channel, message, who, when) on the ASN and its timeline. At most one per 30 minutes → 409 `REMINDER_TOO_SOON`. Delivery to the vendor (portal / e-mail) is Future: `reminder.delivery` is `NOT_AVAILABLE`.',
+      examples: { 409: [ERR.stale] },
+    }),
+    poRemind: w(
+      GATE_YARD_AREA,
+      'D-78 Remind the vendor of an open PO to submit its ASN',
+      'gate.operate',
+      {
+        data: obj,
+        description:
+          'For an approved / partly received PO of this warehouse that has no ASN yet. Same 30-minute guard and the same Future note on delivery as the ASN reminder.',
+      },
+    ),
+    asnHold: w(GATE_YARD_AREA, 'D-78 Place an ASN on hold before arrival', 'gate.approve', {
+      data: asn,
+      description:
+        'While on hold the ASN cannot be converted to, or linked with, a shipment (409 `ASN_ON_HOLD`). `note` is required for reason OTHER. Already on hold → 409 `ALREADY_ON_HOLD`.',
+      examples: { 409: [ERR.stale] },
+    }),
+    asnReleaseHold: w(GATE_YARD_AREA, 'D-78 Release the hold of an ASN', 'gate.approve', {
+      data: asn,
+      description: 'Not on hold → 409 `NOT_ON_HOLD`. The timeline keeps who held it and why.',
+    }),
+    asnCorrection: w(GATE_YARD_AREA, 'D-78 Ask the vendor to correct an ASN', 'gate.operate', {
+      data: asn,
+      description:
+        'Flags the ASN (`correction`) and blocks conversion (409 `CORRECTION_PENDING`) until it is matched to its PO again. The vendor channel is Future.',
+      examples: { 409: [ERR.stale] },
+    }),
     createAsn: w(GATE_YARD_AREA, 'Record a vendor ASN', 'gate.operate', {
       status: 201,
       data: asn,

@@ -5,6 +5,7 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { callerOf, rateLimit, staffRead, staffWrite } from '../../middleware/guards.js';
 import { WAREHOUSE_DOCS } from './warehouses.docs.js';
 import type {
+  SetBankAccountInput,
   CreateWarehouseInput,
   StatusAction,
   StatusInput,
@@ -12,6 +13,8 @@ import type {
   WarehouseListQuery,
 } from './warehouses.types.js';
 import {
+  bankAccountGetSchema,
+  bankAccountPutSchema,
   codeAvailabilitySchema,
   createWarehouseSchema,
   discardSchema,
@@ -108,6 +111,25 @@ export const warehousesRoutes: FastifyPluginAsync = async (app) => {
       preHandler: staffWrite('warehouse.configure'),
     },
     async (req) => ok(await svc(req).update(callerOf(req), req.params.id, req.body)),
+  );
+  app.get<{ Params: IdParams }>(
+    '/:id/bank-account',
+    {
+      schema: { ...bankAccountGetSchema, ...routeDocs(WAREHOUSE_DOCS.bankGet) },
+      preHandler: [...staffRead('warehouse.bank_manage'), rateLimit('bank-view', 20, 60)],
+    },
+    async (req, reply) => {
+      const data = await svc(req).bankAccount(callerOf(req), req.params.id);
+      return reply.header('cache-control', 'no-store').send(ok(data));
+    },
+  );
+  app.put<{ Params: IdParams; Body: SetBankAccountInput }>(
+    '/:id/bank-account',
+    {
+      schema: { ...bankAccountPutSchema, ...routeDocs(WAREHOUSE_DOCS.bankPut) },
+      preHandler: staffWrite('warehouse.bank_manage'),
+    },
+    async (req) => ok(await svc(req).setBankAccount(callerOf(req), req.params.id, req.body)),
   );
   for (const action of STATUS_ACTIONS) {
     app.post<{ Params: IdParams; Body: StatusInput }>(

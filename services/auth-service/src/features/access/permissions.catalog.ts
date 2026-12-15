@@ -227,6 +227,98 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
           'Maintain the warehouse vendor master and supplied SKUs (ownership model, unit QR)',
         scopes: G,
       },
+      // D-79 vendor platform.
+      {
+        key: 'vendors.kyc_view',
+        description: 'Open vendor KYC documents and unmasked KYC fields (every read audited)',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'vendors.kyc_delete',
+        description: 'Delete an applicant KYC record on their written request (DPDP, SoD)',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'vendors.onboard',
+        description:
+          'Vendor links, sagas (retry / roll back), duplicate GSTIN and registry tasks, Invite Vendor Admin',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'vendors.agreements',
+        description: 'Draft, send, withdraw, countersign and terminate vendor agreements',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'vendors.catalogue_review',
+        description: 'Review vendor product information rows and catalogue corrections',
+        scopes: G,
+      },
+    ],
+  },
+  {
+    // D-79: quotations, rate cards, purchase orders and dispatches with vendors.
+    module: 'procurement',
+    label: 'Procurement',
+    permissions: [
+      {
+        key: 'procurement.view',
+        description: 'View quotations, rate cards, POs and dispatches',
+        scopes: GW,
+      },
+      {
+        key: 'procurement.manage',
+        description: 'Decide quotations, draft and amend POs, rate cards, three-way match',
+        scopes: G,
+      },
+      {
+        key: 'procurement.approve',
+        description: 'Approve, send back, reject, short-close or cancel a PO (not your own)',
+        sensitive: true,
+        scopes: G,
+      },
+    ],
+  },
+  {
+    // D-79: vendor liquidation ladders, programmes and day-180 returns.
+    module: 'liquidation',
+    label: 'Liquidation',
+    permissions: [
+      {
+        key: 'liquidation.view',
+        description: 'View flagged batches, ladders, programmes and reports',
+        scopes: G,
+      },
+      {
+        key: 'liquidation.approve',
+        description: 'Approve or reject liquidation ladder edits and programme proposals',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'liquidation.approve_deep',
+        description: 'Approve Tier 3 (deepest) liquidation markdowns (category manager)',
+        sensitive: true,
+        scopes: G,
+      },
+    ],
+  },
+  {
+    // D-79: Book a Sales Call leads routed to vendors.
+    module: 'leads',
+    label: 'Sales leads',
+    permissions: [
+      { key: 'leads.view', description: 'View the sales lead desk and SLA board', scopes: G },
+      {
+        key: 'leads.manage',
+        description: 'Reassign leads and decide vendor lead disputes',
+        sensitive: true,
+        scopes: G,
+      },
     ],
   },
   {
@@ -393,6 +485,32 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
         sensitive: true,
         scopes: GW,
       },
+      {
+        // D-78 D11: encrypted warehouse bank account (full number read is audited).
+        key: 'warehouse.bank_manage',
+        description: 'View the full warehouse bank account number and add or replace it',
+        sensitive: true,
+        scopes: G,
+      },
+    ],
+  },
+  {
+    // D-78 D5: supplier invoice per GRN. Warehouse captures (inventory.receive); finance verifies and posts.
+    module: 'accounting',
+    label: 'Supplier invoices (accounting)',
+    permissions: [
+      {
+        key: 'accounting.verify',
+        description: 'Verify or reject supplier invoices against the GRN',
+        sensitive: true,
+        scopes: GW,
+      },
+      {
+        key: 'accounting.post',
+        description: 'Approve and post verified supplier invoices',
+        sensitive: true,
+        scopes: G,
+      },
     ],
   },
   {
@@ -441,6 +559,12 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
       },
       { key: 'receiving.grn', description: 'Post the GRN of a received consignment', scopes: GW },
       {
+        key: 'receiving.grn_approve',
+        description: 'Approve or reject a GRN submitted for approval (approval matrix)',
+        sensitive: true,
+        scopes: G,
+      },
+      {
         key: 'receiving.debit_note_manage',
         description: 'Create, edit and submit vendor debit notes',
         scopes: GW,
@@ -467,6 +591,12 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
         key: 'labels.manage',
         description: 'Generate, print, reprint, verify and relabel QR labels; vendor barcode maps',
         scopes: GW,
+      },
+      {
+        key: 'labels.reprint_approve',
+        description: 'Approve or reject a label reprint request (approval matrix)',
+        sensitive: true,
+        scopes: G,
       },
     ],
   },
@@ -1226,6 +1356,90 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
       },
     ],
   },
+  {
+    // D-79: vendor portal. VENDOR scope only: every key acts for the vendor named by the grant.
+    module: 'vendor_portal',
+    label: 'Vendor portal',
+    permissions: [
+      {
+        key: 'vendor_portal.view',
+        description: 'Vendor: dashboard, stock, consignments, catalogue, scorecard, search',
+        scopes: V,
+      },
+      {
+        key: 'vendor_portal.manage',
+        description: 'Vendor: product information, corrections, discrepancies, damage elections',
+        scopes: V,
+      },
+      {
+        key: 'vendor_portal.team_manage',
+        description: 'Vendor: add and remove portal users and their roles (Vendor Admin)',
+        scopes: V,
+      },
+      {
+        key: 'vendor_portal.agreements',
+        description: 'Vendor: accept or decline agreements (authorised signatory)',
+        scopes: V,
+      },
+      {
+        key: 'vendor_portal.licences',
+        description: 'Vendor: upload licences, renewals and certifications',
+        scopes: V,
+      },
+      {
+        key: 'vendor_portal.procurement',
+        description: 'Vendor: quotations, rate card, PO dispatches and documents',
+        scopes: V,
+      },
+      {
+        key: 'vendor_portal.liquidation',
+        description: 'Vendor: liquidation ladders and programme proposals',
+        scopes: V,
+      },
+      {
+        key: 'vendor_portal.reports',
+        description: 'Vendor: reports, exports and schedules, demand insights',
+        scopes: V,
+      },
+    ],
+  },
+  {
+    module: 'vendor_finance',
+    label: 'Vendor finance',
+    permissions: [
+      {
+        key: 'vendor_finance.view',
+        description: 'Vendor: settlements, statements, credit notes, payouts',
+        scopes: V,
+      },
+      {
+        key: 'vendor_finance.manage',
+        description: 'Vendor: upload tax invoices for settlement',
+        scopes: V,
+      },
+    ],
+  },
+  {
+    module: 'vendor_leads',
+    label: 'Vendor leads',
+    permissions: [
+      {
+        key: 'vendor_leads.view',
+        description: 'Vendor: sales leads, funnel and digest',
+        scopes: V,
+      },
+      {
+        key: 'vendor_leads.manage',
+        description: 'Vendor: assign leads, reps, availability, assisted orders, disputes',
+        scopes: V,
+      },
+      {
+        key: 'vendor_leads.field',
+        description: 'Vendor field executive: own leads, visits, slots and assisted orders',
+        scopes: V,
+      },
+    ],
+  },
 ];
 
 export interface FlatPermission {
@@ -1273,3 +1487,65 @@ export const SUPER_ADMIN_ROLE = {
   /** null = ADMIN_SESSION_IDLE_MINUTES (D-65). */
   sessionIdleMinutes: null,
 } as const;
+
+/**
+ * D-79: the four FIXED vendor roles (CRD §20.2), seeded by `db:seed` (system roles: their
+ * permissions change only here). "Vendor Admin" = holds `vendor_portal.team_manage` at the vendor.
+ */
+export const VENDOR_ROLE_TEMPLATES = [
+  {
+    key: 'vendor_admin',
+    name: 'Vendor Administrator',
+    description: 'Everything in the vendor portal, including team, agreements and finance.',
+    permissions: [
+      'vendor_portal.view',
+      'vendor_portal.manage',
+      'vendor_portal.team_manage',
+      'vendor_portal.agreements',
+      'vendor_portal.licences',
+      'vendor_portal.procurement',
+      'vendor_portal.liquidation',
+      'vendor_portal.reports',
+      'vendor_finance.view',
+      'vendor_finance.manage',
+      'vendor_leads.view',
+      'vendor_leads.manage',
+      'vendor_ads.view',
+      'vendor_ads.manage',
+    ],
+  },
+  {
+    key: 'vendor_marketing',
+    name: 'Vendor Marketing',
+    description: 'Ads, liquidation, leads and reports. No settlements, team or agreements.',
+    permissions: [
+      'vendor_portal.view',
+      'vendor_portal.liquidation',
+      'vendor_portal.reports',
+      'vendor_leads.view',
+      'vendor_leads.manage',
+      'vendor_ads.view',
+      'vendor_ads.manage',
+    ],
+  },
+  {
+    key: 'vendor_viewer',
+    name: 'Vendor Viewer',
+    description: 'Read-only view of the vendor portal.',
+    permissions: [
+      'vendor_portal.view',
+      'vendor_finance.view',
+      'vendor_leads.view',
+      'vendor_ads.view',
+    ],
+  },
+  {
+    key: 'vendor_field_exec',
+    name: 'Vendor Field Executive',
+    description: 'Field app: own leads, visits, slots and assisted orders.',
+    permissions: ['vendor_leads.view', 'vendor_leads.field'],
+  },
+] as const;
+
+/** D-79 Last Vendor Admin rule: the permission that makes a user a Vendor Admin. */
+export const VENDOR_ADMIN_PERMISSION = 'vendor_portal.team_manage';

@@ -149,6 +149,8 @@ model WmsLabelPrintJob {
   error       String?           @db.VarChar(200)
   reprintOf   String?           @db.Uuid
   reason      String?           @db.VarChar(300)
+  /// D-78: copies of every label in the print file.
+  copies      Int               @default(1)
   createdBy   String?           @db.Uuid
   createdAt   DateTime          @default(now())
   updatedAt   DateTime          @updatedAt
@@ -158,6 +160,32 @@ model WmsLabelPrintJob {
   @@index([labelJobId])
   @@index([codes], type: Gin)
   @@map("warehouse_label_print_jobs")
+}
+
+/// D-78 (D4): a reprint asked on the warehouse panel. An approver (matrix subject LABEL_REPRINT,
+/// never the requester) approves → the print job is made in the same transaction.
+model WmsLabelReprintRequest {
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  warehouseId        String    @db.Uuid
+  codes              String[]
+  copies             Int       @default(1)
+  reason             String    @db.VarChar(300)
+  format             String?   @db.VarChar(4)
+  printerId          String?   @db.VarChar(64)
+  /// PENDING · APPROVED · REJECTED
+  status             String    @default("PENDING") @db.VarChar(10)
+  approvalTier       Int?
+  requiredPermission String?   @db.VarChar(60)
+  requestedBy        String    @db.Uuid
+  createdAt          DateTime  @default(now())
+  decidedBy          String?   @db.Uuid
+  decidedAt          DateTime?
+  decisionNote       String?   @db.VarChar(300)
+  printJobId         String?   @db.Uuid
+  version            Int       @default(1)
+
+  @@index([warehouseId, status, createdAt(sort: Desc)])
+  @@map("warehouse_label_reprint_requests")
 }
 
 /// Append-only label scan log (unit and parent codes): VERIFIED or INVALID + reason.

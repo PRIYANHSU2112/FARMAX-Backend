@@ -17,10 +17,16 @@ export const listQuery = {
       .message('one or more statuses, comma separated'),
     type: Joi.string().valid('CUSTOMER_RETURN', 'RTO'),
     q: Joi.string().trim().max(30),
+    from: DAY,
+    to: DAY,
+    reason: Joi.string().trim().min(2).max(60).description('D-78: the failed-delivery reason of RTOs (contains)'),
     limit: Joi.number().integer().min(1).max(100).default(20),
     cursor: Joi.string().max(400),
   }),
 };
+
+/** D-78 N18 / N19 */
+export const rangeQuery = { querystring: Joi.object({ warehouseId: ID, from: DAY, to: DAY }) };
 
 export const pickupSchedule = {
   ...idParam,

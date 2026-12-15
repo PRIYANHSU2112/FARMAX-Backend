@@ -9,7 +9,8 @@ import { ADMIN_ORDERS_TAG, ordersModule } from '../features/orders/index.js';
 import { ADMIN_STATS_TAG, statsModule } from '../features/stats/index.js';
 import { ADMIN_STORAGE_TAG, storageModule } from '../features/storage/index.js';
 import { ADMIN_RULES_TAG, storageRulesModule } from '../features/storage-rules/index.js';
-import { ADMIN_TEAM_TAG, teamModule } from '../features/team/index.js';
+import { ADMIN_TEAM_TAG, TEAM_WORK_AREA, teamModule, teamWorkAdminModule, teamWorkModule } from '../features/team/index.js';
+import { ACCOUNTING_AREA, accountingAdminModule, accountingModule } from '../features/accounting/index.js';
 import { WMS_PORTAL_TAG, portalModule, portalPanelModule } from '../features/portal/index.js';
 import { ADMIN_SERVICE_AREAS_TAG, serviceAreasModule } from '../features/service-areas/index.js';
 import {
@@ -28,7 +29,7 @@ import {
   stockInternalModule,
   stockModule,
 } from '../features/stock/index.js';
-import { RESTOCK_AREA, restockAdminModule, restockModule } from '../features/restock/index.js';
+import { RESTOCK_AREA, restockAdminModule, restockInternalModule, restockModule } from '../features/restock/index.js';
 import { QUARANTINE_AREA, quarantineAdminModule, quarantineModule } from '../features/quarantine/index.js';
 import { COLDCHAIN_AREA, IOT_TAG, coldchainAdminModule, coldchainModule, iotColdchainModule } from '../features/coldchain/index.js';
 import { RETURNS_AREA, returnsAdminModule, returnsModule } from '../features/returns/index.js';
@@ -106,6 +107,7 @@ import {
 } from '../features/floor/index.js';
 import { COUNTS_AREA, countsAdminModule, countsModule } from '../features/counts/index.js';
 import { ALERTS_AREA, DASHBOARD_AREA, dashboardAdminModule, dashboardModule } from '../features/dashboard/index.js';
+import { VENDOR_DAMAGE_AREA, VENDOR_STOCK_TAG, vendorDamageAdminModule, vendorDamageModule, vendorStockInternalModule, vendorStockModule } from '../features/vendorstock/index.js';
 import { wmsTag } from '../docs/shared.js';
 
 /**
@@ -133,6 +135,7 @@ export const features: readonly ServiceModule[] = [
   stockInternalModule,
   restockModule,
   restockAdminModule,
+  restockInternalModule,
   transfersModule,
   transfersAdminModule,
   consignmentModule,
@@ -182,8 +185,16 @@ export const features: readonly ServiceModule[] = [
   floorSetupModule,
   countsModule,
   countsAdminModule,
+  teamWorkModule,
+  teamWorkAdminModule,
+  accountingModule,
+  accountingAdminModule,
   dashboardModule,
   dashboardAdminModule,
+  vendorStockModule,
+  vendorDamageModule,
+  vendorDamageAdminModule,
+  vendorStockInternalModule,
 ];
 
 /** Spec only (`/api-docs.json`); the gateway merges it into the single FarmX Swagger UI. */
@@ -237,7 +248,17 @@ export const createDocsOptions = (config: WarehouseConfig): DocsOptions => ({
       description: 'Orders a warehouse must fulfil (W2.03 Active Orders tab).',
     },
     { name: WMS_PORTAL_TAG, description: 'Portal shell: who am I, warehouse switcher, search.' },
+    {
+      name: VENDOR_STOCK_TAG,
+      description:
+        'D-79 P7 vendor portal (gateway /v1/vendor/*): own consignments (donut, list, detail, receipt), inventory (summary, table, bin map with other vendors blank, bin, discrepancy, export), expiry tiers, six-month unsold, expired stock, damage incidents + return / destroy election.',
+    },
     ...(['panel', 'admin'] as const).flatMap((aud) => [
+      {
+        name: wmsTag(aud, VENDOR_DAMAGE_AREA),
+        description:
+          'D-79 P7: vendor damage incidents (DMG-) from receiving variances / quality holds → vendor election (return / destroy) → disposition queue → execute against the finished return or write-off; SOR storage charges per node.',
+      },
       {
         name: wmsTag(aud, RECEIVING_AREA),
         description:
@@ -270,6 +291,15 @@ export const createDocsOptions = (config: WarehouseConfig): DocsOptions => ({
       {
         name: wmsTag(aud, ALERTS_AREA),
         description: 'D-74 W1 01.09: alerts raised / auto-resolved by the 5-minute sweep (stock, expiry, delays, exceptions, gate blocks, counts); acknowledge, tab counts, CSV.',
+      },
+      {
+        name: wmsTag(aud, ACCOUNTING_AREA),
+        description: 'D-78 D5: supplier invoice per posted GRN (N46 capture, matched to GRN units and PO rates), ledger + detail (N44, N45), finance verify / approve & post / reject (N47–N49).',
+      },
+      {
+        name: wmsTag(aud, TEAM_WORK_AREA),
+        description:
+          'D-78: team summary (N01), one task list across pick & pack, put-away, replenishment, bin transfer, counts and free-form tasks (N02), and free-form team tasks (D12: create, detail, update, cancel).',
       },
       {
         name: wmsTag(aud, COUNTS_AREA),

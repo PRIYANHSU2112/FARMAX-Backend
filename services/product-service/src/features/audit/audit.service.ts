@@ -32,4 +32,9 @@ export class AuditService {
   ): Promise<Paginated<AuditRecord>> {
     return this.auditRepository.listForTarget(targetType, targetId, query);
   }
+
+  /** D-79 vendor catalogue history: newest `limit` changes of these targets, with before / after. */
+  changes(targets: readonly { targetType: AuditEntry['targetType']; targetId: string }[], limit: number) {
+    return this.auditRepository.changesFor(targets, limit);
+  }
 }

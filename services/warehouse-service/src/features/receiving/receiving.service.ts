@@ -1,4 +1,9 @@
-import { ConflictError, NotFoundError, ValidationError } from '@farmx/common/errors';
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
@@ -7,7 +12,7 @@ import { emitWarehouseEvent } from '../../adapters/events.js';
 import { bumpGateVersion } from '../../adapters/gate-version.js';
 import { uuidv7 } from '../../adapters/uuid.js';
 import type { Caller } from '../../middleware/guards.js';
-import { csvCell, decodeCursor, encodeCursor } from '../../middleware/paging.js';
+import { csvCell, decodeCursor, encodeCursor, offsetOf } from '../../middleware/paging.js';
 import { istRange, istToday } from '../../middleware/range.js';
 import type { CnLineRow, OwnerType } from '../stock/index.js';
 import type { LineInsert, ReceivingRow } from './receiving.repository.js';
@@ -37,6 +42,8 @@ export interface LineInput {
   ownerType?: OwnerType | null;
   mediaIds?: string[];
   remarks?: string | null;
+  /** D-78 product temperature at receiving, °C. */
+  tempC?: number | null;
 }
 
 export interface FromGateInput {
@@ -87,8 +94,70 @@ export class ReceivingService {
       | 'auditService'
       | 'redis'
       | 'labelsService'
+      | 'approvalsService'
+      | 'authClient'
+      | 'vendorClient'
     >,
   ) {}
+
+  /**
+   * D-79 P6 #223: PO vs this receipt vs the vendor's proforma, per SKU of the receipt. GRN qty =
+   * counted − damaged once the GRN is posted (null before); the invoice side (the vendor dispatch
+   * of this ASN, proforma amount, tolerance and the rule) comes from vendor-service, and is
+   * NOT_AVAILABLE while vendor-service cannot be reached.
+   */
+  async threeWayMatch(caller: Caller, id: string) {
+    const r = await this.mustGet(caller, id, 'inventory.view');
+    if (r.restockRequestId === null || r.vendorId === null)
+      throw new ConflictError('This receipt is not against a vendor PO', {
+        details: { reason: 'NOT_A_PO_RECEIPT' },
+      });
+    const po = await this.deps.restockService.procurement(r.restockRequestId);
+    if (po === null) throw new NotFoundError('Purchase order');
+    const mine = new Set(r.lines.map((l) => l.variantId));
+    const facts = new Map(
+      (await this.deps.stockService.projection([...mine])).map((v) => [v.variantId, v]),
+    );
+    const posted = r.status === 'GRN_POSTED';
+    const lines = po.lines
+      .filter((l) => mine.has(l.variantId))
+      .map((l) => {
+        const v = facts.get(l.variantId);
+        const of = r.lines.filter((x) => x.variantId === l.variantId);
+        return {
+          variantId: l.variantId,
+          item: v === undefined ? l.variantId : `${v.name} ${v.packLabel}`,
+          poQty: l.approvedQty ?? l.requestedQty,
+          poRate: l.unitPrice === null ? null : Number(l.unitPrice).toFixed(2),
+          gstRate: l.gstRate === null ? null : Number(l.gstRate),
+          grnQty: posted ? of.reduce((n, x) => n + x.countedQty - x.damagedQty, 0) : null,
+        };
+      });
+    const match = await this.deps.vendorClient.match({
+      vendorId: r.vendorId,
+      poId: po.id,
+      asnId: r.asnId,
+      lines,
+    });
+    return {
+      receivingId: r.id,
+      rcvNo: r.rcvNo,
+      poNo: po.poNo,
+      grnPosted: posted,
+      invoice: match === null ? 'NOT_AVAILABLE' : 'OK',
+      tolerancePct: match?.tolerancePct ?? null,
+      amounts: match?.amounts ?? null,
+      lines:
+        match?.lines ??
+        lines.map((l) => ({
+          ...l,
+          invoiceQty: null,
+          invoiceRate: null,
+          variance: null,
+          state: 'WAITING',
+        })),
+    };
+  }
 
   /** D-74 header search: receivings by RCV number (inventory.view scope). */
   async headerSearch(caller: Caller, q: string) {
@@ -129,28 +198,99 @@ export class ReceivingService {
       to?: string;
       cursor?: string;
       limit: number;
+      /** D-78: queue stage, GRN status, scheduled (due) day, product category, numbered page. */
+      stage?: R.Stage;
+      grnStatus?: R.GrnStatus;
+      scheduledDate?: string;
+      categoryId?: string;
+      page?: number;
     },
   ) {
     if (q.warehouseId !== undefined) caller.access.require('inventory.view', q.warehouseId);
     const scope = caller.access.scope('inventory.view');
-    const after = keyset(q.cursor);
-    const rows =
-      q.tab === 'variances'
-        ? await this.repo.withOpenVariances(scope, {
-            ...(q.warehouseId === undefined ? {} : { warehouseId: q.warehouseId }),
-            limit: q.limit,
-            ...(after === undefined ? {} : { after }),
-          })
-        : await this.repo.list(scope, {
-            ...(q.warehouseId === undefined ? {} : { warehouseId: q.warehouseId }),
-            statuses: q.tab === 'received' ? ['GRN_POSTED'] : R.OPEN_STATUSES,
-            ...(q.q === undefined ? {} : { q: q.q }),
-            ...(q.vendorId === undefined ? {} : { vendorId: q.vendorId }),
-            ...istRange(q.from, q.to, q.tab === 'received'),
-            ...(after === undefined ? {} : { after }),
-            limit: q.limit,
-          });
+    const offset = offsetOf({ limit: q.limit, ...(q.page === undefined ? {} : { page: q.page }) });
+    const after = offset === null ? keyset(q.cursor) : undefined;
+    const filtered = q.stage !== undefined || q.grnStatus !== undefined;
+    const due =
+      q.scheduledDate === undefined ? {} : istRange(q.scheduledDate, q.scheduledDate, true);
+    const variantIds =
+      q.categoryId === undefined
+        ? undefined
+        : await this.deps.stockService.variantIdsInCategory(q.categoryId);
+    const history = q.grnStatus === 'GENERATED' || (!filtered && q.tab === 'received');
+    const base = {
+      ...(q.warehouseId === undefined ? {} : { warehouseId: q.warehouseId }),
+      ...(q.q === undefined ? {} : { q: q.q }),
+      ...(q.vendorId === undefined ? {} : { vendorId: q.vendorId }),
+      ...istRange(q.from, q.to, history),
+      ...(due.from === undefined || due.to === undefined
+        ? {}
+        : { dueFrom: due.from, dueTo: due.to }),
+      ...(variantIds === undefined ? {} : { variantIds }),
+    };
+    let rows: Awaited<ReturnType<ReceivingService['repo']['list']>>;
+    let total: number | undefined;
+    // READY / BLOCKED need documents + variances: decided in memory over the inspected work queue.
+    // shortcut: at most 500 inspected receivings are considered, store a ready flag if the queue outgrows it.
+    let knownBlocked: Set<string> | null = null;
+    if (q.grnStatus === 'READY' || q.grnStatus === 'BLOCKED') {
+      const all = await this.repo.awaitingGrn(scope, base, 500);
+      const blockedAll = await this.blockedSet(all);
+      knownBlocked = blockedAll;
+      const want = q.grnStatus === 'BLOCKED';
+      const hit = all.filter((r) => blockedAll.has(r.id) === want);
+      total = hit.length;
+      rows = hit.slice(offset ?? 0, (offset ?? 0) + q.limit);
+    } else if (q.tab === 'variances' && !filtered) {
+      rows = await this.repo.withOpenVariances(scope, {
+        ...(q.warehouseId === undefined ? {} : { warehouseId: q.warehouseId }),
+        limit: q.limit,
+        ...(after === undefined ? {} : { after }),
+      });
+    } else {
+      const stage = q.stage === undefined ? null : R.STAGES[q.stage];
+      const f = {
+        ...base,
+        statuses:
+          q.grnStatus === 'GENERATED'
+            ? (['GRN_POSTED'] as const)
+            : q.grnStatus === 'PENDING_APPROVAL'
+              ? (['INSPECTED'] as const)
+              : stage !== null
+                ? stage.statuses
+                : q.tab === 'received'
+                  ? (['GRN_POSTED'] as const)
+                  : R.OPEN_STATUSES,
+        ...(stage?.results == null ? {} : { inspectionResults: stage.results }),
+        ...(q.grnStatus === 'PENDING_APPROVAL' ? { grnSubmitted: true } : {}),
+      };
+      [rows, total] = await Promise.all([
+        this.repo.list(scope, {
+          ...f,
+          ...(after === undefined ? {} : { after }),
+          limit: q.limit,
+          ...(offset === null ? {} : { offset }),
+        }),
+        offset === null ? undefined : this.repo.countList(scope, f),
+      ]);
+    }
     const items = rows.slice(0, q.limit);
+    const blocked = knownBlocked ?? (await this.blockedSet(items));
+    const grnNos = new Map<string, string | null>();
+    const posted = items.filter((r) => r.status === 'GRN_POSTED');
+    if (posted.length > 0) {
+      const heads = await this.deps.stockInbound.cnHeads(
+        posted.flatMap((r) => this.receiptIdsOf(r.lines)),
+      );
+      const byReceipt = new Map(heads.map((h) => [h.id, h.grnNo]));
+      for (const r of posted)
+        grnNos.set(
+          r.id,
+          this.receiptIdsOf(r.lines)
+            .map((x) => byReceipt.get(x) ?? null)
+            .find((x) => x !== null) ?? null,
+        );
+    }
     const vc = new Map(
       (await this.repo.varianceCounts(items.map((r) => r.id))).map((x) => [
         x.receivingId,
@@ -178,20 +318,96 @@ export class ReceivingService {
         status: r.status,
         statusLabel: R.STATUS_LABEL[r.status],
         stage: R.stepOf(r.status),
+        // D-78 queue / GRN columns
+        queueStage: R.stageOf(r.status, r.inspectionResult),
+        qcStatus: R.qcStatusOf(r.status, r.inspectionResult),
+        grnStatus: R.grnStatusOf(r.status, r.grnSubmittedAt !== null, blocked.has(r.id)),
+        grnNo: grnNos.get(r.id) ?? null,
+        dockCode: r.dockCode,
+        receivedQty: r.lines.reduce((s, l) => s + l.countedQty, 0),
+        scheduledAt: r.dueAt?.toISOString() ?? null,
         createdAt: r.createdAt.toISOString(),
         ageMins: ageMins(r.createdAt),
       })),
       nextCursor:
-        rows.length > q.limit && last !== undefined
+        offset === null && knownBlocked === null && rows.length > q.limit && last !== undefined
           ? encodeCursor([last.createdAt.toISOString(), last.id])
           : null,
       limit: q.limit,
+      ...(q.page === undefined ? {} : { page: q.page }),
+      ...(total === undefined
+        ? {}
+        : { total: Math.min(total, 10_000), totalIsEstimate: total > 10_000 }),
     };
+  }
+
+  private receiptIdsOf(lines: readonly { receiptId: string | null }[]): string[] {
+    return [...new Set(lines.map((l) => l.receiptId).filter((x): x is string => x !== null))];
+  }
+
+  /**
+   * D-78: of the given receivings, the INSPECTED ones whose GRN is blocked (required gate
+   * documents not verified, the challan missing, or a variance still open). Two queries.
+   */
+  private async blockedSet(
+    rows: readonly {
+      id: string;
+      status: string;
+      shipmentId: string | null;
+      challanNo: string | null;
+    }[],
+  ): Promise<Set<string>> {
+    const inspected = rows.filter((r) => r.status === 'INSPECTED');
+    if (inspected.length === 0) return new Set();
+    const [openVars, docs] = await Promise.all([
+      this.repo.varianceCounts(inspected.map((r) => r.id)),
+      this.deps.gateEntries.docsCompleteMany(
+        inspected.flatMap((r) => (r.shipmentId === null ? [] : [r.shipmentId])),
+      ),
+    ]);
+    const withVars = new Set(openVars.map((x) => x.receivingId));
+    return new Set(
+      inspected
+        .filter(
+          (r) =>
+            withVars.has(r.id) ||
+            (r.shipmentId === null ? r.challanNo === null : docs.get(r.shipmentId) === false),
+        )
+        .map((r) => r.id),
+    );
   }
 
   async counts(caller: Caller, warehouseId?: string) {
     if (warehouseId !== undefined) caller.access.require('inventory.view', warehouseId);
-    return this.repo.counts(caller.access.scope('inventory.view'), warehouseId, istToday());
+    const scope = caller.access.scope('inventory.view');
+    const [base, st, queue] = await Promise.all([
+      this.repo.counts(scope, warehouseId, istToday()),
+      this.repo.stageCounts(scope, warehouseId),
+      this.repo.awaitingGrn(scope, warehouseId === undefined ? {} : { warehouseId }, 500),
+    ]);
+    const blocked = await this.blockedSet(queue);
+    const stages: Record<R.Stage, number> = {
+      YET_TO_RECEIVE: 0,
+      IN_PROGRESS: 0,
+      PENDING_QC: 0,
+      QC_PASSED: 0,
+      QC_HOLD: 0,
+    };
+    for (const g of st.groups) {
+      const k = R.stageOf(g.status, g.inspectionResult);
+      if (k !== null) stages[k] += g._count._all;
+    }
+    return {
+      ...base,
+      // D-78 queue stage tabs + GRN queue tabs
+      stages,
+      grn: {
+        ready: queue.length - blocked.size,
+        blocked: blocked.size,
+        pendingApproval: st.pendingApproval,
+        generated: Math.min(st.generated, 10_000),
+      },
+    };
   }
 
   /** CSV of a tab (streamed by cursor in pages of 100, capped at 50k rows). */
@@ -365,12 +581,25 @@ export class ReceivingService {
     const receiptIds = [
       ...new Set(r.lines.map((l) => l.receiptId).filter((x): x is string => x !== null)),
     ];
-    const [variants, heads, vars, pos] = await Promise.all([
+    const [variants, heads, vars, pos, consignment, blocked] = await Promise.all([
       this.deps.stockService.projection(r.lines.map((l) => l.variantId)),
       this.deps.stockInbound.cnHeads(receiptIds),
       this.repo.variancesOf(r.id),
       this.poNos(r.lines.map((l) => l.restockRequestId)),
+      r.shipmentId === null
+        ? null
+        : this.deps.gateEntries.consignmentFacts(r.shipmentId, r.gateEntryId),
+      this.blockedSet([r]),
     ]);
+    const people = await this.deps.authClient
+      .contacts(
+        [r.inspectedBy, r.grnPostedBy, r.grnSubmittedBy, r.grnRejectedBy].filter(
+          (x): x is string => x !== null,
+        ),
+      )
+      .catch(() => new Map<string, { fullName: string }>());
+    const who = (userId: string | null) =>
+      userId === null ? null : { id: userId, name: people.get(userId)?.fullName ?? null };
     const v = new Map(variants.map((x) => [x.variantId, x]));
     const hideExpected = r.mode === 'BLIND' && r.blindSubmittedAt === null;
     return {
@@ -402,7 +631,34 @@ export class ReceivingService {
               checks: r.inspectionChecks,
               remarks: r.inspectionRemarks,
               at: r.inspectedAt?.toISOString() ?? null,
+              by: who(r.inspectedBy),
+              mediaIds: r.inspectionMediaIds,
             },
+      // D-78 consignment detail: documents, GRN block, dock and driver (phone masked)
+      queueStage: R.stageOf(r.status, r.inspectionResult),
+      qcStatus: R.qcStatusOf(r.status, r.inspectionResult),
+      documents: consignment?.documents ?? [],
+      dock: { ...(consignment?.dock ?? {}), code: r.dockCode ?? consignment?.dock?.code ?? null },
+      driver: consignment?.driver ?? null,
+      grn: {
+        status: R.grnStatusOf(r.status, r.grnSubmittedAt !== null, blocked.has(r.id)),
+        no: heads.map((h) => h.grnNo).find((x) => x !== null) ?? null,
+        nos: heads.flatMap((h) => (h.grnNo === null ? [] : [h.grnNo])),
+        postedAt: r.grnPostedAt?.toISOString() ?? null,
+        postedBy: who(r.grnPostedBy),
+        approval:
+          r.grnSubmittedAt === null && r.grnRejectedAt === null
+            ? null
+            : {
+                submittedAt: r.grnSubmittedAt?.toISOString() ?? null,
+                submittedBy: who(r.grnSubmittedBy),
+                tier: r.grnApprovalTier,
+                requiredPermission: r.grnRequiredPermission,
+                rejectedAt: r.grnRejectedAt?.toISOString() ?? null,
+                rejectedBy: who(r.grnRejectedBy),
+                rejectionNote: r.grnRejectionNote,
+              },
+      },
       cns: heads.map((h) => ({
         receiptId: h.id,
         cnNo: h.cnNo,
@@ -428,6 +684,9 @@ export class ReceivingService {
         ownerType: l.ownerType,
         mediaIds: l.mediaIds,
         remarks: l.remarks,
+        // D-78: counted yet? + product temperature read at the dock
+        scanStatus: l.countedQty > 0 ? 'SCANNED' : 'PENDING',
+        tempC: l.tempC === null ? null : Number(l.tempC),
         receipt: l.receiptId === null ? null : { receiptId: l.receiptId, lineNo: l.receiptLineNo },
       })),
       variances: {
@@ -530,6 +789,7 @@ export class ReceivingService {
           vendorId: old?.vendorId ?? null,
           mediaIds: l.mediaIds ?? old?.mediaIds ?? [],
           remarks: l.remarks ?? old?.remarks ?? null,
+          tempC: l.tempC === undefined ? (old?.tempC ?? null) : l.tempC,
         };
       });
       // Expected-only PO lines the body left out stay (counted 0 → SHORT).
@@ -917,11 +1177,27 @@ export class ReceivingService {
       inspectionNo: r.inspectionNo,
       result: r.inspectionResult,
       remarks: r.inspectionRemarks,
+      // D-78: evidence, inspector, checkpoint standard
+      mediaIds: r.inspectionMediaIds,
+      inspectedBy:
+        r.inspectedBy === null
+          ? null
+          : {
+              id: r.inspectedBy,
+              name:
+                (
+                  await this.deps.authClient
+                    .contacts([r.inspectedBy])
+                    .catch(() => new Map<string, { fullName: string }>())
+                ).get(r.inspectedBy)?.fullName ?? null,
+            },
+      inspectedAt: r.inspectedAt?.toISOString() ?? null,
       checks: R.INSPECTION_CHECKS.map((code) => {
         const got = saved.find((c) => c.code === code);
         return {
           code,
           label: R.CHECK_LABEL[code],
+          spec: R.CHECK_SPEC[code],
           passed: got?.passed ?? null,
           note: got?.note ?? null,
         };
@@ -951,12 +1227,14 @@ export class ReceivingService {
     b: {
       checks: { code: string; passed: boolean; note?: string | null }[];
       remarks?: string | null;
+      mediaIds?: string[];
     },
   ) {
     await this.edit(caller, id, 'receiving.inspect', new Set(['RECEIVED']), async (tx) => {
       await this.repo.update(tx, id, {
         inspectionChecks: b.checks,
         inspectionRemarks: b.remarks ?? null,
+        ...(b.mediaIds === undefined ? {} : { inspectionMediaIds: b.mediaIds }),
       });
       return { action: 'receiving.inspection_saved', after: { checks: b.checks.length } };
     });
@@ -1159,6 +1437,248 @@ export class ReceivingService {
     await this.deps.runInTransaction(async (tx) => {
       const r = await this.lockFor(tx, caller, id, 'receiving.grn');
       if (r.status !== 'INSPECTED') throw this.state(r.status);
+      // D-78 (D3): with approval on, or once submitted, the GRN is generated by the approver.
+      if (r.grnSubmittedAt !== null)
+        throw conflict('GRN_PENDING_APPROVAL', 'This GRN is waiting for approval');
+      if (await this.grnApprovalRequired(r.warehouseId))
+        throw conflict('GRN_APPROVAL_REQUIRED', 'Submit the GRN for approval');
+      await this.postGrn(tx, caller, r, key);
+    });
+    await this.bumpFor(id);
+    return this.grnView(caller, id);
+  }
+
+  /** `receiving.grnApprovalRequired` (warehouse, else GLOBAL; default off until the panel is wired). */
+  private async grnApprovalRequired(warehouseId: string): Promise<boolean> {
+    const s = await this.deps.stockSettings.raw(['receiving.grnApprovalRequired'], warehouseId);
+    return s.get('receiving.grnApprovalRequired') === true;
+  }
+
+  /** Accepted units and their value still waiting for the GRN (approval tier measure). */
+  private async grnMeasure(r: ReceivingRow, tx?: Tx) {
+    const lines = await this.deps.stockInbound.cnLines(this.receiptIdsOf(r.lines), tx);
+    const prices = await this.prices(lines.map((l) => l.variantId));
+    const units = lines.reduce((s, l) => s + l.pendingGrnQty, 0);
+    const value = lines.reduce((s, l) => s + l.pendingGrnQty * (prices.get(l.variantId) ?? 0), 0);
+    return { units, pct: null, value };
+  }
+
+  /** D-78 N35: INSPECTED + prerequisites clear → waiting for an approver (tier from subject GRN). */
+  async grnSubmit(caller: Caller, id: string, note: string | null) {
+    await this.edit(caller, id, 'receiving.grn', new Set(['INSPECTED']), async (tx, r) => {
+      if (r.grnSubmittedAt !== null)
+        throw conflict('GRN_PENDING_APPROVAL', 'This GRN is already waiting for approval');
+      const pre = await this.prerequisites(r);
+      if (pre.blockers.length > 0)
+        throw conflict('GRN_BLOCKED', 'Clear the prerequisites before the GRN', {
+          blockers: pre.blockers,
+        });
+      const t = await this.deps.approvalsService.evaluate('GRN', await this.grnMeasure(r, tx), tx);
+      await this.repo.update(tx, id, {
+        grnSubmittedAt: new Date(),
+        grnSubmittedBy: caller.userId,
+        grnApprovalTier: t.tier,
+        grnRequiredPermission: t.permission,
+        grnRejectedAt: null,
+        grnRejectedBy: null,
+        grnRejectionNote: null,
+      });
+      if (note !== null && note !== '')
+        await this.repo.addComment(tx, {
+          receivingId: id,
+          warehouseId: r.warehouseId,
+          body: note,
+          createdBy: caller.userId,
+        });
+      return {
+        action: 'receiving.grn_submitted',
+        after: { tier: t.tier, permission: t.permission },
+      };
+    });
+    return this.detail(caller, id);
+  }
+
+  /** The approver holds the tier permission GLOBALLY and is not the person who submitted. */
+  private grnChecker(caller: Caller, r: ReceivingRow, permission: string) {
+    if (!caller.access.isGlobal(permission))
+      throw new ForbiddenError(`Approval needs ${permission}`, {
+        details: { reason: 'TIER_PERMISSION', permission },
+      });
+    if (r.grnSubmittedBy === caller.userId)
+      throw new ForbiddenError('Another person must approve this (segregation of duties)', {
+        details: { reason: 'SAME_PERSON' },
+      });
+  }
+
+  /** D-78 N36: approve = generate the GRN in the same transaction (idempotent on the key). */
+  async grnApprove(caller: Caller, id: string, key: string, note: string | null) {
+    const done = await this.repo.byKey('grnKey', key);
+    if (done !== null) return this.grnView(caller, done.id);
+    await this.deps.runInTransaction(async (tx) => {
+      const r = await this.lockFor(tx, caller, id, 'inventory.view');
+      if (r.status !== 'INSPECTED') throw this.state(r.status);
+      if (r.grnSubmittedAt === null)
+        throw conflict('GRN_NOT_SUBMITTED', 'This GRN was not submitted for approval');
+      const t = await this.deps.approvalsService.evaluate('GRN', await this.grnMeasure(r, tx), tx);
+      this.grnChecker(caller, r, t.permission);
+      await this.deps.auditService.record(tx, actorOf(caller), {
+        action: 'receiving.grn_approved',
+        targetType: 'receiving',
+        targetId: r.id,
+        after: { tier: t.tier, permission: t.permission },
+        reason: note,
+      });
+      await this.postGrn(tx, caller, r, key);
+    });
+    await this.bumpFor(id);
+    return this.grnView(caller, id);
+  }
+
+  /** D-78 N37: back to the receiving team with a note (they fix and submit again). */
+  async grnReject(caller: Caller, id: string, note: string) {
+    await this.deps.runInTransaction(async (tx) => {
+      const r = await this.lockFor(tx, caller, id, 'inventory.view');
+      if (r.status !== 'INSPECTED') throw this.state(r.status);
+      if (r.grnSubmittedAt === null)
+        throw conflict('GRN_NOT_SUBMITTED', 'This GRN was not submitted for approval');
+      this.grnChecker(caller, r, r.grnRequiredPermission ?? 'receiving.grn_approve');
+      await this.repo.update(tx, id, {
+        grnSubmittedAt: null,
+        grnRejectedAt: new Date(),
+        grnRejectedBy: caller.userId,
+        grnRejectionNote: note,
+      });
+      await this.repo.addComment(tx, {
+        receivingId: id,
+        warehouseId: r.warehouseId,
+        body: note,
+        createdBy: caller.userId,
+      });
+      await this.deps.auditService.record(tx, actorOf(caller), {
+        action: 'receiving.grn_rejected',
+        targetType: 'receiving',
+        targetId: r.id,
+        after: { submittedBy: r.grnSubmittedBy },
+        reason: note,
+      });
+    });
+    await this.bumpFor(id);
+    return this.detail(caller, id);
+  }
+
+  /** Vendor ASN reference per receiving (bin detail, D-78 C23). */
+  asnRefs(ids: readonly string[]) {
+    return this.repo.asnRefs(ids);
+  }
+
+  // ── D-78 comment thread (N38 / N39) + timeline (N06) ──
+
+  async comments(caller: Caller, id: string) {
+    const r = await this.mustGet(caller, id, 'inventory.view');
+    const rows = await this.repo.comments(r.id);
+    const names = await this.deps.authClient
+      .contacts(rows.map((c) => c.createdBy))
+      .catch(() => new Map<string, { fullName: string }>());
+    return {
+      receivingId: r.id,
+      items: rows.map((c) => ({
+        id: c.id,
+        body: c.body,
+        by: { id: c.createdBy, name: names.get(c.createdBy)?.fullName ?? null },
+        mine: c.createdBy === caller.userId,
+        at: c.createdAt.toISOString(),
+      })),
+    };
+  }
+
+  /** Anyone who works on the receiving (count, inspect, GRN) or may approve its GRN can comment. */
+  async addComment(caller: Caller, id: string, body: string) {
+    const r = await this.mustGet(caller, id, 'inventory.view');
+    const can =
+      ['inventory.receive', 'receiving.inspect', 'receiving.grn'].some((k) =>
+        caller.access.can(k, r.warehouseId),
+      ) || caller.access.isGlobal('receiving.grn_approve');
+    if (!can) throw new ForbiddenError();
+    if (r.status === 'CANCELLED' || r.status === 'VOID') throw this.state(r.status);
+    await this.deps.runInTransaction((tx) =>
+      this.repo.addComment(tx, {
+        receivingId: r.id,
+        warehouseId: r.warehouseId,
+        body,
+        createdBy: caller.userId,
+      }),
+    );
+    return this.comments(caller, id);
+  }
+
+  /** N06: gate events of the consignment + the receiving's own audit trail, oldest first. */
+  async timeline(caller: Caller, id: string) {
+    const r = await this.mustGet(caller, id, 'inventory.view');
+    const [audit, gate] = await Promise.all([
+      this.deps.auditService.forTargets([r.id], null, 200),
+      r.shipmentId === null ? [] : this.deps.gateEntries.eventsOfShipment(r.shipmentId),
+    ]);
+    const own = audit
+      .filter((a) => a.targetType === 'receiving' && a.action in R.TIMELINE_LABEL)
+      .map((a) => ({
+        id: a.id,
+        source: 'RECEIVING' as const,
+        type: a.action.replace('receiving.', '').toUpperCase(),
+        label: R.TIMELINE_LABEL[a.action] ?? a.action,
+        at: a.createdAt.toISOString(),
+        byId: a.actorUserId,
+        note: a.reason,
+      }));
+    const all = [
+      ...gate.map((g) => ({
+        id: g.id,
+        source: 'GATE' as const,
+        type: g.type,
+        label: g.label,
+        at: g.at,
+        byId: g.byUserId,
+        note: null,
+      })),
+      ...own,
+    ].sort((a, z) => a.at.localeCompare(z.at));
+    const names = await this.deps.authClient
+      .contacts(all.flatMap((x) => (x.byId === null ? [] : [x.byId])))
+      .catch(() => new Map<string, { fullName: string }>());
+    const blocked = (await this.blockedSet([r])).has(r.id);
+    const grn = R.grnStatusOf(r.status, r.grnSubmittedAt !== null, blocked);
+    const next =
+      r.status === 'GRN_POSTED'
+        ? 'Print labels and put away'
+        : r.status === 'CANCELLED' || r.status === 'VOID'
+          ? null
+          : grn === 'PENDING_APPROVAL'
+            ? 'GRN approval'
+            : grn === 'BLOCKED'
+              ? 'Clear documents and variances'
+              : grn === 'READY'
+                ? 'Submit the GRN'
+                : r.status === 'RECEIVED'
+                  ? 'Quality inspection'
+                  : 'Finish the count';
+    return {
+      receivingId: r.id,
+      rcvNo: r.rcvNo,
+      items: all.map((x) => ({
+        id: x.id,
+        source: x.source,
+        type: x.type,
+        label: x.label,
+        at: x.at,
+        by: x.byId === null ? null : { id: x.byId, name: names.get(x.byId)?.fullName ?? null },
+        note: x.note,
+      })),
+      next: next === null ? null : { label: next, deepLink: `/receiving/${r.id}` },
+    };
+  }
+
+  /** One GRN per CN (caller's transaction, receiving row locked, status INSPECTED). */
+  private async postGrn(tx: Tx, caller: Caller, r: ReceivingRow, key: string): Promise<void> {
+    {
       const pre = await this.prerequisites(r);
       if (pre.blockers.length > 0)
         throw conflict('GRN_BLOCKED', 'Clear the prerequisites before the GRN', {
@@ -1212,9 +1732,7 @@ export class ReceivingService {
         targetId: r.id,
         after: { grns: grns.map((g) => g.grnNo) },
       });
-    });
-    await this.bumpFor(id);
-    return this.grnView(caller, id);
+    }
   }
 
   private async grnView(caller: Caller, id: string) {
@@ -1302,6 +1820,44 @@ export class ReceivingService {
         at: r.grnPostedAt ?? new Date(),
       }),
     };
+  }
+
+  /**
+   * D-78 D5: posted-GRN facts for the supplier invoice match: accepted units per variant (CN lines)
+   * and the PO rate (excl. GST) when the receiving came from a purchase order.
+   */
+  async invoiceFacts(caller: Caller, id: string, key: string) {
+    const r = await this.mustGet(caller, id, key);
+    const receiptIds = this.receiptIdsOf(r.lines);
+    const [heads, lines, po] = await Promise.all([
+      this.deps.stockInbound.cnHeads(receiptIds),
+      this.deps.stockInbound.cnLines(receiptIds),
+      r.restockRequestId === null ? Promise.resolve(null) : this.deps.restockService.procurement(r.restockRequestId),
+    ]);
+    const rate = new Map(
+      (po?.lines ?? [])
+        .filter((l) => l.unitPrice !== null)
+        .map((l) => [l.variantId, R.toPaise(String(l.unitPrice))]),
+    );
+    const accepted = new Map<string, number>();
+    for (const l of lines) accepted.set(l.variantId, (accepted.get(l.variantId) ?? 0) + (l.grnAcceptedQty ?? 0));
+    return {
+      id: r.id,
+      rcvNo: r.rcvNo,
+      warehouseId: r.warehouseId,
+      vendorId: r.vendorId,
+      vendorName: r.vendorName,
+      poNo: r.poNo,
+      status: r.status,
+      grnPostedAt: r.grnPostedAt,
+      grnNos: heads.map((h) => h.grnNo).filter((x): x is string => x !== null),
+      lines: [...accepted].map(([variantId, qty]) => ({ variantId, acceptedQty: qty, poRatePaise: rate.get(variantId) ?? null })),
+    };
+  }
+
+  /** D-78 D5: posted GRNs of vendor receivings in scope (pending-invoice KPI = this − live invoices). */
+  postedVendorGrns(warehouseIds: 'ALL' | readonly string[]): Promise<number> {
+    return this.repo.postedVendorGrns(warehouseIds);
   }
 
   // ── helpers ──
@@ -1469,6 +2025,53 @@ export class ReceivingService {
   }
 
   /** Lock + status check + one audit row. `fn` returns null to skip the audit (idempotent no-op). */
+  /**
+   * D-78 (D13) one-form Create GRN: start + challan + dock + count in one call. Confirm (CN),
+   * inspection and the GRN follow as usual. A line without `lineNo` fills the open PO line of
+   * the same product.
+   */
+  async quickCreate(
+    caller: Caller,
+    input: {
+      warehouseId: string;
+      restockRequestId?: string | null;
+      vendorId?: string | null;
+      challanNo: string;
+      challanDate: string;
+      mediaId?: string | null;
+      dockCode?: string | null;
+      lines: LineInput[];
+    },
+  ) {
+    const started = await this.start(caller, {
+      warehouseId: input.warehouseId,
+      restockRequestId: input.restockRequestId ?? null,
+      vendorId: input.vendorId ?? null,
+    });
+    const id = started.id;
+    try {
+      await this.challan(caller, id, {
+        challanNo: input.challanNo,
+        challanDate: input.challanDate,
+        mediaId: input.mediaId ?? null,
+      });
+      if (input.dockCode !== undefined && input.dockCode !== null)
+        await this.staging(caller, id, { dockCode: input.dockCode });
+      const r = await this.mustGet(caller, id, 'inventory.receive');
+      const free = r.lines.map((l) => ({ lineNo: l.lineNo, variantId: l.variantId }));
+      const lines = input.lines.map((l) => {
+        if (l.lineNo !== undefined) return l;
+        const i = free.findIndex((f) => f.variantId === l.variantId);
+        return i === -1 ? l : { ...l, lineNo: free.splice(i, 1)[0]?.lineNo };
+      });
+      return await this.putLines(caller, id, { expectedVersion: r.version, lines });
+    } catch (e) {
+      // The steps are separate transactions: cancel the half-made receiving so a failed form leaves nothing open.
+      await this.void(caller, id, 'Create GRN form failed').catch(() => undefined);
+      throw e;
+    }
+  }
+
   private async edit(
     caller: Caller,
     id: string,

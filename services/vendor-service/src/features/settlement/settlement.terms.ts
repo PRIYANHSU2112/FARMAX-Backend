@@ -39,6 +39,14 @@ const checkBasis = (t: { basis: string; ratePaise: bigint | null; commissionBps:
 export class SettlementTerms {
   constructor(private readonly deps: Pick<Cradle, 'settlementRepository' | 'runInTransaction' | 'auditService' | 'warehouseClient'>) {}
 
+  /** D-79 P8: the term in force for a SKU (its own, else ALL) as liquidation simulation inputs. */
+  async feeQuote(vendorId: string, variantId: string): Promise<{ basis: string; commissionBps: number | null; minFeePaise: number | null; ratePaise: number | null } | null> {
+    const t = await this.deps.settlementRepository.termFor(vendorId, variantId);
+    return t === null
+      ? null
+      : { basis: t.basis, commissionBps: t.commissionBps, minFeePaise: t.minFeePaise === null ? null : Number(t.minFeePaise), ratePaise: t.ratePaise === null ? null : Number(t.ratePaise) };
+  }
+
   private get repo() {
     return this.deps.settlementRepository;
   }

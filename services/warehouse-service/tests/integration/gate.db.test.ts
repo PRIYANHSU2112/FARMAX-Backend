@@ -909,4 +909,409 @@ describe.skipIf(DB_URL === undefined)('D-62 Gate & Weighbridge against Postgres'
     const search = await call(app, 'GET', `/wms/search?q=INB-`, gate);
     expect(search.statusCode, search.body).toBe(200);
   });
+
+  // ── D-78 (Warehouse Figma v5) ──
+
+  it('D-78 ASN: tabs + page total, document state, hold (one winner), correction blocks convert, reminders, timeline', async () => {
+    const po = data<{ id: string }>(
+      await call(app, 'POST', '/wms/stock/restock-requests', gate, {
+        type: 'PROCUREMENT',
+        destWarehouseId: W,
+        vendorId,
+        requiredBy: '2026-12-31',
+        lines: [{ variantId: A, requestedQty: 200 }],
+      }),
+    );
+    await call(app, 'POST', `/wms/stock/restock-requests/${po.id}/submit`, gate);
+    await call(app, 'POST', `/admin/wms/stock/restock-requests/${po.id}/approve`, sup, {});
+
+    interface Asn {
+      id: string;
+      status: string;
+      statusLabel: string;
+      verified: boolean;
+      documentState: string;
+      hold: { active: boolean; reason: string | null };
+      reminder: { count: number; delivery: string };
+      correction: { note: string } | null;
+    }
+    const made = await call(app, 'POST', '/wms/gate/asns', gate, {
+      warehouseId: W,
+      vendorId,
+      vendorAsnRef: `ASN-${TAG}-V5`,
+      etaAt: eta(120),
+      is3pl: true,
+      lines: [{ variantId: A, qty: 50 }],
+    });
+    expect(made.statusCode, made.body).toBe(201);
+    const a = data<Asn>(made);
+    expect(a).toMatchObject({
+      status: 'RECEIVED',
+      verified: false,
+      documentState: 'LR_PENDING',
+      hold: { active: false },
+      reminder: { count: 0, delivery: 'NOT_AVAILABLE' },
+      correction: null,
+    });
+
+    const tab = await call(
+      app,
+      'GET',
+      `/wms/gate/asns?warehouseId=${W}&tab=ASN_SUBMITTED&page=1&limit=10`,
+      gate,
+    );
+    expect(tab.statusCode, tab.body).toBe(200);
+    expect(data<Asn[]>(tab).some((x) => x.id === a.id)).toBe(true);
+    expect(tab.json<{ meta: { total: number; page: number } }>().meta).toMatchObject({ page: 1 });
+    expect(tab.json<{ meta: { total: number } }>().meta.total).toBeGreaterThanOrEqual(1);
+    expect(
+      data<Asn[]>(
+        await call(app, 'GET', `/wms/gate/asns?warehouseId=${W}&tab=VERIFIED`, gate),
+      ).some((x) => x.id === a.id),
+    ).toBe(false);
+
+    // hold: OTHER needs a note; gate.operate alone cannot hold; two requests → one winner
+    const noNote = await call(app, 'POST', `/wms/gate/asns/${a.id}/hold`, sup, {
+      reasonCode: 'OTHER',
+    });
+    expect(noNote.statusCode).toBe(422);
+    const operator = staff(['gate.view', 'gate.operate', 'warehouse.view']);
+    expect(
+      (
+        await call(app, 'POST', `/wms/gate/asns/${a.id}/hold`, operator, {
+          reasonCode: 'DOCUMENTS_MISSING',
+        })
+      ).statusCode,
+    ).toBe(403);
+    const race = await Promise.all(
+      [1, 2].map(() =>
+        call(app, 'POST', `/wms/gate/asns/${a.id}/hold`, sup, { reasonCode: 'DOCUMENTS_MISSING' }),
+      ),
+    );
+    expect(race.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    expect(errorOf(race.find((r) => r.statusCode === 409) ?? race[0]!).details?.reason).toBe(
+      'ALREADY_ON_HOLD',
+    );
+    expect(
+      data<Asn[]>(
+        await call(app, 'GET', `/wms/gate/asns?warehouseId=${W}&tab=ON_HOLD`, gate),
+      ).some((x) => x.id === a.id),
+    ).toBe(true);
+
+    // matched but on hold: not "Verified", cannot become a shipment
+    const m1 = await call(app, 'POST', `/wms/gate/asns/${a.id}/match`, gate, {
+      restockRequestId: po.id,
+    });
+    expect(data<Asn>(m1)).toMatchObject({ status: 'MATCHED', verified: false });
+    const heldConvert = await call(app, 'POST', `/wms/gate/asns/${a.id}/convert`, gate, {
+      vehicleRegNo: plate(),
+    });
+    expect(heldConvert.statusCode).toBe(409);
+    expect(errorOf(heldConvert).details?.reason).toBe('ASN_ON_HOLD');
+    const rel = await call(app, 'POST', `/wms/gate/asns/${a.id}/release-hold`, sup, {
+      note: 'LR copy promised by the carrier',
+    });
+    expect(data<Asn>(rel)).toMatchObject({
+      hold: { active: false },
+      verified: true,
+      statusLabel: 'Verified',
+    });
+    expect(
+      errorOf(await call(app, 'POST', `/wms/gate/asns/${a.id}/release-hold`, sup, {})).details
+        ?.reason,
+    ).toBe('NOT_ON_HOLD');
+
+    // correction request blocks conversion until the ASN is matched again
+    const corr = await call(app, 'POST', `/wms/gate/asns/${a.id}/request-correction`, gate, {
+      note: 'Vehicle number does not match the LR',
+      fields: ['VEHICLE'],
+    });
+    expect(corr.statusCode, corr.body).toBe(200);
+    expect(data<Asn>(corr).correction?.note).toContain('Vehicle number');
+    expect(
+      errorOf(
+        await call(app, 'POST', `/wms/gate/asns/${a.id}/convert`, gate, { vehicleRegNo: plate() }),
+      ).details?.reason,
+    ).toBe('CORRECTION_PENDING');
+    const m2 = await call(app, 'POST', `/wms/gate/asns/${a.id}/match`, gate, {
+      restockRequestId: po.id,
+    });
+    expect(data<Asn>(m2)).toMatchObject({ status: 'MATCHED', correction: null, verified: true });
+
+    // reminders: ASN and PO, one per 30 minutes each
+    const rem = await call(app, 'POST', `/wms/gate/asns/${a.id}/remind`, gate, {
+      channel: 'EMAIL',
+      message: 'Please upload the LR copy',
+    });
+    expect(data<Asn>(rem).reminder).toMatchObject({ count: 1, delivery: 'NOT_AVAILABLE' });
+    expect(
+      errorOf(await call(app, 'POST', `/wms/gate/asns/${a.id}/remind`, gate, {})).details?.reason,
+    ).toBe('REMINDER_TOO_SOON');
+    const poRem = await call(app, 'POST', '/wms/gate/purchase-orders/asn-reminder', gate, {
+      warehouseId: W,
+      restockRequestId: po.id,
+    });
+    expect(poRem.statusCode, poRem.body).toBe(200);
+    expect(data<{ delivery: string; channel: string }>(poRem)).toMatchObject({
+      delivery: 'NOT_AVAILABLE',
+      channel: 'VENDOR_PORTAL',
+    });
+    expect(
+      errorOf(
+        await call(app, 'POST', '/wms/gate/purchase-orders/asn-reminder', gate, {
+          warehouseId: W,
+          restockRequestId: po.id,
+        }),
+      ).details?.reason,
+    ).toBe('REMINDER_TOO_SOON');
+
+    const tl = data<{
+      items: { type: string; label: string; by: { id: string; name: string | null } | null }[];
+      next: { label: string } | null;
+    }>(await call(app, 'GET', `/wms/gate/asns/${a.id}/timeline`, gate));
+    expect(tl.items.map((x) => x.type)).toEqual([
+      'RECEIVED',
+      'HELD',
+      'MATCHED',
+      'HOLD_RELEASED',
+      'CORRECTION_REQUESTED',
+      'MATCHED',
+      'REMINDER_SENT',
+    ]);
+    expect(tl.items[1]?.by?.id).toBe(sup);
+    expect(tl.next?.label).toBe('Create the inbound shipment');
+
+    const summary = data<{ verified: { value: number } }>(
+      await call(app, 'GET', `/wms/gate/asns/summary?warehouseId=${W}`, gate),
+    );
+    expect(summary.verified.value).toBeGreaterThanOrEqual(1);
+    const conv = await call(app, 'POST', `/wms/gate/asns/${a.id}/convert`, gate, {
+      vehicleRegNo: plate(),
+    });
+    expect(conv.statusCode, conv.body).toBe(201);
+    expect(data<{ asn: Asn }>(conv).asn.documentState).toBe('LR_PENDING');
+  });
+
+  it('D-78 gate entry: transporter + seal check, product added at the gate, variance hold, queue tabs + search, weighment history', async () => {
+    const s = await newShipment();
+    const reg = s.plannedVehicleRegNo;
+    const badAppt = await call(
+      app,
+      'POST',
+      '/wms/gate/entries',
+      gate,
+      {
+        shipmentId: s.id,
+        vehicleRegNo: reg,
+        vehicleType: 'MULTI_AXLE',
+        driverName: 'Rajesh Kumar',
+        driverMobile: '+91 98765 43210',
+        dockDoorId: doors[0],
+        appointmentId: randomUUID(),
+      },
+      idem(),
+    );
+    expect(badAppt.statusCode).toBe(422);
+    const inRes = await call(
+      app,
+      'POST',
+      '/wms/gate/entries',
+      gate,
+      {
+        shipmentId: s.id,
+        vehicleRegNo: reg,
+        vehicleType: 'MULTI_AXLE',
+        driverName: 'Rajesh Kumar',
+        driverMobile: '+91 98765 43210',
+        dockDoorId: doors[0],
+        transporterName: 'Sri Balaji Roadways',
+        sealNo: 'SL-449812',
+        gross: { weightKg: 12_000, scaleId },
+      },
+      idem(),
+    );
+    expect(inRes.statusCode, inRes.body).toBe(201);
+    interface V5Entry {
+      id: string;
+      version: number;
+      status: string;
+      transporterName: string | null;
+      seal: {
+        no: string | null;
+        condition: string | null;
+        verifiedBy: { id: string; name: string | null } | null;
+        verifiedAt: string | null;
+      };
+      hold: { varianceType: string | null; varianceReason: string | null } | null;
+    }
+    const e = data<{ entry: V5Entry }>(inRes).entry;
+    expect(e).toMatchObject({
+      transporterName: 'Sri Balaji Roadways',
+      seal: { no: 'SL-449812', condition: null, verifiedBy: null },
+    });
+    const sealed = await call(app, 'PATCH', `/wms/gate/entries/${e.id}`, gate, {
+      expectedVersion: e.version,
+      seal: { condition: 'INTACT' },
+    });
+    expect(sealed.statusCode, sealed.body).toBe(200);
+    expect(data<V5Entry>(sealed).seal).toMatchObject({
+      condition: 'INTACT',
+      verifiedBy: { id: gate },
+    });
+    expect(data<V5Entry>(sealed).seal.verifiedAt).not.toBeNull();
+
+    // one more product while the truck is at the gate (version-guarded)
+    const ship = data<Ship>(await call(app, 'GET', `/wms/gate/shipments/${s.id}`, gate));
+    const stale = await call(
+      app,
+      'POST',
+      `/wms/gate/shipments/${s.id}/lines`,
+      gate,
+      { variantId: N, expectedQty: 5, expectedVersion: ship.version - 1, reason: 'Extra sacks on the truck' },
+      idem(),
+    );
+    expect(errorOf(stale).details?.reason).toBe('VERSION_CONFLICT');
+    const added = await call(
+      app,
+      'POST',
+      `/wms/gate/shipments/${s.id}/lines`,
+      gate,
+      { variantId: N, expectedQty: 5, expectedVersion: ship.version, reason: 'Extra sacks on the truck' },
+      idem(),
+    );
+    expect(added.statusCode, added.body).toBe(201);
+    const lines = data<{ lines: { variantId: string; expectedQty: number }[] }>(
+      await call(app, 'GET', `/wms/gate/shipments/${s.id}/lines`, gate),
+    );
+    expect(lines.lines.map((l) => [l.variantId, l.expectedQty])).toEqual([
+      [A, 100],
+      [N, 5],
+    ]);
+
+    // queue: search by vehicle, numbered page, new tab counts
+    const live = data<{
+      total: number;
+      page: number;
+      counts: Record<string, number>;
+      items: { entryId: string }[];
+    }>(
+      await call(
+        app,
+        'GET',
+        `/wms/gate/entries/live?warehouseId=${W}&tab=AT_GATE&q=${reg}&page=1&limit=5`,
+        gate,
+      ),
+    );
+    expect(live).toMatchObject({ total: 1, page: 1 });
+    expect(live.items[0]?.entryId).toBe(e.id);
+    expect(live.counts).toHaveProperty('ON_HOLD');
+    expect(live.counts).toHaveProperty('CLEARED');
+
+    // to UNLOADED, then a variance hold with type + reason
+    await verifyAll(e.id);
+    await call(app, 'POST', `/wms/gate/entries/${e.id}/approve`, gate, {});
+    const cleared = data<{ items: { entryId: string }[]; counts: { CLEARED: number } }>(
+      await call(app, 'GET', `/wms/gate/entries/live?warehouseId=${W}&tab=CLEARED`, gate),
+    );
+    expect(cleared.items.some((x) => x.entryId === e.id)).toBe(true);
+    expect(cleared.counts.CLEARED).toBeGreaterThanOrEqual(1);
+    await call(app, 'POST', `/wms/gate/entries/${e.id}/handover`, gate, {});
+    await call(app, 'POST', `/wms/gate/entries/${e.id}/unloaded`, gate, {
+      reason: 'Sacks counted at the dock',
+    });
+    const hold = await call(
+      app,
+      'POST',
+      `/wms/gate/entries/${e.id}/hold`,
+      gate,
+      { reasonCode: 'WEIGHT_VARIANCE', varianceType: 'OVERWEIGHT', varianceReason: 'MOISTURE' },
+      idem(),
+    );
+    expect(hold.statusCode, hold.body).toBe(200);
+    expect(data<V5Entry>(hold)).toMatchObject({
+      status: 'HELD',
+      hold: { varianceType: 'OVERWEIGHT', varianceReason: 'MOISTURE' },
+    });
+    const onHold = data<{ items: { entryId: string }[] }>(
+      await call(app, 'GET', `/wms/gate/entries/live?warehouseId=${W}&tab=ON_HOLD`, gate),
+    );
+    expect(onHold.items.some((x) => x.entryId === e.id)).toBe(true);
+
+    // weighment history (numbered page) + range guard + KPI delta block + shipments total
+    const hist = await call(
+      app,
+      'GET',
+      `/wms/gate/weighments?warehouseId=${W}&vehicleRegNo=${reg}&page=1`,
+      gate,
+    );
+    expect(hist.statusCode, hist.body).toBe(200);
+    expect(
+      data<{ entryId: string; grossKg: number; status: string; capturedBy: { id: string } }[]>(
+        hist,
+      )[0],
+    ).toMatchObject({ entryId: e.id, grossKg: 12_000, status: 'AWAITING_TARE', capturedBy: { id: gate } });
+    expect(hist.json<{ meta: { total: number } }>().meta.total).toBe(1);
+    expect(
+      (
+        await call(
+          app,
+          'GET',
+          `/wms/gate/weighments?warehouseId=${W}&from=2026-12-10&to=2026-12-01`,
+          gate,
+        )
+      ).statusCode,
+    ).toBe(422);
+    const kpi = data<{ cards: { totalWeighments: { delta: { basis: string } } } }>(
+      await call(app, 'GET', `/wms/gate/summary?warehouseId=${W}`, gate),
+    );
+    expect(kpi.cards.totalWeighments.delta.basis).toBe('YESTERDAY');
+    const paged = await call(app, 'GET', `/wms/gate/shipments?warehouseId=${W}&page=1&limit=5`, gate);
+    expect(paged.json<{ meta: { total: number; page: number } }>().meta.total).toBeGreaterThanOrEqual(1);
+  });
+
+  it('D-78 dock appointments: card fields, month range, numbered page', async () => {
+    const s = await newShipment();
+    const book = await call(app, 'POST', '/wms/gate/appointments', gate, {
+      warehouseId: W,
+      vendorId,
+      inboundShipmentId: s.id,
+      slotStart: eta(72 * 60),
+      dockDoorId: doors[0],
+      unloadMinutes: 60,
+      storageClass: 'CC_REF',
+      priority: 'HIGH',
+    });
+    expect(book.statusCode, book.body).toBe(201);
+    const b = data<{ id: string; priority: string; unloadMinutes: number }>(book);
+    expect(b).toMatchObject({ priority: 'HIGH', unloadMinutes: 60 });
+    const day = (d: number) => new Date(Date.now() + d * 86_400_000).toISOString().slice(0, 10);
+    const month = await call(
+      app,
+      'GET',
+      `/wms/gate/appointments?warehouseId=${W}&from=${day(-1)}&to=${day(10)}&page=1&limit=50`,
+      gate,
+    );
+    expect(month.statusCode, month.body).toBe(200);
+    expect(
+      data<{ id: string }[]>(month).find((x) => x.id === b.id),
+    ).toMatchObject({
+      storageClass: 'CC_REF',
+      priority: 'HIGH',
+      unloadMinutes: 60,
+      units: 100,
+      skuCount: 1,
+      vehicleRegNo: s.plannedVehicleRegNo,
+    });
+    expect(month.json<{ meta: { page: number; total: number } }>().meta.page).toBe(1);
+    expect(
+      (
+        await call(
+          app,
+          'GET',
+          `/wms/gate/appointments?warehouseId=${W}&from=${day(0)}&to=${day(90)}`,
+          gate,
+        )
+      ).statusCode,
+    ).toBe(422);
+  });
 });

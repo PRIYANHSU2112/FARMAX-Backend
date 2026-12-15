@@ -50,6 +50,7 @@ export const createRouteMap = (config: ServiceUrls): ProxyRoute[] => [
       '/admin/catalog/product-attributes',
       '/admin/catalog/compliance-profiles',
       '/admin/catalog/metrics',
+      '/admin/catalog/listing-suspensions',
     ] as const
   ).map((path) => ({
     prefix: '/v1' + path,
@@ -304,6 +305,34 @@ export const createRouteMap = (config: ServiceUrls): ProxyRoute[] => [
     upstream: config.VENDOR_SERVICE_URL,
     rewritePrefix: '/health',
   },
+  // D-79 vendor portal: each owner serves its own /vendor/* data; the narrower prefix wins over
+  // /v1/vendor (find-my-way static segments beat the wildcard). /v1/vendor/ads is above (ads).
+  ...(
+    [
+      '/vendor/consignments',
+      '/vendor/inventory',
+      '/vendor/expiry',
+      '/vendor/damage-incidents',
+    ] as const
+  ).map((path) => ({
+    prefix: '/v1' + path,
+    upstream: config.WAREHOUSE_SERVICE_URL,
+    rewritePrefix: path,
+  })),
+  ...(['/vendor/leads', '/vendor/reps', '/vendor/assisted-orders', '/field'] as const).map(
+    (path) => ({
+      prefix: '/v1' + path,
+      upstream: config.CALL_SERVICE_URL,
+      rewritePrefix: path,
+    }),
+  ),
+  ...(['/vendor-applications', '/vendor', '/admin/vendors'] as const).map((path) => ({
+    prefix: '/v1' + path,
+    upstream: config.VENDOR_SERVICE_URL,
+    rewritePrefix: path,
+    // D-79 onboarding limits are per client IP (public routes).
+    ...(path === '/vendor-applications' ? { forwardPeer: true } : {}),
+  })),
 ];
 
 /**

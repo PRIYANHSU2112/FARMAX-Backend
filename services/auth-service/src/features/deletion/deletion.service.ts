@@ -236,6 +236,9 @@ export class DeletionService {
   private async phoneOf(caller: AuthUser): Promise<string> {
     if (caller.userType === 'INTERNAL')
       throw new ForbiddenError('Staff accounts are closed by an administrator');
+    // D-79: closes the bypass of the Last Vendor Admin rule.
+    if (caller.userType === 'VENDOR')
+      throw new ForbiddenError('Vendor accounts are closed by your Vendor Admin or FarmX');
     const user = await this.deps.usersService.findLive(caller.id);
     if (user === null) throw new UnauthorizedError();
     if (user.phone === null || user.phoneVerifiedAt === null)

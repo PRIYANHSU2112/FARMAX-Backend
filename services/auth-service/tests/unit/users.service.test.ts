@@ -29,6 +29,16 @@ const makeUser = (overrides: Partial<UserRecord> = {}): UserRecord => ({
   employeeCode: null,
   preferredLanguage: 'en',
   timezone: 'Asia/Kolkata',
+  dateFormat: 'DD/MM/YYYY',
+  defaultWarehouseId: null,
+  preferencesVersion: 0,
+  dateOfBirth: null,
+  gender: null,
+  addresses: null,
+  department: null,
+  reportingToUserId: null,
+  joinedAt: null,
+  employmentType: null,
   status: 'ACTIVE',
   statusReason: null,
   statusChangedAt: null,
@@ -56,6 +66,8 @@ interface SetupOptions {
   users?: UserRecord[];
   superAdmins?: string[];
   canAssignRoles?: boolean;
+  /** D-79: vendor id → Vendor Admin user ids there. */
+  vendorAdmins?: Record<string, string[]>;
 }
 
 function setup(options: SetupOptions = {}) {
@@ -104,6 +116,13 @@ function setup(options: SetupOptions = {}) {
       Promise.resolve({ added: [assignment], removed: [], current: [assignment] }),
     ),
     invalidateUser: vi.fn(() => Promise.resolve()),
+    vendorAdminsOf: vi.fn((userId: string) => {
+      const held = Object.entries(options.vendorAdmins ?? {}).filter(([, ids]) => ids.includes(userId));
+      return Promise.resolve({
+        vendorIds: held.map(([v]) => v),
+        others: held.flatMap(([v, ids]) => ids.filter((id) => id !== userId).map((id) => ({ userId: id, vendorId: v }))),
+      });
+    }),
   };
   const credentialsService = {
     hashNewPassword: vi.fn(() => Promise.resolve('argon2-hash')),
@@ -324,6 +343,24 @@ describe('UsersService.changeStatus', () => {
       users: [makeUser(), makeUser({ id: OTHER_ADMIN_ID })],
       superAdmins: [TARGET_ID, OTHER_ADMIN_ID],
     });
+    await t.service.changeStatus(TARGET_ID, { status: 'SUSPENDED', reason: 'x' }, actor);
+    expect(t.usersRepository.update).toHaveBeenCalled();
+  });
+});
+
+describe('UsersService Last Vendor Admin rule (D-79)', () => {
+  const VENDOR = '01900000-0000-7000-8000-0000000000aa';
+  it('refuses to suspend or delete the only active Vendor Admin of a vendor', async () => {
+    const t = setup({ users: [makeUser(), makeUser({ id: OTHER_ADMIN_ID, status: 'SUSPENDED' })], vendorAdmins: { [VENDOR]: [TARGET_ID, OTHER_ADMIN_ID] } });
+    await expect(t.service.changeStatus(TARGET_ID, { status: 'SUSPENDED', reason: 'x' }, actor)).rejects.toMatchObject({
+      statusCode: 409,
+      details: { reason: 'LAST_VENDOR_ADMIN', vendorId: VENDOR },
+    });
+    await expect(t.service.softDelete(TARGET_ID, 'x', actor)).rejects.toMatchObject({ statusCode: 409 });
+    expect(t.usersRepository.update).not.toHaveBeenCalled();
+  });
+  it('allows it when another active Vendor Admin remains', async () => {
+    const t = setup({ users: [makeUser(), makeUser({ id: OTHER_ADMIN_ID })], vendorAdmins: { [VENDOR]: [TARGET_ID, OTHER_ADMIN_ID] } });
     await t.service.changeStatus(TARGET_ID, { status: 'SUSPENDED', reason: 'x' }, actor);
     expect(t.usersRepository.update).toHaveBeenCalled();
   });

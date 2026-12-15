@@ -190,4 +190,17 @@ export class ProjectionsRepository {
       orderBy: { dispatchedAt: 'desc' },
     });
   }
+
+  /** D-78 N23: units received of these batches (optionally only into these warehouses). */
+  async unitsOf(batchIds: readonly string[], warehouseIds?: readonly string[]): Promise<number> {
+    if (batchIds.length === 0) return 0;
+    const r = await this.deps.db.qaReceiptLine.aggregate({
+      where: {
+        batchId: { in: [...batchIds] },
+        ...(warehouseIds === undefined ? {} : { warehouseId: { in: [...warehouseIds] } }),
+      },
+      _sum: { qty: true },
+    });
+    return r._sum.qty ?? 0;
+  }
 }

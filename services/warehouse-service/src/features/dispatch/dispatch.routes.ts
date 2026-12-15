@@ -255,9 +255,10 @@ export const dispatchRoutes =
         ),
       ),
     );
-    get('/dispatch/board/kpis', V.warehouseQuery, D.boardKpis, async (req) =>
-      ok(await flow(req).kpis(callerOf(req), q(req).warehouseId as string | undefined)),
-    );
+    get('/dispatch/board/kpis', V.boardKpisQuery, D.boardKpis, async (req) => {
+      const { warehouseId, ...rest } = filters<{ warehouseId?: string; channel?: string; priority?: string; zone?: string }>(req);
+      return ok(await flow(req).kpis(callerOf(req), warehouseId, rest));
+    });
     get('/dispatch/activity', V.activityQuery, D.activity, async (req) =>
       ok(
         await flow(req).activity(

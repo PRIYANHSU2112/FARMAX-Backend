@@ -172,4 +172,12 @@ export class AssetsRepository {
     ]);
     return { ready, notReady: total - ready };
   }
+
+  /** D-78 C46: assets that came back from one shipment. */
+  returnedOfShipment(shipmentId: string) {
+    return this.db.$queryRaw<{ assetId: string; tag: string; kind: string; at: Date }[]>`
+      SELECT a."id"::text AS "assetId", a."tag", a."kind"::text AS kind, m."at"
+      FROM "warehouse_asset_movements" m JOIN "warehouse_assets" a ON a."id" = m."assetId"
+      WHERE m."shipmentId" = ${shipmentId}::uuid AND m."kind" = 'RETURN' ORDER BY m."at"`;
+  }
 }

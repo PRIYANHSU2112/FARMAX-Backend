@@ -204,6 +204,13 @@ export class AddressesService {
 
   // ── Internal (order-service) ──
 
+  /** D-79 P9: default address first, else the newest live one (404 when the farmer has none). */
+  async defaultSnapshot(userId: string): Promise<AddressSnapshotV1> {
+    const [row] = await this.deps.addressesRepository.listLive(userId);
+    if (row === undefined) throw notFound();
+    return toSnapshot(row);
+  }
+
   async snapshot(userId: string, id: string): Promise<AddressSnapshotV1> {
     const row = await this.deps.addressesRepository.findAny(userId, id);
     if (row === null) throw notFound();

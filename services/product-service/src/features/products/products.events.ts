@@ -10,7 +10,7 @@ import type { Cradle } from '@fastify/awilix';
 import type { EventHandlerMap } from '../../adapters/events.js';
 import { buildSearchText, priceSummary } from './products.helpers.js';
 
-type Deps = Pick<Cradle, 'productsRepository' | 'productsService' | 'logger'>;
+type Deps = Pick<Cradle, 'productsRepository' | 'productsService' | 'logger' | 'vendorSupplyService'>;
 
 /**
  * Consumers that keep product-service's read-only projections in sync. Each runs inside the inbox
@@ -20,6 +20,7 @@ export const createProductEventHandlers = ({
   productsRepository: repo,
   productsService,
   logger,
+  vendorSupplyService,
 }: Deps): EventHandlerMap => {
   const refreshPrices = async (tx: Tx, productId: string) => {
     const variants = await repo.pricedVariants(tx, productId);
@@ -73,7 +74,10 @@ export const createProductEventHandlers = ({
       // Same sequence guard: node rows are replaced only when this event is the newest.
       if (changed && data.byNode !== undefined)
         await repo.replaceNodeAvailability(tx, data.variantId, data.byNode, data.sequence);
-      if (changed) await productsService.invalidate([], variant.productId);
+      if (changed) {
+        await productsService.invalidate([], variant.productId);
+        await vendorSupplyService.onStock(tx, data.variantId); // D-79: stock in/out flips the licence hold
+      }
     },
 
     'catalog.brand_updated.v1': async (event: EventEnvelope, tx: Tx) => {

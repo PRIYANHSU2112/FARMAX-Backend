@@ -20,6 +20,10 @@ const task = Joi.object({
   kind: Joi.string().valid('PUTAWAY', 'REPLENISH', 'BIN_TRANSFER'),
   warehouseId: id,
   cnNo: Joi.string().allow(null).example('CN-2612-0041'),
+  grnNo: Joi.string().allow(null).example('GRN-2612-0009'),
+  dueAt: Joi.string().allow(null),
+  overdue: Joi.boolean(),
+  note: Joi.string().allow(null),
   receiptId: id.allow(null),
   lineNo: Joi.number().integer().allow(null),
   product: Joi.object({
@@ -151,7 +155,7 @@ export const floorDocs = (aud: Audience) => {
       data: Joi.array().items(task),
       paginated: true,
       description:
-        'Tasks come from the GRN (lines without labels) and label completion (labelled lines). Filters: status (or OPEN_ALL), storage class, CN, batch number, assignee, IST receipt day.',
+        'Tasks come from the GRN (lines without labels) and label completion (labelled lines). Filters: status (or OPEN_ALL), storage class, CN, batch number, assignee, IST receipt day. D-78: `q` (task or CN number prefix), `grnNo`; `page` instead of `cursor` returns meta.total. "Pallet No." is Future (no pallet entity).',
     }),
     summary: p('Put-away summary chips', 'inventory.view', {
       data: Joi.object({
@@ -161,7 +165,16 @@ export const floorDocs = (aud: Audience) => {
         readyToScan: Joi.number(),
         inProgress: Joi.number(),
         pendingApproval: Joi.number(),
+        completed: Joi.number(),
+        exceptions: Joi.number(),
+        delta: Joi.object({
+          previous: Joi.number(),
+          changePct: Joi.number().allow(null),
+          basis: Joi.string().valid('YESTERDAY'),
+        }),
       }),
+      description:
+        'D-78: completed = finished today (IST), delta compares it with yesterday; exceptions = open tasks waiting for approval or past their dueAt.',
     }),
     create: p('Create a put-away task for a CN line', 'putaway.assign', {
       status: 201,
@@ -186,7 +199,7 @@ export const floorDocs = (aud: Audience) => {
     assign: p('Assign / prioritise (02.69)', 'putaway.assign', {
       data: task,
       errors: [404, 409, 422],
-      description: `Assignee must be on the warehouse team (422 NOT_A_MEMBER); the picker is \`GET /fulfilment/operators\` (load per kind). An in-progress task is handed over only after \`floor.staleMinutes\` (30) idle (409 TASK_IN_PROGRESS); scans, unit claims and the allocation move with it. The assignee is notified (warehouse.user_notice.v1). ${IF_VERSION}`,
+      description: `Assignee must be on the warehouse team (422 NOT_A_MEMBER); the picker is \`GET /fulfilment/operators\` (load per kind). An in-progress task is handed over only after \`floor.staleMinutes\` (30) idle (409 TASK_IN_PROGRESS); scans, unit claims and the allocation move with it. The assignee is notified (warehouse.user_notice.v1). D-78: \`dueAt\` (expected completion) and \`note\` may be set here (null clears). ${IF_VERSION}`,
     }),
     start: p('Start a task', 'inventory.receive', {
       data: task,
@@ -340,11 +353,17 @@ export const floorDocs = (aud: Audience) => {
       data: moveTask,
       errors: [404, 409, 422],
     }),
+    btList: m('Bin transfers (recent transfer log)', 'inventory.view', {
+      data: Joi.array().items(moveTask),
+      paginated: true,
+      errors: [422],
+      description: 'Newest first. `status` one or a comma list (OPEN_ALL = every open status); `from` / `to` = IST created days (max 92). `page` (with `total`) or `cursor`.',
+    }),
     btCreate: m('Create a bin transfer (02.112)', 'floor.move', {
       status: 201,
-      data: moveTask,
+      data: Joi.alternatives(moveTask, Joi.object({ lines: Joi.array().items(moveTask), remarks: Joi.string().allow(null) })),
       errors: [404, 409, 422],
-      description: `Idempotency-Key. Released stock of one batch from bin to bin. Destination failures → 422 INCOMPATIBLE_DESTINATION / 409 INSUFFICIENT_CAPACITY with reasons. ${COMPAT}`,
+      description: `Idempotency-Key. \`batchId\` + \`qty\` = one batch (returns the task); \`lines[]\` (≤ 20 batches of the same source bin) = one task per batch, all or none, returns \`{lines, remarks}\`. \`remarks\` is kept as the task note. Released stock from bin to bin. Destination failures → 422 INCOMPATIBLE_DESTINATION / 409 INSUFFICIENT_CAPACITY with reasons. ${COMPAT}`,
     }),
     btGet: m('Bin transfer (02.113)', 'inventory.view', {
       data: moveTask.keys({ sourceScanned: Joi.boolean(), scans: Joi.array() }),
@@ -381,7 +400,7 @@ export const floorDocs = (aud: Audience) => {
       data: Joi.object(),
       errors: [404],
       description:
-        'Header + stock rows with quality state; batch modal = `GET /stock/batches/{id}`.',
+        'Header + stock rows with quality state; batch modal = `GET /stock/batches/{id}`. D-78: each stock row carries `cnNo`, `grnNo` and `asnNo` of the newest consignment the batch came in on here (null for opening stock or transfers).',
     }),
     binHistory: s('Bin history (02.95)', 'inventory.view', {
       data: Joi.array(),

@@ -1,0 +1,65 @@
+// D-79 P4 vendor-service `agreements` (#37–41).
+// Agreement: DRAFT → SENT → ACCEPTED (vendor, OTP-confirmed acceptance) → ACTIVE (FarmX countersign).
+// SENT → DECLINED (vendor) | EXPIRED (acceptance window) | WITHDRAWN (staff).
+// ACTIVE → EXPIRED (term end) | TERMINATED (staff, reason + SoD) | SUPERSEDED (a newer one turns ACTIVE).
+// The content (clauses, rates, term) is frozen at SEND: contentSha256 binds the acceptance to it and
+// the PDF is rendered from that frozen content, so it never changes after acceptance.
+
+/// One agreement version sent to a vendor.
+model VndAgreement {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  /// VAG-YYMM-NNNNN
+  agreementNo       String    @unique @db.VarChar(20)
+  vendorId          String    @db.Uuid
+  /// EXCLUSIVITY · DISTRIBUTION · CONSIGNMENT
+  kind              String    @db.VarChar(16)
+  title             String    @db.VarChar(160)
+  /// DRAFT · SENT · ACCEPTED · ACTIVE · DECLINED · EXPIRED · WITHDRAWN · TERMINATED · SUPERSEDED
+  status            String    @default("DRAFT") @db.VarChar(12)
+  termStart         DateTime  @db.Date
+  /// Valid THROUGH this IST date
+  termEnd           DateTime  @db.Date
+  renewalDate       DateTime? @db.Date
+  /// [{ clauseId, heading, text, risk }]
+  clauses           Json      @default("[]")
+  /// [{ rateId, item, rate (₹ string, 2 dp), unit, effectiveFrom, effectiveTo | null }]
+  rates             Json      @default("[]")
+  /// The ACTIVE agreement this one replaces when countersigned
+  supersedesId      String?   @db.Uuid
+  /// SHA-256 of the frozen content, set at SEND
+  contentSha256     String?   @db.Char(64)
+  /// Last IST day the vendor can accept (SEND + AGREEMENT_ACCEPT_DAYS)
+  acceptBy          DateTime? @db.Date
+  createdBy         String    @db.Uuid
+  sentBy            String?   @db.Uuid
+  sentAt            DateTime?
+  /// OTP-confirmed acceptance: who (vendor user), their name, IP, time and masked mobile
+  acceptedBy        String?   @db.Uuid
+  acceptedName      String?   @db.VarChar(120)
+  acceptedIp        String?   @db.VarChar(64)
+  acceptedAt        DateTime?
+  acceptedPhone     String?   @db.VarChar(20)
+  declinedBy        String?   @db.Uuid
+  declinedAt        DateTime?
+  declineReason     String?   @db.VarChar(500)
+  withdrawnBy       String?   @db.Uuid
+  withdrawnAt       DateTime?
+  withdrawReason    String?   @db.VarChar(500)
+  countersignedBy   String?   @db.Uuid
+  countersignedAt   DateTime?
+  terminatedBy      String?   @db.Uuid
+  terminatedAt      DateTime?
+  terminationReason String?   @db.VarChar(500)
+  endedAt           DateTime?
+  /// Last term-end reminder sent (60 · 30 days before termEnd)
+  remindedDays      Int?
+  version           Int       @default(0)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([vendorId, status, termEnd])
+  @@index([status, acceptBy])
+  @@index([status, termEnd])
+  @@index([status, createdAt, id])
+  @@map("vendor_agreements")
+}

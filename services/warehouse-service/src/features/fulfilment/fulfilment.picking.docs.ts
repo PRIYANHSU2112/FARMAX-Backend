@@ -204,7 +204,7 @@ export const pickingDocs = (aud: 'panel' | 'admin') => {
         }),
         asOf: Joi.string(),
       }),
-      description: `Live counts by status + today’s counters (IST day). Cached 15 s per scope (\`fresh=true\` skips the cache). ${SCOPE}`,
+      description: `D-78: from / to (at most 92 days, default today) add packingAccuracyPct, reworks, taskDistribution, productivity, delta. Live counts by status + today’s counters (IST day). Cached 15 s per scope (\`fresh=true\` skips the cache). ${SCOPE}`,
     }),
     byZone: d('06.02 open picks by zone', 'fulfilment.view', {
       data: Joi.object({

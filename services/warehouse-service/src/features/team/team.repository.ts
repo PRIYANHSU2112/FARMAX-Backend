@@ -1,8 +1,42 @@
 import { type Tx, withPrismaErrors } from '@farmx/database';
-import type { Prisma } from '@farmx/database/client';
+import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
-import type { StaffDocType, WorkArea } from './team.types.js';
+import {
+  type StaffDocType,
+  type StatusMap,
+  type TeamTaskCount,
+  type TeamTaskFilter,
+  type TeamTaskRow,
+  type WorkArea,
+  rawOf,
+} from './team.types.js';
+
+/** D-78 N02: filter, order and page the normalised rows of one source (`total` before LIMIT). */
+export const teamTaskSql = (inner: Prisma.Sql, f: TeamTaskFilter, take: number): Prisma.Sql => {
+  const like = f.q === undefined ? null : `%${f.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  return Prisma.sql`SELECT x.*, count(*) OVER()::int AS total FROM (${inner}) x WHERE TRUE
+    ${f.doneSince === undefined ? Prisma.empty : Prisma.sql`AND (x.status <> 'DONE' OR x."doneAt" >= ${f.doneSince})`}
+    ${f.assigneeId === undefined ? Prisma.empty : Prisma.sql`AND x."assigneeId" = ${f.assigneeId}`}
+    ${f.priority === undefined ? Prisma.empty : Prisma.sql`AND x.priority = ${f.priority}`}
+    ${like === null ? Prisma.empty : Prisma.sql`AND (x."taskNo" ILIKE ${like} OR x."refNo" ILIKE ${like} OR x.title ILIKE ${like})`}
+    ORDER BY x."dueAt" ASC NULLS LAST, x."createdAt" ASC, x."taskId" LIMIT ${take}`;
+};
+
+/** D-78 N01: open / in progress / review / done-since counts per type, and how many are due before `soon`. */
+export const teamTaskCountSql = (inner: Prisma.Sql, doneSince: Date, soon: Date): Prisma.Sql =>
+  Prisma.sql`SELECT x.type, x.status, count(*)::int AS n,
+      count(*) FILTER (WHERE x."dueAt" < ${soon} AND x.status <> 'DONE')::int AS "atRisk"
+    FROM (${inner}) x WHERE x.status <> 'DONE' OR x."doneAt" >= ${doneSince} GROUP BY 1, 2`;
+
+const TEAM_STATUS: StatusMap = {
+  OPEN: ['OPEN'],
+  IN_PROGRESS: ['IN_PROGRESS'],
+  NEEDS_REVIEW: ['NEEDS_REVIEW'],
+  DONE: ['DONE'],
+  CANCELLED: ['CANCELLED'],
+};
+export type TeamTaskRecord = Prisma.WmsTeamTaskGetPayload<object>;
 
 const PROFILE = {
   warehouseId: true,
@@ -125,5 +159,37 @@ export class TeamRepository {
       }),
     );
     return before?.mediaKey ?? null;
+  }
+
+  // ── D-78 (D12) free-form team tasks ──
+
+  private teamTaskInner(f: TeamTaskFilter): Prisma.Sql {
+    return Prisma.sql`SELECT t."id"::text AS "taskId", t."taskNo", 'GENERAL'::text AS type, t."title", t."refNo",
+        t."assigneeId"::text AS "assigneeId", t."priority", t."status", t."dueAt", t."completedAt" AS "doneAt",
+        t."createdAt", t."version", ('team/tasks/' || t."id") AS "deepLink"
+      FROM "warehouse_team_tasks" t
+      WHERE t."warehouseId" = ${f.warehouseId}::uuid AND t."status" = ANY(${rawOf(TEAM_STATUS, f.statuses)}::text[])`;
+  }
+  teamTasks(f: TeamTaskFilter, take: number): Promise<TeamTaskRow[]> {
+    return this.db.$queryRaw<TeamTaskRow[]>(teamTaskSql(this.teamTaskInner(f), f, take));
+  }
+  teamTaskCounts(f: TeamTaskFilter & { doneSince: Date }, soon: Date): Promise<TeamTaskCount[]> {
+    return this.db.$queryRaw<TeamTaskCount[]>(teamTaskCountSql(this.teamTaskInner(f), f.doneSince, soon));
+  }
+  teamTask(id: string, tx?: Tx): Promise<TeamTaskRecord | null> {
+    return withPrismaErrors(() => (tx ?? this.db).wmsTeamTask.findUnique({ where: { id } }));
+  }
+  teamTaskByKey(createKey: string): Promise<TeamTaskRecord | null> {
+    return withPrismaErrors(() => this.db.wmsTeamTask.findUnique({ where: { createKey } }));
+  }
+  insertTeamTask(tx: Tx, data: Prisma.WmsTeamTaskUncheckedCreateInput): Promise<TeamTaskRecord> {
+    return withPrismaErrors(() => tx.wmsTeamTask.create({ data }));
+  }
+  /** Versioned update: false when the version moved (another person changed it first). */
+  async updateTeamTask(tx: Tx, id: string, version: number, data: Prisma.WmsTeamTaskUncheckedUpdateInput): Promise<boolean> {
+    const r = await withPrismaErrors(() =>
+      tx.wmsTeamTask.updateMany({ where: { id, version }, data: { ...data, version: { increment: 1 } } }),
+    );
+    return r.count === 1;
   }
 }

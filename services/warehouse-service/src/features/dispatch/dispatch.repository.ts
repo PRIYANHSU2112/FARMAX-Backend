@@ -126,6 +126,33 @@ export class DispatchRepository {
     return withPrismaErrors(() => this.db.wmsCarrier.findUnique({ where: { id } }));
   }
 
+  /**
+   * D-78 C44: per carrier, the last 90 days' completed trips that had a delivery window (on time =
+   * completed by the window end) and the capacity of its active vehicles.
+   */
+  async carrierStats(ids: readonly string[], vehicleClass?: string) {
+    const out = new Map<string, { onTimePct: number | null; capacityKg: number; hasClass: boolean }>();
+    if (ids.length === 0) return out;
+    const [trips, vehicles] = await Promise.all([
+      this.db.$queryRaw<{ carrierId: string; n: number; onTime: number }[]>`
+        SELECT "carrierId"::text AS "carrierId", count(*)::int AS n, count(*) FILTER (WHERE "completedAt" <= "windowEnd")::int AS "onTime"
+        FROM "warehouse_dispatch_trips" WHERE "carrierId" = ANY(${[...ids]}::uuid[]) AND "status" = 'COMPLETED'
+          AND "windowEnd" IS NOT NULL AND "completedAt" >= ${new Date(Date.now() - 90 * 86_400_000)}
+        GROUP BY "carrierId"`,
+      this.db.wmsVehicle.findMany({ where: { carrierId: { in: [...ids] }, status: 'ACTIVE' }, select: { carrierId: true, capacityKg: true, vehicleClass: true } }),
+    ]);
+    for (const id of ids) {
+      const t = trips.find((x) => x.carrierId === id);
+      const own = vehicles.filter((v) => v.carrierId === id);
+      out.set(id, {
+        onTimePct: t === undefined || t.n === 0 ? null : Math.round((t.onTime / t.n) * 1000) / 10,
+        capacityKg: own.reduce((n, v) => n + Number(v.capacityKg), 0),
+        hasClass: vehicleClass === undefined || own.some((v) => v.vehicleClass === vehicleClass),
+      });
+    }
+    return out;
+  }
+
   carriersByIds(ids: readonly string[]): Promise<CarrierRow[]> {
     if (ids.length === 0) return Promise.resolve([]);
     return withPrismaErrors(() =>
@@ -149,6 +176,7 @@ export class DispatchRepository {
       carrierId?: string;
       q?: string;
       available?: boolean;
+      vehicleClass?: string;
     },
   ) {
     return withPrismaErrors(() =>
@@ -162,6 +190,7 @@ export class DispatchRepository {
           ...(q.status === undefined ? {} : { status: q.status as VehicleRow['status'] }),
           ...(q.carrierId === undefined ? {} : { carrierId: q.carrierId }),
           ...(q.q === undefined ? {} : { regNo: { contains: q.q.toUpperCase() } }),
+          ...(q.vehicleClass === undefined ? {} : { vehicleClass: q.vehicleClass as VehicleRow['vehicleClass'] }),
         },
         orderBy: { regNo: 'asc' },
         take: 500,

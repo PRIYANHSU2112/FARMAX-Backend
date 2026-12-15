@@ -29,7 +29,7 @@ describe('vendor Swagger', async () => {
   it('has the admin settlement routes and hides internal ones', () => {
     expect(ops.length).toBeGreaterThan(40);
     expect(ops.filter((o) => o.at.includes('/internal/'))).toEqual([]);
-    for (const prefix of ['/admin/settlements/'])
+    for (const prefix of ['/admin/settlements/', '/admin/settlements/invoices', '/vendor/settlements/', '/vendor-applications/', '/admin/vendors/applications', '/vendor/onboarding/', '/admin/vendors/agreements', '/vendor/agreements', '/admin/vendors/licences', '/vendor/licences', '/vendor/licences/registry-checks', '/admin/vendors/registry-checks', '/vendor/users', '/vendor/roles/matrix', '/admin/vendors/scorecards', '/vendor/scorecard', '/vendor/product-info', '/admin/vendors/product-info', '/vendor/catalogue', '/admin/vendors/catalogue', '/vendor/quotations', '/vendor/purchase-orders', '/vendor/rate-card', '/admin/vendors/procurement', '/vendor/liquidation', '/admin/vendors/liquidation', '/vendor/demand/', '/vendor/reports', '/vendor/dashboard', '/vendor/search'])
       expect(
         ops.some((o) => o.at.includes(` ${prefix}`)),
         prefix,
@@ -54,8 +54,21 @@ describe('vendor Swagger', async () => {
     expect(bad).toEqual([]);
   });
 
-  it('only health is public; every other route asks for a bearer token', () => {
+  // D-79 P11 isolation: a vendor route takes its vendor from the caller's grant only, never from the request.
+  it('no /vendor/* route accepts a vendor or advertiser id in its path, query or body', () => {
+    const named = (o: Operation & { parameters?: { name: string }[]; requestBody?: { content?: Record<string, { schema?: { properties?: Record<string, unknown> } }> } }) => [
+      ...(o.parameters ?? []).map((p) => p.name),
+      ...Object.values(o.requestBody?.content ?? {}).flatMap((c) => Object.keys(c.schema?.properties ?? {})),
+    ];
+    const leaks = ops.filter((o) => o.at.includes(' /vendor/') && named(o.op).some((n) => /^(vendorId|advertiserId)$/.test(n))).map((o) => o.at);
+    expect(leaks).toEqual([]);
+    expect(ops.filter((o) => o.at.includes(' /vendor/')).flatMap((o) => named(o.op)).length).toBeGreaterThan(50);
+  });
+
+  // D-79: onboarding master data (#17, #18) and applications are public on purpose (rate-limited per IP).
+  const PUBLIC = ['health', ' /vendor/master/product-categories', ' /vendor/master/document-types', ' /vendor-applications'];
+  it('only health and onboarding are public; every other route asks for a bearer token', () => {
     const open = ops.filter(({ op }) => (op.security ?? []).length === 0).map((o) => o.at);
-    expect(open.every((at) => at.includes('health'))).toBe(true);
+    expect(open.filter((at) => !PUBLIC.some((p) => at.includes(p)))).toEqual([]);
   });
 });

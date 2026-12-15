@@ -9,7 +9,7 @@ import {
 import type { Cradle } from '@fastify/awilix';
 
 import { fromDateColumn } from '../../adapters/clock.js';
-import type { AdvertiserView } from '../advertisers/index.js';
+import { type AdvertiserView, UNCOVERED, licenceUntilFor } from '../advertisers/index.js';
 import type { Actor } from '../audit/index.js';
 import { type BookingRow, GATE_STATUS, type Gate, gateOf } from '../bookings/index.js';
 import { REJECT_CODES, RETURN_CODES, toCreativeView } from '../creatives/index.js';
@@ -71,7 +71,10 @@ interface GateCheck {
 /** Gate 1 checks (KYC, licences, capacity): computed, never typed in. */
 export function gateChecks(a: AdvertiserView, b: BookingRow): GateCheck[] {
   const end = b.endDate === null ? null : fromDateColumn(b.endDate);
-  const licenceOk = a.licenceValidUntil !== null && (end === null || a.licenceValidUntil >= end);
+  // D-79: linked vendors are checked for the booking's category; no licence needed → passes.
+  const until = licenceUntilFor(a, b.categoryId);
+  const notNeeded = a.licenceValidity !== null && until === null;
+  const licenceOk = notNeeded || (until !== null && (end === null || until >= end));
   return [
     {
       key: 'ADVERTISER_ACTIVE',
@@ -89,11 +92,14 @@ export function gateChecks(a: AdvertiserView, b: BookingRow): GateCheck[] {
       key: 'LICENCES',
       passed: licenceOk,
       // An expired licence blocks; none on file is for the authoriser to judge (not every ad needs one).
-      blocking: a.licenceValidUntil !== null,
-      detail:
-        a.licenceValidUntil === null
+      blocking: until !== null,
+      detail: notNeeded
+        ? 'No licence needed for this category'
+        : until === null
           ? 'No licence on file'
-          : `Valid until ${a.licenceValidUntil}${licenceOk ? '' : ` (the booking ends ${String(end)})`}`,
+          : until === UNCOVERED
+            ? 'No valid licence covers this category'
+            : `Valid until ${until}${licenceOk ? '' : ` (the booking ends ${String(end)})`}`,
     },
     {
       key: 'CAPACITY',

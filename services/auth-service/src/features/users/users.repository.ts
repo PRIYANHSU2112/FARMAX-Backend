@@ -2,7 +2,7 @@ import type { Paginated } from '@farmx/common/types';
 import { cursorArgs, toPage, withPrismaErrors } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
-import type { Prisma } from '@farmx/database/client';
+import { Prisma } from '@farmx/database/client';
 import type { Tx } from '@farmx/database';
 import {
   USER_STATUSES,
@@ -31,6 +31,16 @@ const userSelect = {
   employeeCode: true,
   preferredLanguage: true,
   timezone: true,
+  dateFormat: true,
+  defaultWarehouseId: true,
+  preferencesVersion: true,
+  dateOfBirth: true,
+  gender: true,
+  addresses: true,
+  department: true,
+  reportingToUserId: true,
+  joinedAt: true,
+  employmentType: true,
   status: true,
   statusReason: true,
   statusChangedAt: true,
@@ -62,7 +72,12 @@ export type CreateUserData = Pick<
   | 'registrationSource'
 >;
 
-export type UpdateUserData = Pick<
+export type UpdateUserData = Omit<UserUpdateColumns, 'addresses'> & {
+  /** D-78: null clears the column (SQL NULL). */
+  addresses?: object | null;
+};
+
+type UserUpdateColumns = Pick<
   Prisma.UserUncheckedUpdateInput,
   | 'email'
   | 'emailVerifiedAt'
@@ -80,6 +95,13 @@ export type UpdateUserData = Pick<
   | 'statusReason'
   | 'statusChangedAt'
   | 'deletedAt'
+  | 'dateOfBirth'
+  | 'gender'
+  | 'addresses'
+  | 'department'
+  | 'reportingToUserId'
+  | 'joinedAt'
+  | 'employmentType'
 >;
 
 const loginSelect = {
@@ -174,7 +196,9 @@ export class UsersRepository {
 
   async update(id: string, data: UpdateUserData, tx?: Tx): Promise<UserRecord> {
     const db = tx ?? this.db;
-    return withPrismaErrors(() => db.user.update({ where: { id }, data, select: userSelect }));
+    const { addresses, ...rest } = data;
+    const write = addresses === undefined ? rest : { ...rest, addresses: addresses ?? Prisma.DbNull };
+    return withPrismaErrors(() => db.user.update({ where: { id }, data: write, select: userSelect }));
   }
 
   /** How many of `ids` are ACTIVE and not deleted. */
@@ -292,6 +316,17 @@ export class UsersRepository {
     };
   }
 
+  /** D-79 vendor team list: name, contact, status and last sign-in of many users (live only). */
+  async teamFacts(ids: readonly string[]) {
+    if (ids.length === 0) return [];
+    return withPrismaErrors(() =>
+      this.db.user.findMany({
+        where: { id: { in: [...ids] }, deletedAt: null },
+        select: { id: true, fullName: true, email: true, phone: true, status: true, lastLoginAt: true },
+      }),
+    );
+  }
+
   /** Contacts of many users in one query (live users only; unknown ids are simply missing). */
   async findContacts(ids: readonly string[]): Promise<UserContact[]> {
     if (ids.length === 0) return [];
@@ -357,5 +392,21 @@ export class UsersRepository {
       }),
     );
     return rows.map((row) => row.id);
+  }
+
+  /** D-78 N34: versioned preferences save; false when the version moved. */
+  async savePreferences(
+    id: string,
+    version: number,
+    data: { preferredLanguage: string; timezone: string; dateFormat: string; defaultWarehouseId: string | null },
+    tx: Tx,
+  ): Promise<boolean> {
+    const r = await withPrismaErrors(() =>
+      tx.user.updateMany({
+        where: { id, preferencesVersion: version, deletedAt: null },
+        data: { ...data, preferencesVersion: { increment: 1 } },
+      }),
+    );
+    return r.count === 1;
   }
 }

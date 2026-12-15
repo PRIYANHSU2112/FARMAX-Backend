@@ -1,5 +1,5 @@
 import { type Tx, withPrismaErrors } from '@farmx/database';
-import type { Prisma } from '@farmx/database/client';
+import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
 import { uuidv7 } from '../../adapters/uuid.js';
@@ -17,6 +17,33 @@ const RULE = {
   updatedByUserId: true,
   updatedAt: true,
 } as const satisfies Prisma.WmsApprovalRuleSelect;
+/** D-78 N03: the caller's own requests of one source. */
+export interface InboxFilter {
+  userId: string;
+  warehouseIds: 'ALL' | readonly string[];
+  status?: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
+}
+export interface InboxRow {
+  subject: string;
+  id: string;
+  refNo: string;
+  title: string;
+  requestedBy: string;
+  requestedAt: Date;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
+  decidedAt: Date | null;
+  warehouseId: string;
+  deepLink: string;
+  total: number;
+}
+/** Inner rows keep uuid columns, so the requester / warehouse filters use the source's indexes. */
+export const inboxSql = (inner: Prisma.Sql, f: InboxFilter, take: number): Prisma.Sql =>
+  Prisma.sql`SELECT x.*, count(*) OVER()::int AS total FROM (${inner}) x
+    WHERE x."requestedBy" = ${f.userId}::uuid
+    ${f.warehouseIds === 'ALL' ? Prisma.empty : Prisma.sql`AND x."warehouseId" = ANY(${[...f.warehouseIds]}::uuid[])`}
+    ${f.status === undefined ? Prisma.empty : Prisma.sql`AND x.status = ${f.status}`}
+    ORDER BY x."requestedAt" DESC, x.id DESC LIMIT ${take}`;
+
 export type RuleRow = Prisma.WmsApprovalRuleGetPayload<{ select: typeof RULE }>;
 
 /** Only place that touches `warehouse_approval_rules`. */

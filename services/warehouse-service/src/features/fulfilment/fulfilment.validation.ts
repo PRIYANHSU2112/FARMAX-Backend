@@ -19,8 +19,13 @@ export const kpisQuery = {
 export const rangeQuery = {
   querystring: Joi.object({ warehouseId: ID, from: DATE, to: DATE, fresh: FRESH }),
 };
+/** D-78 C42: the live dashboard reads also filter by sales channel. */
+const CHANNEL = Joi.string().trim().max(12);
+export const stripQuery = { querystring: Joi.object({ warehouseId: ID, fresh: FRESH, channel: CHANNEL }) };
+export const mixQuery = { querystring: Joi.object({ warehouseId: ID, from: DATE, to: DATE, fresh: FRESH, channel: CHANNEL }) };
 export const recentQuery = {
   querystring: Joi.object({
+    channel: CHANNEL,
     warehouseId: ID,
     limit: Joi.number().integer().min(1).max(50).default(10),
   }),
@@ -40,6 +45,8 @@ export const ordersQuery = {
     payment: Joi.string().valid('paid', 'pending', 'refunded'),
     warehouseId: ID,
     pin: Joi.string().pattern(/^\d{6}$/),
+    channel: Joi.string().trim().max(12),
+    held: Joi.boolean(),
     from: DATE,
     to: DATE,
     ...PAGING,
@@ -155,6 +162,7 @@ export const operatorsQuery = {
     warehouseId: ID.required(),
     workArea: Joi.string().valid('RECEIVING', 'STORAGE', 'PICKING', 'DISPATCH'),
     q: Q,
+    onShift: Joi.boolean(),
   }),
 };
 export const templateParams = {
@@ -200,6 +208,10 @@ export const tasksQuery = {
     status: Joi.string().valid('OPEN', 'IN_PROGRESS', 'DONE', 'CANCELLED'),
     warehouseId: ID,
     pickBatchId: ID,
+    priority: Joi.string().valid('URGENT', 'HIGH', 'STANDARD'),
+    type: Joi.string().valid('PICK_PACK', 'PUTAWAY'),
+    q: Q,
+    date: DATE,
     cursor: ID,
     limit: Joi.number().integer().min(1).max(100).default(20),
   }),
@@ -221,6 +233,13 @@ export const pickSchema = {
     .default({}),
 };
 export const emptyBody = { ...idParams, body: Joi.object({}).empty(null).default({}) };
+/** D-78 C41 */
+export const pickCompleteSchema = {
+  ...idParams,
+  body: Joi.object({ note: Joi.string().trim().max(300) })
+    .empty(null)
+    .default({}),
+};
 export const packSchema = {
   ...idParams,
   body: Joi.object({
@@ -272,6 +291,11 @@ export const stageSchema = {
   body: Joi.object({
     stagingAreaId: ID.allow(null),
     palletCount: Joi.number().integer().min(0).max(500),
+    dispatcherId: ID,
+    handoverChecks: Joi.array()
+      .items(Joi.object({ key: Joi.string().trim().pattern(/^[A-Z][A-Z_]{1,29}$/).required(), ok: Joi.boolean().required() }))
+      .max(12)
+      .unique('key'),
   })
     .empty(null)
     .default({}),
@@ -301,6 +325,7 @@ export const processingQuery = {
     priority: PRIORITY,
     operatorId: ID,
     stagingAreaId: ID,
+    packerId: ID,
     ...PAGING,
   }),
 };
@@ -336,6 +361,7 @@ const REF_TYPE = Joi.string().trim().pattern(/^[A-Z][A-Z_]{1,29}$/).messages({ '
 const REF_ID = Joi.string().trim().min(1).max(60);
 export const exceptionsQuery = {
   querystring: Joi.object({
+    assigneeId: ID,
     type: Joi.string().valid('all', ...EX_TYPES),
     status: Joi.string().valid('all', 'OPEN', 'IN_REVIEW', 'PENDING_APPROVAL', 'RESOLVED', 'CLOSED', 'CANCELLED'),
     severity: SEVERITY,

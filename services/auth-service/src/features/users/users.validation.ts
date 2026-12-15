@@ -32,6 +32,22 @@ const displayName = Joi.string().trim().min(1).max(60);
 const employeeCode = Joi.string().trim().min(1).max(40);
 const language = Joi.string().valid('en', 'te');
 const timezone = Joi.string().trim().max(64);
+/** D-78 C54 */
+const ymd = Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).message('must be a date, YYYY-MM-DD');
+const address = Joi.object({
+  line1: Joi.string().trim().min(3).max(200).required(),
+  line2: Joi.string().trim().max(200).allow(null, ''),
+  city: Joi.string().trim().min(2).max(80).required(),
+  district: Joi.string().trim().max(80).allow(null, ''),
+  stateCode: Joi.string().trim().pattern(/^\d{2}$/).allow(null),
+  pinCode: Joi.string().trim().pattern(/^[1-9]\d{5}$/).required(),
+});
+const work = {
+  department: Joi.string().trim().max(80).allow(null),
+  reportingToUserId: Joi.string().guid().allow(null),
+  joinedAt: ymd.allow(null),
+  employmentType: Joi.string().valid('PERMANENT', 'CONTRACT', 'TEMPORARY', 'INTERN').allow(null),
+};
 
 /** Enums, also published as reusable Swagger components (`.meta({ className })` → `$ref`). */
 export const userTypeSchema = Joi.string()
@@ -126,6 +142,7 @@ export const updateUserSchema = {
     preferredLanguage: language,
     timezone,
     mfaRequired: Joi.boolean(),
+    ...work,
     reason,
   }).min(1),
 };
@@ -168,7 +185,51 @@ export const updateMeSchema = {
       .max(2048)
       .allow(null)
       .description('HTTPS URL from media-service (null removes the photo)'),
+    dateOfBirth: ymd.allow(null),
+    gender: Joi.string().valid('FEMALE', 'MALE', 'OTHER', 'UNDISCLOSED').allow(null),
+    addresses: Joi.object({ current: address.allow(null), permanent: address.allow(null) }).allow(null),
   }).min(1),
+};
+
+/** D-78 N34 */
+export const preferencesSchema = {
+  body: Joi.object({
+    expectedVersion: Joi.number().integer().min(0).required(),
+    defaultWarehouseId: Joi.string().guid().allow(null),
+    language: Joi.string().valid('en'),
+    timezone: Joi.string()
+      .trim()
+      .max(64)
+      .custom((v: string, h) => {
+        try {
+          new Intl.DateTimeFormat('en', { timeZone: v });
+          return v;
+        } catch {
+          return h.error('any.invalid');
+        }
+      }),
+    dateFormat: Joi.string().valid('DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD'),
+  }).or('defaultWarehouseId', 'language', 'timezone', 'dateFormat'),
+};
+/** D-78 N26 / N27 */
+export const ACTIVITY_TYPES = [
+  'LOGIN_OK',
+  'LOGIN_FAILED',
+  'PASSWORD_CHANGED',
+  'PROFILE_UPDATED',
+  'MFA_ENABLED',
+  'MFA_DISABLED',
+  'SESSION_REVOKED',
+  'PREFERENCES_UPDATED',
+] as const;
+export const activityQuery = {
+  querystring: Joi.object({
+    from: ymd,
+    to: ymd,
+    type: Joi.string().valid(...ACTIVITY_TYPES),
+    cursor: Joi.string().isoDate(),
+    limit: Joi.number().integer().min(1).max(100).default(20),
+  }),
 };
 
 export const phoneOtpSchema = { body: Joi.object({ phone: phone.required() }) };

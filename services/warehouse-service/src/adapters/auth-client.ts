@@ -24,6 +24,17 @@ export interface StaffContact {
   phone: string | null;
 }
 
+export interface PanelProfile {
+  employeeCode: string | null;
+  preferences: {
+    defaultWarehouseId: string | null;
+    language: string;
+    timezone: string;
+    dateFormat: string;
+    version: number;
+  };
+}
+
 /** A role that can be granted at a warehouse (auth-service template). */
 export interface WarehouseRoleTemplate {
   id: string;
@@ -153,6 +164,11 @@ export class AuthClient {
       'GET',
       '/internal/access/warehouse-roles',
     ).then((d) => d.roles);
+  }
+
+  /** D-78 C53: employee code + saved preferences (auth-service owns both). */
+  panelProfile(userId: string): Promise<PanelProfile> {
+    return this.call<PanelProfile>('GET', `/internal/users/${userId}/panel-profile`);
   }
 
   scopeMembers(warehouseId: string): Promise<ScopeMember[]> {

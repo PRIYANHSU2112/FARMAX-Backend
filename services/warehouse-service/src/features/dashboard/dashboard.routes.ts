@@ -48,8 +48,16 @@ export const dashboardRoutes =
     app.get('/dashboard/category-movement', { schema: { ...V.rangeQuery, ...routeDocs(D.categoryMovement) }, preHandler: r }, async (req, reply) =>
       sendCached(reply, await dash(req).categoryMovement(callerOf(req), wh(req), range(req), inm(req))),
     );
-    app.get('/dashboard/movement-trend', { schema: { ...V.rangeQuery, ...routeDocs(D.trend) }, preHandler: r }, async (req, reply) =>
-      sendCached(reply, await dash(req).movementTrend(callerOf(req), wh(req), range(req), inm(req))),
+    app.get('/dashboard/movement-trend', { schema: { ...V.trendQuery, ...routeDocs(D.trend) }, preHandler: r }, async (req, reply) =>
+      sendCached(
+        reply,
+        await dash(req).movementTrend(
+          callerOf(req),
+          wh(req),
+          { ...range(req), ...((req.query as { variantId?: string }).variantId === undefined ? {} : { variantId: (req.query as { variantId: string }).variantId }) },
+          inm(req),
+        ),
+      ),
     );
     app.get('/dashboard/velocity', { schema: { ...V.whQuery, ...routeDocs(D.velocity) }, preHandler: r }, async (req, reply) =>
       sendCached(reply, await dash(req).velocity(callerOf(req), wh(req), inm(req))),

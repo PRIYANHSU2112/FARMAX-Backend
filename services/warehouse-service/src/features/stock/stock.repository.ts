@@ -1,6 +1,8 @@
 import type { SlaRow } from '@farmx/common/metrics';
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
+
+import { type InboxFilter, type InboxRow, inboxSql } from '../approvals/index.js';
 import type { Cradle } from '@fastify/awilix';
 import { uuidv7 } from '../../adapters/uuid.js';
 import type { Column, OwnerType, Quantities, StockStatus } from './stock.rules.js';
@@ -44,6 +46,7 @@ export interface MovementInsert {
   variantId: string;
   batchId: string;
   binId: string | null;
+  fromBinId?: string | null;
   ownerType: OwnerType;
   type: Prisma.WmsStockMovementCreateManyInput['type'];
   fromStatus: StockStatus | null;
@@ -189,6 +192,17 @@ export class StockRepository {
 
   // ── variant projection ──
 
+  /** D-78: variants under a category (any level of its path), for list filters. Capped. */
+  async variantIdsInCategory(categoryId: string): Promise<string[]> {
+    const rows = await withPrismaErrors(() =>
+      this.db.wmsVariantProjection.findMany({
+        where: { categoryPath: { has: categoryId } },
+        select: { variantId: true },
+        take: 5_000,
+      }),
+    );
+    return rows.map((r) => r.variantId);
+  }
   variants(ids: readonly string[], tx?: Tx): Promise<VariantRow[]> {
     if (ids.length === 0) return Promise.resolve([]);
     return withPrismaErrors(() =>
@@ -359,6 +373,17 @@ export class StockRepository {
 
   /** Positions of a batch at a warehouse (optionally one bin), locked. */
   /** D-77 W10: stock in a room (bins of the zone) per batch × bin: available and on hand. */
+  /** D-78 C22: units on hand per zone. */
+  async zoneUnits(zoneIds: readonly string[]): Promise<Map<string, number>> {
+    if (zoneIds.length === 0) return new Map();
+    const rows = await this.db.$queryRaw<{ zoneId: string; units: number }[]>`
+      SELECT b."zoneId", sum(p."qcHold" + p."available" + p."reserved" + p."picked" + p."packed" + p."quarantined" + p."damaged" + p."expired" + p."returned")::int AS "units"
+      FROM "warehouse_stock_positions" p JOIN "warehouse_bins" b ON b."id" = p."binId"
+      WHERE b."zoneId" = ANY(${[...zoneIds]}::uuid[])
+      GROUP BY 1`;
+    return new Map(rows.map((r) => [r.zoneId, r.units]));
+  }
+
   zoneStock(zoneId: string, tx?: Tx) {
     return (tx ?? this.db).$queryRaw<{ batchId: string; binId: string; warehouseId: string; available: number; onHand: number }[]>`
       SELECT p."batchId", p."binId", p."warehouseId", sum(p."available")::int AS "available",
@@ -1002,6 +1027,41 @@ export class StockRepository {
     return r.count === 1;
   }
 
+  // ── D-79 vendor master owned by vendor-service ──
+
+  vendorBySource(sourceKey: string, tx?: Tx) {
+    return (tx ?? this.db).wmsVendor.findUnique({ where: { sourceKey } });
+  }
+
+  /** Every vendor (keyset on id) for the vendor-service backfill. */
+  vendorsPage(cursor: string | undefined, limit: number) {
+    return this.db.wmsVendor.findMany({
+      orderBy: { id: 'asc' },
+      take: limit + 1,
+      ...(cursor === undefined ? {} : { where: { id: { gt: cursor } } }),
+      select: { id: true, code: true, name: true, gstin: true, phone: true, email: true, status: true, sourceKey: true, profileVersion: true },
+    });
+  }
+
+  /** Applies a profile snapshot when newer than the last one; false = stale or unknown vendor. */
+  async applyVendorProfile(tx: Tx, id: string, version: number, data: Prisma.WmsVendorUncheckedUpdateManyInput): Promise<boolean> {
+    const r = await tx.wmsVendor.updateMany({
+      where: { id, OR: [{ profileVersion: null }, { profileVersion: { lt: version } }] },
+      data: { ...data, profileVersion: version, version: { increment: 1 } },
+    });
+    return r.count === 1;
+  }
+
+  /** Next supply snapshot of a vendor: bumps supplyVersion (row lock) and lists its SKUs. */
+  async supplySnapshot(tx: Tx, vendorId: string): Promise<{ version: number; variantIds: string[] } | null> {
+    const [v] = await tx.$queryRaw<{ supplyVersion: number }[]>`
+      UPDATE "warehouse_vendors" SET "supplyVersion" = "supplyVersion" + 1
+      WHERE "id" = ${vendorId}::uuid RETURNING "supplyVersion"`;
+    if (v === undefined) return null;
+    const rows = await tx.wmsVendorVariant.findMany({ where: { vendorId }, select: { variantId: true } });
+    return { version: v.supplyVersion, variantIds: rows.map((r) => r.variantId) };
+  }
+
   async replaceVendorVariants(
     tx: Tx,
     vendorId: string,
@@ -1084,5 +1144,15 @@ export class StockRepository {
         orderBy: [{ sortOrder: 'asc' }, { fromStatus: 'asc' }],
       }),
     );
+  }
+
+  /** D-78 N03: the caller's requests in the approvals inbox. */
+  inboxRows(f: InboxFilter, take: number): Promise<InboxRow[]> {
+    return this.db.$queryRaw<InboxRow[]>(inboxSql(Prisma.sql`SELECT 'STOCK_ADJUSTMENT'::text AS subject, a."id", a."adjNo" AS "refNo",
+        ('Stock adjustment · ' || a."reasonCode") AS title, a."requestedBy", a."createdAt" AS "requestedAt",
+        (CASE a."status"::text WHEN 'PENDING_APPROVAL' THEN 'PENDING' WHEN 'APPLIED' THEN 'APPROVED' ELSE 'REJECTED' END) AS status,
+        a."decidedAt", a."warehouseId", ('stock/adjustments/' || a."id") AS "deepLink"
+      FROM "warehouse_stock_adjustments" a
+      WHERE a."status"::text = 'PENDING_APPROVAL' OR a."decidedBy" IS NOT NULL`, f, take));
   }
 }

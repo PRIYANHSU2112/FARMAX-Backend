@@ -17,6 +17,7 @@ const LINES = Joi.array()
   .min(1)
   .max(200);
 const TYPE = Joi.string().valid('PROCUREMENT', 'TRANSFER');
+const PRIORITY = Joi.string().valid('LOW', 'NORMAL', 'HIGH', 'URGENT');
 export const REQUEST_STATUSES = [
   'DRAFT',
   'PENDING_APPROVAL',
@@ -29,6 +30,7 @@ export const REQUEST_STATUSES = [
   'CLOSED',
 ] as const;
 
+export const kpisQuery = { querystring: Joi.object({ warehouseId: ID, month: MONTH }) };
 export const idParam = { params: Joi.object({ id: ID.required() }) };
 export const closeSchema = { ...idParam, body: Joi.object({ reason: REASON.required() }) };
 
@@ -58,6 +60,7 @@ export const createSchema = {
       otherwise: Joi.forbidden(),
     }),
     requiredBy: DATE.required(),
+    priority: PRIORITY.default('NORMAL'),
     periodMonth: MONTH,
     notes: NOTE,
     lines: LINES.required(),
@@ -71,6 +74,7 @@ export const updateSchema = {
     sourceWarehouseId: ID.allow(null),
     vendorId: ID.allow(null),
     requiredBy: DATE,
+    priority: PRIORITY,
     notes: NOTE,
     lines: LINES,
     expectedVersion: VERSION.required(),
@@ -83,6 +87,9 @@ export const listQuery = {
     status: Joi.string().valid(...REQUEST_STATUSES),
     type: TYPE,
     warehouseId: ID,
+    priority: PRIORITY,
+    mine: Joi.boolean().truthy('1').falsy('0').description('Only requests I raised'),
+    q: Joi.string().trim().min(2).max(20).description('Request or PO number'),
     ...PAGING,
   }),
 };
@@ -139,6 +146,7 @@ export const transfersQuery = {
     ),
     warehouseId: ID,
     direction: Joi.string().valid('in', 'out'),
+    type: Joi.string().valid('REFILL', 'MANUAL', 'RULE', 'ENGINE'),
     sourceWarehouseId: ID,
     destWarehouseId: ID,
     q: Joi.string().trim().max(20),
@@ -194,4 +202,34 @@ export const receiveSchema = {
     close: Joi.boolean().default(false),
     liableParty: Joi.string().valid('CARRIER', 'SOURCE', 'DESTINATION').default('CARRIER'),
   }),
+};
+
+// ── D-79 P6 internal (vendor-service, service token) ──
+
+export const fromSourceSchema = {
+  params: Joi.object({
+    sourceRef: Joi.string()
+      .pattern(/^vq:[0-9a-f-]{36}$/)
+      .required(),
+  }),
+  body: Joi.object({
+    vendorId: ID.required(),
+    destWarehouseId: ID.required(),
+    requiredBy: DATE.required(),
+    notes: NOTE,
+    createdBy: ID.required(),
+    lines: LINES.required(),
+  }),
+};
+export const vendorPosQuery = {
+  querystring: Joi.object({
+    vendorId: ID.required(),
+    status: Joi.string().valid(...REQUEST_STATUSES),
+    limit: Joi.number().integer().min(1).max(100).default(20),
+    cursor: ID,
+  }),
+};
+export const vendorPoQuery = {
+  ...idParam,
+  querystring: Joi.object({ vendorId: ID.required() }),
 };

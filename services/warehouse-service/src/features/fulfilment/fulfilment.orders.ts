@@ -107,6 +107,8 @@ export class FulfilmentOrders {
       pin?: string;
       from?: string;
       to?: string;
+      channel?: string;
+      held?: boolean;
     },
     p: Paging,
   ) {
@@ -124,6 +126,7 @@ export class FulfilmentOrders {
     ]);
     const page = toPageResult(rows, p, (r) => [r.placedAt.toISOString(), r.orderId], total);
     const whs = await this.names(page.items.flatMap((r) => r.warehouseIds));
+    const highValuePaise = await this.deps.fulfilmentSettings.get('fulfilment.highValuePaise', f.warehouseId ?? 'GLOBAL');
     const variants = new Map(
       (
         await this.deps.stockService.variantRows(
@@ -158,6 +161,9 @@ export class FulfilmentOrders {
           orderStatus: r.orderStatus,
           complianceStatus: r.complianceStatus,
           holdActive: r.holdActive,
+          channel: r.channel,
+          slaDueAt: r.slaDueAt,
+          priorityTag: r.priority ? 'PRIORITY' : Math.round(Number(r.grandTotal) * 100) >= highValuePaise ? 'HIGH_VALUE' : 'REGULAR',
           warehouses: r.warehouseIds.map((id) => whs.get(id) ?? { id, code: null, name: null }),
           shipmentStatuses: r.shipmentStatuses,
           needsAllocation: r.needsAllocation,

@@ -68,6 +68,7 @@ describe('route map', () => {
         '/admin/catalog/product-attributes',
         '/admin/catalog/compliance-profiles',
         '/admin/catalog/metrics',
+        '/admin/catalog/listing-suspensions',
       ].map((path) => ({
         prefix: '/v1' + path,
         upstream: 'http://product:3005',
@@ -290,8 +291,38 @@ describe('route map', () => {
         rewritePrefix: path,
       })),
       { prefix: '/v1/ads-service/health', upstream: 'http://ads:3019', rewritePrefix: '/health' },
-      { prefix: '/v1/admin/settlements', upstream: 'http://vendor:3020', rewritePrefix: '/admin/settlements' },
-      { prefix: '/v1/vendor-service/health', upstream: 'http://vendor:3020', rewritePrefix: '/health' },
+      {
+        prefix: '/v1/admin/settlements',
+        upstream: 'http://vendor:3020',
+        rewritePrefix: '/admin/settlements',
+      },
+      {
+        prefix: '/v1/vendor-service/health',
+        upstream: 'http://vendor:3020',
+        rewritePrefix: '/health',
+      },
+      ...[
+        '/vendor/consignments',
+        '/vendor/inventory',
+        '/vendor/expiry',
+        '/vendor/damage-incidents',
+      ].map((path) => ({
+        prefix: '/v1' + path,
+        upstream: 'http://warehouse:3014',
+        rewritePrefix: path,
+      })),
+      ...['/vendor/leads', '/vendor/reps', '/vendor/assisted-orders', '/field'].map((path) => ({
+        prefix: '/v1' + path,
+        upstream: 'http://call:3011',
+        rewritePrefix: path,
+      })),
+      ...['/vendor-applications', '/vendor', '/admin/vendors'].map((path) => ({
+        prefix: '/v1' + path,
+        upstream: 'http://vendor:3020',
+        rewritePrefix: path,
+        // D-79: onboarding rate limits are per client IP.
+        ...(path === '/vendor-applications' ? { forwardPeer: true } : {}),
+      })),
     ]);
   });
 

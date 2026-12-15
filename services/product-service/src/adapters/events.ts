@@ -19,6 +19,8 @@ export const PRODUCT_BINDINGS = [
   'inventory.availability_changed.v1',
   'pricing.price_changed.v1',
   'order.delivered.v1',
+  'vendor.profile_updated.v1',
+  'warehouse.vendor_supply_changed.v1',
 ];
 
 export type EventHandlerMap = Partial<
@@ -68,7 +70,11 @@ export class EventsRuntime {
       consumer: PRODUCT_QUEUE,
       runInTransaction,
       claim: claimInboxEvent,
-      handlers: { ...this.cradle.productEventHandlers, ...this.cradle.reviewEventHandlers },
+      handlers: {
+        ...this.cradle.productEventHandlers,
+        ...this.cradle.reviewEventHandlers,
+        ...this.cradle.vendorSupplyService.eventHandlers(),
+      },
     });
     this.consumer = new RabbitConsumer({
       url: config.RABBITMQ_URL,

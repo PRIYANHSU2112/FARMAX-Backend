@@ -1,5 +1,5 @@
 import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
-import { type StatsRange, istRange, sumCounts, toCounts } from '@farmx/common/stats';
+import { type StatsRange, istRange, istToday, sumCounts, toCounts } from '@farmx/common/stats';
 import { NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { RunInTransaction, Tx } from '@farmx/database';
 
@@ -655,6 +655,7 @@ export class CoasService {
     const batches = await projectionsService.batches(
       page.flatMap((c) => (c.batchId === null ? [] : [c.batchId])),
     );
+    const variants = await projectionsService.variants([...batches.values()].map((b) => b.variantId));
     return {
       items: page.map((c) => ({
         id: c.id,
@@ -670,9 +671,87 @@ export class CoasService {
         validUntil: ymd(c.validUntil),
         validity: this.validity(c),
         version: c.version,
+        ...this.productOf(c.batchId === null ? undefined : batches.get(c.batchId), variants),
       })),
       nextCursor: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null,
       limit: q.limit,
+    };
+  }
+
+  /** D-78 C50: product + manufacturer of a list row (null when the batch is not linked yet). */
+  private productOf(
+    b: { variantId: string; vendorName: string | null } | undefined,
+    variants: Map<string, { sku: string; name: string; brandName: string | null }>,
+  ) {
+    const v = b === undefined ? undefined : variants.get(b.variantId);
+    return {
+      product: v === undefined ? null : { sku: v.sku, name: v.name },
+      manufacturer: v?.brandName ?? b?.vendorName ?? null,
+    };
+  }
+
+  /**
+   * D-78 N23: QC dashboard. Cards, approved / rejected per day, verdict mix of certificates
+   * created in the range, and the open workflow. byCategory and openIncidents: no category
+   * projection / incident model in quality-service yet → null (Future).
+   */
+  async dashboard(caller: Caller, q: StatsRange & { warehouseId?: string }) {
+    const { projectionsService, samplesService, releaseService } = this.deps;
+    if (q.warehouseId !== undefined) requireAt(caller, 'quality.view', q.warehouseId, 'Warehouse');
+    const scope = q.warehouseId === undefined ? caller.access.scope('quality.view') : [q.warehouseId];
+    const whs = scope === 'ALL' ? undefined : [...scope];
+    const batchIds = whs === undefined ? undefined : await projectionsService.batchIdsInWarehouses(whs);
+    const range = istRange(q);
+    const yearStart = new Date(`${istToday().slice(0, 4)}-01-01T00:00:00.000+05:30`);
+    const [samples, states, recallsYtd, mix, trendRows, inReview, approvedBatches, quarantined] =
+      await Promise.all([
+        samplesService.statusCounts(whs),
+        releaseService.stateCounts(batchIds),
+        releaseService.recallsSince(yearStart, batchIds),
+        this.repo.verdictMix(range, batchIds),
+        this.repo.reviewTrend(range, batchIds),
+        this.repo.countIn('RESULTS_ENTERED', batchIds),
+        this.repo.approvedBatches(batchIds),
+        releaseService.quarantinedBatchIds(batchIds),
+      ]);
+    // shortcut: units RECEIVED of quarantined batches (live stock lives in warehouse-service), upgrade with a stock projection.
+    const quarantineUnits = await projectionsService.unitsOf(quarantined, whs);
+    const byDay = new Map<string, { approved: number; rejected: number }>();
+    for (let t = Date.parse(q.from); t <= Date.parse(q.to); t += DAY)
+      byDay.set(new Date(t).toISOString().slice(0, 10), { approved: 0, rejected: 0 });
+    for (const r of trendRows) {
+      const d = byDay.get(r.day);
+      if (d !== undefined) d[r.status === 'APPROVED' ? 'approved' : 'rejected'] += r.n;
+    }
+    const trend = [...byDay].map(([day, v]) => ({ day, ...v }));
+    const totalBatches = [...states.values()].reduce((a, n) => a + n, 0);
+    const mixTotal = [...mix.values()].reduce((a, n) => a + n, 0);
+    const s = (...st: string[]) => st.reduce((a, k) => a + (samples.get(k) ?? 0), 0);
+    return {
+      from: q.from,
+      to: q.to,
+      kpis: {
+        underQc: states.get('PENDING') ?? 0,
+        approved: trend.reduce((a, d) => a + d.approved, 0),
+        quarantineUnits,
+        // shortcut: batches with an approved COA ÷ batches with a QA state, capped at 100.
+        docsCompletePct:
+          totalBatches === 0 ? null : Math.min(100, Math.round((approvedBatches / totalBatches) * 1000) / 10),
+        openIncidents: null,
+        recallsYtd,
+      },
+      trend,
+      resultMix: (['PASS', 'FAIL', 'PENDING'] as const).map((verdict) => {
+        const count = mix.get(verdict) ?? 0;
+        return { verdict, count, pct: mixTotal === 0 ? 0 : Math.round((count / mixTotal) * 1000) / 10 };
+      }),
+      workflow: {
+        received: s('PENDING'),
+        sampling: s('COLLECTED'),
+        testing: s('SENT', 'ACKNOWLEDGED', 'TESTING', 'RESULTS_RECEIVED'),
+        review: inReview,
+      },
+      byCategory: null,
     };
   }
 

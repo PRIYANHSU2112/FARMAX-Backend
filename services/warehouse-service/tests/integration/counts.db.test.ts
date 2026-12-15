@@ -252,4 +252,69 @@ describe.skipIf(DB_URL === undefined)('D-74 cycle count against Postgres', () =>
     expect(stale.statusCode).toBe(409);
     expect(errorOf(stale).details).toMatchObject({ reason: 'COUNT_STALE' });
   });
+
+  it('D-78: count team, pause / resume, planner KPIs, page list and SKU history', async () => {
+    interface Team extends Count {
+      counters: { id: string }[];
+      paused: boolean;
+      itemsToCount: number | null;
+    }
+    const base = { warehouseId: W, countType: 'BIN', scope: { binIds: [bin.R3] }, blind: false, dueAt: new Date(Date.now() - 3_600_000).toISOString() };
+    const bad = await call(app, 'POST', '/wms/counts', mgr, { ...base, counterIds: [c1, superAdmin] }, idem());
+    expect(errorOf(bad).details).toMatchObject({ reason: 'NOT_A_MEMBER' });
+    const made = await call(app, 'POST', '/wms/counts', mgr, { ...base, counterIds: [c1] }, idem());
+    expect(made.statusCode, made.body).toBe(201);
+    const x = data<Team>(made);
+    expect(x.counters.map((c) => c.id)).toEqual([c1]);
+    expect(x.itemsToCount).toBeNull();
+    // c2 is not on the team yet: pause is refused (404); the manager adds c2.
+    expect((await call(app, 'POST', `/wms/counts/${x.id}/freeze`, mgr, {})).statusCode).toBe(200);
+    const np = await call(app, 'POST', `/wms/counts/${x.id}/pause`, c2, { reason: 'Shift break' });
+    expect(np.statusCode, np.body).toBe(404); // not on the team, no counts.manage: hidden like any other warehouse
+    const team = data<Team>(await call(app, 'POST', `/wms/counts/${x.id}/assign`, mgr, { counterIds: [c1, c2] }));
+    expect(team.counters.map((c) => c.id)).toEqual([c1, c2]);
+    expect(team.itemsToCount).toBeGreaterThanOrEqual(1);
+
+    const lines = await linesOf(x.id, mgr);
+    const save = (as: string) => call(app, 'PUT', `/wms/counts/${x.id}/progress`, as, { lines: lines.map((l) => ({ lineId: l.id, countedQty: l.systemQty ?? 0 })) });
+    expect((await save(c2)).statusCode).toBe(200);
+    // Two pauses at once: both succeed, one audit row.
+    const [p1, p2] = await Promise.all([
+      call(app, 'POST', `/wms/counts/${x.id}/pause`, c2, { reason: 'Shift break' }),
+      call(app, 'POST', `/wms/counts/${x.id}/pause`, c1, { reason: 'Shift break' }),
+    ]);
+    expect([p1.statusCode, p2.statusCode]).toEqual([200, 200]);
+    expect(await db().wmsAuditLog.count({ where: { targetId: x.id, action: 'count.paused' } })).toBe(1);
+    expect(data<Team>(p1).paused).toBe(true);
+    expect(errorOf(await save(c1)).details).toMatchObject({ reason: 'COUNT_PAUSED' });
+    const sub = (key: Record<string, string>) =>
+      call(app, 'POST', `/wms/counts/${x.id}/submit`, c2, { lines: lines.map((l) => ({ lineId: l.id, countedQty: (l.systemQty ?? 0) - 1 })) }, key);
+    expect(errorOf(await sub(idem())).details).toMatchObject({ reason: 'COUNT_PAUSED' });
+
+    const k = data<{ paused: number; overdue: number; totalUnits: number; delta: { basis: string } }>(await call(app, 'GET', `/wms/counts/kpis?warehouseId=${W}`, mgr));
+    expect(k.paused).toBe(1);
+    expect(k.overdue).toBeGreaterThanOrEqual(1);
+    expect(k.totalUnits).toBeGreaterThan(0);
+    expect(k.delta.basis).toBe('PREVIOUS_PERIOD');
+
+    expect(data<Team>(await call(app, 'POST', `/wms/counts/${x.id}/resume`, c1)).paused).toBe(false);
+    expect(data<Count>(await sub(idem())).status).toBe('VARIANCE');
+
+    const page = await call(app, 'GET', `/wms/counts?warehouseId=${W}&page=1&limit=1&status=VARIANCE,PENDING_APPROVAL,SCHEDULED,FROZEN,IN_PROGRESS,RECOUNT`, mgr);
+    expect(page.statusCode, page.body).toBe(200);
+    const meta = (JSON.parse(page.body) as { meta: { total: number; page: number } }).meta;
+    expect(meta.page).toBe(1);
+    expect(meta.total).toBeGreaterThanOrEqual(1);
+    expect(data<unknown[]>(await call(app, 'GET', `/wms/counts?warehouseId=${W}&zoneId=${randomUUID()}`, mgr))).toHaveLength(0);
+    expect((await call(app, 'GET', `/wms/counts?warehouseId=${W}&page=1&cursor=abc`, mgr)).statusCode).toBe(422);
+
+    const hist = data<{ countId: string; systemQty: number; countedQty: number; variance: number; countedBy: { id: string } }[]>(
+      await call(app, 'GET', `/wms/stock/products/${A}/counts?warehouseId=${W}`, mgr),
+    );
+    const row = hist.find((h) => h.countId === x.id);
+    expect(row).toBeDefined();
+    expect(row?.variance).toBe((row?.countedQty ?? 0) - (row?.systemQty ?? 0));
+    expect(row?.variance).toBeLessThan(0);
+    expect(row?.countedBy.id).toBe(c2);
+  });
 });

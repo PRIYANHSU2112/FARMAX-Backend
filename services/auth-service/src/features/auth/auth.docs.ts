@@ -34,7 +34,7 @@ const mfaChallengeSchema = Joi.object({
   challengeId: Joi.string().description(
     'Send with the code to POST /auth/mfa/verify (5 min, 5 attempts)',
   ),
-  methods: Joi.array().items(Joi.string().valid('totp', 'recovery_code')),
+  methods: Joi.array().items(Joi.string().valid('totp', 'sms', 'recovery_code')),
   expiresIn: Joi.number().integer().example(300),
 }).meta({ className: 'MfaChallenge' });
 
@@ -143,6 +143,26 @@ export const AUTH_DOCS = {
       example: ok(exampleTokens),
     },
     errors: [401, 403, 422],
+  },
+  mfaSmsSend: {
+    tag: AUTH_TAG,
+    summary: 'Admin login — send an SMS code (vendor accounts)',
+    description:
+      'D-79 #6. Texts a 6-digit code for an open MFA challenge to the account mobile. Vendor accounts with a mobile number only (staff keep the authenticator). Verify with /auth/mfa/verify and \`method: sms\`.',
+    public: true,
+    rateLimit: '10 per IP per 15 min; 30 s resend cooldown',
+    requestExample: { challengeId: 'q2V1cW9hZ0p6dWV4b3F4bW9zZ2F3bGJx' },
+    success: {
+      status: 200,
+      description: 'Sent',
+      data: Joi.object({
+        sent: Joi.boolean(),
+        phone: Joi.string().example('+91******3210'),
+        expiresIn: Joi.number(),
+        resendAfter: Joi.number(),
+      }),
+    },
+    errors: [401, 403, 422, 429],
   },
   refresh: {
     tag: AUTH_TAG,

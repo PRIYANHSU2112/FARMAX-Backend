@@ -129,6 +129,8 @@ model Promotion {
   isMemberOnly          Boolean            @default(false)
   /// Listed on the public offers page (GET /v1/orders/offers/public) before login.
   isPublic              Boolean            @default(false)
+  /// D-79 P8: set when another service owns it (vendor liquidation `liq:<programmeId>`); one promotion per source
+  sourceRef             String?            @unique @db.VarChar(60)
   version               Int                @default(0)
   createdByUserId       String             @db.Uuid
   updatedByUserId       String             @db.Uuid

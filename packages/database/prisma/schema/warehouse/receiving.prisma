@@ -91,6 +91,16 @@ model WmsReceiving {
   grnPostedAt       DateTime?
   grnPostedBy       String?            @db.Uuid
   grnKey            String?            @unique @db.VarChar(64)
+  /// D-78 (D3) GRN approval: submitted → an approver posts the GRN or sends it back with a note.
+  grnSubmittedAt        DateTime?
+  grnSubmittedBy        String?   @db.Uuid
+  grnApprovalTier       Int?      @db.SmallInt
+  grnRequiredPermission String?   @db.VarChar(60)
+  grnRejectedAt         DateTime?
+  grnRejectedBy         String?   @db.Uuid
+  grnRejectionNote      String?   @db.VarChar(500)
+  /// D-78 inspection evidence (photos, COA): media ids.
+  inspectionMediaIds    String[]  @default([]) @db.Uuid
   cancelledAt       DateTime?
   cancelledBy       String?            @db.Uuid
   cancelReason      String?            @db.VarChar(500)
@@ -123,6 +133,8 @@ model WmsReceivingLine {
   vendorId         String?       @db.Uuid
   mediaIds         String[]      @default([]) @db.Uuid
   remarks          String?       @db.VarChar(500)
+  /// D-78 product temperature read at receiving (cold chain), °C.
+  tempC            Decimal?      @db.Decimal(5, 1)
   /// The CN line this became at confirm.
   receiptId        String?       @db.Uuid
   receiptLineNo    Int?
@@ -131,6 +143,19 @@ model WmsReceivingLine {
 
   @@id([receivingId, lineNo])
   @@map("warehouse_receiving_lines")
+}
+
+/// D-78 (D3) comment thread of a receiving / its GRN approval (append-only).
+model WmsReceivingComment {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  receivingId String   @db.Uuid
+  warehouseId String   @db.Uuid
+  body        String   @db.VarChar(1000)
+  createdBy   String   @db.Uuid
+  createdAt   DateTime @default(now())
+
+  @@index([receivingId, createdAt])
+  @@map("warehouse_receiving_comments")
 }
 
 /// Blind-count scans (append-only; a void marks the row, never deletes it). `id` = client scanId.

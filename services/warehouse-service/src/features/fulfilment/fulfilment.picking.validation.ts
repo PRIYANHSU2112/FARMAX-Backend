@@ -19,6 +19,10 @@ export const idParams = { params: Joi.object({ id: ID.required() }) };
 export const taskParams = { params: Joi.object({ taskId: ID.required() }) };
 export const whQuery = { querystring: Joi.object({ warehouseId: ID, fresh: Joi.boolean().default(false) }) };
 
+const YMD = Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/);
+/** D-78 C36 */
+export const pnpQuery = { querystring: Joi.object({ warehouseId: ID, fresh: Joi.boolean().default(false), from: YMD, to: YMD }) };
+
 export const pickScan = {
   ...idParams,
   body: Joi.object({

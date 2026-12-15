@@ -10,6 +10,9 @@ export const APPROVAL_SUBJECTS = [
   'RESTOCK',
   'WRITE_OFF',
   'TRANSFER_CLAIM',
+  // D-78 (D3, D4)
+  'GRN',
+  'LABEL_REPRINT',
 ] as const;
 export type ApprovalSubject = (typeof APPROVAL_SUBJECTS)[number];
 
@@ -21,6 +24,8 @@ export const APPROVER_PERMISSIONS = [
   'receiving.debit_note_approve',
   'inventory.restock_approve',
   'inventory.write_off',
+  'receiving.grn_approve',
+  'labels.reprint_approve',
 ] as const;
 
 export const MAX_TIERS = 5;
@@ -103,6 +108,26 @@ export const DEFAULT_TIERS: Record<ApprovalSubject, readonly Tier[]> = {
     },
   ],
   // D-77 W12.10: transit loss / damage moves stock out of IN_TRANSIT.
+  GRN: [
+    {
+      tier: 1,
+      minUnits: null,
+      minPct: null,
+      minValue: null,
+      permission: 'receiving.grn_approve',
+      label: 'Receiving admin',
+    },
+  ],
+  LABEL_REPRINT: [
+    {
+      tier: 1,
+      minUnits: null,
+      minPct: null,
+      minValue: null,
+      permission: 'labels.reprint_approve',
+      label: 'Label admin',
+    },
+  ],
   TRANSFER_CLAIM: [
     {
       tier: 1,

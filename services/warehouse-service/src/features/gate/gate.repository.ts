@@ -1,5 +1,5 @@
 import { type Tx, withPrismaErrors } from '@farmx/database';
-import { type Prisma } from '@farmx/database/client';
+import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
 import type { EntryStatus } from './gate.rules.js';
@@ -101,6 +101,8 @@ const INSIDE = [
 ] as const;
 
 /** Only place that touches the gate tables (shipments, entries, weighments, documents, passes). */
+import { type InboxFilter, type InboxRow, inboxSql } from '../approvals/index.js';
+
 export class GateRepository {
   private readonly db: Cradle['db'];
 
@@ -216,6 +218,7 @@ export class GateRepository {
     f: ShipmentFilters,
     after: { etaAt: Date; id: string } | null,
     limit: number,
+    offset: number | null = null,
   ): Promise<ShipmentListRow[]> {
     const where = this.shipmentWhere(f);
     return withPrismaErrors(() =>
@@ -237,7 +240,32 @@ export class GateRepository {
         select: SHIPMENT_LIST,
         orderBy: [{ etaAt: 'asc' }, { id: 'asc' }],
         take: limit + 1,
+        ...(offset === null ? {} : { skip: offset }),
       }),
+    );
+  }
+
+  /** D-78 dock board card: vehicle, units and SKU count of some shipments. */
+  shipmentLoads(ids: readonly string[]) {
+    if (ids.length === 0) return Promise.resolve([]);
+    return withPrismaErrors(() =>
+      this.db.wmsInboundShipment.findMany({
+        where: { id: { in: [...new Set(ids)] } },
+        select: {
+          id: true,
+          vehicleRegNo: true,
+          plannedVehicleRegNo: true,
+          totalUnits: true,
+          _count: { select: { lines: true } },
+        },
+      }),
+    );
+  }
+
+  /** D-78 numbered pages: rows matching the table filters (capped). */
+  countShipments(f: ShipmentFilters): Promise<number> {
+    return withPrismaErrors(() =>
+      this.db.wmsInboundShipment.count({ where: this.shipmentWhere(f), take: 10_001 }),
     );
   }
 
@@ -458,6 +486,69 @@ export class GateRepository {
     );
   }
 
+  /**
+   * D-78 weighbridge history: weighed entries of a warehouse by arrival time, newest first
+   * (index warehouseId, arrivedAt). Keyset (arrivedAt, id) or `offset` for numbered pages.
+   */
+  private weighedWhere(f: {
+    warehouseId: string;
+    from: Date;
+    to: Date;
+    regNo?: string;
+  }): Prisma.WmsGateEntryWhereInput {
+    return {
+      warehouseId: f.warehouseId,
+      arrivedAt: { gte: f.from, lt: f.to },
+      grossKg: { not: null },
+      ...(f.regNo === undefined ? {} : { vehicleRegNo: { contains: f.regNo } }),
+    };
+  }
+
+  weighedEntries(
+    f: { warehouseId: string; from: Date; to: Date; regNo?: string },
+    after: { at: Date; id: string } | null,
+    limit: number,
+    offset: number | null,
+  ): Promise<EntryRow[]> {
+    return withPrismaErrors(() =>
+      this.db.wmsGateEntry.findMany({
+        where: {
+          AND: [
+            this.weighedWhere(f),
+            after === null
+              ? {}
+              : {
+                  OR: [
+                    { arrivedAt: { lt: after.at } },
+                    { arrivedAt: after.at, id: { lt: after.id } },
+                  ],
+                },
+          ],
+        },
+        orderBy: [{ arrivedAt: 'desc' }, { id: 'desc' }],
+        take: limit + 1,
+        ...(offset === null ? {} : { skip: offset }),
+      }),
+    );
+  }
+
+  countWeighedEntries(f: { warehouseId: string; from: Date; to: Date; regNo?: string }) {
+    return withPrismaErrors(() =>
+      this.db.wmsGateEntry.count({ where: this.weighedWhere(f), take: 10_001 }),
+    );
+  }
+
+  /** The ACTIVE readings of some entries (slip no, method, operator). */
+  activeWeighments(gateEntryIds: readonly string[]): Promise<WeighmentRow[]> {
+    if (gateEntryIds.length === 0) return Promise.resolve([]);
+    return withPrismaErrors(() =>
+      this.db.wmsWeighment.findMany({
+        where: { gateEntryId: { in: [...gateEntryIds] }, status: 'ACTIVE' },
+        orderBy: { capturedAt: 'asc' },
+      }),
+    );
+  }
+
   heldEntries(warehouseId: string, limit: number): Promise<EntryRow[]> {
     return withPrismaErrors(() =>
       this.db.wmsGateEntry.findMany({
@@ -468,14 +559,57 @@ export class GateRepository {
     );
   }
 
-  /** D-74 W5.05a live register: entries in given statuses + per-status counts (index warehouseId, status). */
-  async liveEntries(warehouseId: string, statuses: readonly string[], limit: number) {
-    const [rows, counts] = await Promise.all([
+  /**
+   * D-74 W5.05a live register: entries in given statuses + per-status counts (index warehouseId,
+   * status). D-78: `statuses` null = the CLEARED tab (gate-approved since `clearedSince`; the
+   * arrival bound keeps it on the (warehouseId, arrivedAt) index), free-text `q` (vehicle, entry
+   * no, or the shipment's search text) and numbered pages.
+   */
+  async liveEntries(
+    warehouseId: string,
+    f: { statuses: readonly string[] | null; clearedSince: Date; q?: string },
+    limit: number,
+    offset = 0,
+  ) {
+    const cleared: Prisma.WmsGateEntryWhereInput = {
+      warehouseId,
+      approvedAt: { gte: f.clearedSince },
+      arrivedAt: { gte: new Date(f.clearedSince.getTime() - 3 * 86_400_000) },
+      status: { notIn: ['REJECTED', 'CANCELLED'] },
+    };
+    const term = (f.q ?? '').trim();
+    const matches =
+      term === ''
+        ? null
+        : await withPrismaErrors(() =>
+            this.db.wmsInboundShipment.findMany({
+              where: { warehouseId, searchText: { contains: term.toLowerCase() } },
+              select: { id: true },
+              orderBy: { etaAt: 'desc' },
+              take: 200,
+            }),
+          );
+    const where: Prisma.WmsGateEntryWhereInput = {
+      AND: [
+        f.statuses === null ? cleared : { warehouseId, status: { in: f.statuses as never } },
+        matches === null
+          ? {}
+          : {
+              OR: [
+                { vehicleRegNo: { contains: term.toUpperCase().replaceAll(/[^A-Z0-9]/g, '') } },
+                { entryNo: { contains: term.toUpperCase() } },
+                { shipmentId: { in: matches.map((m) => m.id) } },
+              ],
+            },
+      ],
+    };
+    const [rows, counts, total, clearedCount] = await Promise.all([
       withPrismaErrors(() =>
         this.db.wmsGateEntry.findMany({
-          where: { warehouseId, status: { in: statuses as never } },
-          orderBy: { arrivedAt: 'desc' },
+          where,
+          orderBy: [{ arrivedAt: 'desc' }, { id: 'desc' }],
           take: limit,
+          skip: offset,
         }),
       ),
       withPrismaErrors(() =>
@@ -488,15 +622,25 @@ export class GateRepository {
           _count: { _all: true },
         }),
       ),
+      withPrismaErrors(() => this.db.wmsGateEntry.count({ where, take: 10_001 })),
+      withPrismaErrors(() => this.db.wmsGateEntry.count({ where: cleared, take: 10_001 })),
     ]);
     const heads = await withPrismaErrors(() =>
       this.db.wmsInboundShipment.findMany({
         where: { id: { in: [...new Set(rows.map((r) => r.shipmentId))] } },
-        select: { id: true, shipmentNo: true, vendorName: true, restockRequestNo: true },
+        select: {
+          id: true,
+          shipmentNo: true,
+          vendorName: true,
+          restockRequestNo: true,
+          asnId: true,
+        },
       }),
     );
     return {
       rows,
+      total,
+      clearedCount,
       heads: new Map(heads.map((h) => [h.id, h])),
       counts: new Map(counts.map((c) => [c.status as string, c._count._all])),
     };
@@ -526,6 +670,24 @@ export class GateRepository {
         where: { shipmentId },
         orderBy: [{ uploadedAt: 'asc' }, { id: 'asc' }],
       }),
+    );
+  }
+
+  /** D-78 receiving lists: purpose + documents of many shipments (two queries, not 2 per row). */
+  shipmentPurposes(ids: readonly string[]) {
+    if (ids.length === 0) return Promise.resolve([]);
+    return withPrismaErrors(() =>
+      this.db.wmsInboundShipment.findMany({
+        where: { id: { in: [...new Set(ids)] } },
+        select: { id: true, warehouseId: true, purpose: true },
+      }),
+    );
+  }
+
+  documentsOfMany(shipmentIds: readonly string[]): Promise<DocumentRow[]> {
+    if (shipmentIds.length === 0) return Promise.resolve([]);
+    return withPrismaErrors(() =>
+      this.db.wmsGateDocument.findMany({ where: { shipmentId: { in: [...new Set(shipmentIds)] } } }),
     );
   }
 
@@ -875,5 +1037,14 @@ export class GateRepository {
       where: { id },
       data: { ...data, driverLicenceNo: null, piiRedactedAt: new Date() },
     });
+  }
+
+  /** D-78 N03: the caller's requests in the approvals inbox. */
+  inboxRows(f: InboxFilter, take: number): Promise<InboxRow[]> {
+    return this.db.$queryRaw<InboxRow[]>(inboxSql(Prisma.sql`SELECT 'GATE_OVERRIDE'::text AS subject, w."id", COALESCE(w."slipNo", left(w."id"::text, 8)) AS "refNo",
+        'Weighbridge override'::text AS title, w."capturedBy" AS "requestedBy", w."capturedAt" AS "requestedAt",
+        (CASE w."status"::text WHEN 'PENDING_APPROVAL' THEN 'PENDING' ELSE 'REJECTED' END) AS status,
+        NULL::timestamp AS "decidedAt", w."warehouseId", ('gate/entries/' || w."gateEntryId") AS "deepLink"
+      FROM "warehouse_weighments" w WHERE w."status"::text IN ('PENDING_APPROVAL', 'REJECTED')`, f, take));
   }
 }

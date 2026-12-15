@@ -271,6 +271,9 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
     DATABASE_URL: DB_URL,
     DB_POOL_SIZE: '10',
     INTERNAL_SERVICE_TOKEN: INTERNAL_TOKEN,
+    // D-78 D11: test-only key.
+    WAREHOUSE_BANK_KEYS: 'it:'+Buffer.alloc(32, 7).toString('base64'),
+    WAREHOUSE_BANK_KID: 'it',
   });
   app.diContainer.register({
     redis: asValue(memoryRedis() as never),
@@ -281,6 +284,11 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
     authClient: asValue({
       contacts: (ids: string[]) => Promise.resolve(new Map(ids.map((id) => [id, contactOf(id)]))),
       requireStaffUser: (id: string) => Promise.resolve(contactOf(id)),
+      panelProfile: () =>
+        Promise.resolve({
+          employeeCode: 'EMP-0001',
+          preferences: { defaultWarehouseId: null, language: 'en', timezone: 'Asia/Kolkata', dateFormat: 'DD/MM/YYYY', version: 0 },
+        }),
       verifyStepUp: (_userId: string, code: string) =>
         Promise.resolve({ valid: code === '123456', locked: false }),
       // D-67 driver-app logins: one auth user per phone (a second driver with it → APP_ACCOUNT_IN_USE).

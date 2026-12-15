@@ -94,6 +94,15 @@ export interface LabelFace {
   qty: number;
   uom: string | null;
   gs1: string | null;
+  /** D-78 content options: batch / expiry line off; one extra line (cold tag, vendor / GRN). */
+  hideBatch?: boolean;
+  extra?: string | null;
+}
+
+export interface LabelContent {
+  batchExpiry: boolean;
+  coldTag: boolean;
+  vendorGrnRef: boolean;
 }
 
 export interface PrintSettings {
@@ -103,7 +112,26 @@ export interface PrintSettings {
   defaultFormat: 'PDF' | 'ZPL';
   printers: { id: string; name: string; format: 'PDF' | 'ZPL' }[];
   defaultPrinterId: string | null;
+  /** D-78 C19: what the label shows, a label size per level, and the D14 timing rule. */
+  content: LabelContent;
+  templates: Partial<Record<Level, { widthMm: number; heightMm: number }>>;
+  /** Labels of a consignment print only after its GRN is posted (reprints are not affected). */
+  printAfterGrn: boolean;
 }
+
+/** PUT body of the print settings (`content` may be partial). */
+export type PrintSettingsInput = Partial<Omit<PrintSettings, 'content'>> & { content?: Partial<LabelContent> };
+
+/** Label size of a level: its template, else the default size. */
+export const sizeOf = (s: PrintSettings, level: Level) =>
+  s.templates[level] ?? { widthMm: s.widthMm, heightMm: s.heightMm };
+
+/** Stored print settings over the defaults (`content` merges key by key). */
+export const printSettings = (stored: Partial<PrintSettings> | undefined): PrintSettings => ({
+  ...DEFAULT_PRINT,
+  ...(stored ?? {}),
+  content: { ...DEFAULT_PRINT.content, ...(stored?.content ?? {}) },
+});
 
 export const DEFAULT_PRINT: PrintSettings = {
   widthMm: 50,
@@ -112,6 +140,9 @@ export const DEFAULT_PRINT: PrintSettings = {
   defaultFormat: 'PDF',
   printers: [],
   defaultPrinterId: null,
+  content: { batchExpiry: true, coldTag: false, vendorGrnRef: false },
+  templates: {},
+  printAfterGrn: true,
 };
 
 const zplText = (s: string | null | undefined): string => (s ?? '').replace(/[\^~\\]/g, ' ').slice(0, 60);
@@ -120,25 +151,27 @@ const ymd = (d: Date | null) => (d === null ? '' : d.toISOString().slice(0, 10))
 /** One ZPL label per face (QR = the code only; no PII). */
 export function renderZpl(faces: readonly LabelFace[], s: PrintSettings): string {
   const dots = (mm: number) => Math.round((mm / 25.4) * s.dpi);
-  const w = dots(s.widthMm);
-  const h = dots(s.heightMm);
-  const qr = Math.max(2, Math.min(6, Math.floor(h / 60)));
-  const x = Math.round(h * 0.95);
   return faces
-    .map((f) =>
-      [
+    .map((f) => {
+      const size = sizeOf(s, f.level);
+      const w = dots(size.widthMm);
+      const h = dots(size.heightMm);
+      const qr = Math.max(2, Math.min(6, Math.floor(h / 60)));
+      const x = Math.round(h * 0.95);
+      return [
         '^XA',
         `^PW${w}^LL${h}^CI28`,
         `^FO10,10^BQN,2,${qr}^FDQA,${zplText(f.code)}^FS`,
         `^FO${x},12^A0N,22,22^FD${zplText(f.code)}^FS`,
         `^FO${x},40^A0N,18,18^FD${zplText(f.level === 'UNIT' ? f.sku : `${f.level} x${f.qty} ${f.uom ?? ''}`)}^FS`,
-        `^FO${x},62^A0N,18,18^FDB:${zplText(f.batchNo)} E:${ymd(f.expiry)}^FS`,
+        f.hideBatch === true ? '' : `^FO${x},62^A0N,18,18^FDB:${zplText(f.batchNo)} E:${ymd(f.expiry)}^FS`,
         f.gs1 === null ? '' : `^FO${x},84^A0N,16,16^FD${zplText(f.gs1)}^FS`,
+        f.extra == null || f.extra === '' ? '' : `^FO${x},104^A0N,16,16^FD${zplText(f.extra)}^FS`,
         '^XZ',
       ]
         .filter((l) => l !== '')
-        .join('\n'),
-    )
+        .join('\n');
+    })
     .join('\n');
 }
 

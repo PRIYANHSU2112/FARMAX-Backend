@@ -1,9 +1,10 @@
 import { AppError, ConflictError, ErrorCode, NotFoundError, ValidationError } from '@farmx/common/errors';
+import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
 import type { Caller } from '../../middleware/guards.js';
-import { csvCell, decodeCursor, encodeCursor } from '../../middleware/paging.js';
-import { istRange } from '../../middleware/range.js';
+import { csvCell, decodeCursor, encodeCursor, offsetOf } from '../../middleware/paging.js';
+import { istRange, istToday } from '../../middleware/range.js';
 import type { UnitLabelRow } from '../stock/index.js';
 import { renderLabelsPdf } from './labels.pdf.js';
 import type { LabelRow, PrintJobRow } from './labels.repository.js';
@@ -25,6 +26,8 @@ export interface PrintInput {
   onlyUnsent?: boolean;
   format?: 'PDF' | 'ZPL';
   printerId?: string;
+  /** D-78: copies of every label in the file (1–5). */
+  copies?: number;
 }
 
 export interface ReprintInput {
@@ -32,6 +35,7 @@ export interface ReprintInput {
   reason: string;
   format?: 'PDF' | 'ZPL';
   printerId?: string;
+  copies?: number;
   /** Relabel WRONG_DATA: the new code's first print (no reprintOf). */
   firstPrint?: boolean;
 }
@@ -49,6 +53,7 @@ export class LabelsPrint {
       | 'labelsRepository'
       | 'labelsService'
       | 'stockUnits'
+      | 'stockInbound'
       | 'stockService'
       | 'stockSettings'
       | 'warehousesService'
@@ -65,19 +70,36 @@ export class LabelsPrint {
 
   async settings(caller: Caller, warehouseId: string | undefined) {
     if (warehouseId !== undefined) await this.deps.warehousesService.requireVisible(caller, warehouseId, 'inventory.view');
+    return this.stored(warehouseId);
+  }
+
+  /** The settings without an access check (print jobs made for an approved request). */
+  private async stored(warehouseId: string | undefined) {
     const s = await this.deps.stockSettings.raw(['labels.print', 'labels.verifyRequired'], warehouseId ?? 'GLOBAL');
     return {
       scope: warehouseId ?? 'GLOBAL',
-      print: { ...R.DEFAULT_PRINT, ...((s.get('labels.print') as Partial<R.PrintSettings> | undefined) ?? {}) },
+      print: R.printSettings(s.get('labels.print') as Partial<R.PrintSettings> | undefined),
       verifyRequired: (s.get('labels.verifyRequired') as boolean | undefined) ?? true,
     };
   }
 
-  async setSettings(caller: Caller, warehouseId: string | undefined, input: { print?: Partial<R.PrintSettings>; verifyRequired?: boolean }) {
+  /** D-78 (D14): with `printAfterGrn` on, first prints wait for the GRN of their consignment. */
+  private async requireGrn(warehouseId: string, receiptIds: readonly string[]) {
+    if (receiptIds.length === 0 || !(await this.stored(warehouseId)).print.printAfterGrn) return;
+    const open = (await this.deps.stockInbound.cnHeads(receiptIds)).filter((h) => h.grnNo === null);
+    if (open.length > 0)
+      throw conflict('GRN_NOT_POSTED', 'Labels print after the GRN is posted', { cnNos: open.map((h) => h.cnNo) });
+  }
+
+  async setSettings(caller: Caller, warehouseId: string | undefined, input: { print?: R.PrintSettingsInput; verifyRequired?: boolean }) {
     if (warehouseId !== undefined) await this.deps.warehousesService.requireVisible(caller, warehouseId, 'labels.manage');
     else if (!caller.access.isGlobal('labels.manage')) throw new NotFoundError('Warehouse');
     const before = await this.settings(caller, warehouseId);
-    const print = { ...before.print, ...(input.print ?? {}) };
+    const print: R.PrintSettings = {
+      ...before.print,
+      ...(input.print ?? {}),
+      content: { ...before.print.content, ...(input.print?.content ?? {}) },
+    };
     if (print.defaultPrinterId !== null && !print.printers.some((p) => p.id === print.defaultPrinterId))
       throw new ValidationError([{ path: 'body.print.defaultPrinterId', message: 'must be one of printers[].id' }]);
     await this.deps.runInTransaction(async (tx) => {
@@ -105,14 +127,17 @@ export class LabelsPrint {
     let codes: string[];
     let labelJobId: string | null = input.labelJobId ?? null;
     let receiptId: string | null = input.receiptId ?? null;
+    let receiptIds: string[];
     if (input.codes !== undefined) {
       codes = [...new Set(input.codes.map((c) => c.trim().toUpperCase()))];
       const found = await this.check(codes, input.warehouseId, false);
+      receiptIds = found.receiptIds;
       labelJobId ??= found.jobIds.length === 1 ? (found.jobIds[0] ?? null) : null;
       receiptId ??= found.receiptIds.length === 1 ? (found.receiptIds[0] ?? null) : null;
     } else {
       const jobs = await this.jobsFor(input.warehouseId, input.labelJobId, input.receiptId);
       const ids = jobs.map((j) => j.id);
+      receiptIds = [...new Set(jobs.map((j) => j.receiptId))];
       receiptId ??= jobs[0]?.receiptId ?? null;
       const unsent = input.onlyUnsent ?? true;
       const parents =
@@ -126,6 +151,7 @@ export class LabelsPrint {
       codes = [...parents.map((p) => p.code), ...units.map((u) => u.qrCode)];
     }
     if (codes.length === 0) throw conflict('NOTHING_TO_PRINT', 'Every label here was already sent to a printer; use reprint');
+    await this.requireGrn(input.warehouseId, receiptIds);
     return this.createJob(caller, input.warehouseId, codes, {
       labelJobId,
       receiptId,
@@ -133,39 +159,64 @@ export class LabelsPrint {
       printerId: input.printerId,
       reprintOf: null,
       reason: null,
+      copies: input.copies,
     });
   }
 
   /** Reprint (02.64 / relabel): same codes, reason required; `reprintOf` = their last print job. */
   async reprint(caller: Caller, input: ReprintInput) {
-    const codes = [...new Set(input.codes.map((c) => c.trim().toUpperCase()))];
+    const t = await this.reprintTarget(caller, input.codes);
+    return this.reprintJob(caller, t.warehouseId, t.codes, input);
+  }
+
+  /** Normalised codes and their warehouse; the caller must manage labels there. */
+  async reprintTarget(caller: Caller, raw: readonly string[]) {
+    const codes = [...new Set(raw.map((c) => c.trim().toUpperCase()))];
     const first = await this.deps.labelsService.find(codes[0] ?? '');
     if (first === null) throw new NotFoundError('Label');
     await this.deps.warehousesService.requireVisible(caller, first.warehouseId, 'labels.manage');
-    const found = await this.check(codes, first.warehouseId, true);
+    return { warehouseId: first.warehouseId, codes };
+  }
+
+  /** 422 UNKNOWN_CODES unless every code can be reprinted in the warehouse. */
+  async printable(codes: readonly string[], warehouseId: string): Promise<void> {
+    await this.check(codes, warehouseId, true);
+  }
+
+  /** The reprint print job. Access is checked by the caller; `tx` = an approval's transaction (D-78 D4). */
+  async reprintJob(caller: Caller, warehouseId: string, codes: string[], input: Omit<ReprintInput, 'codes'>, tx?: Tx) {
+    const found = await this.check(codes, warehouseId, true);
     const [last] = input.firstPrint === true ? [] : await this.repo.printJobsWithCode(codes[0] ?? '', 1);
-    return this.createJob(caller, first.warehouseId, codes, {
-      labelJobId: found.jobIds.length === 1 ? (found.jobIds[0] ?? null) : null,
-      receiptId: found.receiptIds.length === 1 ? (found.receiptIds[0] ?? null) : null,
-      format: input.format,
-      printerId: input.printerId,
-      reprintOf: last?.id ?? null,
-      reason: input.reason,
-    });
+    return this.createJob(
+      caller,
+      warehouseId,
+      codes,
+      {
+        labelJobId: found.jobIds.length === 1 ? (found.jobIds[0] ?? null) : null,
+        receiptId: found.receiptIds.length === 1 ? (found.receiptIds[0] ?? null) : null,
+        format: input.format,
+        printerId: input.printerId,
+        reprintOf: last?.id ?? null,
+        reason: input.reason,
+        copies: input.copies,
+      },
+      tx,
+    );
   }
 
   private async createJob(
     caller: Caller,
     warehouseId: string,
     codes: string[],
-    o: { labelJobId: string | null; receiptId: string | null; format: 'PDF' | 'ZPL' | undefined; printerId: string | undefined; reprintOf: string | null; reason: string | null },
+    o: { labelJobId: string | null; receiptId: string | null; format: 'PDF' | 'ZPL' | undefined; printerId: string | undefined; reprintOf: string | null; reason: string | null; copies: number | undefined },
+    outer?: Tx,
   ) {
-    const s = (await this.settings(caller, warehouseId)).print;
+    const s = (await this.stored(warehouseId)).print;
     const printer = s.printers.find((p) => p.id === (o.printerId ?? s.defaultPrinterId));
     if (o.printerId !== undefined && printer === undefined)
       throw new ValidationError([{ path: 'body.printerId', message: 'unknown printer (see /labels/print-settings)' }]);
     const format = o.format ?? printer?.format ?? s.defaultFormat;
-    const row = await this.deps.runInTransaction(async (tx) => {
+    const work = async (tx: Tx) => {
       const job = await this.repo.createPrintJob(tx, {
         printNo: await this.deps.stockService.nextDocNo(tx, 'PRJ'),
         warehouseId,
@@ -177,6 +228,7 @@ export class LabelsPrint {
         total: codes.length,
         reprintOf: o.reprintOf,
         reason: o.reason,
+        copies: o.copies ?? 1,
         createdBy: caller.userId,
       });
       await this.repo.bumpPrint(tx, codes);
@@ -185,12 +237,12 @@ export class LabelsPrint {
         action: o.reason === null ? 'labels.print_job_created' : 'labels.reprinted',
         targetType: 'label_print_job',
         targetId: job.id,
-        after: { printNo: job.printNo, total: codes.length, format, reprintOf: o.reprintOf },
+        after: { printNo: job.printNo, total: codes.length, copies: job.copies, format, reprintOf: o.reprintOf },
         ...(o.reason === null ? {} : { reason: o.reason }),
       });
       return job;
-    });
-    return this.view(row);
+    };
+    return this.view(outer === undefined ? await this.deps.runInTransaction(work) : await work(outer));
   }
 
   /** Every code exists in the warehouse; parents ACTIVE (reprint also allows BROKEN), units labelled. */
@@ -241,7 +293,7 @@ export class LabelsPrint {
     return p;
   }
 
-  private view(p: Omit<PrintJobRow, 'codes'> & { codes?: string[] }) {
+  private view(p: Omit<PrintJobRow, 'codes'> & { codes?: string[] }, grnNo?: string | null) {
     return {
       id: p.id,
       printNo: p.printNo,
@@ -254,6 +306,10 @@ export class LabelsPrint {
       sent: p.sent,
       printed: p.printed,
       progressLabel: `${p.printed} of ${p.total}`,
+      // D-78 C18 / C20
+      progressPct: p.total === 0 ? 0 : Math.round((p.printed / p.total) * 100),
+      copies: p.copies,
+      ...(grnNo === undefined ? {} : { grnNo }),
       status: p.status,
       error: p.error,
       reprintOf: p.reprintOf,
@@ -270,21 +326,40 @@ export class LabelsPrint {
   async file(caller: Caller, id: string, format: 'pdf' | 'zpl' | undefined, from = 0) {
     const p = await this.mustPrintJob(caller, id, 'inventory.view');
     const codes = p.codes.slice(from);
-    const faces = await this.faces(codes);
     const s = (await this.settings(caller, p.warehouseId)).print;
+    const once = await this.faces(codes, s, p.receiptId);
+    const faces = p.copies <= 1 ? once : once.flatMap((f) => Array.from({ length: p.copies }, () => f));
     const f = format ?? (p.format === 'ZPL' ? 'zpl' : 'pdf');
     if (f === 'zpl') return { type: 'text/plain; charset=utf-8', name: `${p.printNo}.zpl`, body: R.renderZpl(faces, s) };
     return { type: 'application/pdf', name: `${p.printNo}.pdf`, body: await renderLabelsPdf(faces, s, p.printNo) };
   }
 
-  private async faces(codes: readonly string[]): Promise<R.LabelFace[]> {
+  /** D-78 C19 extra line: cold-chain tag per product, vendor / GRN of the consignment. */
+  private async extras(variantIds: readonly string[], s: R.PrintSettings, receiptId: string | null) {
+    const cold = new Set<string>();
+    if (s.content.coldTag)
+      for (const v of await this.deps.stockService.projection([...new Set(variantIds)]))
+        if (v.temperatureClass !== 'AMB') cold.add(v.variantId);
+    let ref: string | null = null;
+    if (s.content.vendorGrnRef && receiptId !== null) {
+      const [head] = await this.deps.stockInbound.cnHeads([receiptId]);
+      const vendor = head?.vendorId == null ? undefined : (await this.deps.stockService.vendorNames([head.vendorId])).get(head.vendorId);
+      ref = [vendor?.name, head?.grnNo ?? head?.cnNo].filter((x) => x != null && x !== '').join(' / ') || null;
+    }
+    return (variantId: string) => [cold.has(variantId) ? 'COLD CHAIN' : null, ref].filter((x) => x !== null).join(' · ') || null;
+  }
+
+  private async faces(codes: readonly string[], s: R.PrintSettings, receiptId: string | null): Promise<R.LabelFace[]> {
     const [parents, units] = await Promise.all([this.repo.labels(codes), this.deps.stockUnits.byCodes(codes)]);
     const byCode = new Map<string, { parent: LabelRow } | { unit: UnitLabelRow }>();
     for (const p of parents) byCode.set(p.code, { parent: p });
     for (const u of units) byCode.set(u.qrCode, { unit: u });
     const ordered = codes.map((c) => byCode.get(c)).filter((x) => x !== undefined);
     const rows = await this.deps.labelsService.labelRows(ordered);
+    const extra = await this.extras(rows.map((r) => r.variantId), s, receiptId);
     return rows.map((r) => ({
+      hideBatch: !s.content.batchExpiry,
+      extra: extra(r.variantId),
       code: r.code,
       level: r.level,
       sku: r.sku,
@@ -339,25 +414,57 @@ export class LabelsPrint {
 
   // ── print log (02.64) ──
 
-  async log(caller: Caller, q: { warehouseId?: string; from?: string; to?: string; reprints?: boolean; labelJobId?: string; cursor?: string; limit: number }) {
+  async log(
+    caller: Caller,
+    q: {
+      warehouseId?: string;
+      from?: string;
+      to?: string;
+      reprints?: boolean;
+      labelJobId?: string;
+      cursor?: string;
+      limit: number;
+      /** D-78 C18 */
+      status?: string;
+      printerId?: string;
+      q?: string;
+      page?: number;
+    },
+  ) {
     if (q.warehouseId !== undefined) await this.deps.warehousesService.requireVisible(caller, q.warehouseId, 'inventory.view');
     const r = istRange(q.from, q.to, true) as { from: Date; to: Date };
-    const c = decodeCursor(q.cursor);
-    const rows = await this.repo.printLog(caller.access.scope('inventory.view'), {
+    const offset = offsetOf({ limit: q.limit, ...(q.page === undefined ? {} : { page: q.page }) });
+    const c = offset === null ? decodeCursor(q.cursor) : null;
+    const scope = caller.access.scope('inventory.view');
+    const f = {
       ...(q.warehouseId === undefined ? {} : { warehouseId: q.warehouseId }),
       from: r.from,
       to: r.to,
       ...(q.reprints === undefined ? {} : { reprints: q.reprints }),
       ...(q.labelJobId === undefined ? {} : { labelJobId: q.labelJobId }),
-      ...(c === null ? {} : { after: [String(c[0]), String(c[1])] as [string, string] }),
-      limit: q.limit,
-    });
+      ...(q.status === undefined ? {} : { status: q.status }),
+      ...(q.printerId === undefined ? {} : { printerId: q.printerId }),
+      ...(q.q === undefined ? {} : { q: q.q }),
+    };
+    const [rows, total] = await Promise.all([
+      this.repo.printLog(scope, {
+        ...f,
+        ...(c === null ? {} : { after: [String(c[0]), String(c[1])] as [string, string] }),
+        limit: q.limit,
+        ...(offset === null ? {} : { offset }),
+      }),
+      offset === null ? undefined : this.repo.countPrintLog(scope, f),
+    ]);
     const items = rows.slice(0, q.limit);
     const last = items.at(-1);
+    const heads = await this.deps.stockInbound.cnHeads([...new Set(items.flatMap((p) => (p.receiptId === null ? [] : [p.receiptId])))]);
+    const grn = new Map(heads.map((h) => [h.id, h.grnNo]));
     return {
-      items: items.map((p) => this.view(p)),
-      nextCursor: rows.length > q.limit && last !== undefined ? encodeCursor([last.createdAt.toISOString(), last.id]) : null,
+      items: items.map((p) => this.view(p, p.receiptId === null ? null : (grn.get(p.receiptId) ?? null))),
+      nextCursor: offset === null && rows.length > q.limit && last !== undefined ? encodeCursor([last.createdAt.toISOString(), last.id]) : null,
       limit: q.limit,
+      ...(q.page === undefined ? {} : { page: q.page }),
+      ...(total === undefined ? {} : { total: Math.min(total, 10_000), totalIsEstimate: total > 10_000 }),
     };
   }
 
@@ -365,11 +472,13 @@ export class LabelsPrint {
     if (q.warehouseId !== undefined) await this.deps.warehousesService.requireVisible(caller, q.warehouseId, 'inventory.view');
     const r = istRange(q.from, q.to, true) as { from: Date; to: Date };
     const scope = caller.access.scope('inventory.view');
-    const [p, s] = await Promise.all([
+    const [p, s, now] = await Promise.all([
       this.repo.printKpis(scope, q.warehouseId, r.from, r.to),
       this.repo.scanKpis(scope, q.warehouseId, r.from, r.to),
+      this.repo.printNow(scope, q.warehouseId, istToday()),
     ]);
-    return { ...p, ...s };
+    // D-78 C18: queued / printing are live counts; completedToday = print jobs finished today.
+    return { ...p, ...s, ...now };
   }
 
   async logCsv(caller: Caller, q: { warehouseId?: string; from: string; to: string }): Promise<string> {

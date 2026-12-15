@@ -1,0 +1,110 @@
+// D-79 P5 vendor-service features `product-info` (#42–46) and `catalogue` (#48–56).
+// Product facts stay in product-service (read over internal HTTP); this file holds only what the
+// vendor and FarmX staff decide: uploaded rows and their staff decision, per-item verification
+// and field corrections. Every decision is manual (user rule 2026-12-14).
+
+/// One product-information file (CSV / XLSX). Parsed by a job; the bytes are dropped after parsing.
+model VndProductInfoUpload {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  vendorId       String    @db.Uuid
+  fileName       String    @db.VarChar(200)
+  /// CSV · XLSX
+  format         String    @db.VarChar(4)
+  sha256         String    @db.Char(64)
+  size           Int
+  /// The file until the parse job has read it (then null).
+  raw            Bytes?
+  /// VALIDATING · DONE · FAILED
+  status         String    @default("VALIDATING") @db.VarChar(12)
+  failReason     String?   @db.VarChar(300)
+  /// Price and unknown columns that were dropped (FarmX sets every price).
+  ignoredColumns String[]  @default([])
+  rowsTotal      Int       @default(0)
+  rowsGood       Int       @default(0)
+  rowsWaiting    Int       @default(0)
+  rowsApproved   Int       @default(0)
+  rowsRejected   Int       @default(0)
+  uploadedBy     String    @db.Uuid
+  parsedAt       DateTime?
+  version        Int       @default(0)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([vendorId, createdAt, id])
+  @@index([status, createdAt, id])
+  @@map("vendor_product_info_uploads")
+}
+
+/// One file row. GOOD / WAITING from validation; APPROVED / REJECTED only by staff.
+model VndProductInfoRow {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  uploadId     String    @db.Uuid
+  vendorId     String    @db.Uuid
+  rowNo        Int
+  values       Json
+  /// [{ field, message }]
+  errors       Json      @default("[]")
+  /// GOOD · WAITING · APPROVED · REJECTED
+  state        String    @db.VarChar(10)
+  decidedBy    String?   @db.Uuid
+  decidedAt    DateTime?
+  decisionNote String?   @db.VarChar(500)
+  /// Variant the catalogue team built or matched for an approved row.
+  variantId    String?   @db.Uuid
+  version      Int       @default(0)
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([uploadId, rowNo])
+  @@index([vendorId, state])
+  @@map("vendor_product_info_rows")
+}
+
+/// Per vendor × variant: which field values the vendor verified (sha256 of the value) and the
+/// product revision (`productVersion.variantVersion`) verified or waived as a whole.
+model VndCatalogueCheck {
+  vendorId    String    @db.Uuid
+  variantId   String    @db.Uuid
+  /// { fieldKey: sha256(value) }
+  fields      Json      @default("{}")
+  verifiedRev String?   @db.VarChar(24)
+  verifiedBy  String?   @db.Uuid
+  verifiedAt  DateTime?
+  waivedRev   String?   @db.VarChar(24)
+  waivedBy    String?   @db.Uuid
+  waivedAt    DateTime?
+  waiveReason String?   @db.VarChar(500)
+  version     Int       @default(0)
+  updatedAt   DateTime  @updatedAt
+
+  @@id([vendorId, variantId])
+  @@map("vendor_catalogue_checks")
+}
+
+/// A field correction the vendor asks for. Staff decide; the catalogue team edits the listing by hand.
+model VndCatalogueCorrection {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  vendorId     String    @db.Uuid
+  variantId    String    @db.Uuid
+  itemName     String    @db.VarChar(250)
+  fieldKey     String    @db.VarChar(40)
+  fieldLabel   String    @db.VarChar(80)
+  currentValue String?   @db.VarChar(2000)
+  requested    String    @db.VarChar(2000)
+  reasonCode   String    @db.VarChar(30)
+  note         String?   @db.VarChar(500)
+  evidenceKey  String?   @db.VarChar(300)
+  evidenceName String?   @db.VarChar(200)
+  /// OPEN · APPROVED · REJECTED
+  status       String    @default("OPEN") @db.VarChar(10)
+  requestedBy  String    @db.Uuid
+  decidedBy    String?   @db.Uuid
+  decidedAt    DateTime?
+  decisionNote String?   @db.VarChar(500)
+  version      Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([vendorId, variantId, status])
+  @@index([status, createdAt, id])
+  @@map("vendor_catalogue_corrections")
+}

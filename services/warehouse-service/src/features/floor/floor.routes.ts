@@ -74,6 +74,9 @@ export const floorRoutes =
               assigneeId: opt(x.assigneeId),
               receiptDate: opt(x.receiptDate),
               cursor: opt(x.cursor),
+              q: opt(x.q),
+              grnNo: opt(x.grnNo),
+              page: x.page === undefined ? undefined : Number(x.page),
             }),
           }),
         );
@@ -109,7 +112,13 @@ export const floorRoutes =
           await putaway(req).assign(
             callerOf(req),
             id(req),
-            body<{ assigneeId?: string; priority?: Priority; expectedVersion: number }>(req),
+            body<{
+              assigneeId?: string;
+              priority?: Priority;
+              expectedVersion: number;
+              dueAt?: string | null;
+              note?: string | null;
+            }>(req),
           ),
         ),
     );
@@ -377,6 +386,26 @@ export const floorRoutes =
     );
 
     // ── bin transfer ──
+    app.get(
+      '/bin-transfers',
+      { schema: { ...V.btList, ...routeDocs(D.btList) }, preHandler: r },
+      async (req) => {
+        const x = q(req);
+        return pageBody(
+          await moves(req).list(callerOf(req), 'BIN_TRANSFER', {
+            limit: Number(x.limit),
+            ...strip({
+              warehouseId: opt(x.warehouseId),
+              status: opt(x.status),
+              from: opt(x.from),
+              to: opt(x.to),
+              cursor: opt(x.cursor),
+              page: x.page === undefined ? undefined : Number(x.page),
+            }),
+          }),
+        );
+      },
+    );
     app.post(
       '/bin-transfers',
       { schema: { ...V.createTransfer, ...routeDocs(D.btCreate) }, preHandler: moveW },

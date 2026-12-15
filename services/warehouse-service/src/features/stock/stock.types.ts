@@ -70,6 +70,8 @@ export interface AdjustmentInput {
   lines?: { positionId: string; status: StockStatus; delta: number }[];
   cycleCountId?: string;
   countLineIds?: string[];
+  reasonCategory?: string;
+  mediaIds?: string[];
 }
 
 /** One stored adjustment line; positionId null = an unexpected count find (created from the dims). */

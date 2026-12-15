@@ -1,8 +1,9 @@
 import { defineModule } from '@farmx/common/server';
-import { asClass } from 'awilix';
+import type { Cradle } from '@fastify/awilix';
+import { asClass, asFunction } from 'awilix';
 
-import { AdminSessionController } from './admin-session.controller.js';
-import { adminSessionRoutes } from './admin-session.routes.js';
+import { AdminSessionController, VENDOR_WEB } from './admin-session.controller.js';
+import { adminSessionRoutes, vendorSessionRoutes } from './admin-session.routes.js';
 import { AuthController } from './auth.controller.js';
 import { AuthRepository } from './auth.repository.js';
 import { authRoutes } from './auth.routes.js';
@@ -20,6 +21,8 @@ declare module '@fastify/awilix' {
     authService: AuthService;
     authController: AuthController;
     adminSessionController: AdminSessionController;
+    /** D-79: the same controller for the vendor portal cookie session. */
+    vendorSessionController: AdminSessionController;
   }
 }
 
@@ -35,10 +38,14 @@ export const authModule = defineModule({
       authService: asClass(AuthService).singleton(),
       authController: asClass(AuthController).singleton(),
       adminSessionController: asClass(AdminSessionController).singleton(),
+      vendorSessionController: asFunction(
+        (c: Cradle) => new AdminSessionController(c, VENDOR_WEB),
+      ).singleton(),
     });
   },
   routes: async (app, opts) => {
     await authRoutes(app, opts);
     await adminSessionRoutes(app, opts);
+    await vendorSessionRoutes(app, opts);
   },
 });

@@ -952,6 +952,62 @@ describe.skipIf(DB_URL === undefined)('D-57b fulfilment core against Postgres', 
     expect(bad.statusCode).toBe(422);
   });
 
+  it('D-78 outbound lists: order tags, task search and band, operator shift, processing readiness', async () => {
+    members.set(W.id, new Map([[picker, { roleId: TEMPLATE.id, roleKey: 'picker' }]]));
+    const o = await placeOrder([{ variantId: C, qty: 1, warehouseId: W.id }]);
+    const sid = o.shipments[0]?.id ?? '';
+    await control().onReleased(sid);
+    await call(app, 'POST', `/wms/fulfilment/shipments/${sid}/assign`, admin, {});
+    const get = async (url: string) => {
+      const r = await call(app, 'GET', url, admin);
+      expect(r.statusCode, `${url}: ${r.body}`).toBe(200);
+      return r;
+    };
+    const s = await repo().shipment(sid);
+    const orderNo = data<{ orderNo: string; channel: string | null; priorityTag: string; slaDueAt: string | null }[]>(
+      await get(`/wms/fulfilment/orders?warehouseId=${W.id}&held=false&limit=100`),
+    );
+    expect(orderNo.length).toBeGreaterThan(0);
+    expect(orderNo.every((r) => ['PRIORITY', 'HIGH_VALUE', 'REGULAR'].includes(r.priorityTag))).toBe(true);
+    expect(data<unknown[]>(await get(`/wms/fulfilment/orders?warehouseId=${W.id}&held=true`))).toHaveLength(0);
+    expect(data<unknown[]>(await get(`/wms/fulfilment/orders?channel=NOPE`))).toHaveLength(0);
+
+    const tasks = data<{ shipmentId: string; orderNo: string; assignee: { id: string } | null; priorityBand: string; firstBin: string | null; linesSummary: string }[]>(
+      await get(`/wms/fulfilment/tasks?warehouseId=${W.id}&q=${s?.shipmentNo ?? ''}&type=PICK_PACK`),
+    );
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ shipmentId: sid, assignee: { id: picker }, linesSummary: '1 lines · 1 units' });
+    expect(tasks[0]?.orderNo).toBeTruthy();
+    expect(tasks[0]?.firstBin).toBeTruthy();
+    const band = tasks[0]?.priorityBand ?? '';
+    const other = band === 'URGENT' ? 'STANDARD' : 'URGENT';
+    expect(data<unknown[]>(await get(`/wms/fulfilment/tasks?warehouseId=${W.id}&q=${s?.shipmentNo ?? ''}&priority=${other}`))).toHaveLength(0);
+
+    const ops = data<{ userId: string; onShift: boolean; shift: unknown; completedToday: number }[]>(await get(`/wms/fulfilment/operators?warehouseId=${W.id}`));
+    expect(ops.find((m) => m.userId === picker)).toMatchObject({ onShift: false, shift: null });
+    expect(ops.every((m) => Number.isInteger(m.completedToday))).toBe(true);
+    expect(data<unknown[]>(await get(`/wms/fulfilment/operators?warehouseId=${W.id}&onShift=true`))).toHaveLength(0);
+
+    const proc = data<{ shipmentId: string; packReadiness: string; priorityBand: string; packer: unknown }[]>(
+      await get(`/wms/fulfilment/processing?warehouseId=${W.id}&q=${s?.shipmentNo ?? ''}`),
+    );
+    expect(proc[0]).toMatchObject({ shipmentId: sid, packReadiness: 'WAITING_PICK', packer: null });
+    expect(data<unknown[]>(await get(`/wms/fulfilment/processing?warehouseId=${W.id}&packerId=${picker}`))).toHaveLength(0);
+    expect(data<unknown[]>(await get(`/wms/fulfilment/exceptions?assigneeId=${picker}`))).toHaveLength(0);
+
+    const pnp = data<{ from: string; to: string; reworks: number; taskDistribution: unknown[]; delta: { basis: string } }>(
+      await get(`/wms/fulfilment/pnp/summary?warehouseId=${W.id}&from=2026-01-01&to=2026-01-07&fresh=true`),
+    );
+    expect(pnp).toMatchObject({ from: '2026-01-01', to: '2026-01-07', reworks: 0, delta: { basis: 'PREVIOUS_PERIOD' } });
+    expect(pnp.taskDistribution).toHaveLength(4);
+    // D-78 C42
+    const strip = data<{ buckets: { count: number; pct: number | null }[] }>(await get(`/wms/fulfilment/dashboard/status-strip?warehouseId=${W.id}&channel=NOPE&fresh=true`));
+    expect(strip.buckets.slice(0, -1).every((b) => b.count === 0)).toBe(true);
+    expect(data<{ items: unknown[] }>(await get(`/wms/fulfilment/dashboard/recent-orders?warehouseId=${W.id}&channel=NOPE`)).items).toHaveLength(0);
+    expect(data<{ total: number }>(await get(`/wms/fulfilment/dashboard/status-mix?warehouseId=${W.id}&channel=NOPE`)).total).toBe(0);
+    expect((await call(app, 'GET', '/wms/fulfilment/pnp/summary?from=2026-02-01&to=2026-01-01', admin)).statusCode).toBe(422);
+  });
+
   it('D-75 two shipments: auto FEFO ×10 race, two-pass invoice, 3 tries → error + alert, retry', async () => {
     productFacts.set(
       D,

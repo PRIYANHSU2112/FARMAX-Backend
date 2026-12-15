@@ -112,6 +112,9 @@ export class ProjectionsService {
   batchIdsOfCnPrefix(prefix: string) {
     return this.repo.batchIdsOfCnPrefix(prefix);
   }
+  unitsOf(batchIds: readonly string[], warehouseIds?: readonly string[]) {
+    return this.repo.unitsOf(batchIds, warehouseIds);
+  }
   batchIdsInWarehouses(warehouseIds: readonly string[]) {
     return this.repo.batchIdsInWarehouses(warehouseIds);
   }

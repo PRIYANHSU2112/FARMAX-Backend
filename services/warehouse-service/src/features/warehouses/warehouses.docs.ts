@@ -2,7 +2,12 @@ import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
 import { AUTH_STAFF, IDS, IF_VERSION, ok } from '../../docs/shared.js';
-import { TEMP_CLASSES, WAREHOUSE_STATUSES, WAREHOUSE_TYPES } from './warehouses.types.js';
+import {
+  TEMP_CLASSES,
+  WAREHOUSE_DOC_TYPES,
+  WAREHOUSE_STATUSES,
+  WAREHOUSE_TYPES,
+} from './warehouses.types.js';
 
 export const ADMIN_WAREHOUSES_TAG = 'Admin Warehouses';
 
@@ -20,6 +25,30 @@ const step = Joi.object({
   done: Joi.boolean(),
   issues: Joi.array().items(Joi.string()),
 }).meta({ className: 'WarehouseSetupStep' });
+
+const document = Joi.object({
+  docType: Joi.string().valid(...WAREHOUSE_DOC_TYPES),
+  mime: Joi.string(),
+  sizeBytes: Joi.number().integer(),
+  fileName: Joi.string().allow(null),
+  uploadedAt: Joi.date().iso(),
+  url: Joi.string().allow(null).description('5-minute signed URL'),
+}).meta({ className: 'WarehouseDocument' });
+
+const bankMasked = {
+  holderName: Joi.string().example('Satya Agro Warehousing'),
+  ifsc: Joi.string().example('SBIN0001234'),
+  last4: Joi.string().example('4321'),
+  proofUploaded: Joi.boolean(),
+  version: Joi.number().integer().description('Send back as expectedVersion on PUT bank-account'),
+  updatedAt: Joi.date().iso(),
+};
+const bankAccount = Joi.object(bankMasked).meta({ className: 'WarehouseBankAccount' });
+const bankAccountFull = Joi.object({
+  ...bankMasked,
+  accountNumber: Joi.string().example('001234564321'),
+  proofUrl: Joi.string().allow(null),
+}).meta({ className: 'WarehouseBankAccountFull' });
 
 const warehouse = Joi.object({
   id: Joi.string().guid(),
@@ -65,6 +94,8 @@ const warehouse = Joi.object({
     total: Joi.number().integer(),
     steps: Joi.array().items(step),
   }).description('Wizard progress and what is still missing before activation'),
+  documents: Joi.array().items(document).description('D-78: firm documents (GST, address proof, agreement)'),
+  bankAccount: bankAccount.allow(null).description('D-78: masked bank account; full number via GET bank-account'),
   createdAt: Joi.date().iso(),
   updatedAt: Joi.date().iso(),
 }).meta({ className: 'Warehouse' });
@@ -216,7 +247,7 @@ export const WAREHOUSE_DOCS = {
     tag: ADMIN_WAREHOUSES_TAG,
     summary: 'Add warehouse (W2.02 step 1)',
     description:
-      'Creates a SETUP draft (resumable wizard). Central administration only (GLOBAL grant). A depot gets the live central warehouse as parent by default. Capacity may be given in kg or tonnes (stored in kg). 409 `DUPLICATE_CODE` or `CENTRAL_EXISTS`.',
+      'Creates a SETUP draft (resumable wizard). Central administration only (GLOBAL grant). A depot gets the live central warehouse as parent by default. Capacity may be given in kg or tonnes (stored in kg). D-78: optional `documents[]{docType, receipt}` (upload first with purpose wms_document) and `bankAccount` (needs GLOBAL warehouse.bank_manage; the account number is stored encrypted). 409 `DUPLICATE_CODE` or `CENTRAL_EXISTS`.',
     auth: AUTH_STAFF,
     permission: 'warehouse.create',
     requestExample: {
@@ -249,11 +280,58 @@ export const WAREHOUSE_DOCS = {
   update: {
     tag: ADMIN_WAREHOUSES_TAG,
     summary: 'Edit warehouse',
-    description: `Changes details (the code never changes; the type only while in setup). Editing or confirming an imported value removes it from reviewFields. ${IF_VERSION}`,
+    description: `Changes details (the code never changes; the type only while in setup). Editing or confirming an imported value removes it from reviewFields. D-78: \`documents[]\` replaces the file of each type sent (no version bump). ${IF_VERSION}`,
     auth: AUTH_STAFF,
     permission: 'warehouse.configure',
     success: one,
     errors: [400, 404, 409, 422, 503],
+  },
+  bankGet: {
+    tag: ADMIN_WAREHOUSES_TAG,
+    summary: 'Bank account, full number (D-78)',
+    description:
+      'Decrypts the account number. GLOBAL grant only; every read writes an audit row. Responses are not cached. 404 when no account is stored, 503 when WAREHOUSE_BANK_KEYS is not configured.',
+    auth: AUTH_STAFF,
+    permission: 'warehouse.bank_manage',
+    success: {
+      status: 200,
+      description: 'Full bank account',
+      data: bankAccountFull,
+      example: ok({
+        holderName: 'Satya Agro Warehousing',
+        ifsc: 'SBIN0001234',
+        last4: '4321',
+        proofUploaded: true,
+        version: 1,
+        updatedAt: '2026-12-14T10:00:00.000Z',
+        accountNumber: '001234564321',
+        proofUrl: 'https://media.example/signed',
+      }),
+    },
+    errors: [403, 404, 422, 503],
+  },
+  bankPut: {
+    tag: ADMIN_WAREHOUSES_TAG,
+    summary: 'Add or replace the bank account (D-78)',
+    description:
+      'Stores holder, IFSC and the account number (AES-256-GCM encrypted; last 4 in clear). expectedVersion 0 adds; otherwise send the masked version back (409 VERSION_CONFLICT when stale). A missing proofReceipt keeps the stored proof. Audit keeps masked values only. GLOBAL grant only.',
+    auth: AUTH_STAFF,
+    permission: 'warehouse.bank_manage',
+    requestExample: {
+      holderName: 'Satya Agro Warehousing',
+      accountNumber: '001234564321',
+      ifsc: 'SBIN0001234',
+      proofReceipt: 'eyJrZXkiOi...',
+      expectedVersion: 0,
+      reason: 'Initial account from agreement',
+    },
+    success: {
+      status: 200,
+      description: 'Masked bank account',
+      data: bankAccount,
+      example: ok({ holderName: 'Satya Agro Warehousing', ifsc: 'SBIN0001234', last4: '4321', proofUploaded: true, version: 1, updatedAt: '2026-12-14T10:00:00.000Z' }),
+    },
+    errors: [403, 404, 409, 422, 503],
   },
   activate: {
     tag: ADMIN_WAREHOUSES_TAG,

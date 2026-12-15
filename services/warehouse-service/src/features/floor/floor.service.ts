@@ -131,6 +131,13 @@ export class FloorService {
     return out;
   }
 
+  /** D-78 C05: putaway / replenish / transfer / count tasks finished since `since`, per user. */
+  async doneSince(warehouseId: string, since: Date): Promise<Map<string, number>> {
+    const [floor, counts] = await Promise.all([this.repo.doneSince(warehouseId, since), this.deps.countsService.doneSince(warehouseId, since)]);
+    for (const [u, n] of counts) floor.set(u, (floor.get(u) ?? 0) + n);
+    return floor;
+  }
+
   openTasksInBins(binIds: readonly string[]) {
     return this.repo.openInBins(binIds);
   }

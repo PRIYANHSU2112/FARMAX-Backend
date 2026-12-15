@@ -9,6 +9,25 @@ const Q = Joi.string().trim().min(1).max(80);
 
 export const whQuery = { querystring: Joi.object({ warehouseId: ID, fresh: FRESH }) };
 
+const NUMBERED = { page: PAGING.page.default(1), limit: PAGING.limit };
+export const batchListQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    zoneId: ID,
+    q: Q,
+    manufacturer: Q,
+    expiry: Joi.string().valid('EXPIRED', '30', '60', '90', '180').description('EXPIRED, or expiring within N days'),
+    coaStatus: Joi.string().valid('VALID', 'PENDING', 'EXPIRED', 'NONE', 'REJECTED'),
+    ...NUMBERED,
+  }),
+};
+export const rulesQuery = {
+  querystring: Joi.object({ warehouseId: ID, q: Q, state: Joi.string().valid('REFILL_NEEDED', 'WITHIN_LIMITS'), ...NUMBERED }),
+};
+export const mismatchQuery = {
+  querystring: Joi.object({ warehouseId: ID, status: Joi.string().valid('PENDING', 'RECOUNT_REQUESTED'), categoryId: ID, ...NUMBERED }),
+};
+
 export const reconciliationQuery = {
   querystring: Joi.object({ warehouseId: ID, date: DATE, fresh: FRESH }),
 };
@@ -21,6 +40,7 @@ export const byCategoryQuery = {
     warehouseId: ID,
     top: Joi.number().integer().min(1).max(12).default(4),
     groupBy: Joi.string().valid('category', 'brand').default('category'),
+    level: Joi.string().valid('root', 'sub').default('root').description('Category grouping depth'),
     fresh: FRESH,
   }),
 };
@@ -78,6 +98,8 @@ export const productsQuery = {
     stockState: Joi.string().valid('ok', 'low', 'out'),
     tab: Joi.string().valid('in', 'low', 'out').description('03.49 tabs; wins over stockState'),
     sort: Joi.string().valid('name', 'available', 'onHand').default('name'),
+    velocityClass: Joi.string().valid('FAST', 'MODERATE', 'SLOW', 'DEAD'),
+    ownerType: Joi.string().valid(...OWNER_TYPES),
     ...PAGING,
   }),
 };
@@ -88,6 +110,8 @@ export const recordsQuery = {
     brandId: ID,
     categoryId: ID,
     vendorId: ID,
+    zoneId: ID,
+    velocityClass: Joi.string().valid('FAST', 'MODERATE', 'SLOW', 'DEAD'),
     batchNo: Joi.string().trim().max(40),
     binCode: Joi.string().trim().max(24),
     expiry: Joi.string().valid('expired', '30d', '90d', 'later', 'unknown'),
@@ -177,11 +201,17 @@ export const movementsQuery = {
     variantId: ID,
     batchId: ID,
     binId: ID,
+    zoneId: ID,
+    actorId: ID,
+    direction: Joi.string().valid('in', 'out').description('in = units entered the warehouse, out = units left it'),
     refNo: Joi.string().trim().max(40),
     from: DATE,
     to: DATE,
     ...PAGING,
   }),
+};
+export const movementKpisQuery = {
+  querystring: movementsQuery.querystring.fork(['from', 'to'], (s) => s.required()).fork(['cursor', 'page', 'limit'], (s) => s.forbidden()),
 };
 
 export const idParam = { params: Joi.object({ id: ID.required() }) };

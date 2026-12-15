@@ -199,10 +199,16 @@ export class PromotionsRepository {
     return live.length;
   }
 
-  async create(tx: Tx, f: PromotionFields, userId: string): Promise<string> {
+  async create(
+    tx: Tx,
+    f: PromotionFields,
+    userId: string,
+    sourceRef: string | null = null,
+  ): Promise<string> {
     const row = await tx.promotion.create({
       data: {
         ...scalarData(f),
+        sourceRef,
         title: f.title,
         kind: f.kind,
         benefitType: f.benefitType,
@@ -279,6 +285,27 @@ export class PromotionsRepository {
       },
     });
     return count > 0;
+  }
+
+  /** D-79 P8: the promotion another service owns (`liq:<programmeId>`). */
+  async idBySource(sourceRef: string): Promise<string | null> {
+    const row = await this.db.promotion.findUnique({ where: { sourceRef }, select: { id: true } });
+    return row?.id ?? null;
+  }
+
+  /** Units sold and discount given per owned promotion (applied minus reversed). */
+  usageBySource(sourceRefs: readonly string[]) {
+    return this.db.$queryRaw<
+      { sourceRef: string; promotionId: string; status: string; units: number; discount: string }[]
+    >`
+      SELECT p."sourceRef", p."id" AS "promotionId", p."status"::text AS "status",
+        COALESCE(SUM(i."quantity" - i."reversedQty"), 0)::int AS "units",
+        COALESCE(SUM(i."discountAmount" - i."reversedAmount"), 0)::text AS "discount"
+      FROM "promotions" p
+      LEFT JOIN "promo_redemptions" r ON r."promotionId" = p."id"
+      LEFT JOIN "promo_redemption_items" i ON i."redemptionId" = r."id"
+      WHERE p."sourceRef" = ANY(${[...sourceRefs]}::text[])
+      GROUP BY p."id"`;
   }
 
   async findById(id: string, tx?: Tx): Promise<(PromotionRecord & { rules: RuleInput[] }) | null> {

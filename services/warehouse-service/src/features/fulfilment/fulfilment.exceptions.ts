@@ -118,6 +118,7 @@ export class FulfilmentExceptions {
       | 'fulfilmentHandover'
       | 'fulfilmentDelivery'
       | 'calendarService'
+      | 'authClient'
       | 'stockRepository'
     >,
   ) {}
@@ -263,6 +264,7 @@ export class FulfilmentExceptions {
       refType?: string;
       refId?: string;
       slaState?: string;
+      assigneeId?: string;
     },
     p: Paging,
   ) {
@@ -284,7 +286,24 @@ export class FulfilmentExceptions {
         : this.deps.fulfilmentReadRepository.exceptionsCount(scope, filter),
     ]);
     const page = toPageResult(rows, p, (r) => [r.slaDueAt?.toISOString() ?? null, r.id], total);
-    return { ...page, items: page.items.map((r) => this.row(r)) };
+    const assignees = await this.assignees(page.items);
+    return {
+      ...page,
+      items: page.items.map((r) => ({ ...this.row(r), assignedTo: r.assignedTo === null ? null : (assignees.get(r.assignedTo) ?? null) })),
+    };
+  }
+
+  /** D-78 C35: name and role of the assignees on one page. */
+  private async assignees(rows: { assignedTo: string | null; warehouseId: string }[]) {
+    const ids = [...new Set(rows.flatMap((r) => (r.assignedTo === null ? [] : [r.assignedTo])))];
+    if (ids.length === 0) return new Map<string, { id: string; name: string | null; role: string | null }>();
+    const warehouses = [...new Set(rows.flatMap((r) => (r.assignedTo === null ? [] : [r.warehouseId])))];
+    const [contacts, members] = await Promise.all([
+      this.deps.authClient.contacts(ids).catch(() => new Map<string, { fullName: string | null }>()),
+      Promise.all(warehouses.map((w) => this.deps.authClient.scopeMembers(w).catch(() => []))),
+    ]);
+    const roles = new Map(members.flat().map((m) => [m.userId, m.roles[0]?.roleName ?? null] as const));
+    return new Map(ids.map((id) => [id, { id, name: contacts.get(id)?.fullName ?? null, role: roles.get(id) ?? null }] as const));
   }
 
   async get(caller: Caller, id: string) {

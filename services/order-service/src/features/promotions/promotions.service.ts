@@ -331,6 +331,69 @@ export class PromotionsService {
     return this.get(id);
   }
 
+  // ── D-79 P8: promotions owned by another service (vendor liquidation), one per sourceRef ──
+
+  /** Create once (DRAFT), then activate with the usual checks; a retry finds the same promotion. */
+  async upsertBySource(
+    actor: Actor,
+    sourceRef: string,
+    input: CreatePromotionInput,
+    activate: boolean,
+  ): Promise<PromotionView> {
+    let id = await this.deps.promotionsRepository.idBySource(sourceRef);
+    if (id === null) {
+      const fields: PromotionFields = { ...DEFAULTS, ...input, code: null };
+      const issues = promotionIssues(fields);
+      if (issues.length > 0) throw invalid(issues);
+      try {
+        id = await this.deps.runInTransaction(async (tx) => {
+          const newId = await this.deps.promotionsRepository.create(
+            tx,
+            fields,
+            actor.userId,
+            sourceRef,
+          );
+          await this.deps.auditService.record(tx, actor, {
+            action: 'promotion.create',
+            targetType: 'promotion',
+            targetId: newId,
+            after: { ...fields, sourceRef },
+            reason: `Created for ${sourceRef}`,
+          });
+          return newId;
+        });
+      } catch (error) {
+        if (!isUniqueViolation(error)) throw error;
+        id = await this.deps.promotionsRepository.idBySource(sourceRef);
+        if (id === null) throw error;
+      }
+    }
+    const current = await this.get(id);
+    if (activate && current.status === 'DRAFT')
+      return this.changeStatus(actor, id, { to: 'ACTIVE', reason: `Approved: ${sourceRef}` });
+    return current;
+  }
+
+  /** Pause / resume / end an owned promotion; asking for the status it already has is a no-op. */
+  async statusBySource(
+    actor: Actor,
+    sourceRef: string,
+    input: StatusInput,
+  ): Promise<PromotionView> {
+    const id = await this.deps.promotionsRepository.idBySource(sourceRef);
+    if (id === null) throw new NotFoundError('Promotion');
+    const current = await this.get(id);
+    return current.status === input.to ? current : this.changeStatus(actor, id, input);
+  }
+
+  async usageBySource(sourceRefs: readonly string[]) {
+    if (sourceRefs.length === 0) return [];
+    return (await this.deps.promotionsRepository.usageBySource(sourceRefs)).map((r) => ({
+      ...r,
+      discount: Number(r.discount).toFixed(2),
+    }));
+  }
+
   async redemptions(
     id: string,
     query: { cursor?: string; limit: number },

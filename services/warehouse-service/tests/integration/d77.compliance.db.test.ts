@@ -286,6 +286,17 @@ describe.skipIf(DB_URL === undefined)('D-77 W20 compliance against Postgres', ()
 
     const kpis = data<{ blockedOrders: number }>(await call(app, 'GET', `/wms/compliance/kpis?warehouseId=${W}`, maker));
     expect(kpis.blockedOrders).toBeGreaterThanOrEqual(2);
+    // D-78 C48 / N20 / N22
+    const cov = (kpis as unknown as { coverage: Record<string, number | null> }).coverage;
+    expect(Object.keys(cov).sort()).toEqual(['coaVerifiedPct', 'licencesValidPct', 'rxDocumentedPct']);
+    const trail = await call(app, 'GET', `/wms/compliance/audit?warehouseId=${W}&page=1&limit=50`, maker);
+    expect(trail.statusCode, trail.body).toBe(200);
+    const tb = trail.json<{ data: { entityType: string; result: string }[]; meta: { total: number } }>();
+    expect(tb.data.every((r) => r.entityType !== 'compliance_rule' && r.result === 'SUCCESS')).toBe(true);
+    expect((await call(app, 'GET', `/wms/compliance/audit?from=2026-01-01&to=2026-06-01`, maker)).statusCode).toBe(422);
+    const rx = await call(app, 'GET', `/wms/compliance/prescriptions?warehouseId=${W}`, maker);
+    expect(rx.statusCode, rx.body).toBe(200);
+    expect(rx.json<{ data: { status: string }[] }>().data.every((r) => ['VALID', 'EXPIRED', 'PENDING', 'REJECTED'].includes(r.status))).toBe(true);
   });
 
   it('e-way register: replace, Part-B, one extension wins, flag blocks, queue + review marks', async () => {
@@ -368,6 +379,16 @@ describe.skipIf(DB_URL === undefined)('D-77 W20 compliance against Postgres', ()
     expect(queue.some((x) => x.type === 'ORD')).toBe(true);
     const only = data<{ type: string }[]>(await call(app, 'GET', `/wms/compliance/queue?warehouseId=${W}&type=EWB`, maker));
     expect(new Set(only.map((x) => x.type))).toEqual(new Set(['EWB']));
+    // D-78 N21: register (e-way bills only here, newest first; paged).
+    const reg = await call(app, 'GET', `/wms/compliance/documents?warehouseId=${W}&docType=EWAY_BILL&limit=1`, maker);
+    expect(reg.statusCode, reg.body).toBe(200);
+    const regBody = reg.json<{ data: { docType: string }[]; meta: { nextCursor: string | null } }>();
+    expect(regBody.data.map((x) => x.docType)).toEqual(['EWAY_BILL']);
+    if (regBody.meta.nextCursor !== null) {
+      const next = data<{ docType: string }[]>(await call(app, 'GET', `/wms/compliance/documents?warehouseId=${W}&docType=EWAY_BILL&limit=1&cursor=${regBody.meta.nextCursor}`, maker));
+      expect(next.length).toBeLessThanOrEqual(1);
+    }
+    expect((await call(app, 'GET', `/admin/wms/compliance/documents?warehouseId=${W}`, maker)).statusCode).toBe(200);
     expect(data<{ eWayToReview: number }>(await call(app, 'GET', `/wms/compliance/kpis?warehouseId=${W}`, maker)).eWayToReview).toBeGreaterThanOrEqual(1);
   });
 });

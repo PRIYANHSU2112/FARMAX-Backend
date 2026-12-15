@@ -7,3 +7,4 @@ export * from './request-context.js';
 export * from './metrics.js';
 export * from './request-timing.js';
 export * from './security.js';
+export * from './vendor-scope.js';

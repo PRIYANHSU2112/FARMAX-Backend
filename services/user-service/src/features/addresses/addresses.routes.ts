@@ -12,6 +12,7 @@ import {
   createSchema,
   idParamsSchema,
   snapshotSchema,
+  defaultSnapshotSchema,
   updateSchema,
 } from './addresses.validation.js';
 
@@ -78,6 +79,14 @@ export const addressesInternalRoutes: FastifyPluginAsync = async (app) => {
   const token = app.diContainer.resolve('config').INTERNAL_SERVICE_TOKEN;
   if (token === undefined) return;
 
+  app.get<{ Params: UserParams }>(
+    '/:userId/addresses/default',
+    { schema: { hide: true, ...defaultSnapshotSchema }, preHandler: [internalAuth(token)] },
+    async (req) => ({
+      success: true,
+      data: await req.diScope.resolve('addressesService').defaultSnapshot(req.params.userId),
+    }),
+  );
   app.get<{ Params: UserAddressParams }>(
     '/:userId/addresses/:id',
     { schema: { hide: true, ...snapshotSchema }, preHandler: [internalAuth(token)] },

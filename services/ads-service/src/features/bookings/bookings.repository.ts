@@ -179,6 +179,20 @@ export class BookingsRepository {
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
   }
+  /** D-79 #109: bookings of one advertiser that depend on a licence now (waiting, scheduled, live, paused), per category. */
+  async liveByCategory(advertiserId: string, categoryIds: readonly string[]): Promise<Map<string, number>> {
+    const rows = await this.db.adBooking.groupBy({
+      by: ['categoryId'],
+      where: {
+        advertiserId,
+        categoryId: { in: [...categoryIds] },
+        status: { in: ['PENDING_AUTHORIZATION', 'PENDING_VALIDATION', 'PENDING_CLINICAL', 'SCHEDULED', 'LIVE', 'PAUSED'] },
+      },
+      _count: { _all: true },
+    });
+    return new Map(rows.map((r) => [r.categoryId ?? '', r._count._all]));
+  }
+
 
   /**
    * D-76 #74: one review gate, from the timeline: entered = a move INTO the gate's status in the
@@ -500,6 +514,23 @@ export class BookingsRepository {
       }),
     );
     return toPage(rows, query.limit);
+  }
+
+  /** D-79 P10 vendor home: bookings serving now. */
+  liveCount(advertiserId: string): Promise<number> {
+    return withPrismaErrors(() => this.db.adBooking.count({ where: { advertiserId, status: 'LIVE' } }));
+  }
+
+  /** D-79 P10 vendor search: own campaigns whose name starts with the text (≤ 5). */
+  searchCampaigns(advertiserId: string, q: string): Promise<{ id: string; name: string; objective: string; createdAt: Date }[]> {
+    return withPrismaErrors(() =>
+      this.db.adCampaign.findMany({
+        where: { advertiserId, name: { startsWith: q, mode: 'insensitive' } },
+        select: { id: true, name: true, objective: true, createdAt: true },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 5,
+      }),
+    );
   }
 
   // ── Reports (vendor performance, admin stats and insights) ──

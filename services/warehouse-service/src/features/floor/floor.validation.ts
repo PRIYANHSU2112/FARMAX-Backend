@@ -43,8 +43,11 @@ export const taskList = {
     batchNo: Joi.string().trim().min(2).max(40),
     assigneeId: ID,
     receiptDate: DATE.description('Tasks created on this IST day'),
+    q: Joi.string().trim().min(2).max(20).description('Task or CN number prefix'),
+    grnNo: Joi.string().trim().min(3).max(20),
     ...page,
-  }),
+    page: PAGING.page,
+  }).oxor('cursor', 'page'),
 };
 export const summaryQuery = { querystring: Joi.object({ warehouseId: ID }) };
 export const taskId = idParam;
@@ -56,10 +59,12 @@ export const assign = {
   body: Joi.object({
     assigneeId: ID,
     priority: Joi.string().valid(...PRIORITIES),
+    dueAt: Joi.date().iso().raw().allow(null).description('Expected completion (ISO time)'),
+    note: Joi.string().trim().max(500).allow(null, ''),
     expectedVersion: VERSION.required(),
   })
-    .or('assigneeId', 'priority')
-    .messages({ 'object.missing': 'give assigneeId and/or priority' }),
+    .or('assigneeId', 'priority', 'dueAt', 'note')
+    .messages({ 'object.missing': 'give assigneeId, priority, dueAt or note' }),
 };
 export const cancel = { ...idParam, body: Joi.object({ reason: REASON.required() }) };
 export const scan = {
@@ -150,9 +155,28 @@ export const createTransfer = {
     warehouseId: ID.required(),
     sourceBinId: ID.required(),
     destBinId: ID.required(),
-    batchId: ID.required(),
-    qty: Joi.number().integer().min(1).max(1_000_000).required(),
-  }),
+    batchId: ID,
+    qty: Joi.number().integer().min(1).max(1_000_000),
+    lines: Joi.array()
+      .items(Joi.object({ batchId: ID.required(), qty: Joi.number().integer().min(1).max(1_000_000).required() }))
+      .min(1)
+      .max(20)
+      .unique('batchId'),
+    remarks: Joi.string().trim().max(500),
+  })
+    .xor('batchId', 'lines')
+    .and('batchId', 'qty')
+    .oxor('qty', 'lines'),
+};
+export const btList = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    status: STATUS,
+    from: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/),
+    to: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/),
+    ...page,
+    page: PAGING.page,
+  }).oxor('cursor', 'page'),
 };
 export const scanSource = {
   ...idParam,

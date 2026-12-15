@@ -2,8 +2,7 @@ import multipart from '@fastify/multipart';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync } from 'fastify';
 
-import { rateLimitUploads } from '../../middleware/rate-limit.js';
-import { requireAuth } from '../../middleware/require-auth.js';
+import { requireUploader } from '../../middleware/applicant-ticket.js';
 import { MEDIA_DOCS } from './media.docs.js';
 import type { PrivatePurpose } from './media.support.js';
 import { type MediaKind, PARSER_MAX_BYTES, type PublicPurpose } from './media.types.js';
@@ -22,7 +21,7 @@ export const mediaRoutes: FastifyPluginAsync = async (app) => {
     '/upload',
     {
       schema: { ...uploadSchema, ...routeDocs(MEDIA_DOCS.upload) },
-      preHandler: [requireAuth, rateLimitUploads],
+      preHandler: requireUploader,
       bodyLimit: PARSER_MAX_BYTES + 1024 * 1024,
     },
     (request, reply) => request.diScope.resolve('mediaController').upload(request, reply),

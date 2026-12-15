@@ -2,12 +2,13 @@ import { internalAuth } from '@farmx/common/middleware';
 import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
-import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 
-import { admin, adminWrite, callerOf } from '../../middleware/guards.js';
+import { admin, adminWrite, callerOf, vendor, vendorCallerOf, vendorWrite } from '../../middleware/guards.js';
 import { requireIdempotencyKey, sendIdempotent } from '../../middleware/idempotency.js';
 import type { DeductionInput } from './settlement.deductions.js';
-import { SETTLEMENT_DOCS as D } from './settlement.docs.js';
+import { SETTLEMENT_DOCS as D, SETTLEMENT_INVOICE_DOCS as ID, SETTLEMENT_VENDOR_DOCS as VD } from './settlement.docs.js';
+import type { InvoiceInput } from './settlement.invoices.js';
 import type { PayeeInput } from './settlement.payees.js';
 import type { Page } from './settlement.repository.js';
 import type { TermInput, TermPatch } from './settlement.terms.js';
@@ -215,5 +216,72 @@ export const settlementInternalRoutes: FastifyPluginAsync = async (app) => {
     '/loss-totals',
     { schema: { ...V.lossTotalsSchema, hide: true }, onRequest: [internalAuth(token)], logLevel: 'warn' },
     async (req) => ok(await r(req).settlementPayables.lossTotals(req.query.from, req.query.to)),
+  );
+  // D-79 P7: warehouse-service vendor consignment view (settled ⊂ sold per batch).
+  app.post<{ Body: { vendorId: string; batchIds: string[] } }>(
+    '/settled-units',
+    { schema: { ...V.settledUnitsSchema, hide: true }, onRequest: [internalAuth(token)], logLevel: 'warn' },
+    async (req) => ok(await r(req).settlementPayables.settledUnits(req.body.vendorId, req.body.batchIds)),
+  );
+};
+
+// ── D-79 vendor portal (#79–#86): one vendor's own money, read-only except the invoice upload ──
+
+const sendFile = (reply: FastifyReply, f: { name: string; mime: string; body: Buffer }) =>
+  reply
+    .header('content-type', f.mime)
+    .header('content-disposition', `attachment; filename="${f.name.replaceAll('"', '')}"`)
+    .header('cache-control', 'private, no-store')
+    .send(f.body);
+
+/** Mounted at `/vendor/settlements` (gateway `/v1/vendor/settlements`). */
+export const settlementVendorRoutes: FastifyPluginAsync = async (app) => {
+  const view = vendor('vendor_finance.view');
+  const me = (req: FastifyRequest) => vendorCallerOf(req).vendorId;
+  app.get('/summary', { schema: routeDocs(VD.summary), preHandler: view }, async (req) => ok(await r(req).settlementVendor.summary(me(req))));
+  app.get<Q<{ status?: string; from?: string; to?: string }>>('/payout-runs', { schema: { ...V.vendorRunsSchema, ...routeDocs(VD.runs) }, preHandler: view }, async (req) =>
+    paginated(await r(req).settlementVendor.runs(me(req), req.query)),
+  );
+  app.get<Id>('/payout-runs/:id', { schema: { ...V.idSchema, ...routeDocs(VD.run) }, preHandler: view }, async (req) =>
+    ok(await r(req).settlementVendor.run(me(req), req.params.id)),
+  );
+  app.get<{ Querystring: { month: string } }>('/statement', { schema: { ...V.vendorMonthSchema, ...routeDocs(VD.statement) }, preHandler: view }, async (req) =>
+    ok(await r(req).settlementVendor.statement(me(req), req.query.month)),
+  );
+  app.get<{ Querystring: { month: string } }>('/deductions', { schema: { ...V.vendorMonthSchema, ...routeDocs(VD.deductions) }, preHandler: view }, async (req) =>
+    ok(await r(req).settlementVendor.deductions(me(req), req.query.month)),
+  );
+  app.get<Q<object>>('/invoices', { schema: { ...V.vendorPageSchema, ...routeDocs(VD.invoices) }, preHandler: view }, async (req) =>
+    paginated(await r(req).settlementInvoices.vendorList(me(req), req.query)),
+  );
+  app.post<{ Body: InvoiceInput }>(
+    '/invoices',
+    { schema: { ...V.uploadInvoiceSchema, ...routeDocs(VD.uploadInvoice) }, preHandler: [...vendorWrite('vendor_finance.manage'), requireIdempotencyKey] },
+    (req, reply) => sendIdempotent(req, reply, 'vendor.invoice.upload', 201, () => r(req).settlementInvoices.upload(vendorCallerOf(req), req.body)),
+  );
+  app.get<Id>('/documents/:id', { schema: { ...V.documentParams, ...routeDocs(VD.document) }, preHandler: view }, async (req, reply) =>
+    sendFile(reply, await r(req).settlementVendor.document(me(req), req.params.id)),
+  );
+};
+
+/** Mounted at `/admin/settlements/invoices`: the D-79 invoice-mismatch queue. */
+export const settlementInvoiceRoutes: FastifyPluginAsync = async (app) => {
+  const view = admin('settlements.view');
+  app.get<Q<{ status?: string; vendorId?: string }>>('/', { schema: { ...V.listInvoicesSchema, ...routeDocs(ID.list) }, preHandler: view }, async (req) =>
+    paginated(await r(req).settlementInvoices.list(req.query)),
+  );
+  app.get<Id>('/:id', { schema: { ...V.idSchema, ...routeDocs(ID.get) }, preHandler: view }, async (req) => ok(await r(req).settlementInvoices.get(req.params.id)));
+  app.get<Id>('/:id/file', { schema: { ...V.idSchema, ...routeDocs(ID.file) }, preHandler: view }, async (req, reply) =>
+    sendFile(reply, await r(req).settlementInvoices.file(req.params.id)),
+  );
+  app.post<Id & { Body: { expectedVersion: number } }>(
+    '/:id/recheck',
+    { schema: { ...V.recheckInvoiceSchema, ...routeDocs(ID.recheck) }, preHandler: adminWrite('settlements.manage') },
+    (req, reply) => sendIdempotent(req, reply, 'invoice.recheck', 200, () => r(req).settlementInvoices.recheck(callerOf(req), req.params.id, req.body)),
+  );
+  app.post<Id & { Body: { expectedVersion: number; note: string; releaseRuns: boolean } }>(
+    '/:id/resolve',
+    { schema: { ...V.resolveInvoiceSchema, ...routeDocs(ID.resolve) }, preHandler: money('settlements.approve') },
+    (req, reply) => sendIdempotent(req, reply, 'invoice.resolve', 200, () => r(req).settlementInvoices.resolve(callerOf(req), req.params.id, req.body)),
   );
 };

@@ -65,6 +65,39 @@ const visible = (scope: WarehouseScope): Prisma.WmsWarehouseWhereInput =>
     ? { deletedAt: null }
     : { deletedAt: null, id: { in: [...scope] }, status: { not: 'SETUP' } };
 
+/** D-78 C52 / D11 rows. */
+export interface WarehouseDocRow {
+  docType: string;
+  mediaKey: string;
+  mime: string;
+  sizeBytes: number;
+  fileName: string | null;
+  uploadedAt: Date;
+}
+
+export interface BankAccountRow {
+  holderName: string;
+  ifsc: string;
+  last4: string;
+  accountCipher: Uint8Array;
+  accountKid: string;
+  proofKey: string | null;
+  proofMime: string | null;
+  version: number;
+  updatedAt: Date;
+}
+
+export interface BankAccountWrite {
+  holderName: string;
+  ifsc: string;
+  last4: string;
+  accountCipher: Uint8Array<ArrayBuffer>;
+  accountKid: string;
+  proofKey: string | null;
+  proofMime: string | null;
+  updatedBy: string;
+}
+
 /** Update payload (the service builds it; only this file touches the Prisma client types). */
 export type WarehouseUpdate = Prisma.WmsWarehouseUncheckedUpdateInput;
 
@@ -281,5 +314,67 @@ export class WarehousesRepository {
       WHERE w."status" <> 'SETUP' AND w."deletedAt" IS NULL
       GROUP BY w."id"
       ORDER BY w."code"`;
+  }
+
+  // ── D-78 C52 documents / D11 bank account ──────────────────────────────────────────────
+
+  documents(warehouseId: string): Promise<WarehouseDocRow[]> {
+    return withPrismaErrors(() =>
+      this.db.wmsWarehouseDocument.findMany({
+        where: { warehouseId },
+        select: { docType: true, mediaKey: true, mime: true, sizeBytes: true, fileName: true, uploadedAt: true },
+        orderBy: { docType: 'asc' },
+      }),
+    );
+  }
+
+  /** One current file per (warehouse, type): a new upload replaces the old row. */
+  async upsertDoc(
+    tx: Tx,
+    warehouseId: string,
+    d: { docType: string; mediaKey: string; mime: string; sizeBytes: number; fileName: string | null },
+    userId: string,
+  ): Promise<void> {
+    const file = { mediaKey: d.mediaKey, mime: d.mime, sizeBytes: d.sizeBytes, fileName: d.fileName, uploadedBy: userId, uploadedAt: new Date() };
+    await withPrismaErrors(() =>
+      tx.wmsWarehouseDocument.upsert({
+        where: { warehouseId_docType: { warehouseId, docType: d.docType } },
+        create: { warehouseId, docType: d.docType, ...file },
+        update: file,
+      }),
+    );
+  }
+
+  bankAccount(warehouseId: string, tx?: Tx): Promise<BankAccountRow | null> {
+    return withPrismaErrors(() =>
+      (tx ?? this.db).wmsBankAccount.findUnique({
+        where: { warehouseId },
+        select: {
+          holderName: true, ifsc: true, last4: true, accountCipher: true, accountKid: true,
+          proofKey: true, proofMime: true, version: true, updatedAt: true,
+        },
+      }),
+    );
+  }
+
+  /** false when a concurrent insert won (unique key). */
+  async insertBankAccount(tx: Tx, warehouseId: string, data: BankAccountWrite): Promise<boolean> {
+    const n = await tx.$executeRaw`
+      INSERT INTO "warehouse_bank_accounts"
+        ("warehouseId", "holderName", "ifsc", "last4", "accountCipher", "accountKid", "proofKey", "proofMime", "version", "updatedBy", "updatedAt")
+      VALUES (${warehouseId}::uuid, ${data.holderName}, ${data.ifsc}, ${data.last4}, ${Buffer.from(data.accountCipher)}, ${data.accountKid},
+        ${data.proofKey}, ${data.proofMime}, 1, ${data.updatedBy}::uuid, now())
+      ON CONFLICT ("warehouseId") DO NOTHING`;
+    return n === 1;
+  }
+
+  async updateBankAccount(tx: Tx, warehouseId: string, expectedVersion: number, data: BankAccountWrite): Promise<boolean> {
+    const r = await withPrismaErrors(() =>
+      tx.wmsBankAccount.updateMany({
+        where: { warehouseId, version: expectedVersion },
+        data: { ...data, version: { increment: 1 } },
+      }),
+    );
+    return r.count === 1;
   }
 }

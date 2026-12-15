@@ -53,6 +53,17 @@ export const isWithin = (now: string, opensAt: string | null, closesAt: string |
   minutes(now) >= minutes(opensAt) &&
   minutes(now) < minutes(closesAt);
 
+/** D-78 C05: is the shift running at local ISO day `isoDay`, time "HH:mm"? An overnight shift belongs to its start day. */
+export const shiftOnNow = (
+  s: { startsAt: string; endsAt: string; overnight: boolean; isoDays: readonly number[] },
+  isoDay: number,
+  time: string,
+): boolean =>
+  s.overnight
+    ? (s.isoDays.includes(isoDay) && minutes(time) >= minutes(s.startsAt)) ||
+      (s.isoDays.includes(((isoDay + 5) % 7) + 1) && minutes(time) < minutes(s.endsAt))
+    : s.isoDays.includes(isoDay) && isWithin(time, s.startsAt, s.endsAt);
+
 /** D-77: one day's open window (local "HH:mm"); null = closed. */
 export type OpenWindow = { opensAt: string; closesAt: string } | null;
 

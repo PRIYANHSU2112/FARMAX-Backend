@@ -1,0 +1,138 @@
+// D-79 P6 vendor-service `procurement` (#57–68). The PO itself is the warehouse PROCUREMENT request
+// (WmsRestockRequest, D-74 decision 3): vendor-service keeps the quotation that leads to it, the
+// vendor's papers per dispatch, and the dispatches (each one becomes a warehouse ASN).
+// Quotation: DRAFT → SUBMITTED → ACCEPTED (PO draft in warehouse) | RETURNED (back to the vendor,
+// edit + resubmit) | REJECTED. The vendor may WITHDRAW before a decision; EXPIRED after validUntil.
+
+/// A vendor quotation built from its rate card (rates locked, excl. GST).
+model VndQuotation {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  /// VQT-YYMM-NNNNN
+  quotationNo  String    @unique @db.VarChar(20)
+  vendorId     String    @db.Uuid
+  /// MANUAL · FORECAST (drafted from a replenishment suggestion)
+  source       String    @default("MANUAL") @db.VarChar(10)
+  /// DRAFT · SUBMITTED · ACCEPTED · RETURNED · REJECTED · WITHDRAWN · EXPIRED
+  status       String    @default("DRAFT") @db.VarChar(10)
+  /// Delivery node the vendor proposes (staff confirm it at accept)
+  warehouseId  String?   @db.Uuid
+  /// Last IST day the quotation stands
+  validUntil   DateTime  @db.Date
+  note         String?   @db.VarChar(500)
+  /// Kept lines (ACCEPTED · AMENDED): count and value in paise excl. GST
+  lineCount    Int       @default(0)
+  valuePaise   BigInt    @default(0)
+  createdBy    String    @db.Uuid
+  submittedBy  String?   @db.Uuid
+  submittedAt  DateTime?
+  decidedBy    String?   @db.Uuid
+  decidedAt    DateTime?
+  /// Why FarmX returned / rejected it
+  decisionNote String?   @db.VarChar(500)
+  /// Delivery date staff set at accept (the PO requiredBy)
+  requiredBy   DateTime? @db.Date
+  /// The warehouse PROCUREMENT request created at accept (its sourceRef is `vq:<id>`)
+  poId         String?   @db.Uuid
+  poRequestNo  String?   @db.VarChar(20)
+  version      Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  lines VndQuotationLine[]
+
+  @@index([vendorId, createdAt(sort: Desc)])
+  @@index([status, submittedAt])
+  @@index([poId])
+  @@map("vendor_quotations")
+}
+
+/// One SKU of a quotation; rate copied from the rate card when the line was made.
+model VndQuotationLine {
+  quotationId  String  @db.Uuid
+  lineNo       Int
+  variantId    String  @db.Uuid
+  agreementId  String  @db.Uuid
+  rateId       String  @db.VarChar(40)
+  item         String  @db.VarChar(160)
+  unit         String  @db.VarChar(30)
+  ratePaise    BigInt
+  suggestedQty Int?
+  quantity     Int     @default(0)
+  saleOrReturn Boolean @default(false)
+  ladder       String? @db.VarChar(40)
+  /// SUGGESTED · ACCEPTED · AMENDED · REMOVED
+  state        String  @default("SUGGESTED") @db.VarChar(10)
+
+  quotation VndQuotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+
+  @@id([quotationId, lineNo])
+  @@map("vendor_quotation_lines")
+}
+
+/// A vendor paper for a PO (#65–66). It belongs to the next dispatch (dispatchId null) until a
+/// dispatch takes it; pendingKey `<poId>:<type>` keeps one live paper per type for that dispatch.
+model VndPoDocument {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  vendorId    String    @db.Uuid
+  poId        String    @db.Uuid
+  dispatchId  String?   @db.Uuid
+  pendingKey  String?   @unique @db.VarChar(64)
+  /// PROFORMA · CHALLAN · EWAY_BILL · GOODS_ON_APPROVAL
+  type        String    @db.VarChar(20)
+  /// UPLOADED · ACCEPTED · REJECTED (gate verification at the warehouse)
+  status      String    @default("UPLOADED") @db.VarChar(10)
+  docNo       String?   @db.VarChar(40)
+  /// PROFORMA: invoice total incl. GST in paise (three-way match)
+  amountPaise BigInt?
+  /// EWAY_BILL: valid through this date
+  validUntil  DateTime? @db.Date
+  fileKey     String    @db.VarChar(300)
+  fileName    String    @db.VarChar(160)
+  mime        String    @db.VarChar(60)
+  size        Int
+  sha256      String?   @db.Char(64)
+  uploadedBy  String    @db.Uuid
+  uploadedAt  DateTime  @default(now())
+  reviewedAt  DateTime?
+  reason      String?   @db.VarChar(500)
+
+  @@index([poId, dispatchId])
+  @@index([dispatchId])
+  @@map("vendor_po_documents")
+}
+
+/// A vendor dispatch against a PO (#67) = one warehouse ASN (vendorAsnRef = dispatchNo).
+/// PENDING until the warehouse took the ASN (the sweeper retries; the intake is idempotent), then SENT.
+model VndDispatch {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  /// VDS-YYMM-NNNNN
+  dispatchNo   String   @unique @db.VarChar(20)
+  vendorId     String   @db.Uuid
+  poId         String   @db.Uuid
+  poNo         String?  @db.VarChar(20)
+  warehouseId  String   @db.Uuid
+  /// PENDING · SENT
+  status       String   @default("PENDING") @db.VarChar(10)
+  vehicleRegNo String   @db.VarChar(16)
+  driverName   String   @db.VarChar(120)
+  driverMobile String   @db.VarChar(16)
+  loggerId     String?  @db.VarChar(40)
+  etaAt        DateTime
+  /// [{ variantId, qty, ratePaise, gstRate, ownerType }]
+  lines        Json
+  units        Int
+  /// Σ qty × PO rate × (1 + GST) in paise
+  valuePaise   BigInt
+  asnId        String?  @db.Uuid
+  attempts     Int      @default(0)
+  lastError    String?  @db.VarChar(300)
+  createdBy    String   @db.Uuid
+  createdAt    DateTime @default(now())
+  sentAt       DateTime?
+
+  @@index([poId, createdAt])
+  @@index([vendorId, createdAt(sort: Desc)])
+  @@index([status, createdAt])
+  @@index([asnId])
+  @@map("vendor_dispatches")
+}

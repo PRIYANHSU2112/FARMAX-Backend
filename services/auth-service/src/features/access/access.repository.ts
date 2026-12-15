@@ -437,6 +437,116 @@ export class AccessRepository {
     return rows.map((row) => row.userId);
   }
 
+  /**
+   * D-79: vendor ids where the user holds `permission` through an active VENDOR assignment, and
+   * (`others`) the other holders there. Prisma queries only (no raw SQL).
+   */
+  async vendorHolders(
+    userId: string,
+    permission: string,
+    now: Date,
+    tx: Tx,
+  ): Promise<{ vendorIds: string[]; others: { userId: string; vendorId: string }[] }> {
+    const holds: Prisma.UserRoleWhereInput = {
+      ...activeAssignment(now),
+      scopeType: 'VENDOR',
+      role: {
+        archivedAt: null,
+        permissions: { some: { permission: { key: permission, deprecatedAt: null } } },
+      },
+    };
+    const mine = await withPrismaErrors(() =>
+      tx.userRole.findMany({ where: { ...holds, userId }, select: { scopeId: true } }),
+    );
+    const vendorIds = [
+      ...new Set(mine.map((r) => r.scopeId).filter((v): v is string => v !== null)),
+    ];
+    if (vendorIds.length === 0) return { vendorIds, others: [] };
+    const rows = await withPrismaErrors(() =>
+      tx.userRole.findMany({
+        where: { ...holds, scopeId: { in: vendorIds }, userId: { not: userId } },
+        select: { userId: true, scopeId: true },
+        take: 5_000,
+      }),
+    );
+    return {
+      vendorIds,
+      others: rows.map((r) => ({ userId: r.userId, vendorId: r.scopeId ?? '' })),
+    };
+  }
+
+  // ── D-79 vendor invites and grant moves ──
+
+  findVendorInvite(key: string, tx: Tx) {
+    return withPrismaErrors(() => tx.authVendorInvite.findUnique({ where: { key } }));
+  }
+
+  async createVendorInvite(
+    data: {
+      key: string;
+      vendorId: string;
+      userId: string;
+      email: string;
+      roleId: string;
+      createdBy: string;
+    },
+    tx: Tx,
+  ): Promise<void> {
+    await withPrismaErrors(() => tx.authVendorInvite.create({ data }));
+  }
+
+  async markVendorInviteRevoked(key: string, now: Date, tx: Tx): Promise<void> {
+    await withPrismaErrors(() =>
+      tx.authVendorInvite.updateMany({ where: { key, revokedAt: null }, data: { revokedAt: now } }),
+    );
+  }
+
+  /** D-79 team: non-revoked VENDOR assignments at one vendor (deactivated = expiresAt passed), with the role key. */
+  vendorTeamRows(vendorId: string, tx: Tx, userId?: string) {
+    return withPrismaErrors(() =>
+      tx.userRole.findMany({
+        where: {
+          scopeType: 'VENDOR',
+          scopeId: vendorId,
+          revokedAt: null,
+          role: { archivedAt: null },
+          ...(userId === undefined ? {} : { userId }),
+        },
+        select: { id: true, userId: true, roleId: true, expiresAt: true, role: { select: { key: true } } },
+        take: 5_000,
+      }),
+    );
+  }
+
+  /** D-79 team deactivate (expiresAt = now) / activate (null); per vendor, so other vendors are untouched. */
+  async setAssignmentsExpiry(ids: readonly string[], expiresAt: Date | null, tx: Tx): Promise<void> {
+    if (ids.length === 0) return;
+    await withPrismaErrors(() =>
+      tx.userRole.updateMany({ where: { id: { in: [...ids] }, revokedAt: null }, data: { expiresAt } }),
+    );
+  }
+
+  /** Active VENDOR assignments at one vendor (all users). */
+  vendorAssignments(vendorId: string, now: Date, tx: Tx) {
+    return withPrismaErrors(() =>
+      tx.userRole.findMany({
+        where: { ...activeAssignment(now), scopeType: 'VENDOR', scopeId: vendorId },
+        select: { id: true, userId: true, roleId: true },
+        take: 5_000,
+      }),
+    );
+  }
+
+  async moveAssignments(ids: readonly string[], scopeId: string, tx: Tx): Promise<void> {
+    if (ids.length === 0) return;
+    await withPrismaErrors(() =>
+      tx.userRole.updateMany({
+        where: { id: { in: [...ids] }, revokedAt: null },
+        data: { scopeId },
+      }),
+    );
+  }
+
   async revokeAssignments(
     ids: readonly string[],
     revokedByUserId: string,

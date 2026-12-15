@@ -5,7 +5,7 @@ import type { Cradle } from '@fastify/awilix';
 
 import { readGateVersion } from '../../adapters/gate-version.js';
 import type { Caller } from '../../middleware/guards.js';
-import { type Paging, decodeCursor, toPageResult } from '../../middleware/paging.js';
+import { type Paging, decodeCursor, offsetOf, toPageResult } from '../../middleware/paging.js';
 import { dayBounds } from '../../middleware/time.js';
 import type { WarehouseRecord } from '../warehouses/index.js';
 import { TAB_STAGES, type Tab, etagOf, formatRegNo, minuteBucket } from './gate.rules.js';
@@ -16,8 +16,11 @@ export const LIVE_TABS = {
   AT_GATE: ['ARRIVED', 'WEIGHED_IN', 'APPROVED'],
   WEIGHBRIDGE: ['ARRIVED', 'UNLOADED'],
   BLOCKED: ['BLOCKED', 'HELD'],
+  // D-78 gate queue
+  ON_HOLD: ['HELD'],
 } as const;
-export type LiveTab = keyof typeof LIVE_TABS;
+/** CLEARED (D-78) = gate-approved today; it is a date rule, not a status list. */
+export type LiveTab = keyof typeof LIVE_TABS | 'CLEARED';
 
 export interface ListQuery {
   warehouseId: string;
@@ -71,7 +74,12 @@ export class GateDashboardService {
   constructor(
     private readonly deps: Pick<
       Cradle,
-      'gateRepository' | 'gateSupport' | 'redis' | 'logger' | 'restockService'
+      | 'gateRepository'
+      | 'gateRegistersRepository'
+      | 'gateSupport'
+      | 'redis'
+      | 'logger'
+      | 'restockService'
     >,
   ) {}
 
@@ -122,14 +130,35 @@ export class GateDashboardService {
   }
 
   /** D-74 W5.05a: vehicle-centric live register (ETag; invalidated by every gate write). */
-  async live(caller: Caller, warehouseId: string, tab: LiveTab, ifNoneMatch?: string) {
+  async live(
+    caller: Caller,
+    warehouseId: string,
+    tab: LiveTab,
+    ifNoneMatch?: string,
+    o: { q?: string; page?: number; limit?: number } = {},
+  ) {
     const w = await this.w(caller, warehouseId);
+    const limit = o.limit ?? 50;
+    const page = o.page ?? 1;
+    const offset = offsetOf({ page, limit }) ?? 0;
     return this.cached(
       w.id,
       'live',
-      { tab },
+      { tab, q: o.q, page, limit },
       async () => {
-        const { rows, heads, counts } = await this.repo.liveEntries(w.id, LIVE_TABS[tab], 50);
+        const { rows, heads, counts, total, clearedCount } = await this.repo.liveEntries(
+          w.id,
+          {
+            statuses: tab === 'CLEARED' ? null : LIVE_TABS[tab],
+            clearedSince: this.deps.gateSupport.today(w).from,
+            ...(o.q === undefined ? {} : { q: o.q }),
+          },
+          limit,
+          offset,
+        );
+        const asnRefs = await this.deps.gateRegistersRepository.asnRefs(
+          [...heads.values()].flatMap((h) => (h.asnId === null ? [] : [h.asnId])),
+        );
         const n = (s: readonly string[]) => s.reduce((t, k) => t + (counts.get(k) ?? 0), 0);
         const now = Date.now();
         return {
@@ -138,10 +167,18 @@ export class GateDashboardService {
             AT_GATE: n(LIVE_TABS.AT_GATE),
             WEIGHBRIDGE: n(LIVE_TABS.WEIGHBRIDGE),
             BLOCKED: n(LIVE_TABS.BLOCKED),
+            ON_HOLD: n(LIVE_TABS.ON_HOLD),
+            CLEARED: clearedCount,
           },
+          // D-78 numbered pages: rows of this tab (and search), capped at 10,000.
+          page,
+          limit,
+          total: Math.min(total, 10_000),
           items: rows.map((e) => {
             const h = heads.get(e.shipmentId);
             return {
+              asnRef: h?.asnId == null ? null : (asnRefs.get(h.asnId) ?? null),
+              approvedAt: e.approvedAt?.toISOString() ?? null,
               entryId: e.id,
               entryNo: e.entryNo,
               vehicleDisplay: formatRegNo(e.vehicleRegNo),
@@ -198,6 +235,8 @@ export class GateDashboardService {
             totalWeighments: {
               value: s.weighedToday,
               deltaPct: delta,
+              // D-78 standard delta block (same number as deltaPct).
+              delta: { previous: s.weighedYesterday, changePct: delta, basis: 'YESTERDAY' },
               caption:
                 delta === null
                   ? 'No weighments yesterday'
@@ -345,11 +384,15 @@ export class GateDashboardService {
       tab === 'all' ? Object.values(TAB_STAGES).flatMap((s) => [...s]) : [...TAB_STAGES[tab]];
     const stages =
       f.modalStages === null ? tabStages : tabStages.filter((s) => f.modalStages?.includes(s));
-    const c = decodeCursor(p.cursor);
+    const offset = offsetOf(p);
+    const c = offset === null ? decodeCursor(p.cursor) : null;
     const after = c === null ? null : { etaAt: new Date(String(c[0])), id: String(c[1]) };
-    const rows = await this.repo.listShipments({ ...f.base, stages }, after, p.limit);
+    const [rows, total] = await Promise.all([
+      this.repo.listShipments({ ...f.base, stages }, after, p.limit, offset),
+      offset === null ? undefined : this.repo.countShipments({ ...f.base, stages }),
+    ]);
     const now = new Date();
-    const page = toPageResult(rows, p, (r) => [r.etaAt.toISOString(), r.id]);
+    const page = toPageResult(rows, p, (r) => [r.etaAt.toISOString(), r.id], total);
     const pos = await this.deps.restockService.poNumbers(
       page.items.flatMap((r) => (r.restockRequestId === null ? [] : [r.restockRequestId])),
     );

@@ -2,10 +2,11 @@ import { NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Cradle } from '@fastify/awilix';
 
 import type { Caller } from '../../middleware/guards.js';
-import type { Paging } from '../../middleware/paging.js';
+import { type Paging, offsetOf } from '../../middleware/paging.js';
 import { dayBounds, localIsoDay, localMidnight, localTime } from '../../middleware/time.js';
 import { type DockBookingRow, isOverlapViolation } from '../docks/index.js';
 import type { WarehouseRecord } from '../warehouses/index.js';
+import { formatRegNo } from './gate.rules.js';
 import { conflict } from './gate.support.js';
 
 export interface BookInput {
@@ -17,7 +18,14 @@ export interface BookInput {
   slotStart: string;
   dockDoorId: string;
   loadQty?: number | null;
+  /** D-78 dock board card. */
+  unloadMinutes?: number | null;
+  storageClass?: string | null;
+  priority?: string | null;
 }
+
+/** Longest window of one appointment list call (the month calendar shows six weeks). */
+const MAX_RANGE_DAYS = 62;
 
 type ApptStatus = 'CONFIRMED' | 'EXPECTED' | 'DELAYED' | 'IN_USE' | 'DONE' | 'CANCELLED';
 const STATUS_LABEL: Record<ApptStatus, string> = {
@@ -196,10 +204,27 @@ export class GateAppointmentsService {
     };
   }
 
-  async list(caller: Caller, warehouseId: string, date: string | undefined, p: Paging) {
+  /** One day (`date`, default today) or, D-78 month view, a `from`–`to` range of local days. */
+  async list(
+    caller: Caller,
+    warehouseId: string,
+    q: { date?: string; from?: string; to?: string },
+    p: Paging,
+  ) {
     const w = await this.support.warehouse(caller, warehouseId, 'gate.view');
     const s = await this.support.settings(w.id);
-    const d = await this.day(w, date);
+    let d: { from: Date; to: Date };
+    if (q.from !== undefined || q.to !== undefined) {
+      const first = q.from ?? q.to ?? '';
+      const last = q.to ?? q.from ?? '';
+      d = { from: dayBounds(first, w.timezone).from, to: dayBounds(last, w.timezone).to };
+      if (d.to.getTime() <= d.from.getTime())
+        throw new ValidationError([{ path: 'query.to', message: 'must not be before from' }]);
+      if (d.to.getTime() - d.from.getTime() > MAX_RANGE_DAYS * 86_400_000)
+        throw new ValidationError([
+          { path: 'query.to', message: `range is at most ${String(MAX_RANGE_DAYS)} days` },
+        ]);
+    } else d = await this.day(w, q.date);
     const { bookings } = await this.load(w, d.from, d.to);
     const now = new Date();
     const grace = s['gate.delayGraceMinutes'] * 60_000;
@@ -212,10 +237,21 @@ export class GateAppointmentsService {
     );
     // A day holds at most a few hundred appointments: offset cursor over the day's list.
     const start =
-      p.cursor === undefined ? 0 : Number(Buffer.from(p.cursor, 'base64url').toString('utf8')) || 0;
+      offsetOf(p) ??
+      (p.cursor === undefined ? 0 : Number(Buffer.from(p.cursor, 'base64url').toString('utf8')) || 0);
     const slice = bookings.slice(start, start + p.limit);
+    // D-78 card: vehicle and load of the linked shipment, else of the ASN (this page only).
+    const ids = (k: 'inboundShipmentId' | 'asnId') =>
+      slice.flatMap((b) => (b[k] === null ? [] : [b[k]]));
+    const [ships, asns] = await Promise.all([
+      this.deps.gateRepository.shipmentLoads(ids('inboundShipmentId')),
+      this.deps.gateRegistersRepository.asnLoads(ids('asnId')),
+    ]);
+    const shipOf = new Map(ships.map((x) => [x.id, x]));
+    const asnOf = new Map(asns.map((x) => [x.id, x]));
     return {
       limit: p.limit,
+      ...(p.page === undefined ? {} : { page: p.page }),
       nextCursor:
         bookings.length > start + p.limit
           ? Buffer.from(String(start + p.limit)).toString('base64url')
@@ -223,7 +259,20 @@ export class GateAppointmentsService {
       total: bookings.length,
       items: slice.map((b) => {
         const st = this.statusOf(b, now, grace);
+        const sh = b.inboundShipmentId === null ? undefined : shipOf.get(b.inboundShipmentId);
+        const an = b.asnId === null ? undefined : asnOf.get(b.asnId);
+        const reg = sh?.vehicleRegNo ?? sh?.plannedVehicleRegNo ?? an?.vehicleRegNo ?? null;
         return {
+          vehicleRegNo: reg,
+          vehicleDisplay: reg === null ? null : formatRegNo(reg),
+          asnRef: an?.vendorAsnRef ?? null,
+          skuCount: sh?._count.lines ?? an?._count.lines ?? null,
+          units: sh?.totalUnits ?? an?.expectedUnits ?? null,
+          unloadMinutes:
+            b.unloadMinutes ??
+            Math.round((b.plannedEnd.getTime() - b.plannedStart.getTime()) / 60_000),
+          storageClass: b.storageClass,
+          priority: b.priority ?? 'NORMAL',
           id: b.id,
           time: localTime(b.plannedStart, w.timezone),
           plannedStart: b.plannedStart.toISOString(),
@@ -337,6 +386,9 @@ export class GateAppointmentsService {
           inboundShipmentId: shipment?.id ?? null,
           vendorId: vendor.id,
           asnId: input.asnId ?? null,
+          unloadMinutes: input.unloadMinutes ?? null,
+          storageClass: input.storageClass ?? null,
+          priority: input.priority ?? null,
           userId: caller.userId,
         });
         if (shipment !== null) {
@@ -404,6 +456,10 @@ export class GateAppointmentsService {
       inboundShipmentId: b.inboundShipmentId,
       asnId: b.asnId,
       confirmedAt: b.confirmedAt?.toISOString() ?? null,
+      unloadMinutes:
+        b.unloadMinutes ?? Math.round((b.plannedEnd.getTime() - b.plannedStart.getTime()) / 60_000),
+      storageClass: b.storageClass,
+      priority: b.priority ?? 'NORMAL',
       status: st,
       statusLabel: STATUS_LABEL[st],
     };

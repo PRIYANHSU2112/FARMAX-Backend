@@ -7,7 +7,7 @@ import PDFDocument from 'pdfkit';
 
 import { istAt, istDay } from '../../adapters/clock.js';
 import type { Caller } from '../../middleware/guards.js';
-import type { JsonValue, Page, StatementRow } from './settlement.repository.js';
+import type { JsonValue, Page, SettlementRepository, StatementRow } from './settlement.repository.js';
 import { actorOf, assertVendor, found, pageOf, plain } from './settlement.shared.js';
 
 export interface StatementLine {
@@ -38,6 +38,66 @@ export interface StatementTotals {
 
 const MAX_DAYS = 92;
 const nextDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+
+type Ledger = Awaited<ReturnType<SettlementRepository['ledger']>>;
+
+/** Lines and totals of a period from its ledger (staff statements and the vendor's month PDF). */
+export function statementOf(vendor: { code: string | null; name: string | null }, { payables, deductions, payments }: Ledger): { lines: StatementLine[]; totals: StatementTotals } {
+  const lines: StatementLine[] = [
+    ...payables.map((p) => ({
+      at: (p.accruedAt ?? p.createdAt).toISOString(),
+      type: p.kind,
+      ref: p.refNo,
+      qty: p.qty,
+      grossPaise: Number(p.grossPaise),
+      commissionPaise: Number(p.commissionPaise),
+      gstPaise: Number(p.gstPaise),
+      amountPaise: Number(p.amountPaise),
+      status: p.status,
+      runId: p.runId,
+    })),
+    ...deductions.map((d) => ({
+      at: (d.appliedAt ?? d.createdAt).toISOString(),
+      type: `DEDUCTION_${d.kind}`,
+      ref: d.sourceNo ?? d.dedNo,
+      qty: null,
+      grossPaise: 0,
+      commissionPaise: 0,
+      gstPaise: 0,
+      amountPaise: -Number(d.amountPaise),
+      status: d.status,
+      runId: d.runId,
+    })),
+    ...payments.map((p) => ({
+      at: p.paidAt.toISOString(),
+      type: 'PAYMENT',
+      ref: p.utr,
+      qty: null,
+      grossPaise: 0,
+      commissionPaise: 0,
+      gstPaise: 0,
+      amountPaise: Number(p.amountPaise),
+      status: null,
+      runId: p.runId,
+    })),
+  ].sort((a, b) => a.at.localeCompare(b.at));
+  const add = (rows: readonly { amountPaise: bigint }[]) => rows.reduce((s, r) => s + Number(r.amountPaise), 0);
+  const payablesPaise = add(payables);
+  const deductionsPaise = add(deductions);
+  const totals: StatementTotals = {
+    vendorCode: vendor.code,
+    vendorName: vendor.name,
+    payablesPaise,
+    commissionPaise: payables.reduce((s, p) => s + Number(p.commissionPaise), 0),
+    gstPaise: payables.reduce((s, p) => s + Number(p.gstPaise), 0),
+    deductionsPaise,
+    netPaise: payablesPaise - deductionsPaise,
+    paidPaise: add(payments),
+    lines: lines.length,
+    truncated: payables.length >= 5_000 || deductions.length >= 5_000,
+  };
+  return { lines, totals };
+}
 
 /** CSV cell: quote, double quotes, neutralise formula injection (= + - @ tab CR). */
 const csvCell = (v: string | number | null): string => {
@@ -82,60 +142,7 @@ export class SettlementStatements {
     if ((Date.parse(input.to) - Date.parse(input.from)) / 86_400_000 >= MAX_DAYS)
       throw new ValidationError([{ path: 'to', message: `at most ${String(MAX_DAYS)} days` }]);
     const vendor = await assertVendor(this.deps.warehouseClient, input.vendorId);
-    const { payables, deductions, payments } = await this.repo.ledger(input.vendorId, istAt(input.from, '00:00'), istAt(nextDay(input.to), '00:00'));
-    const lines: StatementLine[] = [
-      ...payables.map((p) => ({
-        at: (p.accruedAt ?? p.createdAt).toISOString(),
-        type: p.kind,
-        ref: p.refNo,
-        qty: p.qty,
-        grossPaise: Number(p.grossPaise),
-        commissionPaise: Number(p.commissionPaise),
-        gstPaise: Number(p.gstPaise),
-        amountPaise: Number(p.amountPaise),
-        status: p.status,
-        runId: p.runId,
-      })),
-      ...deductions.map((d) => ({
-        at: (d.appliedAt ?? d.createdAt).toISOString(),
-        type: `DEDUCTION_${d.kind}`,
-        ref: d.sourceNo ?? d.dedNo,
-        qty: null,
-        grossPaise: 0,
-        commissionPaise: 0,
-        gstPaise: 0,
-        amountPaise: -Number(d.amountPaise),
-        status: d.status,
-        runId: d.runId,
-      })),
-      ...payments.map((p) => ({
-        at: p.paidAt.toISOString(),
-        type: 'PAYMENT',
-        ref: p.utr,
-        qty: null,
-        grossPaise: 0,
-        commissionPaise: 0,
-        gstPaise: 0,
-        amountPaise: Number(p.amountPaise),
-        status: null,
-        runId: p.runId,
-      })),
-    ].sort((a, b) => a.at.localeCompare(b.at));
-    const add = (rows: readonly { amountPaise: bigint }[]) => rows.reduce((s, r) => s + Number(r.amountPaise), 0);
-    const payablesPaise = add(payables);
-    const deductionsPaise = add(deductions);
-    const totals: StatementTotals = {
-      vendorCode: vendor.code,
-      vendorName: vendor.name,
-      payablesPaise,
-      commissionPaise: payables.reduce((s, p) => s + Number(p.commissionPaise), 0),
-      gstPaise: payables.reduce((s, p) => s + Number(p.gstPaise), 0),
-      deductionsPaise,
-      netPaise: payablesPaise - deductionsPaise,
-      paidPaise: add(payments),
-      lines: lines.length,
-      truncated: payables.length >= 5_000 || deductions.length >= 5_000,
-    };
+    const { lines, totals } = statementOf(vendor, await this.repo.ledger(input.vendorId, istAt(input.from, '00:00'), istAt(nextDay(input.to), '00:00')));
     return this.deps.runInTransaction(async (tx) => {
       const row = await this.repo.createStatement(tx, {
         stmtNo: await this.repo.nextNo(tx, 'VST'),
@@ -171,7 +178,7 @@ const WIDTH = 595.28 - 2 * M;
 const BOTTOM = 841.89 - M - 20;
 
 /** A4 statement from the stored row only (deterministic: PDF dates are the creation time). */
-function renderStatementPdf(s: StatementRow): Promise<Buffer> {
+export function renderStatementPdf(s: Pick<StatementRow, 'stmtNo' | 'vendorId' | 'fromDay' | 'toDay' | 'createdAt' | 'totals' | 'lines'>): Promise<Buffer> {
   const t = s.totals as unknown as StatementTotals;
   const lines = s.lines as unknown as StatementLine[];
   const pdf = new PDFDocument({

@@ -265,6 +265,9 @@ model WmsShipment {
   fulfilledAt          DateTime?
   cancelledAt          DateTime?
   stagingAreaId        String?             @db.Uuid
+  /// D-78 C40: who takes the staged shipment out, and what was checked at handover.
+  dispatcherId         String?             @db.Uuid
+  handoverChecks       Json?
   /// One per gate-out; shipment.dispatched.v1 is keyed on it (inventory issues once).
   dispatchId           String?             @unique @db.Uuid
   palletCount          Int                 @default(0)
@@ -322,6 +325,7 @@ model WmsShipment {
   @@index([warehouseId, createdAt(sort: Desc)])
   /// D-76: completed-order facts read deliveries by day across nodes.
   @@index([deliveredAt])
+  @@index([dispatchedAt])
   @@map("warehouse_shipments")
 }
 

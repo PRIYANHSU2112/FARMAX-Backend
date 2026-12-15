@@ -26,6 +26,12 @@ export interface CallConfig extends BaseConfig {
   FARM_SERVICE_URL: string;
   /** Category ancestry (experts tagged with a parent category match its products). */
   CATALOG_SERVICE_URL: string;
+  /** D-79 P9 assisted orders: farmer's price for the lines + the order itself. */
+  ORDER_SERVICE_URL: string;
+  /** D-79 P9 assisted orders: the farmer's default delivery address. */
+  USER_SERVICE_URL: string;
+  /** D-79 P9 vendor guard: is the grant's vendor set up and ACTIVE (403 VENDOR_NOT_LINKED otherwise). */
+  VENDOR_SERVICE_URL: string;
   /** Shared service-to-service token (≥ 32 chars). Unset → internal calls fail with 503. */
   INTERNAL_SERVICE_TOKEN?: string;
   RABBITMQ_URL: string;
@@ -67,6 +73,9 @@ const schema = Joi.object<CallConfig>({
   PRODUCT_SERVICE_URL: httpUrl('http://localhost:3005'),
   FARM_SERVICE_URL: httpUrl('http://localhost:3003'),
   CATALOG_SERVICE_URL: httpUrl('http://localhost:3004'),
+  ORDER_SERVICE_URL: httpUrl('http://localhost:3007'),
+  USER_SERVICE_URL: httpUrl('http://localhost:3006'),
+  VENDOR_SERVICE_URL: httpUrl('http://localhost:3020'),
   INTERNAL_SERVICE_TOKEN: Joi.string().min(32),
   RABBITMQ_URL: Joi.string()
     .uri({ scheme: ['amqp', 'amqps'] })

@@ -620,19 +620,30 @@ export class FulfilmentPicking {
 
   // ── 06.01 / 06.30 pick & pack dashboard ──
 
-  async summary(caller: Caller, warehouseId: string | undefined, fresh: boolean) {
+  async summary(caller: Caller, warehouseId: string | undefined, fresh: boolean, range: { from?: string; to?: string } = {}) {
     const q = this.deps.fulfilmentQueries;
-    return q.cached(caller, 'pnp', warehouseId, fresh, async () => {
+    const to = range.to ?? range.from ?? istDay(new Date());
+    const from = range.from ?? to;
+    const days = Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1;
+    if (days < 1 || days > 92) throw new ValidationError([{ path: 'querystring.from', message: 'from must be on or before to, at most 92 days' }]);
+    const before = (ymd: string, n: number) => new Date(Date.parse(ymd) - n * 86_400_000).toISOString().slice(0, 10);
+    return q.cached(caller, `pnp:${from}:${to}`, warehouseId, fresh, async () => {
       const scope = q.scope(caller, warehouseId);
       const day = istDay(new Date());
       const read = this.deps.fulfilmentReadRepository;
-      const [counts, daily, openShort, waves, pickers] = await Promise.all([
+      const [counts, daily, openShort, waves, pickers, rows, prior] = await Promise.all([
         read.statusCounts(scope, warehouseId),
         read.daily(scope, warehouseId, day, day),
         this.repo.countShortPicks(scope, warehouseId, 'OPEN'),
         this.repo.activeWaveCount(scope, warehouseId),
         this.repo.activePickers(scope, warehouseId),
+        read.daily(scope, warehouseId, from, to),
+        read.daily(scope, warehouseId, before(from, days), before(from, 1)),
       ]);
+      const total = (list: typeof rows, k: 'itemsPicked' | 'itemsPacked' | 'qcFirst' | 'qcTotal') => list.reduce((x, r) => x + r[k], 0);
+      const accuracy = pct(total(rows, 'qcFirst'), total(rows, 'qcTotal'));
+      const accuracyBefore = pct(total(prior, 'qcFirst'), total(prior, 'qcTotal'));
+      const change = (now: number, was: number) => (was === 0 ? null : Math.round(((now - was) / was) * 1000) / 10);
       const n = (st: readonly string[]) => counts.filter((r) => st.includes(r.status)).reduce((x, r) => x + r.n, 0);
       const d = daily[0];
       const ok = d?.scansOk ?? 0;
@@ -657,6 +668,26 @@ export class FulfilmentPicking {
           scanAccuracyPct: pct(ok, ok + bad),
           avgPickToPackMin: ppCount === 0 ? null : Math.round((d?.pickToPackMinSum ?? 0) / ppCount),
           qcFirstPassPct: pct(d?.qcFirst ?? 0, d?.qcTotal ?? 0),
+        },
+        // D-78 C36: the chosen period (default today) against the one before it.
+        from,
+        to,
+        packingAccuracyPct: accuracy,
+        reworks: total(rows, 'qcTotal') - total(rows, 'qcFirst'),
+        taskDistribution: [
+          { type: 'PICKING', count: n(['ALLOCATED', 'ASSIGNED', 'PICKING']) },
+          { type: 'PACKING', count: n(['PACKING']) },
+          { type: 'QC', count: n(['QC']) },
+          { type: 'READY', count: n(['READY_TO_DISPATCH']) },
+        ],
+        productivity: rows.map((r) => ({ bucket: r.day.toISOString().slice(0, 10), picked: r.itemsPicked, packed: r.itemsPacked })),
+        delta: {
+          previous: { itemsPicked: total(prior, 'itemsPicked'), itemsPacked: total(prior, 'itemsPacked'), packingAccuracyPct: accuracyBefore },
+          changePct: {
+            itemsPicked: change(total(rows, 'itemsPicked'), total(prior, 'itemsPicked')),
+            itemsPacked: change(total(rows, 'itemsPacked'), total(prior, 'itemsPacked')),
+          },
+          basis: 'PREVIOUS_PERIOD',
         },
         asOf: new Date().toISOString(),
       };

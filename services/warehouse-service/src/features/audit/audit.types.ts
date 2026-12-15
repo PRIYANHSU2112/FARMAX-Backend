@@ -1,4 +1,6 @@
 export type AuditTarget =
+  | 'team_task'
+  | 'supplier_invoice'
   | 'warehouse'
   | 'service_area'
   | 'zone'
@@ -91,6 +93,7 @@ export type AuditTarget =
   | 'label_job'
   | 'label'
   | 'label_print_job'
+  | 'label_reprint_request'
   | 'barcode_map'
   | 'floor_task'
   | 'floor_approval'
@@ -110,7 +113,9 @@ export type AuditTarget =
   | 'courier_consignment'
   | 'tracking_link'
   | 'trip_cost'
-  | 'vehicle_service';
+  | 'vehicle_service'
+  // D-79 P7
+  | 'damage_incident';
 
 export interface AuditEntry {
   action: string;

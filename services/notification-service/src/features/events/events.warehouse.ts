@@ -8,8 +8,27 @@ import type {
   WarehouseUserNoticeV1,
 } from '@farmx/infra/events';
 
+import type { NotificationCategory } from '../../domain.js';
 import type { NotificationDraft } from '../notifications/index.js';
 import type { Rule } from './events.rules.js';
+
+/** D-78 C55: warehouse alert type → preference category (unknown types stay SYSTEM). */
+const ALERT_CATEGORY: Record<string, NotificationCategory> = {
+  LOW_STOCK: 'STOCK',
+  OUT_OF_STOCK: 'STOCK',
+  EXPIRY: 'STOCK',
+  BIN: 'STOCK',
+  QUALITY: 'STOCK',
+  PACK_MATERIAL: 'STOCK',
+  EXCEPTION: 'DISPATCH',
+  DELAYED: 'DISPATCH',
+  GATE_BLOCKED: 'DISPATCH',
+  INVOICE: 'DISPATCH',
+  REDELIVERY: 'DISPATCH',
+  COUNT_DUE: 'ADJUSTMENT',
+};
+export const alertCategory = (type: string): NotificationCategory =>
+  ALERT_CATEGORY[type] ?? 'SYSTEM';
 
 /** Bin codes shown in the frozen-bins text; the rest become "+N more". */
 const MAX_BINS_SHOWN = 5;
@@ -30,7 +49,7 @@ export const WAREHOUSE_RULES: Readonly<Record<string, Rule>> = {
           source: 'event',
           sourceEventId: event.id,
           dedupeKey: `warehouse.alert:${d.alertId}`,
-          category: 'SYSTEM',
+          category: alertCategory(d.type),
           priority: d.severity,
           app: 'WAREHOUSE',
           audience: {
@@ -67,7 +86,7 @@ export const WAREHOUSE_RULES: Readonly<Record<string, Rule>> = {
           source: 'event',
           sourceEventId: event.id,
           dedupeKey: `warehouse.exception:${d.exceptionId}:${String(d.level)}`,
-          category: 'SYSTEM',
+          category: 'DISPATCH',
           priority: d.severity === 'CRITICAL' ? 'CRITICAL' : 'HIGH',
           app: 'WAREHOUSE',
           audience: { kind: 'permission', permission: d.permission, warehouseId: d.warehouseId },
@@ -104,7 +123,7 @@ export const WAREHOUSE_RULES: Readonly<Record<string, Rule>> = {
           source: 'event',
           sourceEventId: event.id,
           dedupeKey: `warehouse.sor:${d.vendorId}:${d.warehouseId}:${d.step}:${event.occurredAt.slice(0, 10)}`,
-          category: 'SYSTEM',
+          category: 'STOCK',
           priority: rtv ? 'HIGH' : 'NORMAL',
           app: 'WAREHOUSE',
           audience: {
@@ -150,10 +169,14 @@ export const WAREHOUSE_RULES: Readonly<Record<string, Rule>> = {
           source: 'event',
           sourceEventId: event.id,
           dedupeKey: `warehouse.cold:${d.excursionId}:${String(d.level)}`,
-          category: 'SYSTEM',
+          category: 'STOCK',
           priority: critical ? 'CRITICAL' : 'HIGH',
           app: 'WAREHOUSE',
-          audience: { kind: 'permission', permission: 'cold_chain.view', warehouseId: d.warehouseId },
+          audience: {
+            kind: 'permission',
+            permission: 'cold_chain.view',
+            warehouseId: d.warehouseId,
+          },
           channels: ['PUSH'],
           templateKey: 'warehouse.alert_raised',
           vars: { title: `${d.excNo}: ${d.title}`, detail: `Peak ${d.peakC} °C` },
@@ -212,7 +235,7 @@ export const WAREHOUSE_RULES: Readonly<Record<string, Rule>> = {
           source: 'event',
           sourceEventId: event.id,
           dedupeKey: `warehouse.bins_frozen:${d.countId}:${d.frozenAt}`,
-          category: 'SYSTEM',
+          category: 'ADJUSTMENT',
           priority: 'HIGH',
           app: 'WAREHOUSE',
           audience: {

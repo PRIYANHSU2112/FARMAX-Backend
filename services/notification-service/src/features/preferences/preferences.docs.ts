@@ -21,7 +21,7 @@ const example = ok([
 ]);
 
 const POLICY =
-  'In-app notifications are always on. Defaults: every category on, except PROMO (opt-in). SECURITY notifications and CRITICAL priority ignore opt-outs.';
+  'In-app notifications are always on. Defaults: every category on, except PROMO (opt-in). SECURITY notifications and CRITICAL priority ignore opt-outs. D-78: staff (INTERNAL) users also get the warehouse categories STOCK, TRANSFER, RECEIVING, DISPATCH, ADJUSTMENT (default on; others get 422 when changing them).';
 
 export const PREFERENCES_DOCS = {
   get: {

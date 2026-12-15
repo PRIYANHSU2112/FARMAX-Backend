@@ -372,3 +372,13 @@ describe('gate pass QR (kid rotation, expiry, tamper)', () => {
     expect(() => loadQrKeys({ GATE_PASS_QR_KEYS: JSON.stringify({ k: 'short' }) })).toThrow();
   });
 });
+
+describe('D-79 P6 vendor paper types', () => {
+  it('maps each vendor paper to one gate type and back', async () => {
+    const { GATE_DOC_OF, VENDOR_DOC_TYPES, vendorDocOf } = await import('../../src/features/gate/gate.rules.js');
+    for (const t of VENDOR_DOC_TYPES) expect(vendorDocOf(GATE_DOC_OF[t])).toBe(t);
+    expect(GATE_DOC_OF.PROFORMA).toBe('INVOICE');
+    expect(vendorDocOf('PURCHASE_ORDER')).toBeNull();
+    expect(vendorDocOf('RC_BOOK')).toBeNull();
+  });
+});

@@ -212,7 +212,21 @@ export class FulfilmentPacking {
     who: (id: string | null) => { userId: string; name: string | null } | null,
   ) {
     const [l, w, h] = [num(p.lengthCm), num(p.widthCm), num(p.heightCm)];
+    // D-78 C39. shortcut: fixed ±5 % (at least 50 g); make it a setting if warehouses disagree.
+    const [gross, net, tare] = [num(p.weightKg), num(p.netKg), num(m?.tareKg ?? null)];
+    const dim = dimWeightKg(l, w, h, divisor);
+    const expected = net === null || tare === null ? null : round3(net + tare);
+    const tolerance = expected === null ? null : round3(Math.max(0.05, expected * 0.05));
+    const [tMin, tMax] = [num(p.tempMinC), num(p.tempMaxC)];
+    const rangeChecks = [
+      ...(gross === null || expected === null || tolerance === null ? [] : [{ key: 'WEIGHT', ok: Math.abs(gross - expected) <= tolerance + 1e-9 }]),
+      ...(tMin === null || tMax === null ? [] : [{ key: 'TEMPERATURE', ok: tMin >= 2 && tMax <= 8 }]),
+    ];
     return {
+      expectedGrossKg: expected,
+      toleranceKg: tolerance,
+      chargeableKg: gross === null ? dim : Math.max(gross, dim ?? 0),
+      rangeChecks,
       id: p.id,
       shipmentId: p.shipmentId,
       boxNo: p.boxNo,
@@ -719,6 +733,14 @@ export class FulfilmentPacking {
       netKg,
       carrierDivisor: divisor,
       recommended: best === undefined ? null : plan(best),
+      // D-78 C38: only what the data says (no product hazard / fragile master exists).
+      handlingFlags: [...(s.coldRequired ? ['COLD_CHAIN'] : []), ...(netKg > 20 ? ['HEAVY'] : [])],
+      ruleChecks: [
+        { key: 'CONTAINER_AVAILABLE', ok: best !== undefined },
+        { key: 'COLD_CAPABLE', ok: !s.coldRequired || best !== undefined },
+        { key: 'WEIGHT_LIMIT', ok: best !== undefined && (num(best.option.maxKg) ?? Number.MAX_SAFE_INTEGER) >= best.netKgPerPackage },
+        { key: 'MATERIAL_STOCK', ok: requirements.every((r) => r.after >= 0) },
+      ],
       alternatives: ranked.slice(1, 4).map(plan),
       requirements,
       warnings: [

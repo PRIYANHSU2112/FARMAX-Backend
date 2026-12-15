@@ -31,7 +31,18 @@ export const returnsRoutes =
     const DISP = audWriteAny(aud, ['inventory.receive', 'quality.hold_release', 'quality.hold_create']);
 
     app.get('/returns', { schema: { ...V.listQuery, ...routeDocs(D.list) }, preHandler: R }, async (req) =>
-      pageBody(await svc(req).list(callerOf(req), pick(q(req), 'warehouseId', 'status', 'type', 'q'), paging(q(req)))),
+      pageBody(await svc(req).list(callerOf(req), pick(q(req), 'warehouseId', 'status', 'type', 'q', 'from', 'to', 'reason'), paging(q(req)))),
+    );
+    const range = (req: FastifyRequest) => {
+      const x = req.query as Record<string, string | undefined>;
+      return { ...(x.from === undefined ? {} : { from: x.from }), ...(x.to === undefined ? {} : { to: x.to }) };
+    };
+    const whOf = (req: FastifyRequest) => (req.query as Record<string, string | undefined>).warehouseId;
+    app.get('/returns/kpis', { schema: { ...V.rangeQuery, ...routeDocs(D.kpis) }, preHandler: R }, async (req) =>
+      ok(await svc(req).kpis(callerOf(req), whOf(req), range(req))),
+    );
+    app.get('/returns/analytics', { schema: { ...V.rangeQuery, ...routeDocs(D.analytics) }, preHandler: R }, async (req) =>
+      ok(await svc(req).analytics(callerOf(req), whOf(req), range(req))),
     );
     app.get('/returns/:id', { schema: { ...V.idParam, ...routeDocs(D.detail) }, preHandler: R }, async (req) =>
       ok(await svc(req).get(callerOf(req), id(req))),

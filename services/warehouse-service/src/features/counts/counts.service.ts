@@ -4,7 +4,7 @@ import type { Cradle } from '@fastify/awilix';
 
 import { emitWarehouseEvent } from '../../adapters/events.js';
 import type { Caller } from '../../middleware/guards.js';
-import { decodeCursor, encodeCursor } from '../../middleware/paging.js';
+import { decodeCursor, encodeCursor, offsetOf } from '../../middleware/paging.js';
 import { istRange } from '../../middleware/range.js';
 import type { AlertCandidate, AlertSource } from '../dashboard/index.js';
 import type { AdjustmentPlan } from '../stock/index.js';
@@ -42,6 +42,8 @@ export interface CreateCountInput {
   countType: CountType;
   scope: CountScope;
   counterId?: string;
+  /** D-78 C30: the count team; `counterId` (or the first id) leads. */
+  counterIds?: string[];
   blind: boolean;
   dueAt?: string;
   remarks?: string;
@@ -77,6 +79,7 @@ type Deps = Pick<
   | 'warehousesService'
   | 'approvalsService'
   | 'authClient'
+  | 'catalogClient'
   | 'labelsService'
   | 'floorService'
   | 'fulfilmentFloor'
@@ -85,6 +88,10 @@ type Deps = Pick<
 const OPEN_FOR_COUNTING: readonly CountStatus[] = ['FROZEN', 'IN_PROGRESS'];
 const actor = (c: Caller) => ({ userId: c.userId, ip: c.ip, requestId: c.requestId });
 const iso = (d: Date | null) => d?.toISOString() ?? null;
+/** D-78 C30: lead first, no repeats. */
+const teamOf = (lead: string | undefined, rest: readonly string[] | undefined) => [...new Set([...(lead === undefined ? [] : [lead]), ...(rest ?? [])])];
+const teamOfRow = (c: Pick<CountRow, 'counterId' | 'counterIds'>) => (c.counterIds.length > 0 ? c.counterIds : c.counterId === null ? [] : [c.counterId]);
+const pct = (now: number, before: number) => (before === 0 ? null : Math.round(((now - before) / before) * 1000) / 10);
 
 /**
  * D-74 W13 cycle count (03.12, 03.30–03.48). SCHEDULED → FROZEN (bins + positions locked, freeze
@@ -133,8 +140,8 @@ export class CountsService {
     const prior = await this.repo.byKey('createKey', key);
     if (prior !== null) return this.detail(caller, prior.id);
     await this.deps.warehousesService.requireVisible(caller, input.warehouseId, 'counts.manage');
-    if (input.counterId !== undefined && !(await this.isMember(input.warehouseId, input.counterId)))
-      throw unprocessable('NOT_A_MEMBER', 'The counter is not on this warehouse team');
+    const team = teamOf(input.counterId, input.counterIds);
+    await this.requireMembers(input.warehouseId, team);
     const scope = await this.resolveScope(input.warehouseId, input.countType, input.scope);
     const id = await this.deps.runInTransaction(async (tx) => {
       const c = await this.insert(
@@ -146,8 +153,9 @@ export class CountsService {
           scopeLabel: scope.label,
           binIds: scope.binIds,
           blind: input.blind,
-          counterId: input.counterId ?? null,
-          assignedAt: input.counterId === undefined ? null : new Date(),
+          counterId: team[0] ?? null,
+          counterIds: team,
+          assignedAt: team.length === 0 ? null : new Date(),
           abcClass: scope.abcClass,
           dueAt: input.dueAt === undefined ? null : new Date(input.dueAt),
           remarks: input.remarks ?? null,
@@ -195,18 +203,22 @@ export class CountsService {
     return c.id;
   }
 
-  async assign(caller: Caller, id: string, input: { counterId: string; remarks?: string }) {
+  async assign(caller: Caller, id: string, input: { counterId?: string; counterIds?: string[]; remarks?: string }) {
     const c = await this.must(caller, id, 'counts.manage');
-    if (!(await this.isMember(c.warehouseId, input.counterId)))
-      throw unprocessable('NOT_A_MEMBER', 'The counter is not on this warehouse team');
+    const team = teamOf(input.counterId, input.counterIds);
+    const lead = team[0];
+    if (lead === undefined) throw unprocessable('NO_COUNTER', 'Give at least one counter');
+    await this.requireMembers(c.warehouseId, team);
     await this.deps.runInTransaction(async (tx) => {
       const x = await this.lockOpen(tx, id);
       if (!['SCHEDULED', 'FROZEN', 'IN_PROGRESS'].includes(x.status))
         throw conflict('NOT_ASSIGNABLE', `${x.countNo} is ${x.status}; assign before it is submitted`);
-      await this.repo.update(tx, x.id, { counterId: input.counterId, assignedAt: new Date(), ...(input.remarks === undefined ? {} : { remarks: input.remarks }) });
-      if (input.counterId !== caller.userId)
-        await this.notice(tx, x, input.counterId, x.countNo, `Cycle count ${x.countNo} assigned to you`, x.scopeLabel, caller.requestId);
-      await this.audit(tx, caller, 'count.assigned', x.id, { counterId: input.counterId, from: x.counterId }, input.remarks ?? null);
+      await this.repo.update(tx, x.id, { counterId: lead, counterIds: team, assignedAt: new Date(), ...(input.remarks === undefined ? {} : { remarks: input.remarks }) });
+      const had = new Set(teamOfRow(x));
+      for (const u of team)
+        if (u !== caller.userId && !had.has(u))
+          await this.notice(tx, x, u, x.countNo, `Cycle count ${x.countNo} assigned to you`, x.scopeLabel, caller.requestId);
+      await this.audit(tx, caller, 'count.assigned', x.id, { counterId: lead, counterIds: team, from: teamOfRow(x) }, input.remarks ?? null);
     });
     return this.detail(caller, id);
   }
@@ -474,6 +486,7 @@ export class CountsService {
     const s = await this.settings(c.warehouseId);
     await this.deps.runInTransaction(async (tx) => {
       const x = await this.lockOpen(tx, id);
+      if (x.pausedAt !== null) throw conflict('COUNT_PAUSED', `${x.countNo} is paused; resume it first`);
       const rc = await this.repo.recount(recountId, tx);
       if (rc?.countId !== x.id) throw new NotFoundError('Recount');
       if (rc.counterId !== caller.userId) throw new ForbiddenError('This recount is assigned to someone else');
@@ -554,44 +567,139 @@ export class CountsService {
     await this.audit(tx, caller, approved ? 'count.completed' : 'count.adjustment_rejected', x.id, { adjustmentId: x.adjustmentId });
   }
 
+  // ── pause / resume (D-78 D6) ──
+
+  /**
+   * Pauses the count session: bins stay frozen, progress / submit answer 409 COUNT_PAUSED until
+   * it is resumed. A counter of the count or a holder of `counts.manage` may pause and resume.
+   */
+  async pause(caller: Caller, id: string, reason: string) {
+    return this.setPaused(caller, id, reason);
+  }
+
+  async resume(caller: Caller, id: string) {
+    return this.setPaused(caller, id, null);
+  }
+
+  private async setPaused(caller: Caller, id: string, reason: string | null) {
+    const c = await this.must(caller, id, 'counts.count');
+    if (!teamOfRow(c).includes(caller.userId)) caller.access.require('counts.manage', c.warehouseId);
+    await this.deps.runInTransaction(async (tx) => {
+      const x = await this.lockOpen(tx, id);
+      if (reason === null) {
+        if (x.pausedAt === null) return; // already running: a repeat is a no-op
+        await this.repo.update(tx, x.id, { pausedAt: null, pausedBy: null, pauseReason: null });
+        await this.audit(tx, caller, 'count.resumed', x.id, { pausedAt: iso(x.pausedAt) });
+        return;
+      }
+      if (x.pausedAt !== null) return;
+      if (!['FROZEN', 'IN_PROGRESS', 'RECOUNT'].includes(x.status)) throw conflict('NOT_COUNTING', `${x.countNo} is ${x.status}; only a running count can be paused`);
+      await this.repo.update(tx, x.id, { pausedAt: new Date(), pausedBy: caller.userId, pauseReason: reason });
+      await this.audit(tx, caller, 'count.paused', x.id, { status: x.status }, reason);
+    });
+    return this.detail(caller, id);
+  }
+
   // ── reads ──
 
   async list(
     caller: Caller,
-    f: { warehouseId?: string; status?: string; abcClass?: string; q?: string; from?: string; to?: string; cursor?: string; limit: number },
+    f: {
+      warehouseId?: string;
+      status?: string;
+      abcClass?: string;
+      q?: string;
+      from?: string;
+      to?: string;
+      zoneId?: string;
+      categoryId?: string;
+      cursor?: string;
+      page?: number;
+      limit: number;
+    },
   ) {
     if (f.warehouseId !== undefined) caller.access.require('inventory.view', f.warehouseId);
     const statuses = (f.status?.split(',') as CountStatus[] | undefined) ?? (['SCHEDULED', 'FROZEN', 'IN_PROGRESS', 'VARIANCE', 'RECOUNT', 'PENDING_APPROVAL'] as CountStatus[]);
     const range = istRange(f.from, f.to, statuses.some((s) => CLOSED.includes(s)));
     const after = decodeCursor(f.cursor) as [string, string] | null;
-    const rows = await this.repo.list({
+    const offset = offsetOf(f);
+    const ids = f.categoryId === undefined ? undefined : await this.repo.idsOfVariants(await this.deps.stockService.variantIdsInCategory(f.categoryId));
+    const filter = {
       warehouseIds: caller.access.scope('inventory.view'),
       statuses,
       limit: f.limit,
+      offset,
+      ...(f.zoneId === undefined ? {} : { zoneId: f.zoneId }),
+      ...(ids === undefined ? {} : { ids }),
       ...(f.warehouseId === undefined ? {} : { warehouseId: f.warehouseId }),
       ...(f.abcClass === undefined ? {} : { abcClass: f.abcClass }),
       ...(f.q === undefined ? {} : { q: f.q }),
       ...(range.from === undefined ? {} : { from: range.from, to: range.to }),
       ...(after === null ? {} : { after }),
-    });
+    };
+    const [rows, total] = await Promise.all([this.repo.list(filter), offset === null ? undefined : this.repo.countList(filter)]);
     const page = rows.slice(0, f.limit);
     const last = page.at(-1);
     return {
       items: await this.views(page),
       nextCursor: rows.length > f.limit && last !== undefined ? encodeCursor([last.createdAt.toISOString(), last.id]) : null,
       limit: f.limit,
+      ...(f.page === undefined ? {} : { page: f.page }),
+      ...(total === undefined ? {} : { total: Math.min(total, 10_000), totalIsEstimate: total > 10_000 }),
     };
+  }
+
+  /** D-78 C02: last count time per stock position. */
+  lastCounted(variantIds: readonly string[], positionIds: readonly string[]) {
+    return this.repo.lastCounted(variantIds, positionIds);
+  }
+
+  /** D-78 N13: variants that already have an open SKU count (caller scope checked by the stock feature). */
+  openSkuCounts(variantIds: readonly string[], warehouseIds: 'ALL' | readonly string[], warehouseId?: string) {
+    return this.repo.openSkuCounts(variantIds, warehouseIds, warehouseId);
+  }
+
+  /** D-78 N14: count history of one SKU (submitted counts, newest first). */
+  async productHistory(caller: Caller, variantId: string, q: { warehouseId?: string; limit: number }) {
+    if (q.warehouseId !== undefined) caller.access.require('inventory.view', q.warehouseId);
+    const rows = await this.repo.history(variantId, caller.access.scope('inventory.view'), q.warehouseId, q.limit);
+    const names = await this.deps.authClient
+      .contacts([...new Set(rows.flatMap((r) => (r.countedBy === null ? [] : [r.countedBy])))])
+      .catch(() => new Map<string, { fullName: string }>());
+    return rows.map((r) => ({
+      countId: r.countId,
+      countNo: r.countNo,
+      countType: r.countType,
+      warehouseId: r.warehouseId,
+      countedAt: r.countedAt.toISOString(),
+      systemQty: r.systemQty,
+      countedQty: r.countedQty,
+      variance: r.countedQty - r.systemQty,
+      countedBy: r.countedBy === null ? null : { id: r.countedBy, name: names.get(r.countedBy)?.fullName ?? null },
+    }));
   }
 
   async kpis(caller: Caller, warehouseId?: string) {
     if (warehouseId !== undefined) caller.access.require('inventory.view', warehouseId);
-    const m = await this.repo.statusCounts(caller.access.scope('inventory.view'), warehouseId);
+    const scope = caller.access.scope('inventory.view');
+    const now = new Date();
+    // Week = Monday–Sunday IST; `dueThisWeek` is what is still due before Sunday midnight IST.
+    const ist = new Date(now.getTime() + 19_800_000);
+    const weekEnd = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() + ((8 - ist.getUTCDay()) % 7 || 7)) - 19_800_000);
+    const [m, p] = await Promise.all([this.repo.statusCounts(scope, warehouseId), this.repo.planner(scope, warehouseId, weekEnd, now)]);
     const n = (s: CountStatus) => m.get(s) ?? 0;
     return {
       scheduled: n('SCHEDULED'),
       inProgress: n('FROZEN') + n('IN_PROGRESS') + n('RECOUNT'),
       variance: n('VARIANCE'),
       pendingApproval: n('PENDING_APPROVAL'),
+      paused: p.paused,
+      dueThisWeek: p.dueThisWeek,
+      overdue: p.overdue,
+      totalUnits: p.totalUnits,
+      abcFocusPct: p.open === 0 ? null : Math.round((p.classA / p.open) * 1000) / 10,
+      completed7d: p.done,
+      delta: { previous: p.donePrev, changePct: pct(p.done, p.donePrev), basis: 'PREVIOUS_PERIOD' },
     };
   }
 
@@ -604,6 +712,8 @@ export class CountsService {
       binIds: c.binIds,
       frozenBins: frozen.length,
       remarks: c.remarks,
+      pauseReason: c.pauseReason,
+      pausedBy: c.pausedBy,
       frozenAt: iso(c.frozenAt),
       startedAt: iso(c.startedAt),
       submittedAt: iso(c.submittedAt),
@@ -624,6 +734,10 @@ export class CountsService {
     const rows = [...recounts, ...mine.filter((c) => !rc.has(c.id))].filter((c) => warehouseId === undefined || c.warehouseId === warehouseId);
     // Open for this user: their count still to submit, or a recount of theirs.
     return rows.map((c) => ({ ...c, open: rc.has(c.id) || ['SCHEDULED', 'FROZEN', 'IN_PROGRESS'].includes(c.status) }));
+  }
+
+  doneSince(warehouseId: string, since: Date) {
+    return this.repo.doneSince(warehouseId, since);
   }
 
   load(warehouseId: string) {
@@ -871,7 +985,7 @@ export class CountsService {
   }
 
   private hideSystem(caller: Caller, c: CountRow): boolean {
-    return c.blind && (c.counterId === caller.userId || !caller.access.can('counts.manage', c.warehouseId));
+    return c.blind && (teamOfRow(c).includes(caller.userId) || !caller.access.can('counts.manage', c.warehouseId));
   }
 
   private async must(caller: Caller, id: string, key: string): Promise<CountRow> {
@@ -891,16 +1005,24 @@ export class CountsService {
   /** The counter's own count; an unassigned count is taken by the first counter who saves. */
   private async lockCounter(tx: Tx, caller: Caller, id: string): Promise<CountRow> {
     const x = await this.lockOpen(tx, id);
+    if (x.pausedAt !== null) throw conflict('COUNT_PAUSED', `${x.countNo} is paused; resume it first`);
     if (x.counterId === null) {
-      await this.repo.update(tx, x.id, { counterId: caller.userId, assignedAt: new Date() });
-      return { ...x, counterId: caller.userId, version: x.version + 1 };
+      await this.repo.update(tx, x.id, { counterId: caller.userId, counterIds: [caller.userId], assignedAt: new Date() });
+      return { ...x, counterId: caller.userId, counterIds: [caller.userId], version: x.version + 1 };
     }
-    if (x.counterId !== caller.userId) throw new ForbiddenError('This count is assigned to someone else');
+    if (!teamOfRow(x).includes(caller.userId)) throw new ForbiddenError('This count is assigned to someone else');
     return x;
   }
 
   private async isMember(warehouseId: string, userId: string): Promise<boolean> {
     return (await this.deps.authClient.scopeMembers(warehouseId)).some((m) => m.userId === userId);
+  }
+
+  private async requireMembers(warehouseId: string, team: readonly string[]) {
+    if (team.length === 0) return;
+    const members = new Set((await this.deps.authClient.scopeMembers(warehouseId)).map((m) => m.userId));
+    const missing = team.filter((u) => !members.has(u));
+    if (missing.length > 0) throw unprocessable('NOT_A_MEMBER', 'The counter is not on this warehouse team', { userIds: missing });
   }
 
   private notice(tx: Tx, c: { warehouseId: string; id: string }, userId: string, refNo: string, title: string, body: string, requestId: string | null) {
@@ -925,10 +1047,26 @@ export class CountsService {
   }
 
   private async views(rows: readonly CountRow[]) {
-    const names = await this.deps.authClient
-      .contacts([...new Set(rows.flatMap((r) => (r.counterId === null ? [] : [r.counterId])))])
-      .catch(() => new Map<string, { fullName: string }>());
+    const skuIds = [...new Set(rows.flatMap((r) => (r.countType === 'SKU' ? [(r.scope as CountScope).variantId ?? ''] : [])).filter((v) => v !== ''))];
+    const [names, totals, variants, cats] = await Promise.all([
+      this.deps.authClient.contacts([...new Set(rows.flatMap(teamOfRow))]).catch(() => new Map<string, { fullName: string }>()),
+      this.repo.lineTotals(rows.map((r) => r.id)),
+      skuIds.length === 0 ? [] : this.deps.stockService.variantRows(skuIds),
+      skuIds.length === 0 ? null : this.deps.catalogClient.categories().catch(() => null),
+    ]);
+    const catOf = new Map(variants.map((v) => [v.variantId, v.rootCategoryId ?? v.categoryId]));
+    const category = (r: CountRow) => {
+      const cid = r.countType === 'SKU' ? catOf.get((r.scope as CountScope).variantId ?? '') : undefined;
+      return cid === undefined ? null : { id: cid, name: cats?.get(cid) ?? null };
+    };
     return rows.map((r) => ({
+      // D-78 C29 / C30 / D6. itemsToCount is null until the freeze snapshots the lines.
+      counters: teamOfRow(r).map((u) => ({ id: u, name: names.get(u)?.fullName ?? null })),
+      paused: r.pausedAt !== null,
+      pausedAt: iso(r.pausedAt),
+      itemsToCount: totals.get(r.id)?.lines ?? null,
+      systemUnits: r.blind ? null : (totals.get(r.id)?.units ?? null),
+      category: category(r),
       id: r.id,
       countNo: r.countNo,
       warehouseId: r.warehouseId,

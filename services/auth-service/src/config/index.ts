@@ -40,6 +40,9 @@ export interface AuthConfig extends BaseConfig {
   ADMIN_PANEL_ORIGIN?: string;
   /** Public path of the cookie session routes (what the browser sees behind the gateway). */
   ADMIN_COOKIE_PATH: string;
+  /** D-79: exact origins of the vendor portal for its cookie session (same rules as the admin panel). */
+  VENDOR_PORTAL_ORIGIN?: string;
+  VENDOR_COOKIE_PATH: string;
   /** Our own proxies: skipped (from the right) when the client IP is read from X-Forwarded-For. */
   TRUSTED_PROXY_CIDRS: string;
   /** `console` logs SMS/email instead of sending (local/dev only; refused in prod). */
@@ -130,6 +133,14 @@ const schema = Joi.object<AuthConfig>({
   ADMIN_COOKIE_PATH: Joi.string()
     .pattern(/^\/[\w/-]*$/)
     .default('/v1/auth/auth/admin/session'),
+  VENDOR_PORTAL_ORIGIN: Joi.when('APP_ENV', {
+    is: 'local',
+    then: Joi.string().custom(origins).default('http://localhost:5175'),
+    otherwise: Joi.string().custom(origins),
+  }),
+  VENDOR_COOKIE_PATH: Joi.string()
+    .pattern(/^\/[\w/-]*$/)
+    .default('/v1/auth/auth/vendor/session'),
   TRUSTED_PROXY_CIDRS: Joi.string().custom(cidrs).default(DEFAULT_TRUSTED_PROXY_CIDRS),
   SMS_PROVIDER: Joi.when('APP_ENV', {
     is: 'prod',

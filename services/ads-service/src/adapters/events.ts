@@ -35,6 +35,8 @@ export const ADS_BINDINGS = [
   // Insights day counters: marketplace GMV (take rate), ad support tickets.
   'order.paid.v1',
   'support.ticket_created.v1',
+  // D-79: vendor identity (legal name, GSTIN, licences, coverage, KYC) of linked advertisers.
+  'vendor.profile_updated.v1',
 ];
 
 export type EventHandlerMap = Partial<
@@ -48,6 +50,14 @@ export const emitAdsEvent = async <T extends AdsEventType>(
   data: AdsEventMap[T],
   correlationId: string,
 ): Promise<void> => {
+  // D-79: vendor notices are addressed by vendorId (VENDOR grants hold the vendor id once linked);
+  // an unlinked advertiser keeps its own id, which is what its grants still name.
+  const advertiserId = (data as { advertiserId?: unknown }).advertiserId;
+  let payload: object = data;
+  if (typeof advertiserId === 'string') {
+    const [row] = await tx.$queryRaw<{ vendorId: string | null }[]>`SELECT "vendorId" FROM "ad_advertisers" WHERE "id" = ${advertiserId}::uuid`;
+    payload = { ...data, vendorId: row?.vendorId ?? advertiserId };
+  }
   const envelope: EventEnvelope = {
     id: uuidv7(),
     type,
@@ -55,7 +65,7 @@ export const emitAdsEvent = async <T extends AdsEventType>(
     occurredAt: new Date().toISOString(),
     source: ADS_EVENT_SOURCE,
     correlationId,
-    data,
+    data: payload,
   };
   await writeOutboxEvent(tx, envelope);
 };
@@ -94,6 +104,7 @@ export class EventsRuntime {
           ...this.cradle.servingService.eventHandlers(),
           ...this.cradle.trackingService.eventHandlers(),
           ...this.cradle.insightsService.eventHandlers(),
+          ...this.cradle.advertiserVendorLink.eventHandlers(),
         },
       }),
       logger,

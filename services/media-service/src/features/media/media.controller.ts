@@ -17,6 +17,7 @@ import type { Cradle } from '@fastify/awilix';
 import type { MultipartFile } from '@fastify/multipart';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
+import { applicantOf } from '../../middleware/applicant-ticket.js';
 import { type PrivatePurpose, privateMaxBytes } from './media.support.js';
 import { MAX_BYTES, type MediaKind, PARSER_MAX_BYTES, type PublicPurpose } from './media.types.js';
 import { typeForExtension } from './processing/detect.js';
@@ -118,7 +119,11 @@ export class MediaController {
               uploaderId: request.user?.id ?? '',
             })
           : purpose !== undefined
-            ? await this.supportUploads.upload(incoming, request.user?.id ?? '', purpose)
+            ? await this.supportUploads.upload(
+                incoming,
+                request.user?.id ?? applicantOf(request) ?? '',
+                purpose,
+              )
             : await this.mediaService.uploadMedia(incoming, request.query.type);
       return await reply.code(201).send(ok(uploaded));
     } catch (error) {

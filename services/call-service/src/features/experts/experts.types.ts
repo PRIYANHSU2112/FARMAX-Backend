@@ -36,6 +36,12 @@ export interface ExpertView {
   priority: number;
   isBookable: boolean;
   isActive: boolean;
+  /** D-79 P9: vendor of a vendor field rep (null = FarmX staff). */
+  vendorId: string | null;
+  backupExpertId: string | null;
+  pinCodes: string[];
+  /** Field-app toggle: off = no new holds. */
+  onDuty: boolean;
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -72,6 +78,8 @@ export interface CreateExpertInput {
   maxPerDay?: number;
   priority?: number;
   isBookable?: boolean;
+  vendorId?: string | null;
+  backupExpertId?: string | null;
 }
 
 /** Columns a profile update may change (the service has checked them). */

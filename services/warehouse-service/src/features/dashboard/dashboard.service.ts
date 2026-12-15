@@ -188,13 +188,16 @@ export class DashboardService {
     }, inm);
   }
 
-  movementTrend(caller: Caller, warehouseId: string | undefined, q: { from?: string; to?: string }, inm?: string) {
+  movementTrend(caller: Caller, warehouseId: string | undefined, q: { from?: string; to?: string; variantId?: string }, inm?: string) {
     return this.cached(caller, 'trend', warehouseId, q, async () => {
       const scope = this.scope(caller, warehouseId);
       const r = this.range(q.from, q.to, 30);
+      const from = new Date(`${r.from}T00:00:00Z`);
+      const to = new Date(`${r.to}T00:00:00Z`);
+      // One SKU has no daily on-hand snapshot: its `onHand` stays null.
       const [flows, sums] = await Promise.all([
-        this.deps.stockRollups.trend(scope, new Date(`${r.from}T00:00:00Z`), new Date(`${r.to}T00:00:00Z`)),
-        this.deps.statsService.daySums(scope, r.from, r.to),
+        q.variantId === undefined ? this.deps.stockRollups.trend(scope, from, to) : this.deps.stockRollups.trendOfVariant(scope, q.variantId, from, to),
+        q.variantId === undefined ? this.deps.statsService.daySums(scope, r.from, r.to) : [],
       ]);
       const days = Array.from({ length: r.span }, (_, i) => addDays(r.from, i)).map((day) => {
         const f = flows.find((x) => x.day === day);

@@ -29,7 +29,9 @@ export type ScanStatus = 'CLEAN' | 'REENCODED' | 'UNSCANNED';
  * MP4 video and PDFs a farmer shares with a vet for a consultation (D-63 phase 3; the only private
  * purpose that accepts video); driver_document = driver / vehicle compliance documents,
  * logistics_evidence = delivery and pickup evidence photos, bank_proof = a driver's passbook /
- * cancelled cheque, deleted once the bank account is verified (D-67, logistics-service). Each has
+ * cancelled cheque, deleted once the bank account is verified (D-67, logistics-service);
+ * vendor_document = vendor tax invoices, agreements, licences and dispatch papers, vendor_kyc =
+ * onboarding KYC files (D-79, vendor-service; kept indefinitely, read only by signed URL). Each has
  * its own folder.
  */
 export const PRIVATE_PURPOSES = [
@@ -43,6 +45,8 @@ export const PRIVATE_PURPOSES = [
   'driver_document',
   'logistics_evidence',
   'bank_proof',
+  'vendor_document',
+  'vendor_kyc',
 ] as const;
 export type PrivatePurpose = (typeof PRIVATE_PURPOSES)[number];
 const FOLDER: Record<PrivatePurpose, string> = {
@@ -56,6 +60,8 @@ const FOLDER: Record<PrivatePurpose, string> = {
   driver_document: 'driver',
   logistics_evidence: 'logistics',
   bank_proof: 'bank-proof',
+  vendor_document: 'vendor-docs',
+  vendor_kyc: 'vendor-kyc',
 };
 
 /** Private purposes that accept MP4 video (stored as uploaded; transcoding is Future). */

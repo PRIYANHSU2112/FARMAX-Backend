@@ -87,6 +87,17 @@ export const stockRoutes =
         return ok(view);
       },
     );
+    app.post<{ Body: Parameters<ReturnType<typeof svc>['createBatch']>[1] }>(
+      '/stock/batches',
+      {
+        schema: { ...V.createBatchSchema, ...routeDocs(D.createBatch) },
+        preHandler: w('inventory.receive'),
+      },
+      async (req, reply) => {
+        const b = await svc(req).createBatch(callerOf(req), req.body);
+        return reply.code(b.created ? 201 : 200).send(ok(b));
+      },
+    );
     app.post<{ Params: { batchId: string }; Body: { warehouseId: string } }>(
       '/stock/batches/:batchId/units/generate',
       {

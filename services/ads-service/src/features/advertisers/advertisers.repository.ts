@@ -53,6 +53,8 @@ const ADVERTISER = {
   statusReason: true,
   closedAt: true,
   createdBy: true,
+  vendorId: true,
+  licenceValidity: true,
   version: true,
   createdAt: true,
   updatedAt: true,
@@ -72,6 +74,7 @@ export class AdvertisersRepository {
     const rows = await this.db.adAdvertiser.findMany({
       where: {
         ...(query.status === undefined ? {} : { status: query.status }),
+        ...(query.linked === undefined ? {} : { vendorId: query.linked ? { not: null } : null }),
         ...(query.q === undefined
           ? {}
           : {
@@ -127,7 +130,8 @@ export class AdvertisersRepository {
     return this.db.$queryRaw<{ advertiserId: string; type: string; expiresOn: string }[]>`
       SELECT a."id" AS "advertiserId", l->>'type' AS "type", l->>'expiresOn' AS "expiresOn"
       FROM "ad_advertisers" a, jsonb_array_elements(a."licences") l
-      WHERE a."status" = 'ACTIVE' AND l->>'expiresOn' = ANY(${[...days]}::text[])`;
+      -- D-79: linked vendors get their licence reminders from vendor-service (the owner).
+      WHERE a."status" = 'ACTIVE' AND a."vendorId" IS NULL AND l->>'expiresOn' = ANY(${[...days]}::text[])`;
   }
 
   names(ids: readonly string[]): Promise<{ id: string; name: string }[]> {
@@ -149,6 +153,49 @@ export class AdvertisersRepository {
     await tx.adAdvertiser.update({
       where: { id },
       data: { brandKit: kit, version: { increment: 1 } },
+    });
+  }
+
+  // ── D-79 vendor link ──
+
+  /** The advertiser a VENDOR grant names: by vendor id, or (unlinked) by its own id. */
+  async byScope(scopeId: string): Promise<{ id: string; vendorId: string | null } | null> {
+    const [row] = await this.db.$queryRaw<{ id: string; vendorId: string | null }[]>`
+      SELECT "id", "vendorId" FROM "ad_advertisers"
+      WHERE "vendorId" = ${scopeId}::uuid OR ("id" = ${scopeId}::uuid AND "vendorId" IS NULL)
+      ORDER BY ("vendorId" IS NULL) LIMIT 1`;
+    return row ?? null;
+  }
+
+  byVendor(vendorId: string, tx?: Tx): Promise<AdvertiserRow | null> {
+    return (tx ?? this.db).adAdvertiser.findUnique({ where: { vendorId }, select: ADVERTISER });
+  }
+
+  /** Row lock (FOR UPDATE) of one advertiser in the caller's transaction. */
+  async lockRow(tx: Tx, id: string): Promise<void> {
+    await tx.$queryRaw`SELECT 1 FROM "ad_advertisers" WHERE "id" = ${id}::uuid FOR UPDATE`;
+  }
+
+  setLink(tx: Tx, id: string, data: Prisma.AdAdvertiserUncheckedUpdateInput): Promise<AdvertiserRow> {
+    return tx.adAdvertiser.update({ where: { id }, data: { ...data, version: { increment: 1 } }, select: ADVERTISER });
+  }
+
+  /** Applies a vendor profile snapshot when it is newer than the last one (false = stale / not linked). */
+  async applyProfile(tx: Tx, vendorId: string, version: number, data: Prisma.AdAdvertiserUncheckedUpdateManyInput): Promise<boolean> {
+    const res = await tx.adAdvertiser.updateMany({
+      where: { vendorId, OR: [{ profileVersion: null }, { profileVersion: { lt: version } }] },
+      data: { ...data, profileVersion: version, version: { increment: 1 } },
+    });
+    return res.count > 0;
+  }
+
+  /** D-79: vendor-service backfill / link merge (service token only). Keyset by id. */
+  internalPage(cursor: string | undefined, limit: number, ids?: readonly string[]) {
+    return this.db.adAdvertiser.findMany({
+      where: { ...(cursor === undefined ? {} : { id: { gt: cursor } }), ...(ids === undefined ? {} : { id: { in: [...ids] } }) },
+      orderBy: { id: 'asc' },
+      take: limit + 1,
+      select: { id: true, name: true, legalName: true, gstin: true, stateCode: true, billingAddress: true, licences: true, licenceValidUntil: true, kycVerifiedAt: true, vendorId: true, status: true },
     });
   }
 }

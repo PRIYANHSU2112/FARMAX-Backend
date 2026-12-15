@@ -929,6 +929,42 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
 - **Deviations from the plan (phases 4–8):** cycle orders are created at Pay, not 3 days ahead by a job; one pack size per Rx line; a post-confirm return is seen only as `order.cancelled` (there is no return event yet); PDFs are rendered on request from immutable snapshots instead of stored; OTP-style masked call and video stay as planned (VOICE mock in dev, off in prod; VIDEO Future). Future / null until a source exists: vet reply time, consignment number, product images in the order context, shed history, follow-up reminders, cycle delivery notes, WhatsApp.
 - **Deviations from the plan text:** no VET role is seeded (auth seeds only `super_admin`; roles are made in the admin panel, and doctors get `vet.consult` there); permissions, settings, the realtime outbox and the doc-number counters arrive with the phases that first use them (no placeholder code). Migration `20261226100000_vet_service_flocks` is applied to the local DB (5433) only, not Neon.
 
+### D-79 · Vendor platform: every vendor-portal API on a real backend, linked to admin and warehouse (P0–P11, 2026-12-15)
+
+- **Scope:** API list rows #1–204, the vendor portal and its admin + warehouse sides. Logistics #273–300 and the Android field app UI are out. Not built: #47 inbound email, #190 telephony webhook, #272. The portal now has no pending ui op (registry gate), and its demo mode keeps only the sign-in.
+- **One vendor id:** `WmsVendor.id`, reused by `vendor_profiles`, `AdAdvertiser.vendorId` and VENDOR grants.
+  - Two sagas create, link and roll back that id: APPLICATION and ADVERTISER_LINK.
+    - Idempotent steps. A run number keys the invite, so a roll back + re-approve sends a new one and a re-run sends none.
+    - After 5 failures → `NEEDS_ATTENTION`, then Retry or Roll back.
+  - Backfill: an admin route with `dryRun`. GSTIN conflicts → `legacyGstin` + a task. Advertisers link only on an exact single GSTIN match.
+- **One owner of identity data:** vendor-service, which publishes a full snapshot `vendor.profile_updated.v1`. warehouse, ads and product apply the newest version and lock the owned fields (`409 OWNED_BY_VENDOR_SERVICE`).
+- **Licence coverage per category:** every required type needs a verified, valid licence that lists the category.
+  - Uncovered → no new quotations, POs or dispatches. Received stock stays sellable (owner choice 2026-12-15).
+  - A listing is suspended only when no covering supplier is left AND there is no sellable stock.
+- **Manual everywhere:** every approve, upload and update is done by a person, with reason + audit + SoD (KYC typer ≠ approver).
+  - No outside providers: mobile OTP instead of Aadhaar; OTP-confirmed acceptance + countersign instead of eSign; typed KYC instead of OCR; monthly registry tasks; `wa.me`.
+  - KYC is kept even when incomplete; deletion only on written request.
+- **Data stays with its owner:**
+  - warehouse: stock, consignments, expiry, damage;
+  - call-service: leads, reps, field;
+  - ads-service: ads;
+  - vendor-service: everything else, including catalogue checks (deviation from the plan: product-service only serves internal supply reads).
+  - The gateway routes `/v1/vendor/<prefix>` longest prefix first.
+- **Procurement:** a PO is the warehouse PROCUREMENT refill request; no second PO model. Papers are checked per dispatch, the ASN is idempotent per vendor ref, and the three-way match is per GRN.
+- **Invoice mismatch** holds only the unpaid runs in range plus the unclaimed sales; later runs keep paying. P11 found a race: a run made between the invoice's run scan and its hold could take mismatched sales unheld. Run generation now also takes `vendor-invoice:<vendorId>`.
+- **Demand:** sales rollups are owned by settlement, because it owns payables. Buyer geo is a side table `vendor_order_geo`, not columns on `vendor_payables`: writing there would take row locks that clash with settlement's `FOR UPDATE NOWAIT`.
+  - Seasonal-naive forecast needs ≥ 52 weeks.
+  - Territory cells under 25 farms are hidden.
+  - A replenishment accept creates a draft quotation.
+- **Reports:** XLSX / PDF built by jobs, kept 24 h, downloaded through an authenticated stream (never a bare storage URL).
+- **Dashboard:** permission-filtered sections, 800 ms each, Redis 60 s, `null` + `unavailable` instead of an error.
+- **Migrations** `20261231520000`…`20261231520901` are written, not applied. The owner applies them at the End step (local stack DB + 5434), and Neon only with the owner's OK.
+- **Open:**
+  - lawyer check (OTP acceptance, KYC retention, lapsed-licence stock);
+  - Spaces bucket privacy before real KYC;
+  - a real email provider for invites;
+  - SMS DLT.
+
 ### D-77 · Warehouse Figma v4: transfers, quality & compliance, returns, vendor settlement (new vendor-service :3020)
 
 - **Scope (owner, 2026-12-10/11):** Figma sections 08 Transfers (W12, W21.08), 09 Quality & Compliance (W10 cold chain, W14 quarantine / recall / write-off / RTV, W15 exceptions, W16 sampling, W20 compliance), 10 Returns (W17), 11 Vendor & Settlement (W19, W21.09). The plan was approved after two pasted review rounds. The owner then said to run P0–P9 back to back with no stops (the three planned stops are waived). Built 2026-12-11. Migrations are on the private 5434 DB only.

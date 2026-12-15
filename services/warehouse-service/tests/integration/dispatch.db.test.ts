@@ -456,6 +456,13 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
       const r2 = await call(app, 'GET', `/admin/wms${path}`, admin);
       expect(r2.statusCode, `admin ${path} ${r2.body}`).toBe(200);
     }
+    // D-78 C44
+    const carriers = data<{ onTimePct: number | null; capacityKg: number; rating: null }[]>(await call(app, 'GET', '/wms/dispatch/carriers', admin));
+    expect(carriers.every((x) => typeof x.capacityKg === 'number' && x.rating === null)).toBe(true);
+    expect(data<{ onTimePct: number | null }[]>(await call(app, 'GET', '/wms/dispatch/carriers?minOnTimePct=100', admin)).every((x) => x.onTimePct === 100)).toBe(true);
+    expect((await call(app, 'GET', '/wms/dispatch/carriers?minOnTimePct=101', admin)).statusCode).toBe(422);
+    const vans = data<{ vehicleClass: string; documents: unknown }[]>(await call(app, 'GET', `/wms/dispatch/vehicles?warehouseId=${W}&vehicleClass=MINI_TRUCK`, admin));
+    expect(vans.every((v) => v.vehicleClass === 'MINI_TRUCK')).toBe(true);
     const summary = data<{ bay: string; transit: { status: string } }>(
       await call(app, 'GET', `/wms/fulfilment/shipments/${s1.shipmentId}/dispatch-summary`, admin),
     );
@@ -1795,6 +1802,25 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
       );
       expect(kpis.tripsInTransit).toBeGreaterThanOrEqual(1);
       expect(kpis.shipmentsInTransit).toBeGreaterThanOrEqual(2);
+      // D-78 C43 / C45
+      const k2 = kpis as unknown as { dispatchedToday: number; delta: { basis: string }; statusMix: unknown[]; podMix: unknown[] };
+      expect(k2.dispatchedToday).toBeGreaterThanOrEqual(2);
+      expect(k2).toMatchObject({ delta: { basis: 'YESTERDAY' } });
+      expect(k2.statusMix).toHaveLength(4);
+      expect(k2.podMix).toHaveLength(3);
+      const none = data<{ dispatchedToday: number }>(await call(app, 'GET', `/wms/dispatch/board/kpis?warehouseId=${W}&channel=NOPE`, boss));
+      expect(none.dispatchedToday).toBe(0);
+      expect(await (async () => data<unknown[]>(await call(app, 'GET', `/wms/dispatch/board?tab=in_transit&warehouseId=${W}&channel=NOPE`, boss)))()).toHaveLength(0);
+      const row = data<{ shipmentId: string; priority: string; packages: number; pallets: number }[]>(
+        await call(app, 'GET', `/wms/dispatch/board?tab=in_transit&warehouseId=${W}`, boss),
+      ).find((x) => x.shipmentId === s1.shipmentId);
+      expect(row?.priority).toBe('STANDARD');
+      expect(row?.packages).toBeGreaterThanOrEqual(1);
+      const tripRow = data<{ id: string; stopsTotal: number; stopsDone: number; packages: number }[]>(
+        await call(app, 'GET', `/wms/dispatch/trips?warehouseId=${W}&page=1&limit=100`, boss),
+      ).find((x) => x.id === t.id);
+      expect(tripRow).toMatchObject({ stopsTotal: 2, stopsDone: 0 });
+      expect(tripRow?.packages).toBeGreaterThanOrEqual(2);
       const feed = data<{ shipmentId: string; toStatus: string }[]>(
         await call(app, 'GET', `/wms/dispatch/activity?warehouseId=${W}`, boss),
       );

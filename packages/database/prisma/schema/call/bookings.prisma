@@ -104,6 +104,14 @@ model CallBooking {
   rescheduleCount    Int               @default(0) @db.SmallInt
   attributedOrderId  String?           @db.Uuid
   attributedAt       DateTime?
+  /// D-79 P9: vendor of the assigned rep (the lead owner), set on confirm / reassignment; null = FarmX.
+  vendorId           String?           @db.Uuid
+  /// D-79 P9: the pack asked about (optional); assisted orders fall back to the vendor's supplied pack.
+  variantId          String?           @db.Uuid
+  /// D-79 P9: lead score breakdown [{ label, points }] (frozen on confirm).
+  leadScoreParts     Json?
+  /// D-79 P9: FarmX accepted the vendor's dispute; the lead is closed and left out of SLA rates.
+  disputeAcceptedAt  DateTime?
   finalAt            DateTime?
   erasedAt           DateTime?
   version            Int               @default(0)
@@ -121,6 +129,8 @@ model CallBooking {
   @@index([status, ackDueAt])
   @@index([status, startAt])
   @@index([productId, createdAt])
+  @@index([vendorId, leadScore(sort: Desc), startAt, id])
+  @@index([vendorId, createdAt])
   @@map("call_bookings")
 }
 
@@ -167,7 +177,10 @@ model CallAttempt {
   attemptNo       Int               @db.SmallInt
   /// Which side did not pick up (NO_ANSWER / BUSY); null for CONNECTED / FAILED.
   side            CallParty?
-  result          CallAttemptResult
+  /// null while the call is open (D-79 P9 manual calls: set by the disposition).
+  result          CallAttemptResult?
+  /// D-79 P9: the rep user who revealed the number and called (manual fallback, no bridge).
+  startedByUserId String?           @db.Uuid
   startedAt       DateTime
   endedAt         DateTime?
   /// Telephony webhook event id (dedupe).
@@ -178,4 +191,94 @@ model CallAttempt {
 
   @@index([bookingId, attemptNo])
   @@map("call_attempts")
+}
+
+// ── D-79 P9 vendor leads: assisted orders, disputes, daily digest ──
+
+enum CallAssistedOrderStatus {
+  DRAFT
+  OTP_SENT
+  CONFIRMED
+  CANCELLED
+}
+
+/// An order a vendor rep builds on a call; the farmer confirms it with an OTP to their own mobile.
+/// One open (DRAFT / OTP_SENT) per lead (partial unique in the migration).
+model CallAssistedOrder {
+  id              String                  @id @db.Uuid
+  bookingId       String                  @db.Uuid
+  vendorId        String                  @db.Uuid
+  /// The rep (expert) who built it.
+  expertId        String                  @db.Uuid
+  createdByUserId String                  @db.Uuid
+  customerUserId  String                  @db.Uuid
+  farmId          String                  @db.Uuid
+  productId       String                  @db.Uuid
+  variantId       String                  @db.Uuid
+  productName     String                  @db.VarChar(200)
+  pack            String?                 @db.VarChar(80)
+  quantity        Int
+  /// order-service quote (list → membership → offers) at build time; the order re-prices at confirm.
+  unitPrice       Decimal                 @db.Decimal(14, 2)
+  total           Decimal                 @db.Decimal(14, 2)
+  rxRequired      Boolean
+  addressId       String                  @db.Uuid
+  status          CallAssistedOrderStatus
+  otpSends        Int                     @default(0) @db.SmallInt
+  otpSentAt       DateTime?
+  confirmedAt     DateTime?
+  orderId         String?                 @db.Uuid
+  orderNo         String?                 @db.VarChar(40)
+  version         Int                     @default(0)
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+
+  @@index([bookingId, createdAt])
+  @@index([vendorId, createdAt(sort: Desc), id])
+  @@index([expertId, createdAt(sort: Desc), id])
+  @@map("call_assisted_orders")
+}
+
+enum CallLeadDisputeStatus {
+  OPEN
+  UNDER_REVIEW
+  ACCEPTED
+  REJECTED
+}
+
+/// A vendor disputes a lead (not a farmer, duplicate …); the FarmX Sales Lead Desk decides by hand.
+/// One open (OPEN / UNDER_REVIEW) per lead (partial unique in the migration).
+model CallLeadDispute {
+  id              String                @id @db.Uuid
+  bookingId       String                @db.Uuid
+  vendorId        String                @db.Uuid
+  leadNo          String                @db.VarChar(20)
+  /// vendor-service reason code of type LEAD_DISPUTE (master #20).
+  reasonCode      String                @db.VarChar(40)
+  note            String?               @db.VarChar(500)
+  status          CallLeadDisputeStatus
+  raisedByUserId  String                @db.Uuid
+  reviewerUserId  String?               @db.Uuid
+  decidedByUserId String?               @db.Uuid
+  decidedAt       DateTime?
+  decisionNote    String?               @db.VarChar(500)
+  version         Int                   @default(0)
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+
+  @@index([vendorId, createdAt(sort: Desc), id])
+  @@index([status, createdAt])
+  @@map("call_lead_disputes")
+}
+
+/// Daily lead digest opt-in per vendor portal user (#197).
+model CallLeadDigest {
+  userId    String   @db.Uuid
+  vendorId  String   @db.Uuid
+  enabled   Boolean
+  updatedAt DateTime @updatedAt
+
+  @@id([userId, vendorId])
+  @@index([vendorId, enabled])
+  @@map("call_lead_digests")
 }

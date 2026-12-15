@@ -3,7 +3,7 @@ import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
 import type { Caller } from '../../middleware/guards.js';
-import { localDate, localIsoDay, localMidnight } from '../../middleware/time.js';
+import { localDate, localIsoDay, localMidnight, localTime } from '../../middleware/time.js';
 import type { Actor, AuditEntry } from '../audit/index.js';
 import type { HolidayRow, ShiftRow } from './calendar.repository.js';
 import {
@@ -12,6 +12,7 @@ import {
   type WorkCalendar,
   addWorkingMinutes,
   minutes,
+  shiftOnNow,
   shiftProblems,
 } from './calendar.rules.js';
 import {
@@ -213,6 +214,25 @@ export class CalendarService {
   }
 
   /** The shift if it belongs to the warehouse (team profiles). */
+  /**
+   * D-78 C05: the warehouse's shifts with "running now" (the caller is already authorised).
+   * shortcut: IST only and holidays ignored; use the warehouse time zone when one leaves India.
+   */
+  async shiftsNow(
+    warehouseId: string,
+    now = new Date(),
+  ): Promise<Map<string, { name: string; onNow: boolean; startsAt: string; endsAt: string }>> {
+    const day = localIsoDay(now, 'Asia/Kolkata');
+    const time = localTime(now, 'Asia/Kolkata');
+    const rows = (await this.repo.shifts(warehouseId)).map(shiftView);
+    return new Map(
+      rows.map((s) => [
+        s.id,
+        { name: s.name, onNow: s.status === 'ACTIVE' && shiftOnNow(s, day, time), startsAt: s.startsAt, endsAt: s.endsAt },
+      ]),
+    );
+  }
+
   async requireShift(warehouseId: string, shiftId: string): Promise<ShiftView> {
     const s = await this.repo.findShift(warehouseId, shiftId);
     if (s === null) throw new ValidationError([{ path: 'body.shiftId', message: 'unknown shift' }]);

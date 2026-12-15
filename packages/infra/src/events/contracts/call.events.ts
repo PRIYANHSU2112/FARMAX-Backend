@@ -1,6 +1,6 @@
 /**
- * Event contracts of call-service (Book a Sales Call, D-53). Defined ahead of its producer: the
- * booking confirm step is not built yet. Consumer: ads-service (lead precedence + cost per lead).
+ * Event contracts of call-service (Book a Sales Call, D-53). Published since D-79 P9 (booking
+ * confirm = lead). Consumer: ads-service (lead precedence + cost per lead).
  */
 import type { EventEnvelope } from '../envelope.js';
 

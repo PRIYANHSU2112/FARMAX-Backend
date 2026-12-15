@@ -156,6 +156,18 @@ export class AuthRepository {
 
   // ── MFA ──────────────────────────────────────────────────────────────────────────────────
 
+  /** D-79 vendor team list: which of these users finished a second factor (verified, not disabled). */
+  async withVerifiedFactor(userIds: readonly string[]): Promise<Set<string>> {
+    if (userIds.length === 0) return new Set();
+    const rows = await withPrismaErrors(() =>
+      this.db.mfaFactor.findMany({
+        where: { userId: { in: [...userIds] }, verifiedAt: { not: null }, disabledAt: null },
+        select: { userId: true },
+      }),
+    );
+    return new Set(rows.map((r) => r.userId));
+  }
+
   /** The user's TOTP factor that is not disabled (verified or pending enrolment). */
   async findTotpFactor(userId: string): Promise<TotpFactorRow | null> {
     return withPrismaErrors(() =>
@@ -296,6 +308,26 @@ export class AuthRepository {
           ...(event.metadata === undefined ? {} : { metadata: event.metadata }),
         },
         select: { id: true },
+      }),
+    );
+  }
+
+  /** D-78 N26: one user's auth events, newest first. */
+  eventsOf(userId: string, types: readonly string[], range: { gte: Date; lt: Date }, take: number) {
+    return withPrismaErrors(() =>
+      this.db.authEvent.findMany({
+        where: { userId, type: { in: types as never[] }, createdAt: range },
+        select: {
+          id: true,
+          type: true,
+          success: true,
+          ip: true,
+          userAgent: true,
+          city: true,
+          createdAt: true,
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take,
       }),
     );
   }

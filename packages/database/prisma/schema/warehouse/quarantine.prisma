@@ -243,3 +243,54 @@ model WmsVendorReturnLine {
   @@index([positionId])
   @@map("warehouse_vendor_return_lines")
 }
+
+/// D-79 P7 (#98–100, #268–269) damage incident on vendor-owned stock, raised by staff from a
+/// DAMAGED receiving variance (inbound) or a quality hold (in storage). The vendor elects return or
+/// certified destruction; staff then execute it through the existing flows (RTV dispatch → debit
+/// note, or write-off posted with its destruction certificate) and record that here. Money moves
+/// only through those flows; the freight / fee figures are the quote the vendor chose on.
+model WmsDamageIncident {
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  incidentNo          String    @unique @db.VarChar(20)
+  /// VARIANCE · HOLD
+  sourceType          String    @db.VarChar(10)
+  sourceId            String    @db.Uuid
+  warehouseId         String    @db.Uuid
+  vendorId            String    @db.Uuid
+  variantId           String    @db.Uuid
+  batchId             String    @db.Uuid
+  receivingId         String?   @db.Uuid
+  qty                 Int
+  /// VENDOR (inbound) · FARMX (in storage) · CARRIER
+  responsibility      String    @db.VarChar(8)
+  valuePaise          BigInt    @default(0)
+  returnFreightPaise  BigInt    @default(0)
+  destructionFeePaise BigInt    @default(0)
+  note                String?   @db.VarChar(500)
+  /// Media keys / ids copied from the source (evidence).
+  evidence            String[]  @default([])
+  /// AWAITING_ELECTION · RETURN_CHOSEN · DESTROY_CHOSEN · CLOSED · CANCELLED
+  status              String    @default("AWAITING_ELECTION") @db.VarChar(16)
+  /// RETURN · DESTROY
+  election            String?   @db.VarChar(8)
+  electionNote        String?   @db.VarChar(500)
+  electedBy           String?   @db.Uuid
+  electedAt           DateTime?
+  /// The RTV (RETURN) or write-off (DESTROY) that carried it out.
+  dispositionId       String?   @db.Uuid
+  dispositionNo       String?   @db.VarChar(20)
+  executedBy          String?   @db.Uuid
+  executedAt          DateTime?
+  cancelledBy         String?   @db.Uuid
+  cancelledAt         DateTime?
+  cancelReason        String?   @db.VarChar(500)
+  createdBy           String    @db.Uuid
+  createdAt           DateTime  @default(now())
+  version             Int       @default(0)
+  updatedAt           DateTime  @updatedAt
+
+  @@unique([sourceType, sourceId])
+  @@index([vendorId, createdAt(sort: Desc), id])
+  @@index([warehouseId, status, createdAt(sort: Desc)])
+  @@map("warehouse_damage_incidents")
+}

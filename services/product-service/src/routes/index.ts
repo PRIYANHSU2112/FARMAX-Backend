@@ -32,6 +32,7 @@ import {
   reviewsCustomerModule,
   reviewsModule,
 } from '../features/reviews/index.js';
+import { ADMIN_LISTING_TAG, vendorSupplyInternalModule, vendorSupplyModule } from '../features/vendor-supply/index.js';
 
 /**
  * Every feature of product-service. The gateway maps (narrow prefixes, before `/v1/catalog`):
@@ -46,6 +47,8 @@ import {
  *   /v1/catalog/products/:slugOrId/reviews    → reviews (same prefix as the products storefront)
  *   /v1/catalog/reviews/*                     → /catalog/reviews/*        customer
  *   /v1/admin/catalog/reviews/*               → /admin/catalog/reviews/*
+ *   /v1/admin/catalog/listing-suspensions/*  → /admin/catalog/listing-suspensions/* (D-79)
+ *   /internal/products/vendor-supply/*        vendor-service licence centre (D-79 P4), service token
  *   /internal/products/*                      never routed (D-27)
  */
 export const features: readonly ServiceModule[] = [
@@ -63,6 +66,8 @@ export const features: readonly ServiceModule[] = [
   reviewsModule,
   reviewsCustomerModule,
   reviewsAdminModule,
+  vendorSupplyModule,
+  vendorSupplyInternalModule,
 ];
 
 /** Spec only (`/api-docs.json`); the gateway merges it into the single FarmX Swagger UI. */
@@ -112,6 +117,11 @@ export const createDocsOptions = (config: ProductConfig): DocsOptions => ({
       name: ADMIN_REVIEWS_TAG,
       description:
         'Admin: moderation queue, search, approve / reject / hide / restore, reported content, analytics, audit (`reviews.view`, `reviews.moderate`).',
+    },
+    {
+      name: ADMIN_LISTING_TAG,
+      description:
+        'Admin: D-79 listing suspensions. LICENCE_UNCOVERED opens and closes by itself (no covering supplier licence and no stock); STAFF is manual.',
     },
     {
       name: ADMIN_ATTRIBUTES_TAG,

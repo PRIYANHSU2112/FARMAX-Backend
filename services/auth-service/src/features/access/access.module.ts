@@ -6,12 +6,15 @@ import { AccessRepository } from './access.repository.js';
 import { accessInternalRoutes } from './access.internal.routes.js';
 import { accessRoutes } from './access.routes.js';
 import { AccessService } from './access.service.js';
+import { VendorAccessService } from './access.vendor.js';
 
 declare module '@fastify/awilix' {
   interface Cradle {
     accessRepository: AccessRepository;
     accessService: AccessService;
     accessController: AccessController;
+    /** D-79 vendor invites, invite revoke and grant moves (vendor-service sagas). */
+    vendorAccessService: VendorAccessService;
   }
 }
 
@@ -24,6 +27,7 @@ export const accessModule = defineModule({
       accessRepository: asClass(AccessRepository).singleton(),
       accessService: asClass(AccessService).singleton(),
       accessController: asClass(AccessController).singleton(),
+      vendorAccessService: asClass(VendorAccessService).singleton(),
     });
   },
   routes: accessRoutes,

@@ -159,6 +159,36 @@ export const queueQuery = {
     ...PAGING,
   }),
 };
+const YMD = Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/);
+const PAGE = { page: Joi.number().integer().min(1).max(500).default(1), limit: Joi.number().integer().min(1).max(100).default(20) };
+/** D-78 N20 */
+export const auditListQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    from: YMD,
+    to: YMD,
+    entityType: Joi.string().valid('compliance_case', 'eway_bill', 'compliance_rule'),
+    actorId: ID,
+    ...PAGE,
+  }),
+};
+/** D-78 N22 */
+export const rxQuery = {
+  querystring: Joi.object({ warehouseId: ID, q: Joi.string().trim().min(2).max(60), validOn: YMD, ...PAGE }),
+};
+/** D-78 N21 */
+export const documentsQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    docType: Joi.string().valid('INVOICE', 'CHALLAN', 'EWAY_BILL', 'LR_COPY'),
+    status: Joi.string().valid('ACTIVE', 'CANCELLED'),
+    q: Joi.string().trim().min(1).max(40),
+    from: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/),
+    to: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/),
+    cursor: PAGING.cursor,
+    limit: PAGING.limit,
+  }),
+};
 export const reviewSchema = {
   body: Joi.object({
     targetType: Joi.string().valid('CASE', 'EWAY_BILL', 'TRANSFER_DOC', 'VENDOR_RETURN').required(),

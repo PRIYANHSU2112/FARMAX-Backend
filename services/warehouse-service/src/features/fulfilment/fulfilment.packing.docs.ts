@@ -215,7 +215,7 @@ export const packingDocs = (aud: 'panel' | 'admin') => {
     }),
     stations: d('06.07 packing stations', 'fulfilment.view', {
       data: Joi.object({ items: Joi.array().items(station) }),
-      description: `Stations by warehouse and code, with how many shipments pack there now. ${SCOPE}`,
+      description: `Stations by warehouse and code, with how many shipments pack there now. D-78: state (ACTIVE | IDLE) and currentPacker. ${SCOPE}`,
     }),
     stationCreate: d('06.07 add a packing station', 'warehouse.configure', {
       status: 201,

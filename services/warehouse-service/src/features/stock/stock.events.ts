@@ -48,7 +48,8 @@ export const projectionRow = (v: VariantFactsV1) => ({
 export const createStockEventHandlers = ({
   stockRepository: repo,
   stockQuality,
-}: Pick<Cradle, 'stockRepository' | 'stockQuality'>): EventHandlerMap => {
+  stockVendors,
+}: Pick<Cradle, 'stockRepository' | 'stockQuality' | 'stockVendors'>): EventHandlerMap => {
   const upsert: NonNullable<EventHandlerMap[string]> = async (e, tx) => {
     const v = e.data as VariantFactsV1;
     await repo.upsertVariant(tx, projectionRow(v));
@@ -56,6 +57,8 @@ export const createStockEventHandlers = ({
   return {
     // D-60: quality policy, batch read copy, decisions → per-warehouse tasks.
     ...stockQuality.handlers(),
+    // D-79: vendor identity from vendor-service.
+    ...stockVendors.handlers(),
     'product.variant_created.v1': upsert,
     'product.variant_updated.v1': upsert,
     'product.variant_deactivated.v1': async (e, tx) => {

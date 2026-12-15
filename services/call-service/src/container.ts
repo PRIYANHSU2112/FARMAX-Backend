@@ -8,7 +8,8 @@ import { type AwilixContainer, asClass, asFunction, asValue, createContainer } f
 
 import { AccessClient, buildTokenVerifier } from './adapters/auth.js';
 import { CacheGens } from './adapters/cache-gens.js';
-import { AuthDirectory, CatalogClient, FarmClient, ProductClient } from './adapters/upstreams.js';
+import { JobsRuntime } from './adapters/jobs.js';
+import { AddressClient, AuthDirectory, CatalogClient, FarmClient, OrderClient, ProductClient, VendorDirectory, VendorSupplyClient } from './adapters/upstreams.js';
 import type { CallConfig } from './config/index.js';
 
 declare module '@fastify/awilix' {
@@ -31,6 +32,13 @@ declare module '@fastify/awilix' {
     catalogClient: CatalogClient;
     farmClient: FarmClient;
     authDirectory: AuthDirectory;
+    /** D-79 P9 lead desk upstreams. */
+    vendorSupplyClient: VendorSupplyClient;
+    orderClient: OrderClient;
+    addressClient: AddressClient;
+    vendorDirectory: VendorDirectory;
+    /** BullMQ lead SLA / digest jobs (server.ts starts it when JOBS_ENABLED). */
+    jobsRuntime: JobsRuntime;
   }
 }
 
@@ -76,6 +84,13 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     catalogClient: asClass(CatalogClient).singleton(),
     farmClient: asClass(FarmClient).singleton(),
     authDirectory: asClass(AuthDirectory).singleton(),
+    vendorSupplyClient: asClass(VendorSupplyClient).singleton(),
+    orderClient: asClass(OrderClient).singleton(),
+    addressClient: asClass(AddressClient).singleton(),
+    vendorDirectory: asClass(VendorDirectory).singleton(),
+    jobsRuntime: asFunction((cradle: Cradle) => new JobsRuntime(cradle))
+      .singleton()
+      .disposer((runtime) => runtime.stop()),
   });
 
   return container;

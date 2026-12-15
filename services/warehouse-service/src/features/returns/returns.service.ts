@@ -67,6 +67,16 @@ const conflict = (message: string, reason: string, extra: Record<string, unknown
 const linesOf = (r: WmsReturnRow) => r.lines as unknown as ReturnLine[];
 const unitsOf = (r: WmsReturnRow) => r.units as unknown as ReturnUnit[];
 const json = (v: unknown) => v as never;
+/** D-78: IST day range (default the last 30 days) and the equally long period before it. */
+const returnPeriod = (from: string | undefined, to: string | undefined) => {
+  const t = to ?? new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+  const f = from ?? new Date(Date.parse(`${t}T00:00:00Z`) - 29 * 86_400_000).toISOString().slice(0, 10);
+  const start = new Date(`${f}T00:00:00+05:30`);
+  const end = new Date(Date.parse(`${t}T00:00:00+05:30`) + 86_400_000);
+  if (end <= start || end.getTime() - start.getTime() > 400 * 86_400_000)
+    throw new ValidationError([{ path: 'querystring.from', message: 'from must be on or before to, at most 400 days' }]);
+  return { from: f, to: t, start, end, prevStart: new Date(start.getTime() - (end.getTime() - start.getTime())) };
+};
 
 /**
  * D-77 W17.04–W17.08, warehouse side of returns. A customer return arrives approved from
@@ -175,18 +185,127 @@ export class WmsReturns {
 
   async list(
     caller: Caller,
-    q: { warehouseId?: string; status?: string; type?: string; q?: string },
+    q: { warehouseId?: string; status?: string; type?: string; q?: string; from?: string; to?: string; reason?: string },
     p: Paging,
   ) {
     if (q.warehouseId !== undefined) caller.access.require('returns.view', q.warehouseId);
     const after = decodeCursor(p.cursor)?.[0];
+    const { from, to, reason, ...rest } = q;
     const rows = await this.repo.list(caller.access.scope('returns.view'), {
-      ...q,
+      ...rest,
+      ...(from === undefined ? {} : { from: new Date(`${from}T00:00:00+05:30`) }),
+      ...(to === undefined ? {} : { to: new Date(Date.parse(`${to}T00:00:00+05:30`) + 86_400_000) }),
+      ...(reason === undefined ? {} : { type: 'RTO', shipmentIds: await this.repo.shipmentsWithReason(reason) }),
       ...(typeof after === 'string' ? { cursor: after } : {}),
       limit: p.limit,
     });
     const page = toPageResult(rows, { limit: p.limit }, (r) => [r.id]);
-    return { ...page, items: page.items.map((r) => this.summary(r)) };
+    const [facts, variants] = await Promise.all([
+      this.repo.facts(page.items),
+      this.deps.stockService.projection(page.items.flatMap((r) => (linesOf(r)[0] === undefined ? [] : [linesOf(r)[0]?.variantId ?? '']))),
+    ]);
+    return {
+      ...page,
+      items: page.items.map((r) => ({ ...this.summary(r), ...this.extras(r, facts, variants) })),
+    };
+  }
+
+  /** D-78 C51: reason (RTO only: the failed delivery's reason), product summary, value; refund is order-service's. */
+  private extras(
+    r: WmsReturnRow,
+    facts: Map<string, { reason: string | null; valuePaise: number }>,
+    variants: readonly { variantId: string; name: string | null }[],
+  ) {
+    const lines = linesOf(r);
+    const first = variants.find((v) => v.variantId === lines[0]?.variantId);
+    return {
+      reason: facts.get(r.id)?.reason ?? null,
+      productSummary: lines.length === 0 ? null : `${first?.name ?? 'Product'}${lines.length > 1 ? ` +${String(lines.length - 1)} more` : ''}`,
+      valuePaise: facts.get(r.id)?.valuePaise ?? null,
+      /** Future: credit notes and refunds live in order-service (admin only); not mirrored here. */
+      refund: null,
+    };
+  }
+
+  /** D-78 N18 returns KPIs (default the last 30 IST days) with the change against the period before. */
+  async kpis(caller: Caller, warehouseId: string | undefined, range: { from?: string; to?: string }) {
+    if (warehouseId !== undefined) caller.access.require('returns.view', warehouseId);
+    const scope = caller.access.scope('returns.view');
+    const r = returnPeriod(range.from, range.to);
+    const [rows, before] = await Promise.all([
+      this.repo.periodRows(scope, warehouseId, r.start, r.end),
+      this.repo.periodRows(scope, warehouseId, r.prevStart, r.start),
+    ]);
+    const n = (...s: string[]) => rows.filter((x) => s.includes(x.status)).length;
+    return {
+      from: r.from,
+      to: r.to,
+      total: rows.length,
+      inProcess: n('PICKUP_SCHEDULED', 'PICKED_UP', 'RECEIVED', 'INSPECTED'),
+      closed: n('CLOSED'),
+      rejected: n('CANCELLED'),
+      inTransit: n('PICKED_UP'),
+      /** Future: refund / credit value is order-service data. */
+      refundCreditPaise: null,
+      delta: {
+        previous: { total: before.length },
+        changePct: { total: before.length === 0 ? null : Math.round(((rows.length - before.length) / before.length) * 1000) / 10 },
+        basis: 'PREVIOUS_PERIOD',
+      },
+    };
+  }
+
+  /** D-78 N19 returns analytics (default the last 30 IST days). */
+  async analytics(caller: Caller, warehouseId: string | undefined, range: { from?: string; to?: string }) {
+    if (warehouseId !== undefined) caller.access.require('returns.view', warehouseId);
+    const scope = caller.access.scope('returns.view');
+    const r = returnPeriod(range.from, range.to);
+    const [rows, delivered] = await Promise.all([
+      this.repo.periodRows(scope, warehouseId, r.start, r.end),
+      this.repo.delivered(scope, warehouseId, r.start, r.end),
+    ]);
+    const facts = await this.repo.facts(rows);
+    const pctOf = (x: number, of: number) => (of === 0 ? 0 : Math.round((x / of) * 1000) / 10);
+    const byDay = new Map<string, number>();
+    for (const x of rows) {
+      const day = new Date(x.createdAt.getTime() + 330 * 60_000).toISOString().slice(0, 10);
+      byDay.set(day, (byDay.get(day) ?? 0) + 1);
+    }
+    const reasons = new Map<string, number>();
+    for (const x of rows) {
+      const k = x.type === 'RTO' ? (facts.get(x.id)?.reason ?? 'FAILED_DELIVERY') : 'CUSTOMER_RETURN';
+      reasons.set(k, (reasons.get(k) ?? 0) + 1);
+    }
+    const units = rows.flatMap((x) => x.units as unknown as ReturnUnit[]);
+    const unitQty = units.reduce((n, u) => n + u.qty, 0);
+    const damaged = units.filter((u) => u.condition === 'DAMAGED' || u.condition === 'PACKAGING_DAMAGED').reduce((n, u) => n + u.qty, 0);
+    const closed = rows.filter((x) => x.closedAt !== null);
+    const disp = new Map<string, number>();
+    for (const u of units) {
+      const k = u.disposition === null ? 'PENDING' : u.disposition === 'RESTOCK' ? 'RESTOCK' : u.disposition === 'RTV' ? 'RETURN_TO_VENDOR' : u.disposition === 'DISPOSAL' ? 'SCRAP' : u.disposition;
+      disp.set(k, (disp.get(k) ?? 0) + u.qty);
+    }
+    const stage = (...s: string[]) => rows.filter((x) => s.includes(x.status)).length;
+    return {
+      from: r.from,
+      to: r.to,
+      trend: [...byDay].sort(([a], [b]) => a.localeCompare(b)).map(([day, count]) => ({ day, count })),
+      reasons: [...reasons].sort((a, b) => b[1] - a[1]).map(([reason, count]) => ({ reason, count, pct: pctOf(count, rows.length) })),
+      insights: {
+        avgCycleDays: closed.length === 0 ? null : Math.round((closed.reduce((n, x) => n + ((x.closedAt?.getTime() ?? 0) - x.createdAt.getTime()), 0) / closed.length / 86_400_000) * 10) / 10,
+        returnRatePct: delivered === 0 ? null : pctOf(rows.length, delivered),
+        damageRatioPct: unitQty === 0 ? null : pctOf(damaged, unitQty),
+        valueAtRiskPaise: rows.filter((x) => x.status !== 'CLOSED' && x.status !== 'CANCELLED').reduce((n, x) => n + (facts.get(x.id)?.valuePaise ?? 0), 0),
+      },
+      flow: [
+        { stage: 'REQUESTED', count: stage('EXPECTED') },
+        { stage: 'PICKUP_SCHEDULED', count: stage('PICKUP_SCHEDULED', 'PICKED_UP') },
+        { stage: 'RECEIVED', count: stage('RECEIVED') },
+        { stage: 'IN_QC', count: stage('INSPECTED') },
+        { stage: 'CLOSED', count: stage('CLOSED') },
+      ],
+      dispositions: [...disp].map(([type, count]) => ({ type, count, pct: pctOf(count, unitQty) })),
+    };
   }
 
   async get(caller: Caller, id: string) {

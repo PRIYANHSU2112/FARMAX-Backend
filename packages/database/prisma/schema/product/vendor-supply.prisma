@@ -1,0 +1,48 @@
+// D-79 product-service feature `vendor-supply`: projections of vendor licence coverage
+// (vendor.profile_updated.v1) and vendor ↔ variant supply (warehouse.vendor_supply_changed.v1),
+// and the listing suspensions they drive. A variant is suspended LICENCE_UNCOVERED only when no
+// active supplier covers its category AND it has no sellable stock (stock already received stays
+// sellable, user decision 2026-12-15). Staff suspensions are separate rows and never auto-lifted.
+
+/// Per vendor: licence coverage + the versions of the two snapshots applied (newest wins).
+model PrdVendorFact {
+  vendorId        String   @id @db.Uuid
+  /// ACTIVE · SUSPENDED · INACTIVE (vendor status from the profile)
+  status          String   @default("ACTIVE") @db.VarChar(12)
+  /// { categoryId: 'YYYY-MM-DD' | null } for categories that need a licence (null = uncovered)
+  coverage        Json     @default("{}")
+  coverageVersion Int      @default(0)
+  supplyVersion   Int      @default(0)
+  updatedAt       DateTime @updatedAt
+
+  @@map("product_vendor_facts")
+}
+
+/// Which vendor supplies which variant (from warehouse_vendor_variants).
+model PrdVendorSupply {
+  vendorId  String @db.Uuid
+  variantId String @db.Uuid
+
+  @@id([vendorId, variantId])
+  @@index([variantId])
+  @@map("product_vendor_supply")
+}
+
+/// A listing suspension. Open while closedAt is null; one open row per variant × reason × sourceRef.
+model PrdListingSuspension {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  variantId String    @db.Uuid
+  /// LICENCE_UNCOVERED · STAFF
+  reason    String    @db.VarChar(30)
+  /// LICENCE_UNCOVERED: the category id · STAFF: a ticket / note reference
+  sourceRef String    @db.VarChar(64)
+  note      String?   @db.VarChar(500)
+  openedBy  String?   @db.Uuid
+  openedAt  DateTime  @default(now())
+  closedBy  String?   @db.Uuid
+  closedAt  DateTime?
+
+  @@index([variantId, closedAt])
+  @@index([reason, closedAt])
+  @@map("product_listing_suspensions")
+}

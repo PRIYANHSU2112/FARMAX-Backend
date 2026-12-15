@@ -37,6 +37,11 @@ export const coasRoutes =
       { schema: { ...V.listSchema, ...routeDocs(D.list) }, preHandler: read },
       async (req) => paginated(await svc(req).list(callerOf(req), req.query)),
     );
+    app.get<{ Querystring: StatsRange & { warehouseId?: string } }>(
+      '/dashboard',
+      { schema: { ...V.dashboardSchema, ...routeDocs(D.dashboard) }, preHandler: read },
+      async (req) => ok(await svc(req).dashboard(callerOf(req), req.query)),
+    );
     if (aud === 'admin')
       app.get<{ Querystring: StatsRange }>(
         '/coas/stats',

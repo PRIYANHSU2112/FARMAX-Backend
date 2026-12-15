@@ -4,6 +4,8 @@ import type { Cradle } from '@fastify/awilix';
 
 import type { Caller } from '../../middleware/guards.js';
 import { num } from '../../middleware/http.js';
+import { type Paging, decodeCursor, offsetOf, toPageResult } from '../../middleware/paging.js';
+import { dayBounds } from '../../middleware/time.js';
 import type { WarehouseRecord } from '../warehouses/index.js';
 import type { EntryRow, ScaleRow, ShipmentRow, WeighmentRow } from './gate.repository.js';
 import {
@@ -51,6 +53,7 @@ export class GateWeighbridgeService {
       | 'gatePasses'
       | 'docksService'
       | 'mediaClient'
+      | 'authClient'
       | 'runInTransaction'
       | 'receivingClaims'
       | 'dispatchService'
@@ -428,6 +431,75 @@ export class GateWeighbridgeService {
     };
   }
 
+  /**
+   * D-78 N05 "Measurement History": one row per weighed vehicle visit across the warehouse.
+   * A range is always applied (default the last 7 local days, at most 92).
+   */
+  async history(
+    caller: Caller,
+    q: { warehouseId: string; from?: string; to?: string; vehicleRegNo?: string },
+    p: Paging,
+  ) {
+    const w = await this.support.warehouse(caller, q.warehouseId, 'gate.view');
+    const today = this.support.today(w);
+    const to = q.to === undefined ? today.to : dayBounds(q.to, w.timezone).to;
+    const from =
+      q.from === undefined
+        ? new Date(to.getTime() - 7 * 86_400_000)
+        : dayBounds(q.from, w.timezone).from;
+    if (to.getTime() <= from.getTime())
+      throw new ValidationError([{ path: 'query.to', message: 'must not be before from' }]);
+    if (to.getTime() - from.getTime() > 92 * 86_400_000)
+      throw new ValidationError([{ path: 'query.to', message: 'range is at most 92 days' }]);
+    const regNo = q.vehicleRegNo === undefined ? '' : normalizeRegNo(q.vehicleRegNo);
+    const f = { warehouseId: w.id, from, to, ...(regNo === '' ? {} : { regNo }) };
+    const offset = offsetOf(p);
+    const c = offset === null ? decodeCursor(p.cursor) : null;
+    const after = c === null ? null : { at: new Date(String(c[0])), id: String(c[1]) };
+    const [rows, total] = await Promise.all([
+      this.repo.weighedEntries(f, after, p.limit, offset),
+      offset === null ? undefined : this.repo.countWeighedEntries(f),
+    ]);
+    const page = toPageResult(rows, p, (r) => [r.arrivedAt.toISOString(), r.id], total);
+    const readings = await this.repo.activeWeighments(page.items.map((e) => e.id));
+    // Latest ACTIVE reading per entry (rows are oldest first, so the last one wins).
+    const last = new Map(readings.map((x) => [x.gateEntryId, x]));
+    const names = await this.deps.authClient
+      .contacts([...new Set([...last.values()].map((x) => x.capturedBy))])
+      .catch(() => new Map<string, { fullName: string }>());
+    return {
+      ...page,
+      items: page.items.map((e) => {
+        const r = last.get(e.id);
+        const expected = e.expectedLoadKg === null ? null : num(e.expectedLoadKg);
+        const variance = e.varianceKg === null ? null : num(e.varianceKg);
+        return {
+          id: e.id,
+          entryId: e.id,
+          entryNo: e.entryNo,
+          slipNo: r?.slipNo ?? null,
+          vehicleDisplay: formatRegNo(e.vehicleRegNo),
+          grossKg: e.grossKg === null ? null : num(e.grossKg),
+          tareKg: e.tareKg === null ? null : num(e.tareKg),
+          netKg: e.netKg === null ? null : num(e.netKg),
+          expectedKg: expected,
+          varianceKg: variance,
+          variancePct:
+            variance === null || expected === null || expected === 0
+              ? null
+              : Math.round((variance / expected) * 10_000) / 100,
+          status: e.reconResult ?? (e.tareKg === null ? 'AWAITING_TARE' : 'CAPTURED'),
+          method: r?.method ?? null,
+          capturedAt: (e.tareAt ?? e.grossAt ?? e.arrivedAt).toISOString(),
+          capturedBy:
+            r === undefined
+              ? null
+              : { id: r.capturedBy, name: names.get(r.capturedBy)?.fullName ?? null },
+        };
+      }),
+    };
+  }
+
   /** W5.09b / W5.10 tolerance card (live, also before the tare). */
   async reconciliation(caller: Caller, entryId: string) {
     const { e, w } = await this.deps.gateEntries.load(caller, entryId);
@@ -487,7 +559,13 @@ export class GateWeighbridgeService {
   async hold(
     caller: Caller,
     entryId: string,
-    input: { reasonCode?: 'MANUAL' | 'WEIGHT_VARIANCE'; note?: string | null },
+    input: {
+      reasonCode?: 'MANUAL' | 'WEIGHT_VARIANCE';
+      note?: string | null;
+      /** D-78 variance form. */
+      varianceType?: string | null;
+      varianceReason?: string | null;
+    },
   ) {
     const { e } = await this.deps.gateEntries.load(caller, entryId, 'gate.operate');
     await this.deps.runInTransaction(async (tx) => {
@@ -508,6 +586,8 @@ export class GateWeighbridgeService {
         'HOLD',
         {
           holdReason: weight ? 'BREACH' : 'MANUAL',
+          holdVarianceType: input.varianceType ?? null,
+          holdVarianceReason: input.varianceReason ?? null,
           holdNote: note,
           heldAt: new Date(),
           heldBy: caller.userId,
@@ -515,7 +595,13 @@ export class GateWeighbridgeService {
           holdResolvedAt: null,
           holdResolvedBy: null,
         },
-        { type: 'HELD', data: { reason: weight ? 'WEIGHT_VARIANCE' : 'MANUAL' } },
+        {
+          type: 'HELD',
+          data: {
+            reason: weight ? 'WEIGHT_VARIANCE' : 'MANUAL',
+            varianceType: input.varianceType ?? null,
+          },
+        },
         { action: 'gate.weight_held', reason: note },
       );
     });

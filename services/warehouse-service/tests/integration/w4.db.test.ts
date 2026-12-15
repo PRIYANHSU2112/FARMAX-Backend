@@ -393,6 +393,20 @@ describe.skipIf(DB_URL === undefined)('D-57a W4 screens + restock against Postgr
       admin,
     );
     expect(list.json<{ meta: { total: number } }>().meta.total).toBe(1);
+
+    // D-78 C32 / N16: priority, mine, q, requestedBy and the KPI card.
+    const mine = data<{ priority: string; requestedBy: { id: string }; expectedAt: string | null }[]>(
+      await call(app, 'GET', `/wms/stock/restock-requests?warehouseId=${D.id}&mine=1&priority=NORMAL&q=RST`, admin),
+    );
+    expect(mine[0]).toMatchObject({ priority: 'NORMAL', requestedBy: { id: admin } });
+    expect(mine[0]).toHaveProperty('expectedAt');
+    expect(data<unknown[]>(await call(app, 'GET', `/wms/stock/restock-requests?warehouseId=${D.id}&priority=URGENT`, admin))).toHaveLength(0);
+    const k = await call(app, 'GET', `/wms/stock/restock-requests/kpis?warehouseId=${D.id}`, admin);
+    expect(k.statusCode, k.body).toBe(200);
+    expect(data<{ requests: { total: number; approved: number }; pos: { created: number } }>(k)).toMatchObject({
+      requests: { total: expect.any(Number), approved: expect.any(Number) },
+      pos: { created: expect.any(Number) },
+    });
   });
 
   it('transfer: FEFO pick → scan-out (READY) → partial receive (QC hold) → close short (claim)', async () => {

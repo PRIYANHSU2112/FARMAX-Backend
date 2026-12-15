@@ -74,6 +74,12 @@ model VndPayable {
   updatedAt       DateTime  @updatedAt
 
   @@index([vendorId, status, accruedAt, id])
+  /// D-79 tax-invoice check and vendor statements: sales of one vendor by date
+  @@index([vendorId, occurredAt])
+  /// D-79 P7 consignment view: settled units per batch
+  @@index([vendorId, batchId])
+  /// D-79 P10 nightly demand rollups (sales by week / month)
+  @@index([occurredAt])
   @@index([status, createdAt])
   @@index([runId])
   @@index([createdAt(sort: Desc), id])
@@ -254,4 +260,94 @@ model VndSequence {
 
   @@id([kind, period])
   @@map("vendor_sequences")
+}
+
+/// D-79 vendor tax invoice for a period, checked against sold quantities and the sold amount. A
+/// mismatch puts that vendor's unpaid runs (and unclaimed payables) of the period ON_HOLD; paid runs
+/// get a recovery task. Staff resolve by hand; nothing is released automatically.
+model VndTaxInvoice {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  /// FarmX reference VIN-YYMM-NNNN
+  invNo         String    @unique @db.VarChar(20)
+  vendorId      String    @db.Uuid
+  /// The vendor's own invoice number
+  number        String    @db.VarChar(40)
+  invoiceDate   DateTime  @db.Date
+  fromDay       DateTime  @db.Date
+  toDay         DateTime  @db.Date
+  units         Int
+  /// Invoice total incl. GST
+  amountPaise   BigInt
+  fileKey       String    @db.VarChar(300)
+  fileName      String?   @db.VarChar(200)
+  fileSha256    String?   @db.VarChar(64)
+  /// CHECKING (sales not priced yet) · MATCHED · MISMATCH · RESOLVED
+  status        String    @db.VarChar(10)
+  soldUnits     Int       @default(0)
+  soldPaise     BigInt    @default(0)
+  unpriced      Int       @default(0)
+  mismatch      String?   @db.VarChar(300)
+  /// Exact holdReason written on held runs / payables (release finds them by it)
+  holdNote      String?   @db.VarChar(300)
+  heldRunIds    String[]  @db.Uuid
+  heldPayables  Int       @default(0)
+  paidRunIds    String[]  @db.Uuid
+  uploadedBy    String    @db.Uuid
+  checkedAt     DateTime?
+  resolvedBy    String?   @db.Uuid
+  resolvedAt    DateTime?
+  resolveNote   String?   @db.VarChar(500)
+  version       Int       @default(0)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([vendorId, number])
+  @@index([vendorId, createdAt(sort: Desc), id])
+  @@index([status, createdAt(sort: Desc), id])
+  @@map("vendor_tax_invoices")
+}
+
+// ── D-79 P10 sales read models (built nightly from vendor_payables; demand, territory, reports) ──
+
+/// Buyer farm + delivery district of an order a payable came from (order-service, looked up once).
+model VndOrderGeo {
+  orderId  String   @id @db.Uuid
+  farmId   String?  @db.Uuid
+  /// null = the order has no district
+  district String?  @db.VarChar(80)
+  at       DateTime @default(now())
+
+  @@map("vendor_order_geo")
+}
+
+/// Weekly own sales (TRANSFER − REVERSAL units) per vendor × SKU × selling node. Rebuilt nightly
+/// from vendor_payables (the last weeks; everything when empty). Read by demand forecast (#91–95).
+model VndDemandWeek {
+  vendorId  String   @db.Uuid
+  variantId String   @db.Uuid
+  /// Selling node; 00000000-0000-0000-0000-000000000000 = not known
+  nodeId    String   @db.Uuid
+  /// Monday of the IST week
+  weekStart DateTime @db.Date
+  qty       Int
+
+  @@id([vendorId, variantId, nodeId, weekStart])
+  @@map("vendor_demand_weeks")
+}
+
+/// Monthly own sales per vendor × SKU × delivery district with distinct buyer farms (territory
+/// off-take #93, seasonal index #94, home off-take). A cell under 25 farms is never shown.
+model VndDemandMonth {
+  vendorId  String   @db.Uuid
+  variantId String   @db.Uuid
+  /// '' = district not known (yet)
+  district  String   @db.VarChar(80)
+  /// First day of the IST month
+  month     DateTime @db.Date
+  qty       Int
+  farms     Int
+
+  @@id([vendorId, variantId, district, month])
+  @@index([vendorId, month])
+  @@map("vendor_demand_months")
 }

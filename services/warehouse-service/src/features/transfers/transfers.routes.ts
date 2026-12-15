@@ -37,8 +37,16 @@ export const transfersRoutes =
     const RQ = audWrite(aud, 'inventory.restock_request');
 
     // ── transfers ──
+    const range = (req: FastifyRequest) => ({
+      ...(q(req).from === undefined ? {} : { from: String(q(req).from) }),
+      ...(q(req).to === undefined ? {} : { to: String(q(req).to) }),
+    });
+    const whOf = (req: FastifyRequest) => (q(req).warehouseId === undefined ? undefined : String(q(req).warehouseId));
     app.get('/stock/transfers/kpis', { schema: { ...V.kpisQuery, ...routeDocs(D.kpis) }, preHandler: R }, async (req) =>
-      ok(await svc(req).kpis(callerOf(req), q(req).warehouseId === undefined ? undefined : String(q(req).warehouseId))),
+      ok(await svc(req).kpis(callerOf(req), whOf(req), range(req))),
+    );
+    app.get('/stock/transfers/analytics', { schema: { ...V.kpisQuery, ...routeDocs(D.analytics) }, preHandler: R }, async (req) =>
+      ok(await svc(req).analytics(callerOf(req), whOf(req), range(req))),
     );
     app.get('/stock/transfers/preview', { schema: { ...V.previewQuery, ...routeDocs(D.preview) }, preHandler: R }, async (req) =>
       ok(await svc(req).preview(callerOf(req), req.query as { sourceWarehouseId: string; destWarehouseId: string; variantId: string })),

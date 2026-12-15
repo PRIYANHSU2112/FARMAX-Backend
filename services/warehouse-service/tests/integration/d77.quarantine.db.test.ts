@@ -196,6 +196,10 @@ describe.skipIf(DB_URL === undefined)('D-77 W14 quarantine (Postgres)', () => {
     const h = await decided(batch.R1 ?? '', 10, 'RELEASE');
     expect(h.status).toBe('DISPOSITION_PENDING');
     expect((await summary()).quarantined).toBe(before.quarantined + 10);
+    // D-78 C49
+    const listed = data<{ id: string; product: { sku: string } | null; batchNo: string | null }[]>(await call(app, 'GET', `/wms/quarantine/holds?warehouseId=${W}&limit=100`, maker)).find((x) => x.id === h.id);
+    expect(listed?.product?.sku).toBeTruthy();
+    expect(listed?.batchNo).toBeTruthy();
     expect((await summary()).available).toBe(before.available - 10);
 
     // The generic release defers to the hold; quality.hold_release alone never releases quarantine.

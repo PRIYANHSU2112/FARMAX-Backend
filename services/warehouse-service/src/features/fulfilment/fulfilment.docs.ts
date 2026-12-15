@@ -69,7 +69,7 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
     // W3.01
     strip: F('Dashboard: 8-status strip', 'fulfilment.view', {
       data: any,
-      description: `NEW = released; ALLOCATED = allocated + assigned; PICKING; PACKING = packing + QC; READY; DISPATCHED = dispatched + out for delivery; DELIVERED; FULFILLED; EXCEPTIONS = open. Plus active pick tasks (tote = task) and orders on hold. Trucks in transit arrive with dispatch (\`modules.dispatch\`). ${CACHE}`,
+      description: `D-78: filter channel; shipment buckets add pct. NEW = released; ALLOCATED = allocated + assigned; PICKING; PACKING = packing + QC; READY; DISPATCHED = dispatched + out for delivery; DELIVERED; FULFILLED; EXCEPTIONS = open. Plus active pick tasks (tote = task) and orders on hold. Trucks in transit arrive with dispatch (\`modules.dispatch\`). ${CACHE}`,
     }),
     kpis: F('Dashboard: 5 KPI cards', 'fulfilment.view', {
       data: any,
@@ -88,12 +88,12 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
     statusMix: F('Dashboard: order status donut', 'fulfilment.view', {
       data: any,
       description:
-        'Shipments created in the range by bucket (default last 30 days). D-74 `buckets`: Fulfilled (delivered + fulfilled) · Processing (released → ready) · Allocated · Dispatched (incl. out for delivery) · Others.',
+        'D-78: filter channel. Shipments created in the range by bucket (default last 30 days). D-74 `buckets`: Fulfilled (delivered + fulfilled) · Processing (released → ready) · Allocated · Dispatched (incl. out for delivery) · Others.',
     }),
     recent: F('Dashboard: recent orders', 'fulfilment.view', {
       data: any,
       description:
-        'Newest active shipments with ETA (SLA due), item summary (SKU count, kg) and the dispatch route (`route{id,name}`, `routeName`).',
+        'D-78: filter channel. Newest active shipments with ETA (SLA due), item summary (SKU count, kg) and the dispatch route (`route{id,name}`, `routeName`).',
     }),
     performance: F('Dashboard: warehouse performance', 'fulfilment.view', {
       data: any,
@@ -125,7 +125,7 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
       paginated: true,
       data: list,
       meta: PAGE_META,
-      description: `Tabs all · new · paid · pending · unassigned; search (order no, customer, farm, PIN, PO ref, phone last 4); payment, warehouse, PIN and date filters. Newest first. ${PAGED}`,
+      description: `D-78: filters channel and held; rows add channel, slaDueAt, priorityTag (PRIORITY | HIGH_VALUE | REGULAR). Tabs all · new · paid · pending · unassigned; search (order no, customer, farm, PIN, PO ref, phone last 4); payment, warehouse, PIN and date filters. Newest first. ${PAGED}`,
     }),
     orderOptions: F('New Orders: PIN / customer filter options', 'fulfilment.view', { data: list }),
     order: F('Order details (header, totals, actions)', 'fulfilment.view', {
@@ -227,7 +227,7 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
         'Unpicked lots back to AVAILABLE (optionally one `lineNo`); shipment back to RELEASED; open task cancelled.',
     }),
     // W3.06
-    operators: L('Operators (with open-task load)', 'fulfilment.view', { data: list }),
+    operators: L('Operators (with open-task load)', 'fulfilment.view', { description: 'D-78: filter onShift; rows add onShift, shift and completedToday.', data: list }),
     template: L('Checklist template', 'fulfilment.view', { data: any }),
     assign: L('Assign pick-pack task', 'fulfilment.manage', {
       status: 201,
@@ -251,7 +251,7 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
     tasks: L('Tasks (my tasks)', 'fulfilment.view', {
       paginated: true,
       data: list,
-      description: '`assignee=me` for the floor handheld.',
+      description: 'D-78: filters priority (URGENT | HIGH | STANDARD), q, date, type; rows add assignee, orderNo, priorityBand, linesSummary, firstBin. `assignee=me` for the floor handheld.',
     }),
     task: L('Task detail', 'fulfilment.view', { data: any }),
     // W3.07
@@ -263,7 +263,7 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
     pickComplete: L('Pick complete', 'inventory.pick', {
       data: shipmentState,
       errors: [404, 409],
-      description: `Every lot fully picked → PACKING (409 PICK_INCOMPLETE; D-75: 409 SHORT_PICK_OPEN / SHORTAGE_OPEN until a supervisor decides). ${STATE}`,
+      description: `D-78: optional body note goes on the timeline. Every lot fully picked → PACKING (409 PICK_INCOMPLETE; D-75: 409 SHORT_PICK_OPEN / SHORTAGE_OPEN until a supervisor decides). ${STATE}`,
     }),
     pack: L('Pack', 'fulfilment.manage', {
       data: shipmentState,
@@ -278,7 +278,7 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
     stage: L('Stage (ready to dispatch)', 'fulfilment.manage', {
       data: shipmentState,
       errors: [404, 409],
-      description: `QC passed → READY_TO_DISPATCH at a staging area; task DONE. ${STATE}`,
+      description: `D-78: optional dispatcherId and handoverChecks; the staging area must be of this warehouse. QC passed → READY_TO_DISPATCH at a staging area; task DONE. ${STATE}`,
     }),
     bulk: L('Processing bulk update', 'fulfilment.manage', {
       data: any,
@@ -291,7 +291,7 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
       paginated: true,
       data: list,
       meta: PAGE_META,
-      description: `D-74 rows add routeName, skuCount, totalKg and eta; D-75 adds coldRequired, zoneCodes (zones still to visit), assigneeName and packs. Stage tabs all · allocated · picking · picked (= waiting to pack) · packing · qc · ready; filters: search, release date, warehouse, customer, priority, operator, staging bay, type (cold | normal). SLA order. ${PAGED}`,
+      description: `D-78: filter packerId; rows add packer, priorityBand, packReadiness. D-74 rows add routeName, skuCount, totalKg and eta; D-75 adds coldRequired, zoneCodes (zones still to visit), assigneeName and packs. Stage tabs all · allocated · picking · picked (= waiting to pack) · packing · qc · ready; filters: search, release date, warehouse, customer, priority, operator, staging bay, type (cold | normal). SLA order. ${PAGED}`,
     }),
     ordersCsv: L('D-74 01.10 Export orders CSV (processing filters)', 'fulfilment.view', {
       description:
@@ -307,7 +307,7 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
       paginated: true,
       data: list,
       meta: PAGE_META,
-      description: `Default: open + in review, SLA order. Row: PO ref, package summary, cause, reported location, expected ref, scanned ref, struck-through cancelled order. D-75 filters shipmentId / orderId; cause WRONG_BATCH. ${PAGED}`,
+      description: `D-78: filter assigneeId; rows add assignedTo {id, name, role}. Default: open + in review, SLA order. Row: PO ref, package summary, cause, reported location, expected ref, scanned ref, struck-through cancelled order. D-75 filters shipmentId / orderId; cause WRONG_BATCH. ${PAGED}`,
     }),
     exCsv: E('Export exceptions (CSV)', 'fulfilment.view', {
       description: 'Same filters; streamed; CSV-injection safe. 5 per minute.',

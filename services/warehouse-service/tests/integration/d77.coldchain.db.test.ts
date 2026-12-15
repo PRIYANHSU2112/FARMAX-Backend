@@ -302,4 +302,19 @@ describe.skipIf(DB_URL === undefined)('D-77 W10 cold chain (Postgres)', () => {
     expect(kpis.coolant.conditioned).toBe(0);
     expect(errorOf(await call(app, 'POST', '/wms/coldchain/assets/condition', manager, { warehouseId: W, tags: ['NO-SUCH-PACK'] })).details?.reason).toBe('COOLANT_REFUSED');
   });
+
+  it('D-78 C22: room humidity (newest reading), capacity and occupancy on the dashboard and the room', async () => {
+    const m = await call(app, 'POST', `/wms/coldchain/devices/${sensorId}/readings`, manager, { at: minsAgo(0.5), tempC: 5, humidity: 61.5, reason: 'Hygrometer check at the door' });
+    expect(m.statusCode, m.body).toBe(201);
+    interface Facts { humidityPct: number | null; capacity: { units: number }; occupancy: { units: number; pct: number | null } }
+    const capacity = (await db().wmsBin.aggregate({ where: { zoneId }, _sum: { maxUnits: true } }))._sum.maxUnits ?? 0;
+    const dash = data<{ rooms: (Facts & { zoneId: string })[] }>(await call(app, 'GET', `/wms/coldchain/dashboard?warehouseId=${W}`, viewer));
+    const room = dash.rooms.find((r) => r.zoneId === zoneId);
+    expect(room).toMatchObject({ humidityPct: 61.5, capacity: { units: capacity } });
+    expect(room?.occupancy.units).toBeGreaterThanOrEqual(0);
+    expect(room?.occupancy.pct === null).toBe(capacity === 0);
+    const one = data<Facts & { series: { humidityPct: number | null }[] }>(await call(app, 'GET', `/wms/coldchain/rooms/${zoneId}?warehouseId=${W}&window=6h`, viewer));
+    expect(one).toMatchObject({ humidityPct: 61.5, capacity: { units: capacity }, occupancy: { units: room?.occupancy.units } });
+    expect(one.series.some((x) => x.humidityPct === 61.5)).toBe(true);
+  });
 });

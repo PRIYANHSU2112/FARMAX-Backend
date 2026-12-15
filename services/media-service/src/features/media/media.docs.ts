@@ -30,6 +30,8 @@ export const MEDIA_DOCS = {
       '| document | PDF | 10 MB | unchanged |',
       '',
       'Stored at `<folder>/<uuidv7>.<ext>` with **public-read** access. Limit: 30 uploads / 10 min per user (staff: 150).',
+      '',
+      'D-79 vendor applicants (no account): send header `X-Applicant-Ticket` (from vendor-service `POST /v1/vendor-applications/{id}/upload-ticket`, 5 min) instead of a bearer token; only `purpose=vendor_kyc` is accepted, 40 uploads / 10 min per application.',
     ].join('\n'),
     fileUpload: true,
     success: {

@@ -14,6 +14,15 @@ export const isMandatory = (category: NotificationCategory, priority: Notificati
 
 export const defaultEnabled = (category: NotificationCategory): boolean => category !== 'PROMO';
 
+/** D-78 C55: warehouse staff categories, listed for staff (INTERNAL) users only. */
+export const WAREHOUSE_CATEGORIES: readonly NotificationCategory[] = [
+  'STOCK',
+  'TRANSFER',
+  'RECEIVING',
+  'DISPATCH',
+  'ADJUSTMENT',
+];
+
 /** Categories a user can change (SECURITY is fixed on). */
 export const CONFIGURABLE_CATEGORIES: readonly NotificationCategory[] = [
   'ORDER',
@@ -24,6 +33,7 @@ export const CONFIGURABLE_CATEGORIES: readonly NotificationCategory[] = [
   'PROMO',
   'SYSTEM',
   'CONTENT',
+  ...WAREHOUSE_CATEGORIES,
 ];
 
 export const allowedChannels = (

@@ -312,6 +312,9 @@ describe.skipIf(DB_URL === undefined)('D-57b delivery against Postgres', () => {
     }>(await call(app, 'GET', `/wms/fulfilment/shipments/${d.shipmentId}/pod`, admin));
     expect(pod.otp.verified).toBe(true);
     expect(pod.photos).toHaveLength(1);
+    // D-78 C46
+    expect(pod).toMatchObject({ returnedAssets: [], rejectedLines: [] });
+    expect((pod as unknown as { payment: { orderValue: string } | null }).payment?.orderValue).toBeTruthy();
     expect(JSON.stringify(pod)).not.toContain(otp);
     expect((await otpOf(buyer, d.orderId))?.deliveryOtp).toBeNull();
 

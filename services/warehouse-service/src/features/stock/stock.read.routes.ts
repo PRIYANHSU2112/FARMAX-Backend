@@ -69,6 +69,7 @@ export const stockReadRoutes =
           Number(q(req).top),
           fresh(req),
           q(req).groupBy as 'category' | 'brand',
+          q(req).level as 'root' | 'sub',
         ),
       ),
     );
@@ -243,6 +244,22 @@ export const stockReadRoutes =
       { schema: { ...V.movementsQuery, ...routeDocs(D.movementsCsv) }, preHandler: exportGuard },
       async (req, reply) =>
         csv(reply, 'stock-movements', svc(req).movementsCsv(callerOf(req), filters(req))),
+    );
+    // D-78 N09 / N10 / N13 / N15
+    get('/stock/batches', V.batchListQuery, D.batchList, async (req) =>
+      pageBody(await svc(req).batches(callerOf(req), filters(req), { page: Number(q(req).page), limit: q(req).limit })),
+    );
+    get('/stock/batches/kpis', V.whQuery, D.batchListKpis, async (req) =>
+      ok(await svc(req).batchListKpis(callerOf(req), wh(req), fresh(req))),
+    );
+    get('/stock/thresholds', V.rulesQuery, D.reorderRules, async (req) =>
+      pageBody(await svc(req).reorderRules(callerOf(req), filters(req), { page: Number(q(req).page), limit: q(req).limit })),
+    );
+    get('/stock/accounting/mismatches', V.mismatchQuery, D.mismatches, async (req) =>
+      ok(await svc(req).mismatches(callerOf(req), filters(req), { page: Number(q(req).page), limit: q(req).limit })),
+    );
+    get('/stock/movements/kpis', V.movementKpisQuery, D.movementKpis, async (req) =>
+      ok(await svc(req).movementKpis(callerOf(req), filters(req))),
     );
     get('/stock/movements/:id', V.idParam, D.movement, async (req) =>
       ok(await svc(req).movement(callerOf(req), (req.params as { id: string }).id)),

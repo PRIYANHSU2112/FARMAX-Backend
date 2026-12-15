@@ -71,6 +71,9 @@ const movement = Joi.object({
   at: Joi.date(),
   type: Joi.string(),
   movement: Joi.string().example('Transfer out'),
+  source: Joi.object({ binId: Joi.string().allow(null), label: Joi.string().allow(null) }),
+  destination: Joi.object({ binId: Joi.string().allow(null), label: Joi.string().allow(null) }),
+  refLink: Joi.object({ type: Joi.string(), id: Joi.string(), no: Joi.string().allow(null) }).allow(null),
   sku: Joi.string().allow(null),
   batchNo: Joi.string().allow(null),
   warehouse: named,
@@ -121,7 +124,7 @@ export const stockReadDocs = (aud: 'panel' | 'admin') => {
     }),
     landingByCategory: d('W4.00 Stock by category or brand (+ location text, top mover)', {
       data: Joi.object().unknown(true),
-      description: `D-74: \`groupBy=brand\` returns brand segments (\`brandId\`, no location text); every segment has \`skuCount\` (SKUs in stock). Top root categories by physical qty with share %, the zones / rack ranges holding them ("Racks B-01–B-08 · Dry Zone"), an "Others" bucket, active segment count and the most issued SKU of the last 7 days. ${CACHE}`,
+      description: `D-78: \`level=sub\` groups by sub-category (\`rootCategoryId\` then holds the sub-category id, \`parentCategoryId\` its root; no location text). D-74: \`groupBy=brand\` returns brand segments (\`brandId\`, no location text); every segment has \`skuCount\` (SKUs in stock). Top root categories by physical qty with share %, the zones / rack ranges holding them ("Racks B-01–B-08 · Dry Zone"), an "Others" bucket, active segment count and the most issued SKU of the last 7 days. ${CACHE}`,
     }),
     landingStatusMix: d('W4.00 Stock by status + fulfilment readiness', {
       data: Joi.object().unknown(true),
@@ -176,8 +179,63 @@ export const stockReadDocs = (aud: 'panel' | 'admin') => {
     products: list(
       'Product list (one row per SKU)',
       Joi.object().unknown(true),
-      'D-74 rows add `levelPct` (on hand vs target, else minimum), `primaryBin`, `binCount` and `value` (selling price, else MRP); `tab=in|low|out`. Search (SKU / name / brand), category (incl. sub-categories), brand, vendor, stock state (ok / low / out), warehouse; sort by name / available / on hand.',
+      'D-74 rows add `levelPct` (on hand vs target, else minimum), `primaryBin`, `binCount` and `value` (selling price, else MRP); `tab=in|low|out`. Search (SKU / name / brand), category (incl. sub-categories), brand, vendor, stock state (ok / low / out), warehouse; sort by name / available / on hand. D-78: filters `velocityClass` (FAST / MODERATE / SLOW / DEAD) and `ownerType`; rows add `accounting`, `daysOfCover` and `velocityClass` (fastest across the warehouses).',
     ),
+    batchList: list(
+      'Batch and location list',
+      Joi.object({
+        batchId: Joi.string(),
+        batchNo: Joi.string(),
+        product: Joi.object({ variantId: Joi.string(), sku: Joi.string().allow(null), name: Joi.string().allow(null) }),
+        manufacturer: Joi.string().allow(null),
+        onHand: Joi.number(),
+        uom: Joi.string().allow(null),
+        primaryBin: Joi.object({ id: Joi.string(), code: Joi.string().allow(null) }).allow(null),
+        binCount: Joi.number(),
+        mfgDate: Joi.string().allow(null),
+        expiryDate: Joi.string().allow(null),
+        daysToExpiry: Joi.number().allow(null),
+        coa: Joi.object({ status: Joi.string(), coaId: Joi.string().allow(null) }),
+        ownerType: Joi.string(),
+      }),
+      'Batches with stock, earliest expiry first. Numbered pages with `total`.',
+    ),
+    batchListKpis: d('Batch KPIs', {
+      data: Joi.object({
+        batches: Joi.number(),
+        units: Joi.number(),
+        nearExpiry30d: Joi.number().description('Batches expiring within 30 days'),
+        coaCompliantPct: Joi.number().allow(null).description('Batches with a valid certificate'),
+        traceablePct: Joi.number().allow(null).description('Units whose batch came in with a batch number and expiry'),
+        asOf: Joi.string(),
+      }),
+      description: CACHE,
+    }),
+    reorderRules: list(
+      'Reorder rules as a list',
+      Joi.object({
+        warehouseId: Joi.string(),
+        variantId: Joi.string(),
+        sku: Joi.string(),
+        name: Joi.string(),
+        uom: Joi.string().allow(null),
+        reorderLevel: Joi.number(),
+        safetyStock: Joi.number(),
+        targetStock: Joi.number(),
+        available: Joi.number(),
+        inbound: Joi.number(),
+        leadTimeDays: Joi.number().allow(null),
+        preferredVendor: Joi.object({ id: Joi.string(), name: Joi.string().allow(null) }).allow(null),
+        recommendedQty: Joi.number(),
+        state: Joi.string().valid('REFILL_NEEDED', 'WITHIN_LIMITS'),
+      }),
+      'One row per warehouse and SKU with a rule; refill-needed first.',
+    ),
+    mismatches: d('Physical vs accounting mismatches by SKU', {
+      data: Joi.object({ summary: Joi.object(), byCategory: Joi.array(), items: Joi.array(), page: Joi.number(), limit: Joi.number(), total: Joi.number() }),
+      description:
+        'Live figures: a SKU is listed while units are accepted or held at receipt without a GRN. `RECOUNT_REQUESTED` = an open SKU count exists (`countId`). Resolved SKUs drop off the list. Past dates: see `stock/accounting/reconciliation`.',
+    }),
     accountingKpis: d('D-74 Physical vs accounting stock KPIs (01.01, 03.01)', {
       data: Joi.object({
         physical: Joi.number().integer().description('Every custody status (in transit excluded)'),
@@ -194,6 +252,8 @@ export const stockReadDocs = (aud: 'panel' | 'admin') => {
           .integer()
           .description('Units in adjustments awaiting approval'),
         stockValue: stockValueDoc,
+        traceabilityPct: Joi.number().allow(null),
+        delta: Joi.object().unknown(true).description('Per value: {previous, changePct, basis: YESTERDAY} or null without a snapshot'),
         asOf: Joi.string(),
       }),
       description: CACHE,
@@ -242,6 +302,8 @@ export const stockReadDocs = (aud: 'panel' | 'admin') => {
           .description('On hand ÷ average daily issue (30 days)'),
         sorPct: Joi.number(),
         outrightPct: Joi.number().description('FarmX + JIT share'),
+        traceabilityPct: Joi.number().allow(null).description('Units whose batch came in with a batch number and expiry'),
+        delta: Joi.object().unknown(true).description('Per value: {previous, changePct, basis: YESTERDAY} or null without a snapshot'),
       }),
       description: CACHE,
     }),
@@ -260,7 +322,7 @@ export const stockReadDocs = (aud: 'panel' | 'admin') => {
     records: list(
       'W4.02 All stock (warehouse × batch × bin × owner)',
       record,
-      'Filters: search (SKU, product, batch or bin code), brand, category, vendor, batch, bin, expiry bucket, stock status, min / max available, date type (receipt / expiry / mfg) + from / to.',
+      'Filters: search (SKU, product, batch or bin code), brand, category, vendor, batch, bin, expiry bucket, stock status, min / max available, date type (receipt / expiry / mfg) + from / to, zone, movement class. D-78: rows add `velocityClass`, `lastCountedAt`, `qcStatus`, `grnNo`.',
     ),
     recordsCsv: d('W4.02 Export CSV (same filters)', {
       description:
@@ -311,8 +373,21 @@ export const stockReadDocs = (aud: 'panel' | 'admin') => {
     movements: list(
       'W4.09 Movement ledger',
       movement,
-      'Filter by movement type, warehouse, SKU, batch, reference, dates.',
+      'Filter by movement type, warehouse, zone, SKU, batch, bin, actor, direction (in / out), reference, dates. Each row carries `source {binId, label}`, `destination {binId, label}` and `refLink {type, id, no}`; moves recorded before D-78 have no source bin (label "Not in a bin").',
     ),
+    movementKpis: d('Movement totals (same filters as the ledger)', {
+      data: Joi.object({
+        movements: Joi.number(),
+        inCount: Joi.number(),
+        inUnits: Joi.number(),
+        outCount: Joi.number(),
+        outUnits: Joi.number(),
+        netUnits: Joi.number(),
+        documents: Joi.number().description('Distinct reference numbers'),
+      }),
+      errors: [422],
+      description: '`from` + `to` required, max 92 days.',
+    }),
     movementsCsv: d('W4.09 Export ledger CSV', {
       description: 'Streamed `text/csv`. 5 exports / minute.',
     }),

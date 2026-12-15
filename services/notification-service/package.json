@@ -29,6 +29,7 @@
     "fastify-plugin": "catalog:",
     "ioredis": "catalog:",
     "joi": "catalog:",
+    "luxon": "^3.7.2",
     "joi-to-swagger": "catalog:",
     "nodemailer": "^7.0.13",
     "pino": "catalog:",

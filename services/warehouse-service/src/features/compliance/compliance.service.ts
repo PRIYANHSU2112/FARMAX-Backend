@@ -104,6 +104,7 @@ export class ComplianceService {
       | 'fulfilmentRepository'
       | 'fulfilmentExceptions'
       | 'complianceRegistry'
+      | 'stockReadRepository'
     >,
   ) {}
 
@@ -251,11 +252,16 @@ export class ComplianceService {
 
   async kpis(caller: Caller, warehouseId?: string) {
     const scope = this.scope(caller, warehouseId);
-    const [counts, avg, eWayToReview] = await Promise.all([
+    const today = new Date(`${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}T00:00:00Z`);
+    const [counts, avg, eWayToReview, coa, licences, rx] = await Promise.all([
       this.repo.statusCounts(scope, warehouseId),
       this.repo.avgDecisionMinutes(scope, new Date(Date.now() - 30 * 86_400_000), warehouseId),
       this.deps.complianceRegistry.ewayToReview(scope, warehouseId),
+      this.deps.stockReadRepository.coaCoverage(scope, warehouseId),
+      this.repo.licenceCoverage(today),
+      this.repo.rxCoverage(scope, warehouseId, new Date(Date.now() - 90 * 86_400_000)),
     ]);
+    const share = (n: number, of: number) => (of === 0 ? null : Math.round((n / of) * 1000) / 10);
     const n = (s: Status) => counts[s] ?? 0;
     return {
       tabs: [
@@ -269,6 +275,12 @@ export class ComplianceService {
       /** D-77 W20.01: orders held by an open case; e-way bills expiring ≤ 24 h + documents waiting for their number. */
       blockedOrders: n('PENDING') + n('FLAGGED') + n('ON_HOLD'),
       eWayToReview,
+      /** D-78 C48: batches in stock with a valid COA · buyer licences still valid (all buyers) · Rx checks of 90 days verified or waived. */
+      coverage: {
+        coaVerifiedPct: share(coa.valid, coa.batches),
+        licencesValidPct: share(licences.valid, licences.total),
+        rxDocumentedPct: share(rx.documented, rx.total),
+      },
       statePortalSync: null,
       modules: { statePortal: false, ocr: false, whatsapp: false },
       asOf: new Date().toISOString(),
@@ -793,6 +805,96 @@ export class ComplianceService {
       });
       return r;
     });
+  }
+
+  /** D-78 N20: compliance audit trail on screen (cases, e-way bills, rule changes), newest first. */
+  async auditTrail(
+    caller: Caller,
+    f: { warehouseId?: string; from?: string; to?: string; entityType?: string; actorId?: string },
+    p: { page: number; limit: number },
+  ) {
+    const scope = this.scope(caller, f.warehouseId);
+    const to = f.to ?? new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+    const from = f.from ?? new Date(Date.parse(`${to}T00:00:00Z`) - 29 * 86_400_000).toISOString().slice(0, 10);
+    const start = new Date(`${from}T00:00:00+05:30`);
+    const end = new Date(Date.parse(`${to}T00:00:00+05:30`) + 86_400_000);
+    if (end <= start || end.getTime() - start.getTime() > 92 * 86_400_000)
+      throw new ValidationError([{ path: 'querystring.from', message: 'from must be on or before to, at most 92 days' }]);
+    const types = f.entityType === undefined ? ['compliance_case', 'eway_bill', 'compliance_rule'] : [f.entityType];
+    // Rule changes are global: only callers with every warehouse see them.
+    const scoped = scope !== 'ALL' || f.warehouseId !== undefined;
+    const allowed = scoped ? types.filter((t) => t !== 'compliance_rule') : types;
+    const targets = scoped ? await this.repo.auditTargets(scope, f.warehouseId, new Date(start.getTime() - 400 * 86_400_000), end) : null;
+    const { rows, total } =
+      allowed.length === 0
+        ? { rows: [], total: 0 }
+        : await this.deps.auditService.search(
+            { types: allowed, targetIds: targets, from: start, to: end, ...(f.actorId === undefined ? {} : { actorId: f.actorId }) },
+            p.limit,
+            (p.page - 1) * p.limit,
+          );
+    const items = rows.slice(0, p.limit);
+    const [names, refs] = await Promise.all([
+      this.deps.authClient.contacts(items.flatMap((r) => (r.actorUserId === null ? [] : [r.actorUserId]))).catch(() => new Map<string, { fullName: string | null }>()),
+      this.repo.refNos(items.map((r) => r.targetId)),
+    ]);
+    return {
+      items: items.map((r) => ({
+        id: r.id,
+        at: r.createdAt,
+        actor: r.actorUserId === null ? null : { id: r.actorUserId, name: names.get(r.actorUserId)?.fullName ?? null, role: null },
+        event: r.action,
+        entityType: r.targetType,
+        entityRef: refs.get(r.targetId) ?? r.targetId,
+        // Only completed actions are audited.
+        result: 'SUCCESS',
+        reason: r.reason,
+      })),
+      nextCursor: null,
+      limit: p.limit,
+      page: p.page,
+      total: Math.min(total, 10_000),
+      totalIsEstimate: total > 10_000,
+    };
+  }
+
+  /** D-78 N22: prescription register (VET_RX checks) with farm and product. */
+  async prescriptions(caller: Caller, f: { warehouseId?: string; q?: string; validOn?: string }, p: { page: number; limit: number }) {
+    const scope = this.scope(caller, f.warehouseId);
+    const { validOn, ...rest } = f;
+    const { rows, total } = await this.repo.rxRegister(
+      scope,
+      { ...rest, ...(validOn === undefined ? {} : { validOn: new Date(`${validOn}T00:00:00Z`) }) },
+      p.limit,
+      (p.page - 1) * p.limit,
+    );
+    const items = rows.slice(0, p.limit);
+    const orders = new Map((await this.deps.fulfilmentRepository.ordersByIds(items.map((r) => r.case.orderId))).map((o) => [o.orderId, o]));
+    const today = new Date(`${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}T00:00:00Z`);
+    return {
+      items: items.map((r) => {
+        const o = orders.get(r.case.orderId);
+        const line = o?.lines.find((l) => r.lineNos.includes(l.lineNo)) ?? o?.lines[0];
+        return {
+          id: r.id,
+          rxRef: r.documentNo,
+          farm: o === undefined ? null : { id: o.farmId, code: null, name: o.farmName ?? o.customerName },
+          doctorName: r.issuerName,
+          doctorRegNo: r.issuerRegNo,
+          validUntil: r.validUntil,
+          variant: line === undefined ? null : { variantId: line.variantId, name: line.name },
+          moreLines: Math.max(0, r.lineNos.length - 1),
+          orderNo: o?.orderNo ?? null,
+          caseNo: r.case.caseNo,
+          status: r.status === 'PENDING' ? 'PENDING' : r.validUntil !== null && r.validUntil < today ? 'EXPIRED' : r.status === 'VERIFIED' || r.status === 'WAIVED' ? 'VALID' : r.status,
+        };
+      }),
+      nextCursor: null,
+      limit: p.limit,
+      page: p.page,
+      total: Math.min(total, 10_000),
+      totalIsEstimate: total > 10_000,
+    };
   }
 
   async *auditCsv(caller: Caller, f: { status?: string; warehouseId?: string }) {

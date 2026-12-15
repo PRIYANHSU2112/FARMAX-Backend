@@ -240,6 +240,11 @@ export class DocksService {
     return this.repo.floorFacts(warehouseIds);
   }
 
+  /** D-78 C40: one staging area of this warehouse (the caller is already authorised). */
+  stagingArea(warehouseId: string, id: string) {
+    return this.repo.findStaging(warehouseId, id);
+  }
+
   async staging(caller: Caller, warehouseId: string): Promise<StagingRow[]> {
     await this.visible(caller, warehouseId, 'warehouse.view');
     return this.repo.staging(warehouseId);
@@ -489,6 +494,10 @@ export class DocksService {
       inboundShipmentId?: string | null;
       vendorId?: string | null;
       asnId?: string | null;
+      /** D-78 dock board card. */
+      unloadMinutes?: number | null;
+      storageClass?: string | null;
+      priority?: string | null;
       userId: string;
     },
   ): Promise<BookingRow> {
@@ -515,6 +524,9 @@ export class DocksService {
       inboundShipmentId: i.inboundShipmentId ?? null,
       vendorId: i.vendorId ?? null,
       asnId: i.asnId ?? null,
+      unloadMinutes: i.unloadMinutes ?? null,
+      storageClass: i.storageClass ?? null,
+      priority: i.priority ?? null,
       createdByUserId: i.userId,
       updatedByUserId: i.userId,
     });
