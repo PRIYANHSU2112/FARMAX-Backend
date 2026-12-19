@@ -108,10 +108,25 @@ export const fulfilmentRoutes =
       ok(await qs(req).fulfilmentRate(callerOf(req), wh(req), str(q(req).from), str(q(req).to))),
     );
     get('/fulfilment/dashboard/status-mix', V.mixQuery, D.statusMix, V_, async (req) =>
-      ok(await qs(req).statusMix(callerOf(req), wh(req), str(q(req).from), str(q(req).to), str(q(req).channel))),
+      ok(
+        await qs(req).statusMix(
+          callerOf(req),
+          wh(req),
+          str(q(req).from),
+          str(q(req).to),
+          str(q(req).channel),
+        ),
+      ),
     );
     get('/fulfilment/dashboard/recent-orders', V.recentQuery, D.recent, V_, async (req) =>
-      ok(await qs(req).recentOrders(callerOf(req), wh(req), Number(q(req).limit), str(q(req).channel))),
+      ok(
+        await qs(req).recentOrders(
+          callerOf(req),
+          wh(req),
+          Number(q(req).limit),
+          str(q(req).channel),
+        ),
+      ),
     );
     get(
       '/fulfilment/dashboard/warehouse-performance',
@@ -378,7 +393,14 @@ export const fulfilmentRoutes =
       V.pickCompleteSchema,
       D.pickComplete,
       'inventory.pick',
-      async (req) => ok(await floor(req).pickComplete(callerOf(req), p(req).id ?? '', str(b<{ note?: string }>(req).note))),
+      async (req) =>
+        ok(
+          await floor(req).pickComplete(
+            callerOf(req),
+            p(req).id ?? '',
+            str(b<{ note?: string }>(req).note),
+          ),
+        ),
     );
     post('/fulfilment/shipments/:id/pack', V.packSchema, D.pack, M, async (req) =>
       ok(await floor(req).pack(callerOf(req), p(req).id ?? '', b(req))),

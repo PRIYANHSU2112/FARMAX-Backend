@@ -1,4 +1,6 @@
 import { type Tx, withPrismaErrors } from '@farmx/database';
+import { DeliveryReadModel } from '@farmx/database/client';
+import type { DeliveryRates } from '@farmx/infra/delivery';
 import type { Cradle } from '@fastify/awilix';
 
 /** D-80 backfill 1: weight + pack dims of a variant at product-service facts `version`. */
@@ -125,5 +127,12 @@ export class ProjectionsRepository {
           "variantId" uuid, "weightGrams" int, "lengthMm" int, "widthMm" int, "heightMm" int, "version" int)
         WHERE p."variantId" = r."variantId" AND COALESCE(p."factsVersion", 0) <= r."version"`,
     );
+  }
+}
+
+/** `inventory_delivery_rates`, `_lanes`, `_lane_chunks` (D-80 P5 read models). */
+export class DeliveryCostRepository extends DeliveryReadModel<DeliveryRates> {
+  constructor({ db }: Pick<Cradle, 'db'>) {
+    super(db, 'inventory');
   }
 }

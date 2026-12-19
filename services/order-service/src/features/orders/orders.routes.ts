@@ -8,7 +8,7 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
 import { rateLimit, requireAuth } from '../../middleware/guards.js';
 import { idempotencyKeyOf } from '../../middleware/http.js';
-import { linesHash } from '../invoices/index.js';
+import { type ShipmentRequest, linesHash } from '../invoices/index.js';
 import { fromPaise } from '../pricing/index.js';
 import { ORDER_DOCS, ORDERS_TAG } from './orders.docs.js';
 import { ledgerDocs } from './orders.ledger.docs.js';
@@ -39,6 +39,7 @@ import {
   statusesSchema,
   loyaltyFactsSchema,
   orderGeoSchema,
+  deliveryFeesSchema,
   orderHistorySchema,
   salesReportSchema,
 } from './orders.validation.js';
@@ -178,6 +179,13 @@ export const ordersInternalRoutes: FastifyPluginAsync = async (app) => {
     { schema: { hide: true, ...orderGeoSchema }, onRequest: [guard] },
     async (req) => ok(await req.diScope.resolve('ordersSearchRepository').geo(req.body.ids)),
   );
+  // D-80 P8 logistics trip costing (margin report): delivery fee + tier, no PII.
+  app.post<{ Body: { ids: string[] } }>(
+    '/delivery-fees',
+    { schema: { hide: true, ...deliveryFeesSchema }, onRequest: [guard] },
+    async (req) =>
+      ok(await req.diScope.resolve('ordersSearchRepository').deliveryFees(req.body.ids)),
+  );
   app.get<{ Params: { userId: string } }>(
     '/users/:userId/order-history',
     { schema: { hide: true, ...orderHistorySchema }, onRequest: [guard] },
@@ -233,12 +241,12 @@ export const ordersInternalRoutes: FastifyPluginAsync = async (app) => {
   // re-checks `linesHash` under its shipment row lock). Idempotent per shipment + lines.
   app.post<{
     Params: { id: string; shipmentId: string };
-    Body: { lines: { lineNo: number; qty: number }[]; linesHash: string; by: string | null };
+    Body: Omit<ShipmentRequest, 'shipmentId'> & { linesHash: string; by: string | null };
   }>(
     '/:id/shipments/:shipmentId/invoice',
     { schema: { hide: true, ...shipmentInvoiceSchema }, onRequest: [guard] },
     async (req) => {
-      const { lines, linesHash: theirs, by } = req.body;
+      const { lines, linesHash: theirs, by, shipFrom } = req.body;
       const ours = linesHash(lines);
       if (ours !== theirs)
         throw new ConflictError('Lines hash mismatch', {
@@ -246,7 +254,11 @@ export const ordersInternalRoutes: FastifyPluginAsync = async (app) => {
         });
       const d = await svc(req).issueShipmentInvoice(
         req.params.id,
-        { shipmentId: req.params.shipmentId, lines },
+        {
+          shipmentId: req.params.shipmentId,
+          lines,
+          ...(shipFrom === undefined ? {} : { shipFrom }),
+        },
         by,
       );
       return ok({

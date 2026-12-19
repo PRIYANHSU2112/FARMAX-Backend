@@ -34,8 +34,9 @@ export interface AllocationCandidate {
   type: string;
   lat: number | null;
   lng: number | null;
-  /** D-80: GST state code (seller state of a shipment from here). */
+  /** D-80: GST state code and GSTIN (seller of a shipment from here). */
   stateCode: string;
+  gstin: string | null;
 }
 
 /** What the projection stores from warehouse.upserted.v1. */

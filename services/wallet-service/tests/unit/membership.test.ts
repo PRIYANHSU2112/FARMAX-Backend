@@ -219,6 +219,11 @@ describe('keys + benefits + publish rules', () => {
       period: 'NONE',
       minOrderPaise: null,
       hoursEarly: null,
+      deliveryMode: null,
+      maxWeightGrams: null,
+      maxDistanceKm: null,
+      coldPercentBp: null,
+      afterQuotaPercentBp: null,
       ...o,
     });
     const current = [
@@ -286,6 +291,11 @@ describe('D-72 benefits: CUSTOM, LIVE set, periods', () => {
     period: 'NONE',
     minOrderPaise: null,
     hoursEarly: null,
+    deliveryMode: null,
+    maxWeightGrams: null,
+    maxDistanceKm: null,
+    coldPercentBp: null,
+    afterQuotaPercentBp: null,
     ...o,
   });
 
@@ -303,6 +313,32 @@ describe('D-72 benefits: CUSTOM, LIVE set, periods', () => {
       'PRICE_DISCOUNT_PCT',
       'PRIORITY_FULFILMENT',
     ]);
+  });
+
+  it('D-80 delivery benefit at risk: fewer a month, a lower weight or a minimum order', () => {
+    const ff = (o: Partial<BenefitRule> = {}) =>
+      rule({ type: 'FREE_FREIGHT', quantity: 4, period: 'MONTH', maxWeightGrams: 50_000, ...o });
+    const worse = (o: Partial<BenefitRule>) => benefitsAtRisk([ff()], [ff(o)]).length === 1;
+    expect(worse({})).toBe(false);
+    expect(worse({ quantity: null, period: 'NONE' })).toBe(false); // every order is free
+    expect(worse({ maxWeightGrams: null })).toBe(false);
+    expect(worse({ quantity: 12, period: 'QUARTER' })).toBe(false);
+    expect(worse({ quantity: 3 })).toBe(true);
+    expect(worse({ maxWeightGrams: 25_000 })).toBe(true);
+    expect(worse({ minOrderPaise: 99_900n })).toBe(true);
+    expect(worse({ deliveryMode: 'PERCENT', percentBp: 5_000 })).toBe(true);
+  });
+
+  it('D-80 MONTH period is the IST calendar month', () => {
+    // 31 Dec 2026 20:00 UTC = 1 Jan 2027 01:30 IST.
+    expect(periodOf('MONTH', at('2026-12-31T20:00:00Z'), null)).toEqual({
+      key: '2027-01',
+      resetsOn: '2027-02-01',
+    });
+    expect(periodOf('MONTH', at('2026-12-31T10:00:00Z'), null)).toEqual({
+      key: '2026-12',
+      resetsOn: '2027-01-01',
+    });
   });
 
   it('periods: IST quarter, tier year (validUntil day), none', () => {

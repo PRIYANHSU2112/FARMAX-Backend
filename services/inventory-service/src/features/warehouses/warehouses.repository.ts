@@ -140,7 +140,7 @@ export class WarehousesRepository {
         this.db.$queryRaw<AllocationCandidate[]>`
         SELECT w."id" AS "warehouseId", w."code", c."priority" AS "coveragePriority",
                w."priority" AS "warehousePriority", w."hasColdChain", w."type"::text AS "type",
-               w."latitude"::float8 AS "lat", w."longitude"::float8 AS "lng", w."stateCode"
+               w."latitude"::float8 AS "lat", w."longitude"::float8 AS "lng", w."stateCode", w."gstin"
         FROM (
           SELECT "warehouseId", "priority" FROM "inventory_warehouse_coverage" WHERE "pinCode" = ${pinCode}
           UNION ALL

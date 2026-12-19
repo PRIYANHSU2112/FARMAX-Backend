@@ -12,7 +12,14 @@ import {
   offsetOf,
   toPageResult,
 } from '../../middleware/paging.js';
-import type { AlertRow, BatchListFilter, MovementFilter, MovementRow, RecordFilter, Totals } from './stock.read.repository.js';
+import type {
+  AlertRow,
+  BatchListFilter,
+  MovementFilter,
+  MovementRow,
+  RecordFilter,
+  Totals,
+} from './stock.read.repository.js';
 import { OWNER_LABEL, type OwnerType, qualityStatus, zeroQty } from './stock.rules.js';
 import { istDayOf, type Snapshot } from './stock.rollups.js';
 import { ADJUSTMENT_REASONS, QUALITY_REVIEW_REASONS } from './stock.validation.js';
@@ -75,23 +82,33 @@ const EXTERNAL_END: Record<string, string> = {
   WRITE_OFF: 'Written off',
 };
 function movementEnds(
-  m: { type: string; fromStatus: string | null; toStatus: string | null; binId?: string | null; fromBinId?: string | null },
+  m: {
+    type: string;
+    fromStatus: string | null;
+    toStatus: string | null;
+    binId?: string | null;
+    fromBinId?: string | null;
+  },
   bins: ReadonlyMap<string, { binCode: string }>,
 ) {
   const end = (status: string | null, binId: string | null) => {
-    if (status === null || !IN_WAREHOUSE.has(status)) return { binId: null, label: EXTERNAL_END[m.type] ?? MOVEMENT_LABEL[m.type] ?? m.type };
+    if (status === null || !IN_WAREHOUSE.has(status))
+      return { binId: null, label: EXTERNAL_END[m.type] ?? MOVEMENT_LABEL[m.type] ?? m.type };
     return { binId, label: binId === null ? 'Not in a bin' : (bins.get(binId)?.binCode ?? null) };
   };
   const inside = (s: string | null) => s !== null && IN_WAREHOUSE.has(s);
   // binId is the destination; an outbound move's only bin is its source. Old internal moves have no source bin.
-  const source = inside(m.fromStatus) ? (m.fromBinId ?? (inside(m.toStatus) ? null : (m.binId ?? null))) : null;
+  const source = inside(m.fromStatus)
+    ? (m.fromBinId ?? (inside(m.toStatus) ? null : (m.binId ?? null)))
+    : null;
   return { source: end(m.fromStatus, source), destination: end(m.toStatus, m.binId ?? null) };
 }
 /** Whole months from today to the expiry date (negative once expired). */
 function monthsUntil(d: Date | null): number | null {
   if (d === null) return null;
   const now = istToday();
-  const months = (d.getUTCFullYear() - now.getUTCFullYear()) * 12 + d.getUTCMonth() - now.getUTCMonth();
+  const months =
+    (d.getUTCFullYear() - now.getUTCFullYear()) * 12 + d.getUTCMonth() - now.getUTCMonth();
   return d.getUTCDate() < now.getUTCDate() ? months - 1 : months;
 }
 const QUALITY_LABEL = {
@@ -128,7 +145,11 @@ const stockValue = (t: UnpostedTotals) => ({
 const delta = (now: number, previous: number | undefined) =>
   previous === undefined
     ? null
-    : { previous, changePct: previous === 0 ? null : Math.round(((now - previous) / previous) * 1000) / 10, basis: 'YESTERDAY' };
+    : {
+        previous,
+        changePct: previous === 0 ? null : Math.round(((now - previous) / previous) * 1000) / 10,
+        basis: 'YESTERDAY',
+      };
 const ymd = (d: Date | null): string | null => (d === null ? null : d.toISOString().slice(0, 10));
 const pct = (part: number, whole: number): number =>
   whole <= 0 ? 0 : Math.round((part / whole) * 1000) / 10;
@@ -596,7 +617,11 @@ export class StockQueries {
         returnDue:
           due === null
             ? null
-            : { afterDays: SOR_RETURN_DAYS, basis: 'Return window of the active ownership rule', ...due },
+            : {
+                afterDays: SOR_RETURN_DAYS,
+                basis: 'Return window of the active ownership rule',
+                ...due,
+              },
         asOf: new Date().toISOString(),
       };
     });
@@ -630,7 +655,10 @@ export class StockQueries {
         this.deps.stockInboundRepository.totals(ids),
         this.deps.stockInboundRepository.pendingAdjustmentUnits(ids),
         this.yesterday(ids),
-        this.read.batchFigures(this.scope(caller, warehouseId), warehouseId === undefined ? {} : { warehouseId }),
+        this.read.batchFigures(
+          this.scope(caller, warehouseId),
+          warehouseId === undefined ? {} : { warehouseId },
+        ),
       ]);
       return {
         traceabilityPct: figures.units === 0 ? null : pct(figures.traceableUnits, figures.units),
@@ -751,7 +779,9 @@ export class StockQueries {
 
   /** D-78 C24: yesterday's stats snapshot (null before the daily job has recorded one). */
   private async yesterday(ids: 'ALL' | readonly string[]) {
-    const day = new Date(istToday().getTime() - 86_400_000 + 330 * 60_000).toISOString().slice(0, 10);
+    const day = new Date(istToday().getTime() - 86_400_000 + 330 * 60_000)
+      .toISOString()
+      .slice(0, 10);
     const rows = await this.deps.statsService.daySums(ids, day, day);
     return rows.find((r) => r.physical > 0 || r.accounting > 0) ?? null;
   }
@@ -774,12 +804,19 @@ export class StockQueries {
         manufacturer: r.manufacturerName,
         onHand: r.onHand,
         uom: r.packLabel,
-        primaryBin: r.primaryBinId === null ? null : { id: r.primaryBinId, code: bins.get(r.primaryBinId)?.binCode ?? null },
+        primaryBin:
+          r.primaryBinId === null
+            ? null
+            : { id: r.primaryBinId, code: bins.get(r.primaryBinId)?.binCode ?? null },
         binCount: r.binCount,
         mfgDate: ymd(r.mfgDate),
         expiryDate: ymd(r.expiryDate),
-        daysToExpiry: r.expiryDate === null ? null : Math.floor((r.expiryDate.getTime() - today) / 86_400_000),
-        coa: { status: r.certificateStatus === 'SAMPLE_REFERENCE' ? 'PENDING' : r.certificateStatus, coaId: r.coaRef },
+        daysToExpiry:
+          r.expiryDate === null ? null : Math.floor((r.expiryDate.getTime() - today) / 86_400_000),
+        coa: {
+          status: r.certificateStatus === 'SAMPLE_REFERENCE' ? 'PENDING' : r.certificateStatus,
+          coaId: r.coaRef,
+        },
         ownerType: r.ownerType,
       })),
       nextCursor: null,
@@ -792,7 +829,10 @@ export class StockQueries {
 
   batchListKpis(caller: Caller, warehouseId: string | undefined, fresh: boolean) {
     return this.cached(`batch-kpis:${this.scopeKey(caller, warehouseId)}`, fresh, async () => {
-      const x = await this.read.batchFigures(this.scope(caller, warehouseId), warehouseId === undefined ? {} : { warehouseId });
+      const x = await this.read.batchFigures(
+        this.scope(caller, warehouseId),
+        warehouseId === undefined ? {} : { warehouseId },
+      );
       return {
         batches: x.batches,
         units: x.units,
@@ -804,9 +844,16 @@ export class StockQueries {
     });
   }
 
-  async reorderRules(caller: Caller, f: { warehouseId?: string; q?: string; state?: string }, p: { page: number; limit: number }) {
+  async reorderRules(
+    caller: Caller,
+    f: { warehouseId?: string; q?: string; state?: string },
+    p: { page: number; limit: number },
+  ) {
     const scope = this.scope(caller, f.warehouseId);
-    const [rows, total] = await Promise.all([this.read.rules(scope, f, p.limit, (p.page - 1) * p.limit), this.read.rulesCount(scope, f)]);
+    const [rows, total] = await Promise.all([
+      this.read.rules(scope, f, p.limit, (p.page - 1) * p.limit),
+      this.read.rulesCount(scope, f),
+    ]);
     return {
       items: rows.map((r) => ({
         warehouseId: r.warehouseId,
@@ -833,18 +880,29 @@ export class StockQueries {
   }
 
   /** N13: SKUs whose physical stock is ahead of the book stock (live figures only). */
-  async mismatches(caller: Caller, f: { warehouseId?: string; status?: string; categoryId?: string }, p: { page: number; limit: number }) {
+  async mismatches(
+    caller: Caller,
+    f: { warehouseId?: string; status?: string; categoryId?: string },
+    p: { page: number; limit: number },
+  ) {
     const scope = this.scope(caller, f.warehouseId);
     const [all, categories, inCategory] = await Promise.all([
       this.read.mismatchRows(scope, f.warehouseId),
       this.categoryNames(),
-      f.categoryId === undefined ? null : this.deps.stockRepository.variantIdsInCategory(f.categoryId),
+      f.categoryId === undefined
+        ? null
+        : this.deps.stockRepository.variantIdsInCategory(f.categoryId),
     ]);
     const within = inCategory === null ? null : new Set(inCategory);
     const rows = within === null ? all : all.filter((r) => within.has(r.variantId));
     const off = rows.filter((r) => r.difference > 0);
-    const counts = await this.deps.countsService.openSkuCounts(off.map((r) => r.variantId), scope, f.warehouseId);
-    const sum = (list: readonly (typeof rows)[number][], k: 'physical' | 'difference') => list.reduce((a, r) => a + r[k], 0);
+    const counts = await this.deps.countsService.openSkuCounts(
+      off.map((r) => r.variantId),
+      scope,
+      f.warehouseId,
+    );
+    const sum = (list: readonly (typeof rows)[number][], k: 'physical' | 'difference') =>
+      list.reduce((a, r) => a + r[k], 0);
     const physical = sum(rows, 'physical');
     const variance = sum(off, 'difference');
     const byRoot = new Map<string, { physical: number; units: number }>();
@@ -883,7 +941,12 @@ export class StockQueries {
       },
       byCategory: [...byRoot]
         .filter(([, v]) => v.units > 0)
-        .map(([id, v]) => ({ rootCategoryId: id === '' ? null : id, name: categories.get(id) ?? null, varianceUnits: v.units, variancePct: pct(v.units, v.physical) }))
+        .map(([id, v]) => ({
+          rootCategoryId: id === '' ? null : id,
+          name: categories.get(id) ?? null,
+          varianceUnits: v.units,
+          variancePct: pct(v.units, v.physical),
+        }))
         .sort((a, b) => b.varianceUnits - a.varianceUnits),
       items: listed.slice((p.page - 1) * p.limit, p.page * p.limit),
       page: p.page,
@@ -1109,7 +1172,12 @@ export class StockQueries {
         levelStatus: levelStatus(r.warehouseId, r.variantId),
         velocityClass: facts.velocity.get(`${r.warehouseId}:${r.variantId}`) ?? null,
         lastCountedAt: counted.get(r.positionId)?.toISOString() ?? null,
-        qcStatus: qualityStatus({ ...zeroQty(), qcHold: r.qcHold, quarantined: r.quarantined, available: r.onHand - r.qcHold - r.quarantined }),
+        qcStatus: qualityStatus({
+          ...zeroQty(),
+          qcHold: r.qcHold,
+          quarantined: r.quarantined,
+          available: r.onHand - r.qcHold - r.quarantined,
+        }),
         grnNo: facts.grn.get(`${r.warehouseId}:${r.batchId}`) ?? null,
         reviewFields: r.reviewFields,
       };
@@ -1506,7 +1574,13 @@ export class StockQueries {
       documents:
         b.coaMediaKey === null
           ? []
-          : [{ type: 'COA', ref: b.coaRef, url: (await this.deps.mediaClient.signRead([b.coaMediaKey]))[b.coaMediaKey] ?? null }],
+          : [
+              {
+                type: 'COA',
+                ref: b.coaRef,
+                url: (await this.deps.mediaClient.signRead([b.coaMediaKey]))[b.coaMediaKey] ?? null,
+              },
+            ],
       bin: binList[0] ?? null,
       bins: binList,
       ownerType: owner ?? 'MIXED',
@@ -1619,7 +1693,8 @@ export class StockQueries {
     const asns = await this.deps.receivingService.asnRefs(rcvs.map((r) => r.id));
     for (const r of rcvs) {
       const asnNo = asns.get(r.id);
-      if (asnNo !== undefined) steps.push({ step: 'ASN', docNo: asnNo, at: r.createdAt, actorId: null });
+      if (asnNo !== undefined)
+        steps.push({ step: 'ASN', docNo: asnNo, at: r.createdAt, actorId: null });
       if (r.gateEntryNo !== null)
         steps.push({
           step: 'GATE_ENTRY',

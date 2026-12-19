@@ -46,6 +46,8 @@ export interface VehicleTypeRate {
   isCourier: boolean;
   /** Warehouses that have this type; null = all. */
   warehouseIds: readonly string[] | null;
+  /** P8: drops a route needs to cover its day cost (dispatch hint); absent in older versions. */
+  minDrops?: number | null;
 }
 
 export interface RateCard {
@@ -446,6 +448,30 @@ export function shipmentCost(
   const fixed = cost.driverPaise + cost.helperPaise + cost.tollsPaise;
   const share = Math.max(1 / cost.drops, grams / v.maxGrams);
   return Math.round(fixed * share + (km * cost.perKmPaise * card.routeShareBp) / 10_000);
+}
+
+/**
+ * The cheapest way to send one shipment from a warehouse (internal). A load heavier than every
+ * vehicle is costed as several runs of one (the load share grows past 1). null = no cost rows.
+ */
+export function cheapestShipment(
+  rates: DeliveryRates,
+  warehouseId: string,
+  km: number,
+  grams: number,
+  kind: RateCard['kind'],
+): { vehicleCode: string; costPaise: number } | null {
+  const usable = rates.vehicleTypes.filter(
+    (v) => servesFrom(v, warehouseId) && (kind === 'NORMAL' || v.coldCapable),
+  );
+  const fitting = usable.filter((v) => fits(v, km, grams));
+  let best: { vehicleCode: string; costPaise: number } | null = null;
+  for (const v of fitting.length > 0 ? fitting : usable) {
+    const costPaise = shipmentCost(rates, warehouseId, v.code, km, grams, kind);
+    if (costPaise !== null && (best === null || costPaise < best.costPaise))
+      best = { vehicleCode: v.code, costPaise };
+  }
+  return best;
 }
 
 /** Cost per drop for the admin screen: (route km × cost per km + driver + helper + tolls) ÷ drops. */

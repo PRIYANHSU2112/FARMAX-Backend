@@ -27,6 +27,8 @@ interface Cnr {
   creditNoteNo: string | null;
   creditNoteAmount: string | null;
   refundAmount: string | null;
+  chargeAmount: string;
+  chargeDocNo: string | null;
 }
 
 const db = () => app.diContainer.resolve('db');
@@ -50,7 +52,13 @@ const delivered = (
     to: 'DELIVERED',
     at: new Date().toISOString(),
     orderShipments: [
-      { shipmentId, warehouseId: randomUUID(), status: 'DELIVERED', version: 9, deliveredLines: lines },
+      {
+        shipmentId,
+        warehouseId: randomUUID(),
+        status: 'DELIVERED',
+        version: 9,
+        deliveredLines: lines,
+      },
     ],
   });
 
@@ -58,8 +66,15 @@ const snapshot = (
   o: { orderId: string; shipmentId: string; returnId: string; orderReturnId: string | null },
   status: string,
   version: number,
-  lines: { orderLineNo: number; variantId: string; qty: number; receivedQty: number; acceptedQty: number }[],
+  lines: {
+    orderLineNo: number;
+    variantId: string;
+    qty: number;
+    receivedQty: number;
+    acceptedQty: number;
+  }[],
   type: 'CUSTOMER_RETURN' | 'RTO' = 'CUSTOMER_RETURN',
+  buyerFault?: boolean,
 ) =>
   deliver('warehouse.return_updated.v1', {
     returnId: o.returnId,
@@ -72,6 +87,7 @@ const snapshot = (
     shipmentId: o.shipmentId,
     warehouseId: randomUUID(),
     lines,
+    ...(buyerFault === undefined ? {} : { buyerFault }),
     updatedAt: new Date().toISOString(),
   });
 
@@ -98,25 +114,39 @@ describe.skipIf(DB_URL === undefined)('D-77 returns + credit-note requests', () 
       lines: [{ orderLineNo: 1, qty }],
       reasonCode: 'DAMAGED_IN_TRANSIT',
     });
-    const over = await call('POST', '/admin/orders/returns', { user: maker, idem: `ret-${randomUUID()}`, payload: body(5) });
+    const over = await call('POST', '/admin/orders/returns', {
+      user: maker,
+      idem: `ret-${randomUUID()}`,
+      payload: body(5),
+    });
     expect(over.statusCode).toBe(409);
     expect(reason(over)).toMatchObject({ reason: 'QTY_EXCEEDS_DELIVERED', returnable: 4 });
 
     const key = `ret-${randomUUID()}`;
     const created = await Promise.all(
-      Array.from({ length: 10 }, () => call('POST', '/admin/orders/returns', { user: maker, idem: key, payload: body(3) })),
+      Array.from({ length: 10 }, () =>
+        call('POST', '/admin/orders/returns', { user: maker, idem: key, payload: body(3) }),
+      ),
     );
     for (const r of created) expect(r.statusCode, r.body).toBe(201);
     expect(new Set(created.map((r) => data<Ret>(r).id)).size).toBe(1);
     const ret = data<Ret>(created[0]!);
     expect(await db().orderReturn.count({ where: { orderId: order.id } })).toBe(1);
-    const second = await call('POST', '/admin/orders/returns', { user: maker, idem: `ret-${randomUUID()}`, payload: body(2) });
+    const second = await call('POST', '/admin/orders/returns', {
+      user: maker,
+      idem: `ret-${randomUUID()}`,
+      payload: body(2),
+    });
     expect(reason(second)).toMatchObject({ reason: 'QTY_EXCEEDS_DELIVERED', returnable: 1 });
 
     // The requester itself may never approve.
     const both = staff('returns.manage', 'returns.approve', 'returns.view');
     const ret2 = data<Ret>(
-      await call('POST', '/admin/orders/returns', { user: both, idem: `ret-${randomUUID()}`, payload: body(1) }),
+      await call('POST', '/admin/orders/returns', {
+        user: both,
+        idem: `ret-${randomUUID()}`,
+        payload: body(1),
+      }),
     );
     const sod = await call('POST', `/admin/orders/returns/${ret2.id}/approve`, {
       user: both,
@@ -141,21 +171,39 @@ describe.skipIf(DB_URL === undefined)('D-77 returns + credit-note requests', () 
     expect((await getReturn(ret.id)).status).toBe('RECEIVED');
     const early = await call('POST', `/admin/orders/returns/${ret.id}/settle`, {
       user: maker,
-      payload: { expectedVersion: (await getReturn(ret.id)).version, mode: 'REFUND', lines: [{ orderLineNo: 1, qty: 2 }], reason: 'Damaged on arrival, refund' },
+      payload: {
+        expectedVersion: (await getReturn(ret.id)).version,
+        mode: 'REFUND',
+        lines: [{ orderLineNo: 1, qty: 2 }],
+        reason: 'Damaged on arrival, refund',
+      },
     });
     expect(reason(early)?.reason).toBe('INVALID_STATE');
     await snapshot(ids, 'INSPECTED', 3, line(3, 2));
     const inspected = await getReturn(ret.id);
-    expect(inspected).toMatchObject({ status: 'INSPECTED', lines: [{ receivedQty: 3, acceptedQty: 2 }] });
+    expect(inspected).toMatchObject({
+      status: 'INSPECTED',
+      lines: [{ receivedQty: 3, acceptedQty: 2 }],
+    });
 
     const tooMany = await call('POST', `/admin/orders/returns/${ret.id}/settle`, {
       user: maker,
-      payload: { expectedVersion: inspected.version, mode: 'REFUND', lines: [{ orderLineNo: 1, qty: 3 }], reason: 'Damaged on arrival, refund' },
+      payload: {
+        expectedVersion: inspected.version,
+        mode: 'REFUND',
+        lines: [{ orderLineNo: 1, qty: 3 }],
+        reason: 'Damaged on arrival, refund',
+      },
     });
     expect(reason(tooMany)).toMatchObject({ reason: 'QTY_NOT_ELIGIBLE', eligible: 2 });
     const settled = await call('POST', `/admin/orders/returns/${ret.id}/settle`, {
       user: maker,
-      payload: { expectedVersion: inspected.version, mode: 'REFUND', lines: [{ orderLineNo: 1, qty: 2 }], reason: 'Damaged on arrival, refund' },
+      payload: {
+        expectedVersion: inspected.version,
+        mode: 'REFUND',
+        lines: [{ orderLineNo: 1, qty: 2 }],
+        reason: 'Damaged on arrival, refund',
+      },
     });
     expect(settled.statusCode, settled.body).toBe(200);
     const pending = data<Ret>(settled);
@@ -164,11 +212,15 @@ describe.skipIf(DB_URL === undefined)('D-77 returns + credit-note requests', () 
     expect(cnr?.status).toBe('PENDING_APPROVAL');
     if (cnr === undefined) throw new Error('no request');
 
-    const selfApprove = await call('POST', `/admin/invoices/credit-note-requests/${cnr.id}/approve`, {
-      user: maker,
-      idem: `cnr-${randomUUID()}`,
-      payload: { expectedVersion: cnr.version },
-    });
+    const selfApprove = await call(
+      'POST',
+      `/admin/invoices/credit-note-requests/${cnr.id}/approve`,
+      {
+        user: maker,
+        idem: `cnr-${randomUUID()}`,
+        payload: { expectedVersion: cnr.version },
+      },
+    );
     expect(selfApprove.statusCode).toBe(403);
     const approvals = await Promise.all(
       Array.from({ length: 10 }, () =>
@@ -183,9 +235,13 @@ describe.skipIf(DB_URL === undefined)('D-77 returns + credit-note requests', () 
     const done = data<Cnr>(approvals[0]!);
     expect(done).toMatchObject({ status: 'APPROVED', creditOutcome: 'ISSUED' });
     expect(done.refundAmount).toBe(done.creditNoteAmount);
-    const notes = await db().taxDocument.findMany({ where: { idempotencyKey: `cn:cnr:${cnr.id}` } });
+    const notes = await db().taxDocument.findMany({
+      where: { idempotencyKey: `cn:cnr:${cnr.id}` },
+    });
     expect(notes).toHaveLength(1);
-    const refunds = await db().orderRefundRequest.findMany({ where: { sourceRef: `cnr:${cnr.id}` } });
+    const refunds = await db().orderRefundRequest.findMany({
+      where: { sourceRef: `cnr:${cnr.id}` },
+    });
     expect(refunds).toHaveLength(1);
     expect(refunds[0]?.source).toBe('RETURN');
     expect(Math.round(Number(refunds[0]?.amount) * 100)).toBe(Number(notes[0]?.grandTotalPaise));
@@ -215,7 +271,12 @@ describe.skipIf(DB_URL === undefined)('D-77 returns + credit-note requests', () 
     const s1 = data<Ret>(
       await call('POST', `/admin/orders/returns/${id}/settle`, {
         user: maker,
-        payload: { expectedVersion: 0, mode: 'CREDIT_ONLY', lines: [{ orderLineNo: 1, qty: 2 }], reason: 'Failed delivery came back' },
+        payload: {
+          expectedVersion: 0,
+          mode: 'CREDIT_ONLY',
+          lines: [{ orderLineNo: 1, qty: 2 }],
+          reason: 'Failed delivery came back',
+        },
       }),
     );
     const cnr = s1.creditNoteRequests?.[0];
@@ -246,6 +307,144 @@ describe.skipIf(DB_URL === undefined)('D-77 returns + credit-note requests', () 
     expect(data<Ret>(closed).status).toBe('CLOSED');
   });
 
+  describe('D-80 P8 failed-delivery charge', () => {
+    /** An order (2 units, fee ₹200 before discounts) whose `qty` units came back as an RTO. */
+    const failedDelivery = async (qty: number, buyerFault?: boolean) => {
+      const order = await confirmedOrder([{ variantId: taxed, qty: 2 }]);
+      await db().order.update({
+        where: { id: order.id },
+        data: {
+          freight: 200,
+          freightDiscount: 200,
+          freightBreakdown: {
+            fullFeePaise: 20_000,
+            payablePaise: 0,
+            failedDeliveryBp: 6_000,
+            gstRateBp: 1_800,
+            sac: '996511',
+            interState: false,
+          },
+        },
+      });
+      const back = async (units: number) => {
+        const shipmentId = randomUUID();
+        await issue(order.id, [{ lineNo: 1, qty: units }], shipmentId);
+        const ids = { orderId: order.id, shipmentId, returnId: randomUUID(), orderReturnId: null };
+        const line = { orderLineNo: 1, variantId: taxed, qty: units };
+        const lines = [{ ...line, receivedQty: units, acceptedQty: units }];
+        await snapshot(ids, 'RECEIVED', 0, lines, 'RTO', buyerFault);
+        return db().orderReturn.findFirstOrThrow({ where: { expectId: ids.returnId } });
+      };
+      return { order, back, first: await back(qty) };
+    };
+    const settle = async (id: string, qty: number, o: object = {}) => {
+      const r = await call('POST', `/admin/orders/returns/${id}/settle`, {
+        user: maker,
+        payload: {
+          expectedVersion: 0,
+          mode: 'REFUND',
+          lines: [{ orderLineNo: 1, qty }],
+          reason: 'Nobody at the farm, checked by phone',
+          ...o,
+        },
+      });
+      expect(r.statusCode, r.body).toBe(200);
+      const c = data<Ret>(r).creditNoteRequests?.[0];
+      if (c === undefined) throw new Error('no request');
+      return c;
+    };
+    const approve = async (c: Cnr) => {
+      const r = await call('POST', `/admin/invoices/credit-note-requests/${c.id}/approve`, {
+        user: finance,
+        idem: `cnr-${randomUUID()}`,
+        payload: { expectedVersion: c.version },
+      });
+      expect(r.statusCode, r.body).toBe(200);
+      return data<Cnr>(r);
+    };
+    const paise = (v: string | null) => Math.round(Number(v) * 100);
+
+    it('buyer at fault: 60 % of the full fee + GST on its own invoice, taken from the refund', async () => {
+      const { order, first } = await failedDelivery(2, true);
+      expect(first.buyerFault).toBe(true);
+      const c = await settle(first.id, 2);
+      expect(c.chargeAmount).toBe('141.60');
+      const done = await approve(c);
+      expect(done.chargeAmount).toBe('141.60');
+      expect(paise(done.refundAmount)).toBe(paise(done.creditNoteAmount) - 14_160);
+      const docs = await db().taxDocument.findMany({
+        where: { orderId: order.id },
+        include: { lines: true },
+      });
+      const charge = docs.find((d) => d.docNo === done.chargeDocNo);
+      expect(charge).toMatchObject({
+        docType: 'TAX_INVOICE',
+        shipmentId: null,
+        originalDocId: null,
+        taxablePaise: 12_000n,
+        cgstPaise: 1_080n,
+        sgstPaise: 1_080n,
+        grandTotalPaise: 14_160n,
+        idempotencyKey: `fd:cnr:${c.id}`,
+      });
+      expect(charge?.lines).toMatchObject([
+        { kind: 'FREIGHT', hsnSac: '996511', description: 'Failed delivery charge' },
+      ]);
+      // Books: invoices − credit notes = the charge = what FarmX kept.
+      const net = docs.reduce(
+        (n, d) => n + (d.docType === 'CREDIT_NOTE' ? -1n : 1n) * d.grandTotalPaise,
+        0n,
+      );
+      expect(net).toBe(14_160n);
+      const asked = await db().orderRefundRequest.findFirstOrThrow({
+        where: { orderId: order.id },
+      });
+      expect(paise(asked.amount.toFixed(2))).toBe(paise(done.refundAmount));
+      const pdf = await app.diContainer
+        .resolve('invoicesService')
+        .combined(
+          order.id,
+          (await db().order.findUniqueOrThrow({ where: { id: order.id } })).userId,
+        );
+      expect(pdf.file.subarray(0, 4).toString()).toBe('%PDF');
+    });
+
+    it('not the buyer, or waived with a reason → the full refund', async () => {
+      for (const [fault, extra] of [
+        [undefined, {}],
+        [false, {}],
+        [true, { waiveCharge: true }],
+      ] as const) {
+        const { first } = await failedDelivery(2, fault);
+        const done = await approve(await settle(first.id, 2, extra));
+        expect(done).toMatchObject({ chargeAmount: '0.00', chargeDocNo: null });
+        expect(done.refundAmount).toBe(done.creditNoteAmount);
+      }
+    });
+
+    it('two failed shipments of one order: charged once, also when both approvals run together', async () => {
+      const { order, back, first } = await failedDelivery(1, true);
+      const second = await back(1);
+      const a = await settle(first.id, 1);
+      const b = await settle(second.id, 1);
+      // One unit is worth ₹118: the charge stops at the refund.
+      expect([a.chargeAmount, b.chargeAmount]).toEqual(['118.00', '0.00']);
+      // Two settlements at the same moment could both carry the charge: the approval decides.
+      await db().creditNoteRequest.update({ where: { id: b.id }, data: { chargePaise: 11_800 } });
+      const done = await Promise.all([approve(a), approve(b)]);
+      expect(done.map((c) => c.chargeAmount).sort()).toEqual(['0.00', '118.00']);
+      expect(done.map((c) => c.refundAmount).sort()).toEqual(['0.00', '118.00']);
+      expect(
+        await db().taxDocument.count({
+          where: { orderId: order.id, idempotencyKey: { startsWith: 'fd:' } },
+        }),
+      ).toBe(1);
+      // The charge is not the order's freight: a shipment invoiced later still bills it.
+      const invoiced = await app.diContainer.resolve('invoicesService').freightInvoiced(order.id);
+      expect(invoiced).toBe(false);
+    });
+  });
+
   it('biological return needs biological rights + integrity note; warehouse cancel follows', async () => {
     const order = await confirmedOrder([{ variantId: cold, qty: 2 }]);
     const shipmentId = randomUUID();
@@ -254,7 +453,12 @@ describe.skipIf(DB_URL === undefined)('D-77 returns + credit-note requests', () 
       await call('POST', '/admin/orders/returns', {
         user: maker,
         idem: `ret-${randomUUID()}`,
-        payload: { orderId: order.id, shipmentId, lines: [{ orderLineNo: 1, qty: 2 }], reasonCode: 'COLD_CHAIN_BREAK' },
+        payload: {
+          orderId: order.id,
+          shipmentId,
+          lines: [{ orderLineNo: 1, qty: 2 }],
+          reasonCode: 'COLD_CHAIN_BREAK',
+        },
       }),
     );
     expect(ret.biological).toBe(true);
@@ -280,7 +484,9 @@ describe.skipIf(DB_URL === undefined)('D-77 returns + credit-note requests', () 
     });
     expect(reason(stale)?.reason).toBe('VERSION_CONFLICT');
     const ids = { orderId: order.id, shipmentId, returnId: randomUUID(), orderReturnId: ret.id };
-    await snapshot(ids, 'CANCELLED', 1, [{ orderLineNo: 1, variantId: cold, qty: 2, receivedQty: 0, acceptedQty: 0 }]);
+    await snapshot(ids, 'CANCELLED', 1, [
+      { orderLineNo: 1, variantId: cold, qty: 2, receivedQty: 0, acceptedQty: 0 },
+    ]);
     expect((await getReturn(ret.id)).status).toBe('CANCELLED');
   });
 
@@ -319,7 +525,11 @@ describe.skipIf(DB_URL === undefined)('D-77 returns + credit-note requests', () 
     expect(data<Cnr>(approved)).toMatchObject({ status: 'APPROVED', creditOutcome: 'ISSUED' });
 
     const again = data<Cnr>(
-      await call('POST', '/admin/invoices/credit-note-requests', { user: maker, idem: `cnr-${randomUUID()}`, payload }),
+      await call('POST', '/admin/invoices/credit-note-requests', {
+        user: maker,
+        idem: `cnr-${randomUUID()}`,
+        payload,
+      }),
     );
     const s2 = data<Cnr>(
       await call('POST', `/admin/invoices/credit-note-requests/${again.id}/submit`, {

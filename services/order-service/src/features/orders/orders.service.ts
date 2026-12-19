@@ -34,7 +34,7 @@ import type { VariantFacts } from '../projections/index.js';
 import type { IssuedDocument, ShipmentRequest } from '../invoices/index.js';
 import type { OrderLedgerView } from '../transactions/index.js';
 import { shareOf } from './orders.cancellation.js';
-import { type FreightBreakdown, shipmentsOf } from './orders.freight.js';
+import type { FreightBreakdown } from './orders.freight.js';
 import { toInvoiceFacts } from './orders.invoice-facts.js';
 import type { Ctx } from './orders.lifecycle.js';
 import {
@@ -166,6 +166,9 @@ export class OrdersService {
 
     // D-80: address first: its state is the place of supply (CGST + SGST vs IGST).
     const address = await this.address(user.id, input.addressId);
+    // The id an Rx cap or a counted member delivery is booked under BEFORE the order exists: from
+    // the Idempotency-Key, so a retry after a crash replays the booking instead of counting twice.
+    const checkoutId = uuidv5(`${user.id}:${key}`, CHECKOUT_NS);
     const priced = await this.deps.offersService.priceForCheckout(
       user,
       {
@@ -175,6 +178,7 @@ export class OrdersService {
         ...(cart.couponCode === null ? {} : { couponCode: cart.couponCode }),
       },
       { stateCode: address.stateCode, pinCode: address.pinCode },
+      checkoutId,
     );
     const { result, farm, variants, member } = priced;
     this.checkSellable(cart.lines, variants, input.billToGst, farm.gstin);
@@ -204,16 +208,16 @@ export class OrdersService {
 
     const inv = result.invoice;
     if (input.paymentMethod === 'WALLET') await this.checkWallet(user.id, inv.finalPayable);
-    // D-63: prescription lines are reserved against their Rx cap BEFORE the order exists, under a
-    // checkoutRef derived from the Idempotency-Key — the order then gets that id, so a retry after
-    // a crash replays the same reservation instead of counting twice (#31).
     const rxLines = (cart.lines as CheckoutLine[]).flatMap((l) =>
       l.rxId != null && l.rxItemId != null
         ? [{ variantId: l.variantId, qty: l.qty, rxId: l.rxId, rxItemId: l.rxItemId }]
         : [],
     );
-    const orderId = rxLines.length > 0 ? uuidv5(`${user.id}:${key}`, CHECKOUT_NS) : uuidv7();
+    // D-80 P6: this order uses one of the member's counted free deliveries.
+    const countedDelivery = inv.membership?.deliveriesLeft != null;
+    const orderId = rxLines.length > 0 || countedDelivery ? checkoutId : uuidv7();
     const rxOf = new Map(rxLines.map((l) => [l.variantId, l]));
+    // D-63: prescription lines are reserved against their Rx cap (#31).
     if (rxLines.length > 0)
       await this.reserveRx(orderId, input.farmId, user.id, rxLines, settings.paymentWindowMinutes);
     const lineIds = result.lines.map(() => uuidv7());
@@ -221,9 +225,10 @@ export class OrdersService {
     const now = new Date();
     const paymentDueAt = new Date(now.getTime() + settings.paymentWindowMinutes * 60_000);
     const gstBilled = input.billToGst && farm.gstin !== null;
-    const freight = await this.freightBreakdown(inv, result.lines, factsById, farm.category);
+    const freight = this.freightBreakdown(inv, result.lines, factsById, farm.category);
 
     try {
+      if (countedDelivery) await this.useMemberDelivery(user.id, orderId);
       await this.deps.runInTransaction(async (tx) => {
         if (direct === undefined) {
           // Same lock order as every cart write: cart → items → promotions.
@@ -374,6 +379,13 @@ export class OrdersService {
               'rx reservation release failed; the sweep frees it',
             );
           });
+        if (countedDelivery)
+          await this.deps.walletClient.releaseDelivery(orderId).catch((err: unknown) => {
+            this.deps.logger.warn(
+              { err, orderId },
+              'member delivery release failed; the wallet orphan job frees it',
+            );
+          });
         throw error;
       }
       return this.replay(user, raced, hash, ctx);
@@ -449,16 +461,29 @@ export class OrdersService {
     });
   }
 
+  /**
+   * D-80 P6: count the member's free delivery before the order exists. Two orders racing for the last
+   * one: the second is refused, and the app shows the bill without it.
+   */
+  private async useMemberDelivery(userId: string, orderId: string): Promise<void> {
+    const use = await this.deps.walletClient.consumeDelivery(userId, orderId);
+    if (!use.granted)
+      throw refusal(
+        'Your free member deliveries are used up. Review the new bill and try again.',
+        'TOTAL_CHANGED',
+        { memberDelivery: 'USED_UP' },
+      );
+  }
+
   /** D-80: the fee as quoted + what a partial-cancel refund needs + FarmX's cost (internal). */
-  private async freightBreakdown(
+  private freightBreakdown(
     inv: Invoice,
     lines: readonly PricedLine[],
     facts: ReadonlyMap<string, VariantFacts>,
     farmCategory: string,
-  ): Promise<FreightBreakdown | null> {
+  ): FreightBreakdown | null {
     const d = inv.delivery;
     if (d === undefined) return null;
-    const rates = await this.deps.deliveryService.ratesAt(d.rateVersion);
     return {
       ...d,
       sac: this.deps.config.FREIGHT_SAC_CODE,
@@ -479,7 +504,7 @@ export class OrdersService {
           rootCategoryId: v?.categoryPath[0] ?? v?.categoryId ?? null,
         };
       }),
-      shipments: rates === null ? [] : shipmentsOf(rates, d),
+      shipments: [],
     };
   }
 
@@ -1128,7 +1153,7 @@ export class OrdersService {
           ...(address.latitude == null ? {} : { lat: address.latitude }),
           ...(address.longitude == null ? {} : { lng: address.longitude }),
         },
-        // D-80: GST was priced for the seller state; only its warehouses may ship (until phase 7).
+        // D-80: any warehouse with its own GSTIN may ship; one without only from this state.
         sellerStateCode: this.deps.config.SELLER_STATE_CODE,
       });
     } catch (err) {
@@ -1156,7 +1181,18 @@ export class OrdersService {
         { stockStatus: r.status === 'COMMITTED' ? 'COMMITTED' : 'RESERVED' },
         { type: 'SERVICE', id: null },
         { code: r.split === true ? 'SPLIT_ALLOCATION' : null },
-        { reservationId: r.id },
+        {
+          reservationId: r.id,
+          // D-80 P5: FarmX's cost of every shipment (extra ones show what a split costs).
+          ...(locked.freightBreakdown === null || r.plannedShipments === undefined
+            ? {}
+            : {
+                freightBreakdown: {
+                  ...(locked.freightBreakdown as object),
+                  shipments: r.plannedShipments,
+                },
+              }),
+        },
       );
       const cart = order.idempotencyKey.startsWith('direct:')
         ? null

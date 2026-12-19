@@ -13,6 +13,8 @@ Gateway prefixes:
 
 Driver-app writes take an `Idempotency-Key` (the app's event UUID; replays within 72 h return the first answer) and, for timed steps, `X-Device-Time` (clock skew correction).
 
+Delivery fee, depots, margin report and go-live order (D-80): `docs/logistics/delivery-fee.md`.
+
 ## Screen → API
 
 | Figma screen                                                    | API                                                                                                                                                                                  |

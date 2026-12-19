@@ -611,6 +611,8 @@ export interface WarehouseReturnUpdatedV1 {
     receivedQty: number;
     acceptedQty: number;
   }[];
+  /** D-80 P8, RTO: the warehouse checked that the buyer caused the failed delivery (delivery charge). */
+  buyerFault?: boolean;
   updatedAt: string;
 }
 

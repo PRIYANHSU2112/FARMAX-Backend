@@ -193,6 +193,7 @@ export const orderService = {
     shipmentId: string;
     lines: { lineNo: number; qty: number }[];
     linesHash: string;
+    shipFrom: { warehouseCode: string; stateCode: string; gstin: string | null; address: string };
   }[],
   invoiceAnswer: null as
     null | { ok: false; conflict: { message: string; details: unknown } } | 'UNAVAILABLE',
@@ -243,6 +244,7 @@ export const deliver = async (app: FastifyInstance, type: string, data: object):
     app.diContainer.resolve('atpEventHandlers'),
     app.diContainer.resolve('dispatchEventHandlers'),
     app.diContainer.resolve('returnsEventHandlers'),
+    app.diContainer.resolve('routingEventHandlers'),
   )[type];
   if (handler === undefined) throw new Error(`no handler for ${type}`);
   await app.diContainer.resolve('runInTransaction')((tx) =>
@@ -272,7 +274,7 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
     DB_POOL_SIZE: '10',
     INTERNAL_SERVICE_TOKEN: INTERNAL_TOKEN,
     // D-78 D11: test-only key.
-    WAREHOUSE_BANK_KEYS: 'it:'+Buffer.alloc(32, 7).toString('base64'),
+    WAREHOUSE_BANK_KEYS: 'it:' + Buffer.alloc(32, 7).toString('base64'),
     WAREHOUSE_BANK_KID: 'it',
   });
   app.diContainer.register({
@@ -287,7 +289,13 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
       panelProfile: () =>
         Promise.resolve({
           employeeCode: 'EMP-0001',
-          preferences: { defaultWarehouseId: null, language: 'en', timezone: 'Asia/Kolkata', dateFormat: 'DD/MM/YYYY', version: 0 },
+          preferences: {
+            defaultWarehouseId: null,
+            language: 'en',
+            timezone: 'Asia/Kolkata',
+            dateFormat: 'DD/MM/YYYY',
+            version: 0,
+          },
         }),
       verifyStepUp: (_userId: string, code: string) =>
         Promise.resolve({ valid: code === '123456', locked: false }),
@@ -309,7 +317,7 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
       issueShipmentInvoice: (
         orderId: string,
         shipmentId: string,
-        body: { lines: { lineNo: number; qty: number }[]; linesHash: string },
+        body: Omit<(typeof orderService.invoiceCalls)[number], 'orderId' | 'shipmentId'>,
       ) => {
         orderService.invoiceCalls.push({ orderId, shipmentId, ...body });
         const a = orderService.invoiceAnswer;
@@ -323,7 +331,10 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
         if (orderService.refuseOnce.delete(shipmentId))
           return Promise.resolve({
             ok: false,
-            conflict: { message: 'Invoiced quantity exceeds the order line', details: { reason: 'INVOICE_INVALID' } },
+            conflict: {
+              message: 'Invoiced quantity exceeds the order line',
+              details: { reason: 'INVOICE_INVALID' },
+            },
           });
         const prev = orderService.invoices.get(shipmentId);
         const replayed = prev?.linesHash === body.linesHash;

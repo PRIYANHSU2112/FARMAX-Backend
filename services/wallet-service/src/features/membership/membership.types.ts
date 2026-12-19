@@ -1,4 +1,4 @@
-import type { BenefitType } from './membership.rules.js';
+import type { BenefitPeriod, BenefitType, DeliveryMode } from './membership.rules.js';
 
 export type {
   AccountListRow,
@@ -18,9 +18,15 @@ export interface BenefitInput {
   percentBp?: number | null;
   amountPaise?: number | null;
   quantity?: number | null;
-  period?: 'NONE' | 'QUARTER' | 'TIER_YEAR';
+  period?: BenefitPeriod;
   minOrderPaise?: number | null;
   hoursEarly?: number | null;
+  /** D-80 FREE_FREIGHT only. */
+  deliveryMode?: DeliveryMode | null;
+  maxWeightGrams?: number | null;
+  maxDistanceKm?: number | null;
+  coldPercentBp?: number | null;
+  afterQuotaPercentBp?: number | null;
 }
 
 export interface TierInput {
@@ -59,9 +65,15 @@ export interface BenefitView {
   percentBp: number | null;
   amountPaise: number | null;
   quantity: number | null;
-  period: 'NONE' | 'QUARTER' | 'TIER_YEAR';
+  period: BenefitPeriod;
   minOrderPaise: number | null;
   hoursEarly: number | null;
+  /** D-80 FREE_FREIGHT (null for every other type). */
+  deliveryMode: DeliveryMode | null;
+  maxWeightGrams: number | null;
+  maxDistanceKm: number | null;
+  coldPercentBp: number | null;
+  afterQuotaPercentBp: number | null;
   availability: Availability;
 }
 
@@ -98,7 +110,7 @@ export interface UsageItem {
   quantity: number;
   used: number;
   remaining: number;
-  period: 'NONE' | 'QUARTER' | 'TIER_YEAR';
+  period: BenefitPeriod;
   /** IST day the allowance starts again (null = never). */
   resetsOn: string | null;
 }
@@ -109,8 +121,16 @@ export interface LiveBenefit {
   label: string;
   percentBp: number | null;
   quantity: number | null;
-  period: 'NONE' | 'QUARTER' | 'TIER_YEAR';
+  period: BenefitPeriod;
   minOrderPaise: number | null;
+  /** FREE_FREIGHT FIXED_FEE: the fee the member pays. */
+  amountPaise: number | null;
+  /** D-80 FREE_FREIGHT (null for every other type). */
+  deliveryMode: DeliveryMode | null;
+  maxWeightGrams: number | null;
+  maxDistanceKm: number | null;
+  coldPercentBp: number | null;
+  afterQuotaPercentBp: number | null;
 }
 
 /** GET /internal/membership/benefits/:userId (order-service checkout, vet-service consults). */

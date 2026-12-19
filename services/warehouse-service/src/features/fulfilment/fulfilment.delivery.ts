@@ -599,16 +599,30 @@ export class FulfilmentDelivery {
   }
 
   /** Failed delivery comes back: units land in RETURNED (inspection then restocks them). */
-  async returnToWarehouse(caller: Caller, shipmentId: string, input: { reason: string }) {
+  async returnToWarehouse(
+    caller: Caller,
+    shipmentId: string,
+    input: { reason: string; buyerFault?: boolean },
+  ) {
     await this.deps.runInTransaction(async (tx) => {
       const s = await this.lock(tx, { kind: 'staff', caller }, shipmentId, 'inventory.receive');
-      await this.returnInTx(tx, caller, s, input.reason);
+      await this.returnInTx(tx, caller, s, input.reason, input.buyerFault ?? null);
     });
     return this.state(shipmentId);
   }
 
-  /** D-75: the RETURN decision of a failed delivery runs this in the exception's transaction. */
-  async returnInTx(tx: Tx, caller: Caller, s: ShipmentRow, reason: string) {
+  /**
+   * D-75: the RETURN decision of a failed delivery runs this in the exception's transaction.
+   * `buyerFault` (D-80): the warehouse's check of who caused it; true → order-service takes the
+   * failed-delivery charge from the refund.
+   */
+  async returnInTx(
+    tx: Tx,
+    caller: Caller,
+    s: ShipmentRow,
+    reason: string,
+    buyerFault: boolean | null,
+  ) {
     caller.access.require('inventory.receive', s.warehouseId);
     if (s.status !== 'DELIVERY_FAILED')
       throw new ConflictError('Only a failed delivery can return', {
@@ -637,7 +651,7 @@ export class FulfilmentDelivery {
         releaseReason: 'Returned to warehouse',
       });
     // D-77 W17.04: the RTO record (RECEIVED) for grading / disposition and the order-side credit.
-    await this.deps.wmsReturns.rtoInTx(tx, caller, s, issued);
+    await this.deps.wmsReturns.rtoInTx(tx, caller, s, issued, buyerFault);
     await this.deps.shipmentFlow.move(
       tx,
       s,
@@ -651,7 +665,7 @@ export class FulfilmentDelivery {
       caller,
       'delivery.returned',
       s.id,
-      { units: issued.reduce((n, a) => n + a.qty, 0) },
+      { units: issued.reduce((n, a) => n + a.qty, 0), buyerFault },
       reason,
     );
   }
@@ -824,10 +838,25 @@ export class FulfilmentDelivery {
       this.deps.assetsService.returnedOfShipment(s.id),
       this.repo.ordersByIds([s.orderId]),
     ]);
-    const received = new Map(((pod.receivedLines ?? []) as { lineNo: number; delivered: number }[]).map((l) => [l.lineNo, l.delivered]));
+    const received = new Map(
+      ((pod.receivedLines ?? []) as { lineNo: number; delivered: number }[]).map((l) => [
+        l.lineNo,
+        l.delivered,
+      ]),
+    );
     const rejectedLines = s.lines.flatMap((l) => {
       const qty = received.get(l.lineNo);
-      return qty === undefined || qty >= l.packedQty ? [] : [{ lineNo: l.lineNo, variantId: l.variantId, sentQty: l.packedQty, receivedQty: qty, rejectedQty: l.packedQty - qty }];
+      return qty === undefined || qty >= l.packedQty
+        ? []
+        : [
+            {
+              lineNo: l.lineNo,
+              variantId: l.variantId,
+              sentQty: l.packedQty,
+              receivedQty: qty,
+              rejectedQty: l.packedQty - qty,
+            },
+          ];
     });
     const paid = order?.paymentStatus === 'PAID';
     return {
@@ -1296,7 +1325,10 @@ export class FulfilmentDelivery {
     if (onTime === true) {
       // OTIF (01.08): on time AND every line received in full.
       const inFull = received.every((l) => l.delivered === l.dispatched);
-      await this.repo.bumpDaily(tx, s.warehouseId, istDay(now), { onTimeDelivery: 1, onTimeInFull: inFull ? 1 : 0 });
+      await this.repo.bumpDaily(tx, s.warehouseId, istDay(now), {
+        onTimeDelivery: 1,
+        onTimeInFull: inFull ? 1 : 0,
+      });
     }
   }
 

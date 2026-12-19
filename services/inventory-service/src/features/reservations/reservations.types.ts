@@ -1,4 +1,7 @@
 import type { StatsRange } from '@farmx/common/stats';
+
+import type { PlannedShipment } from './reservations.sourcing.js';
+
 export type ReservationStatus =
   'ACTIVE' | 'COMMITTED' | 'ISSUED' | 'RELEASED' | 'EXPIRED' | 'REJECTED';
 
@@ -29,6 +32,8 @@ export interface ReservationView {
   releasedByUserId: string | null;
   version: number;
   createdAt: Date;
+  /** D-80 P5: shipments as planned at checkout (km, FarmX cost). Admin / internal only. */
+  plannedShipments: PlannedShipment[];
   lines: ReservationLineView[];
 }
 

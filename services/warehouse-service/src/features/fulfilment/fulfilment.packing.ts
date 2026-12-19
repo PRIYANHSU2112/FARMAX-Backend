@@ -219,8 +219,12 @@ export class FulfilmentPacking {
     const tolerance = expected === null ? null : round3(Math.max(0.05, expected * 0.05));
     const [tMin, tMax] = [num(p.tempMinC), num(p.tempMaxC)];
     const rangeChecks = [
-      ...(gross === null || expected === null || tolerance === null ? [] : [{ key: 'WEIGHT', ok: Math.abs(gross - expected) <= tolerance + 1e-9 }]),
-      ...(tMin === null || tMax === null ? [] : [{ key: 'TEMPERATURE', ok: tMin >= 2 && tMax <= 8 }]),
+      ...(gross === null || expected === null || tolerance === null
+        ? []
+        : [{ key: 'WEIGHT', ok: Math.abs(gross - expected) <= tolerance + 1e-9 }]),
+      ...(tMin === null || tMax === null
+        ? []
+        : [{ key: 'TEMPERATURE', ok: tMin >= 2 && tMax <= 8 }]),
     ];
     return {
       expectedGrossKg: expected,
@@ -738,7 +742,12 @@ export class FulfilmentPacking {
       ruleChecks: [
         { key: 'CONTAINER_AVAILABLE', ok: best !== undefined },
         { key: 'COLD_CAPABLE', ok: !s.coldRequired || best !== undefined },
-        { key: 'WEIGHT_LIMIT', ok: best !== undefined && (num(best.option.maxKg) ?? Number.MAX_SAFE_INTEGER) >= best.netKgPerPackage },
+        {
+          key: 'WEIGHT_LIMIT',
+          ok:
+            best !== undefined &&
+            (num(best.option.maxKg) ?? Number.MAX_SAFE_INTEGER) >= best.netKgPerPackage,
+        },
         { key: 'MATERIAL_STOCK', ok: requirements.every((r) => r.after >= 0) },
       ],
       alternatives: ranked.slice(1, 4).map(plan),

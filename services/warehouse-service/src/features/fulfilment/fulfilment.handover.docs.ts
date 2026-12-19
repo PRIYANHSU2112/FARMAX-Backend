@@ -23,7 +23,10 @@ const attempt = Joi.object({
 const link = Joi.object({
   shipmentId: Joi.string(),
   status: Joi.string().valid('NONE', 'ACTIVE', 'EXPIRED'),
-  url: Joi.string().allow(null).example('…/track/••••').description('Always masked: the token is a bearer secret.'),
+  url: Joi.string()
+    .allow(null)
+    .example('…/track/••••')
+    .description('Always masked: the token is a bearer secret.'),
   expiresAt: Joi.string().allow(null),
   createdAt: Joi.string().allow(null),
 });
@@ -32,7 +35,9 @@ const message = Joi.object({
   templateKey: Joi.string().example('shipment.dispatched'),
   title: Joi.string(),
   body: Joi.string(),
-  sms: Joi.string().allow(null).example('FarmX: order FX-2612-0042 has left our warehouse. Track it: …/track/••••'),
+  sms: Joi.string()
+    .allow(null)
+    .example('FarmX: order FX-2612-0042 has left our warehouse. Track it: …/track/••••'),
   createdAt: Joi.string(),
   deliveries: Joi.array().items(
     Joi.object({
@@ -45,7 +50,8 @@ const message = Joi.object({
   ),
 });
 
-const ROAD = 'The shipment must be DISPATCHED, OUT_FOR_DELIVERY or DELIVERY_FAILED (409 INVALID_STATE).';
+const ROAD =
+  'The shipment must be DISPATCHED, OUT_FOR_DELIVERY or DELIVERY_FAILED (409 INVALID_STATE).';
 
 /** D-75 P4 handover (W11.05 documents, W11.10 attempts, W11.13 link + messages). */
 export const handoverDocs = (aud: 'panel' | 'admin') => {
@@ -77,7 +83,10 @@ export const handoverDocs = (aud: 'panel' | 'admin') => {
         shipmentNo: Joi.string(),
         status: Joi.string(),
         deliveryAttempts: Joi.number().integer(),
-        redelivery: Joi.object({ slotStart: Joi.string(), slotEnd: Joi.string().allow(null) }).allow(null),
+        redelivery: Joi.object({
+          slotStart: Joi.string(),
+          slotEnd: Joi.string().allow(null),
+        }).allow(null),
         items: Joi.array().items(attempt),
       }),
       errors: [404],
@@ -116,7 +125,7 @@ export const handoverDocs = (aud: 'panel' | 'admin') => {
       }),
       errors: [404],
       description:
-        'Proxy to notification-service (service token, 2 s timeout): the order\'s shipment messages with their channel deliveries. Any `/track/…` value is masked again here.',
+        "Proxy to notification-service (service token, 2 s timeout): the order's shipment messages with their channel deliveries. Any `/track/…` value is masked again here.",
     }),
   };
 };

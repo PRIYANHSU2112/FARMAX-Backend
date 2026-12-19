@@ -1,5 +1,17 @@
 import { createHash } from 'node:crypto';
 
+import type { DeliveryRates } from '@farmx/infra/delivery';
+
+/** D-80 P8 minimum route load: a hint on the trip, never a block. null = no minimum is set. */
+export const routeLoad = (
+  rates: Pick<DeliveryRates, 'vehicleTypes'> | null,
+  vehicleTypeCode: string | null,
+  drops: number,
+) => {
+  const minDrops = rates?.vehicleTypes.find((t) => t.code === vehicleTypeCode)?.minDrops ?? null;
+  return minDrops === null ? null : { drops, minDrops, belowMinimum: drops < minDrops };
+};
+
 /** Paid-km rules (D-67 Phase 6): GPS points of one trip → kilometres. */
 export interface TrackPoint {
   at: Date;

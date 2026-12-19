@@ -6,6 +6,8 @@ export type SupplyType = 'INTRA' | 'INTER';
 /** The seller of record (config; validated at issue). */
 export interface SellerInfo {
   gstin: string | null;
+  /** D-80: PAN of the company (from SELLER_GSTIN); a warehouse's GSTIN must carry the same one. */
+  companyPan?: string;
   legalName: string | null;
   address: string | null;
   stateCode: string;
@@ -60,10 +62,20 @@ export interface InvoiceOrderFacts {
   payment: { method: string | null; paidAt: Date | null };
 }
 
+/** D-80 phase 7: the warehouse a shipment leaves from (warehouse-service sends it with the lines). */
+export interface ShipFrom {
+  warehouseCode: string;
+  stateCode: string;
+  gstin: string | null;
+  address: string;
+}
+
 /** What this shipment dispatches. */
 export interface ShipmentRequest {
   shipmentId: string;
   lines: { lineNo: number; qty: number }[];
+  /** Absent = the configured seller. */
+  shipFrom?: ShipFrom;
 }
 
 /** One stored line of an issued invoice (paise as bigint). */

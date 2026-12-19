@@ -1,5 +1,6 @@
 import type {
   BuyerContext,
+  MemberDelivery,
   PricingConfig,
   PricingLine,
   PromoDef,
@@ -168,3 +169,17 @@ export const figma = {
       farmHistory: 'NEW_FARM',
     }),
 };
+
+/** D-80 P6: a tier delivery benefit; free on every order unless overridden. */
+export const memberDelivery = (over: Partial<MemberDelivery> = {}): MemberDelivery => ({
+  mode: 'FREE',
+  percentBp: 0,
+  feePaise: 0,
+  minOrder: 0,
+  maxGrams: null,
+  maxKm: null,
+  coldBp: 0,
+  left: null,
+  afterQuotaBp: 0,
+  ...over,
+});

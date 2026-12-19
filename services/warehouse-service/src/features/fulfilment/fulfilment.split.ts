@@ -74,6 +74,7 @@ export class FulfilmentSplit {
       | 'shipmentFlow'
       | 'fulfilmentSettings'
       | 'stockService'
+      | 'routingService'
       | 'warehousesService'
       | 'serviceAreasService'
       | 'calendarService'
@@ -205,7 +206,19 @@ export class FulfilmentSplit {
       );
       for (const n of ordered) take(n);
     }
-    const weights = await this.weights([...need.keys()]);
+    const [variants, costs] = await Promise.all([
+      this.deps.stockService.variantRows([...need.keys()]),
+      this.deps.routingService.deliveryCosts(order.pinCode),
+    ]);
+    const facts = new Map(variants.map((v) => [v.variantId, v]));
+    const legCost = (l: { warehouseId: string; lines: Qty[] }) =>
+      costs.costPaise(
+        l.warehouseId,
+        l.lines.map((x) => {
+          const variant = facts.get(x.variantId);
+          return variant === undefined ? x : { ...x, variant };
+        }),
+      );
     const slots = new Map(
       await Promise.all(
         legs.map(
@@ -217,10 +230,18 @@ export class FulfilmentSplit {
     return {
       orderId,
       strategy,
-      costBasis: strategy === 'LEAST_COST' ? 'TONNE_KM' : null,
+      costBasis:
+        strategy !== 'LEAST_COST'
+          ? null
+          : legs.some((l) => legCost(l) !== null)
+            ? 'DELIVERY_COST'
+            : 'TONNE_KM',
       legs: legs.map((l) => {
         const n = nodes.find((x) => x.warehouseId === l.warehouseId);
-        const kg = l.lines.reduce((s, x) => s + (weights.get(x.variantId) ?? 0) * x.qty, 0);
+        const kg =
+          l.lines.reduce((s, x) => s + (facts.get(x.variantId)?.weightGrams ?? 0) * x.qty, 0) /
+          1000;
+        const cost = legCost(l);
         return {
           warehouseId: l.warehouseId,
           code: n?.code ?? null,
@@ -231,6 +252,8 @@ export class FulfilmentSplit {
           weightKg: Math.round(kg * 10) / 10,
           distanceKm: n?.distanceKm ?? null,
           tonneKm: n?.distanceKm == null ? null : Math.round((kg / 1000) * n.distanceKm * 10) / 10,
+          /** D-80 P5: FarmX's delivery cost (rupees); null = no published rates / lane. */
+          estimatedCost: cost === null ? null : (cost / 100).toFixed(2),
           dispatchSlot: slots.get(l.warehouseId) ?? null,
           fleetSuggestion: { vehicleClass: fleetFor(kg) },
         };
@@ -658,8 +681,12 @@ export class FulfilmentSplit {
           if (order === null || ['CANCELLED', 'REJECTED', 'FAILED'].includes(order.orderStatus))
             return false;
           const shipments = await this.repo.lockOrderShipments(tx, b.orderId);
+          const [group] = await this.deps.fulfilmentSync.temperatureGroups(tx, [b]);
           const open = shipments.find(
-            (s) => s.warehouseId === wid && IN_WAREHOUSE.includes(s.status),
+            (s) =>
+              s.warehouseId === wid &&
+              s.coldRequired === group?.cold &&
+              IN_WAREHOUSE.includes(s.status),
           );
           if (open !== undefined && !PRE_PICK.includes(open.status)) return false; // wait: on the floor
           let target: ShipmentRow;
@@ -834,11 +861,6 @@ export class FulfilmentSplit {
         };
       }),
     );
-  }
-
-  private async weights(variantIds: readonly string[]) {
-    const rows = await this.deps.stockService.variantRows(variantIds);
-    return new Map(rows.map((r) => [r.variantId, (r.weightGrams ?? 0) / 1000]));
   }
 
   /**

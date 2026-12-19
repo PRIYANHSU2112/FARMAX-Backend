@@ -21,8 +21,19 @@ enum MembershipBenefitType {
 
 enum MembershipBenefitPeriod {
   NONE
+  /// D-80: IST calendar month ("4 free deliveries a month").
+  MONTH
   QUARTER
   TIER_YEAR
+}
+
+/// D-80 FREE_FREIGHT: what happens to the normal part of the delivery fee.
+enum MembershipDeliveryMode {
+  FREE
+  /// percentBp off.
+  PERCENT
+  /// The member pays amountPaise.
+  FIXED_FEE
 }
 
 enum MembershipStatus {
@@ -90,25 +101,33 @@ model MembershipTier {
 }
 
 model MembershipBenefit {
-  id            String                  @id @default(uuid(7)) @db.Uuid
-  tierId        String                  @db.Uuid
-  type          MembershipBenefitType
+  id                  String                  @id @default(uuid(7)) @db.Uuid
+  tierId              String                  @db.Uuid
+  type                MembershipBenefitType
   /// "2% extra rebate on tier prices"
-  label         String                  @db.VarChar(80)
+  label               String                  @db.VarChar(80)
   /// Lapse modal wording: "2% extra discount on batch wholesale pricing"
-  lapseLabel    String?                 @db.VarChar(120)
-  /// PRICE_DISCOUNT_PCT: 200 = 2 %.
-  percentBp     Int?
-  /// LAB_CREDIT per period.
-  amountPaise   BigInt?
+  lapseLabel          String?                 @db.VarChar(120)
+  /// PRICE_DISCOUNT_PCT: 200 = 2 %. FREE_FREIGHT PERCENT: off the normal delivery fee.
+  percentBp           Int?
+  /// LAB_CREDIT per period. FREE_FREIGHT FIXED_FEE: the fee the member pays.
+  amountPaise         BigInt?
   /// FREE_TELE_CONSULT per period.
-  quantity      Int?
-  period        MembershipBenefitPeriod @default(NONE)
+  quantity            Int?
+  period              MembershipBenefitPeriod @default(NONE)
   /// FREE_FREIGHT: orders at or above this (null = every order).
-  minOrderPaise BigInt?
+  minOrderPaise       BigInt?
+  /// FREE_FREIGHT (D-80): null = FREE. `quantity` per `period` = full benefits counted, then
+  /// afterQuotaPercentBp; no quantity = every order.
+  deliveryMode        MembershipDeliveryMode?
+  maxWeightGrams      Int?
+  maxDistanceKm       Int?
+  /// Share off the cold-chain part of the fee (null = 0: members pay it in full).
+  coldPercentBp       Int?
+  afterQuotaPercentBp Int?
   /// CLEARANCE_EARLY_ACCESS.
-  hoursEarly    Int?
-  sortOrder     Int                     @db.SmallInt
+  hoursEarly          Int?
+  sortOrder           Int                     @db.SmallInt
 
   tier MembershipTier @relation(fields: [tierId], references: [id], onDelete: Restrict)
 
@@ -204,12 +223,12 @@ enum MembershipBenefitUseStatus {
   RELEASED
 }
 
-/// D-72: one use of a quantity benefit (FREE_TELE_CONSULT), counted per period under a per-user lock.
+/// D-72: one use of a quantity benefit (FREE_TELE_CONSULT, D-80 FREE_FREIGHT), counted per period under a per-user lock.
 model MembershipBenefitUse {
   id         String                     @id @default(uuid(7)) @db.Uuid
   userId     String                     @db.Uuid
   type       MembershipBenefitType
-  /// The owner service's record (vet consultation id).
+  /// The owner service's record (vet consultation id, order id).
   refId      String                     @db.VarChar(80)
   /// QUARTER "2027-Q1" · TIER_YEAR "ty:2027-12-31" (the validUntil day) · NONE "all".
   periodKey  String                     @db.VarChar(20)
@@ -217,6 +236,8 @@ model MembershipBenefitUse {
   createdAt  DateTime                   @default(now())
   updatedAt  DateTime                   @default(now()) @updatedAt
   releasedAt DateTime?
+  /// D-80: the order of a delivery use was found live (the orphan job skips it from then on).
+  verifiedAt DateTime?
 
   @@unique([type, refId])
   @@index([userId, type, periodKey, status])

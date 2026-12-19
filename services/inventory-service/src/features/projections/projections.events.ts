@@ -1,13 +1,20 @@
 import type { Tx } from '@farmx/database';
-import type { EventEnvelope, VariantDeactivatedV1, VariantFactsV1 } from '@farmx/infra/events';
+import type {
+  EventEnvelope,
+  LogisticsDeliveryLanesChangedV1,
+  LogisticsDeliveryRatesPublishedV1,
+  VariantDeactivatedV1,
+  VariantFactsV1,
+} from '@farmx/infra/events';
 import type { Cradle } from '@fastify/awilix';
 
 import type { EventHandlerMap } from '../../adapters/events.js';
 
-/** product events → `inventory_variant_projections` (inside the inbox transaction). */
+/** product events → `inventory_variant_projections`; D-80 P5 rates + lanes (inbox transaction). */
 export const createProjectionEventHandlers = ({
   projectionsRepository: repo,
-}: Pick<Cradle, 'projectionsRepository'>): EventHandlerMap => {
+  deliveryCostRepository: delivery,
+}: Pick<Cradle, 'projectionsRepository' | 'deliveryCostRepository'>): EventHandlerMap => {
   const facts = async (event: EventEnvelope, tx: Tx) => {
     const d = event.data as VariantFactsV1;
     await repo.upsertVariant(
@@ -39,6 +46,13 @@ export const createProjectionEventHandlers = ({
     'product.variant_deactivated.v1': async (event, tx) => {
       const d = event.data as VariantDeactivatedV1;
       await repo.deactivate(tx, d.variantId, d.version, new Date(event.occurredAt));
+    },
+    'logistics.delivery_rates_published.v1': async (event, tx) => {
+      const d = event.data as LogisticsDeliveryRatesPublishedV1;
+      await delivery.applyRates(tx, d.version, new Date(d.publishedAt), d.rates);
+    },
+    'logistics.delivery_lanes_changed.v1': async (event, tx) => {
+      await delivery.applyLaneChunk(tx, event.data as LogisticsDeliveryLanesChangedV1);
     },
   };
 };

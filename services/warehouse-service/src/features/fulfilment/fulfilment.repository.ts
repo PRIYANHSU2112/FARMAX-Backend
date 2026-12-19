@@ -1,7 +1,15 @@
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
 
-import { type StatusMap, type TeamTaskCount, type TeamTaskFilter, type TeamTaskRow, rawOf, teamTaskCountSql, teamTaskSql } from '../team/index.js';
+import {
+  type StatusMap,
+  type TeamTaskCount,
+  type TeamTaskFilter,
+  type TeamTaskRow,
+  rawOf,
+  teamTaskCountSql,
+  teamTaskSql,
+} from '../team/index.js';
 import type { Cradle } from '@fastify/awilix';
 
 import { INVOICEABLE, type ShipmentStatus } from './fulfilment.rules.js';
@@ -410,8 +418,16 @@ export class FulfilmentRepository {
     if (q.band === 'HIGH') and.push({ priority: 'PRIORITY' }, notLate);
     if (q.band === 'STANDARD') and.push({ priority: 'STANDARD' }, notLate);
     if (q.search !== undefined)
-      and.push({ OR: [{ taskNo: { contains: q.search.q, mode: 'insensitive' } }, { shipmentId: { in: q.search.shipmentIds } }] });
-    if (q.createdFrom !== undefined) and.push({ createdAt: { gte: q.createdFrom, lt: new Date(q.createdFrom.getTime() + 86_400_000) } });
+      and.push({
+        OR: [
+          { taskNo: { contains: q.search.q, mode: 'insensitive' } },
+          { shipmentId: { in: q.search.shipmentIds } },
+        ],
+      });
+    if (q.createdFrom !== undefined)
+      and.push({
+        createdAt: { gte: q.createdFrom, lt: new Date(q.createdFrom.getTime() + 86_400_000) },
+      });
     return withPrismaErrors(() =>
       this.db.wmsTask.findMany({
         where: {
@@ -440,7 +456,11 @@ export class FulfilmentRepository {
         _count: { _all: true },
       }),
     );
-    return new Map(rows.flatMap((r) => (r.assigneeUserId === null ? [] : [[r.assigneeUserId, r._count._all] as const])));
+    return new Map(
+      rows.flatMap((r) =>
+        r.assigneeUserId === null ? [] : [[r.assigneeUserId, r._count._all] as const],
+      ),
+    );
   }
 
   /** D-78 C33: shipments whose number or order number matches (task search). shortcut: first 200 matches. */
@@ -455,7 +475,10 @@ export class FulfilmentRepository {
   async orderNos(orderIds: readonly string[]): Promise<Map<string, string>> {
     if (orderIds.length === 0) return new Map();
     const rows = await withPrismaErrors(() =>
-      this.db.wmsFulfilmentOrder.findMany({ where: { orderId: { in: [...new Set(orderIds)] } }, select: { orderId: true, orderNo: true } }),
+      this.db.wmsFulfilmentOrder.findMany({
+        where: { orderId: { in: [...new Set(orderIds)] } },
+        select: { orderId: true, orderNo: true },
+      }),
     );
     return new Map(rows.map((r) => [r.orderId, r.orderNo]));
   }
@@ -659,7 +682,10 @@ export class FulfilmentRepository {
 
   async openBinIds(binIds: readonly string[], tx?: Tx): Promise<string[]> {
     const rows = await (tx ?? this.db).wmsException.findMany({
-      where: { binId: { in: [...new Set(binIds)] }, status: { in: ['OPEN', 'IN_REVIEW', 'PENDING_APPROVAL'] } },
+      where: {
+        binId: { in: [...new Set(binIds)] },
+        status: { in: ['OPEN', 'IN_REVIEW', 'PENDING_APPROVAL'] },
+      },
       select: { binId: true },
       distinct: ['binId'],
     });
@@ -693,11 +719,15 @@ export class FulfilmentRepository {
   // ── D-77 W15 links + SLA rules ──
 
   exceptionRule(type: ExceptionRow['type'], severity: ExceptionRow['severity'], tx?: Tx) {
-    return (tx ?? this.db).wmsExceptionRule.findUnique({ where: { type_severity: { type, severity } } });
+    return (tx ?? this.db).wmsExceptionRule.findUnique({
+      where: { type_severity: { type, severity } },
+    });
   }
 
   exceptionRules() {
-    return withPrismaErrors(() => this.db.wmsExceptionRule.findMany({ orderBy: [{ type: 'asc' }, { severity: 'asc' }] }));
+    return withPrismaErrors(() =>
+      this.db.wmsExceptionRule.findMany({ orderBy: [{ type: 'asc' }, { severity: 'asc' }] }),
+    );
   }
 
   /** Insert when `expectedVersion` is absent, else update that version only; 0 = someone else won. */
@@ -705,11 +735,22 @@ export class FulfilmentRepository {
     tx: Tx,
     type: ExceptionRow['type'],
     severity: ExceptionRow['severity'],
-    data: { ownerPermission: string; slaMinutes: number; escalationPermission: string; active: boolean; updatedBy: string },
+    data: {
+      ownerPermission: string;
+      slaMinutes: number;
+      escalationPermission: string;
+      active: boolean;
+      updatedBy: string;
+    },
     expectedVersion: number | undefined,
   ): Promise<number> {
     if (expectedVersion === undefined)
-      return (await tx.wmsExceptionRule.createMany({ data: [{ type, severity, ...data }], skipDuplicates: true })).count;
+      return (
+        await tx.wmsExceptionRule.createMany({
+          data: [{ type, severity, ...data }],
+          skipDuplicates: true,
+        })
+      ).count;
     return (
       await tx.wmsExceptionRule.updateMany({
         where: { type, severity, version: expectedVersion },
@@ -718,9 +759,18 @@ export class FulfilmentRepository {
     ).count;
   }
 
-  addExceptionLinks(tx: Tx, exceptionId: string, links: readonly { refType: string; refId: string; label?: string | null }[]) {
+  addExceptionLinks(
+    tx: Tx,
+    exceptionId: string,
+    links: readonly { refType: string; refId: string; label?: string | null }[],
+  ) {
     return tx.wmsExceptionLink.createMany({
-      data: links.map((l) => ({ exceptionId, refType: l.refType, refId: l.refId, label: l.label ?? null })),
+      data: links.map((l) => ({
+        exceptionId,
+        refType: l.refType,
+        refId: l.refId,
+        label: l.label ?? null,
+      })),
       skipDuplicates: true,
     });
   }
@@ -736,7 +786,11 @@ export class FulfilmentRepository {
   /** Open exceptions past their SLA and not escalated yet (escalation sweep). */
   overdueUnescalated(now: Date, limit: number) {
     return this.db.wmsException.findMany({
-      where: { status: { in: ['OPEN', 'IN_REVIEW', 'PENDING_APPROVAL'] }, slaDueAt: { lt: now }, escalationLevel: 0 },
+      where: {
+        status: { in: ['OPEN', 'IN_REVIEW', 'PENDING_APPROVAL'] },
+        slaDueAt: { lt: now },
+        escalationLevel: 0,
+      },
       select: { id: true },
       orderBy: { slaDueAt: 'asc' },
       take: limit,
@@ -992,6 +1046,8 @@ export class FulfilmentRepository {
     return this.db.$queryRaw<TeamTaskRow[]>(teamTaskSql(this.teamTaskInner(f), f, take));
   }
   teamTaskCounts(f: TeamTaskFilter & { doneSince: Date }, soon: Date): Promise<TeamTaskCount[]> {
-    return this.db.$queryRaw<TeamTaskCount[]>(teamTaskCountSql(this.teamTaskInner(f), f.doneSince, soon));
+    return this.db.$queryRaw<TeamTaskCount[]>(
+      teamTaskCountSql(this.teamTaskInner(f), f.doneSince, soon),
+    );
   }
 }

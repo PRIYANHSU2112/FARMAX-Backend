@@ -1,5 +1,6 @@
 import { AppError, ConflictError, ErrorCode, NotFoundError } from '@farmx/common/errors';
 import { type Tx, advisoryXactLock } from '@farmx/database';
+import { type DeliveryRates, billableGrams, cheapestShipment } from '@farmx/infra/delivery';
 import { type RoutingRulesReplacedV1, WAREHOUSE_EVENTS } from '@farmx/infra/events';
 import {
   type FallbackStrategy,
@@ -21,6 +22,7 @@ import { emitWarehouseEvent } from '../../adapters/events.js';
 import type { Caller } from '../../middleware/guards.js';
 import { type Paging, csvCell, decodeCursor, toPageResult } from '../../middleware/paging.js';
 import { slaDueAt } from '../fulfilment/index.js';
+import type { VariantRow } from '../stock/index.js';
 import type { JsonInput, RuleRow } from './routing.repository.js';
 import { EQUIPMENT, MAX_RULES, RANK_BY, STRATEGIES, TEMP_CLASSES } from './routing.validation.js';
 
@@ -31,6 +33,39 @@ const DRAFT_PRIORITY = 0;
 const num = (d: { toString(): string } | null | undefined) =>
   d === null || d === undefined ? null : Number(d.toString());
 const pct = (n: number, d: number) => (d === 0 ? null : Math.round((n / d) * 1000) / 10);
+
+/** Σ cost of the cold and the normal shipment; null when any part cannot be costed. */
+const costOf = (
+  rates: DeliveryRates | null,
+  warehouseId: string,
+  km: number | undefined,
+  items: readonly (Line & { variant?: VariantRow })[],
+): number | null => {
+  if (rates === null || km === undefined || items.length === 0) return null;
+  const billable = billableGrams(
+    items.map(({ qty, variant: v }) => ({
+      qty,
+      grams: v?.weightGrams ?? null,
+      lengthMm: v?.lengthMm ?? null,
+      widthMm: v?.widthMm ?? null,
+      heightMm: v?.heightMm ?? null,
+      cold: v?.temperatureClass.startsWith('CC') === true,
+      rootCategoryId: v?.rootCategoryId ?? null,
+    })),
+    rates.settings,
+  );
+  let total = 0;
+  for (const [kind, { grams }] of [
+    ['NORMAL', billable.normal],
+    ['COLD', billable.cold],
+  ] as const) {
+    if (grams <= 0) continue;
+    const best = cheapestShipment(rates, warehouseId, km, grams, kind);
+    if (best === null) return null;
+    total += best.costPaise;
+  }
+  return total;
+};
 
 type Status = 'ACTIVE' | 'INACTIVE' | 'DRAFT';
 const statusOf = (r: RuleRow): Status =>
@@ -113,6 +148,8 @@ interface Line {
 }
 
 const STRATEGY_TEXT: Record<FallbackStrategy, string> = {
+  LOWEST_COST:
+    'The warehouse, or set of up to 3, with the lowest delivery cost (nearest first until delivery rates are published).',
   NEXT_NEAREST: 'Next nearest node that serves the PIN and passes the checks.',
   ALTERNATE_REGIONAL_HUB: 'Nearest mother (regional) hub first, then the nearest depots.',
   NODE_LIST: 'The listed nodes in order, then the nearest others.',
@@ -144,7 +181,7 @@ const RANK_TEXT: Record<RankBy, string> = {
   NEAREST: 'Nearest to the delivery point',
   PRIORITY: 'Primary, then fallbacks in the listed order',
   MOST_STOCK: 'Most units of the order in stock',
-  LOWEST_COST: 'Lowest freight cost',
+  LOWEST_COST: 'Lowest delivery cost',
 };
 
 /**
@@ -158,6 +195,7 @@ export class RoutingService {
     private readonly deps: Pick<
       Cradle,
       | 'routingRepository'
+      | 'deliveryCostRepository'
       | 'runInTransaction'
       | 'auditService'
       | 'stockSettings'
@@ -409,9 +447,7 @@ export class RoutingService {
       await this.repo.updateRule(tx, id, {
         ...(fields.name === undefined ? {} : { name: fields.name }),
         ...(fields.tag === undefined ? {} : { tag: fields.tag }),
-        ...(fields.conditions === undefined
-          ? {}
-          : { conditions: fields.conditions }),
+        ...(fields.conditions === undefined ? {} : { conditions: fields.conditions }),
         primaryWarehouseId: merged.primaryWarehouseId ?? null,
         primaryDockDoorId: merged.primaryDockDoorId ?? null,
         fallbackWarehouseIds: dedupe(merged),
@@ -543,7 +579,7 @@ export class RoutingService {
       primaryWarehouseId: src.primaryWarehouseId,
       primaryDockDoorId: src.primaryDockDoorId,
       fallbackWarehouseIds: src.fallbackWarehouseIds,
-      rankBy: src.rankBy === 'LOWEST_COST' ? 'NEAREST' : src.rankBy,
+      rankBy: src.rankBy,
       gates: src.gates as unknown as RoutingGates,
       isDraft: true,
       reason: `duplicate of ${src.id}`,
@@ -642,8 +678,8 @@ export class RoutingService {
       rankBy: RANK_BY.map((r) => ({
         value: r,
         label: RANK_TEXT[r],
-        available: r !== 'LOWEST_COST',
-        reason: r === 'LOWEST_COST' ? 'Needs carrier fare rates (not configured yet)' : null,
+        available: true,
+        reason: null,
       })),
       fallbackStrategies: STRATEGIES.map((s) => ({ value: s, description: STRATEGY_TEXT[s] })),
       temperatureClasses: TEMP_CLASSES,
@@ -912,6 +948,24 @@ export class RoutingService {
     };
   }
 
+  /**
+   * D-80 P5: FarmX's delivery cost of lines sent from a warehouse to a PIN (cold-chain and normal
+   * items as separate shipments). Cost null = no published rates or no lane.
+   */
+  async deliveryCosts(pinCode: string | null, tx?: Tx) {
+    const repo = this.deps.deliveryCostRepository;
+    const [rates, lanes] =
+      pinCode === null
+        ? [null, []]
+        : await Promise.all([repo.latestRates(tx), repo.lanesTo(pinCode, tx)]);
+    const kmOf = new Map(lanes.map((l) => [l.warehouseId, l.km]));
+    return {
+      roadKm: (warehouseId: string) => kmOf.get(warehouseId) ?? null,
+      costPaise: (warehouseId: string, items: readonly (Line & { variant?: VariantRow })[]) =>
+        costOf(rates, warehouseId, kmOf.get(warehouseId), items),
+    };
+  }
+
   // ── internals ──
 
   private async orderFacts(caller: Caller, o: SimOrderInput) {
@@ -972,12 +1026,19 @@ export class RoutingService {
   private async nodes(order: RoutingOrder, lines: readonly Line[]) {
     const cover = await this.deps.serviceAreasService.networkCoverage(order.pinCode);
     const ids = cover.map((c) => c.warehouseId);
-    const [whs, throttles, counts, ph] = await Promise.all([
+    const [whs, throttles, counts, ph, costs, variants] = await Promise.all([
       this.deps.warehousesService.findMany(ids),
       this.repo.throttles(),
       this.deps.fulfilmentQueries.nodeCounts(),
       this.deps.fulfilmentSettings.get('fulfilment.priorityDispatchHours'),
+      this.deliveryCosts(order.pinCode),
+      this.deps.stockService.variantRows(lines.map((l) => l.variantId)),
     ]);
+    const facts = new Map(variants.map((v) => [v.variantId, v]));
+    const items = lines.map((l) => {
+      const variant = facts.get(l.variantId);
+      return variant === undefined ? l : { ...l, variant };
+    });
     const byId = new Map(whs.map((w) => [w.id, w]));
     const now = new Date();
     return Promise.all(
@@ -1012,6 +1073,7 @@ export class RoutingService {
           stockUnits: lines.reduce((n, l) => n + avail(l.variantId), 0),
           equipment: [...new Set(doors.map((d) => d.equipment))],
           dispatchWithinHours: Math.round(((due.getTime() - now.getTime()) / 3_600_000) * 10) / 10,
+          costPaise: costs.costPaise(c.warehouseId, items),
         };
         return {
           node,
@@ -1091,15 +1153,8 @@ export class RoutingService {
     };
   }
 
-  /** Validation that needs data (warehouses, doors) + LOWEST_COST guard. */
+  /** Validation that needs data (warehouses, doors). */
   private async check(r: RuleInput, draft: boolean) {
-    if (r.rankBy === 'LOWEST_COST')
-      throw new AppError(ErrorCode.VALIDATION_ERROR, 'Lowest-cost routing is not available', 422, {
-        details: {
-          reason: 'NOT_AVAILABLE',
-          issues: [{ path: 'body.rankBy', message: 'needs carrier fare rates (not configured)' }],
-        },
-      });
     for (const c of r.conditions ?? [])
       if (c.type === 'PIN_RANGE' && c.from > c.to)
         throw invalid('conditions', 'PIN range "from" must not be after "to"');

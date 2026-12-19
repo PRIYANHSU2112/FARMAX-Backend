@@ -48,6 +48,12 @@ const VEHICLE_FLEET = {
   make: Joi.string().trim().max(40).allow(null),
   model: Joi.string().trim().max(60).allow(null),
   fuelType: Joi.string().valid('DIESEL', 'PETROL', 'CNG', 'ELECTRIC').allow(null),
+  vehicleTypeCode: Joi.string()
+    .pattern(/^[A-Z][A-Z0-9_]{1,29}$/)
+    .allow(null)
+    .description(
+      'D-80: delivery vehicle type of the published rates (trip cost, minimum route load)',
+    ),
 };
 const PAISE = Joi.number().integer().min(1).max(100_000_000);
 

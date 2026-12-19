@@ -27,6 +27,7 @@ const COLD = (tc: string | null | undefined) => tc?.startsWith('CC') === true;
  * Order + reservation events → order read model and F1 shipments (inside the inbox transaction):
  *   order.placed / paid                 → order row (customer name, PIN, payment status)
  *   inventory.reservation_committed     → one PENDING_RELEASE shipment per warehouse holding stock
+ *                                         and temperature group (cold-chain items ship apart)
  *   order.confirmed                     → shipments RELEASED (SLA), compliance gate evaluated
  *   order.rejected / cancelled / failed → FULL: shipments cancelled, lots given back
  *   inventory.reservation_released      → PARTIAL (per warehouse): lines shrink, extra lots freed
@@ -125,12 +126,17 @@ export class FulfilmentSync {
         ...(groups.get(l.warehouseId) ?? []),
         { variantId: l.variantId, qty: l.qty },
       ]);
-    for (const [warehouseId, lines] of groups) {
-      if (existing.some((s) => s.warehouseId === warehouseId)) continue;
-      const s = await this.createShipment(tx, order, warehouseId, lines);
-      if (order.orderStatus === 'CONFIRMED' || order.orderStatus === 'IN_FULFILMENT')
-        await this.release(tx, s, order.confirmedAt ?? at);
-    }
+    for (const [warehouseId, all] of groups)
+      for (const { lines } of await this.temperatureGroups(tx, all)) {
+        // Re-sent event: these items already have their shipment (an older one may be mixed).
+        const has = (s: ShipmentRow) =>
+          s.warehouseId === warehouseId &&
+          s.lines.some((l) => lines.some((x) => x.variantId === l.variantId));
+        if (existing.some(has)) continue;
+        const s = await this.createShipment(tx, order, warehouseId, lines);
+        if (order.orderStatus === 'CONFIRMED' || order.orderStatus === 'IN_FULFILMENT')
+          await this.release(tx, s, order.confirmedAt ?? at);
+      }
   }
 
   async applyConfirmed(tx: Tx, d: OrderConfirmedV1, at: Date): Promise<void> {
@@ -222,8 +228,13 @@ export class FulfilmentSync {
     const shipments = await this.repo.lockOrderShipments(tx, d.orderRef);
     for (const r of d.lines) {
       if (r.warehouseId === undefined) continue;
-      const s = shipments.find((x) => x.warehouseId === r.warehouseId);
-      if (s === undefined || !IN_WAREHOUSE.includes(s.status)) continue;
+      const s = shipments.find(
+        (x) =>
+          x.warehouseId === r.warehouseId &&
+          IN_WAREHOUSE.includes(x.status) &&
+          x.lines.some((l) => l.variantId === r.variantId && l.qty > l.cancelledQty),
+      );
+      if (s === undefined) continue;
       await this.shrink(tx, s, r.variantId, r.qty, SYSTEM_ACTOR, 'Partial cancellation');
     }
   }
@@ -367,18 +378,38 @@ export class FulfilmentSync {
     });
   }
 
+  /**
+   * Cold-chain and normal items ship apart (D-80 P5): the lines per group. `cold` is the
+   * shipment's `coldRequired`; one open shipment per (order, warehouse, group).
+   */
+  async temperatureGroups<L extends { variantId: string }>(
+    tx: Tx,
+    lines: readonly L[],
+  ): Promise<{ cold: boolean; lines: L[] }[]> {
+    const variants = await this.deps.stockService.variantRows(
+      lines.map((l) => l.variantId),
+      tx,
+    );
+    const cold = new Set(variants.filter((v) => COLD(v.temperatureClass)).map((v) => v.variantId));
+    return [false, true]
+      .map((c) => ({ cold: c, lines: lines.filter((l) => cold.has(l.variantId) === c) }))
+      .filter((g) => g.lines.length > 0);
+  }
+
+  /** One shipment for lines of ONE temperature group (see `temperatureGroups`). */
   async createShipment(
     tx: Tx,
     order: OrderRow,
     warehouseId: string,
     lines: readonly { variantId: string; qty: number }[],
   ): Promise<ShipmentRow> {
-    const [variants, settings] = await Promise.all([
+    const [variants, settings, costs] = await Promise.all([
       this.deps.stockService.variantRows(
         lines.map((l) => l.variantId),
         tx,
       ),
-      this.deps.fulfilmentSettings.all(warehouseId),
+      this.deps.fulfilmentSettings.all(warehouseId, tx),
+      this.deps.routingService.deliveryCosts(order.pinCode, tx),
     ]);
     const v = new Map(variants.map((x) => [x.variantId, x]));
     const grams = lines.reduce((n, l) => n + l.qty * (v.get(l.variantId)?.weightGrams ?? 0), 0);
@@ -405,6 +436,15 @@ export class FulfilmentSync {
         isBulk,
         deliveryType: isBulk ? 'BULK' : 'STANDARD',
         coldRequired: lines.some((l) => COLD(v.get(l.variantId)?.temperatureClass)),
+        // As planned now: later line changes do not reprice it (phase 8 compares it with the trip).
+        estimatedCostPaise: costs.costPaise(
+          warehouseId,
+          lines.map((l) => {
+            const variant = v.get(l.variantId);
+            return variant === undefined ? l : { ...l, variant };
+          }),
+        ),
+        roadKm: costs.roadKm(warehouseId),
         lineCount: rows.length,
         unitCount: rows.reduce((n, l) => n + l.qty, 0),
         weightKg: weightKg.toFixed(3),
@@ -486,7 +526,8 @@ export class FulfilmentSync {
               return null;
             });
     await this.deps.runInTransaction(async (tx) => {
-      if (o.force !== true && (await this.repo.lockOrder(tx, orderId))?.factsLoaded === true) return;
+      if (o.force !== true && (await this.repo.lockOrder(tx, orderId))?.factsLoaded === true)
+        return;
       const lines = f.lines.map((l) => ({
         lineNo: l.lineNo,
         variantId: l.variantId,

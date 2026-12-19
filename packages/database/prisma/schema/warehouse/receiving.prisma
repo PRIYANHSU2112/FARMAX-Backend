@@ -49,65 +49,65 @@ enum WmsDisposalStatus {
 }
 
 model WmsReceiving {
-  id                String             @id @default(uuid(7)) @db.Uuid
+  id                    String             @id @default(uuid(7)) @db.Uuid
   /// RCV-YYMM-#### (reused from the gate handover when there is one).
-  rcvNo             String             @unique @db.VarChar(20)
-  warehouseId       String             @db.Uuid
+  rcvNo                 String             @unique @db.VarChar(20)
+  warehouseId           String             @db.Uuid
   /// One receiving per gate entry (partial unique where not null, in the migration).
-  gateEntryId       String?            @db.Uuid
-  shipmentId        String?            @db.Uuid
-  asnId             String?            @db.Uuid
-  restockRequestId  String?            @db.Uuid
-  vendorId          String?            @db.Uuid
+  gateEntryId           String?            @db.Uuid
+  shipmentId            String?            @db.Uuid
+  asnId                 String?            @db.Uuid
+  restockRequestId      String?            @db.Uuid
+  vendorId              String?            @db.Uuid
   /// Display copies taken at creation (list rows + search without cross-feature joins).
-  vendorName        String?            @db.VarChar(120)
-  gateEntryNo       String?            @db.VarChar(20)
-  vehicleRegNo      String?            @db.VarChar(16)
-  poNo              String?            @db.VarChar(20)
-  asnRef            String?            @db.VarChar(40)
+  vendorName            String?            @db.VarChar(120)
+  gateEntryNo           String?            @db.VarChar(20)
+  vehicleRegNo          String?            @db.VarChar(16)
+  poNo                  String?            @db.VarChar(20)
+  asnRef                String?            @db.VarChar(40)
   /// Promised date (PO required-by / ASN ETA) for the vendor scorecard OTIF.
-  dueAt             DateTime?
+  dueAt                 DateTime?
   /// Lower-cased RCV / CN / GRN / PO / ASN / vehicle numbers (trigram search).
-  searchText        String             @default("") @db.VarChar(400)
-  mode              WmsReceivingMode   @default(STANDARD)
-  status            WmsReceivingStatus @default(QUEUED)
-  challanNo         String?            @db.VarChar(40)
-  challanDate       DateTime?          @db.Date
-  challanMediaId    String?            @db.Uuid
-  dockCode          String?            @db.VarChar(20)
-  stagingAreaId     String?            @db.Uuid
-  blindSubmittedAt  DateTime?
-  confirmedAt       DateTime?
-  confirmedBy       String?            @db.Uuid
-  confirmKey        String?            @unique @db.VarChar(64)
-  inspectionNo      String?            @db.VarChar(20)
+  searchText            String             @default("") @db.VarChar(400)
+  mode                  WmsReceivingMode   @default(STANDARD)
+  status                WmsReceivingStatus @default(QUEUED)
+  challanNo             String?            @db.VarChar(40)
+  challanDate           DateTime?          @db.Date
+  challanMediaId        String?            @db.Uuid
+  dockCode              String?            @db.VarChar(20)
+  stagingAreaId         String?            @db.Uuid
+  blindSubmittedAt      DateTime?
+  confirmedAt           DateTime?
+  confirmedBy           String?            @db.Uuid
+  confirmKey            String?            @unique @db.VarChar(64)
+  inspectionNo          String?            @db.VarChar(20)
   /// ACCEPT / PARTIAL / REJECT (derived from the per-line decision).
-  inspectionResult  String?            @db.VarChar(10)
+  inspectionResult      String?            @db.VarChar(10)
   /// [{code, passed, note}]
-  inspectionChecks  Json?
-  inspectionRemarks String?            @db.VarChar(500)
-  inspectedAt       DateTime?
-  inspectedBy       String?            @db.Uuid
-  grnPostedAt       DateTime?
-  grnPostedBy       String?            @db.Uuid
-  grnKey            String?            @unique @db.VarChar(64)
+  inspectionChecks      Json?
+  inspectionRemarks     String?            @db.VarChar(500)
+  inspectedAt           DateTime?
+  inspectedBy           String?            @db.Uuid
+  grnPostedAt           DateTime?
+  grnPostedBy           String?            @db.Uuid
+  grnKey                String?            @unique @db.VarChar(64)
   /// D-78 (D3) GRN approval: submitted → an approver posts the GRN or sends it back with a note.
   grnSubmittedAt        DateTime?
-  grnSubmittedBy        String?   @db.Uuid
-  grnApprovalTier       Int?      @db.SmallInt
-  grnRequiredPermission String?   @db.VarChar(60)
+  grnSubmittedBy        String?            @db.Uuid
+  grnApprovalTier       Int?               @db.SmallInt
+  grnRequiredPermission String?            @db.VarChar(60)
   grnRejectedAt         DateTime?
-  grnRejectedBy         String?   @db.Uuid
-  grnRejectionNote      String?   @db.VarChar(500)
+  grnRejectedBy         String?            @db.Uuid
+  grnRejectionNote      String?            @db.VarChar(500)
   /// D-78 inspection evidence (photos, COA): media ids.
-  inspectionMediaIds    String[]  @default([]) @db.Uuid
-  cancelledAt       DateTime?
-  cancelledBy       String?            @db.Uuid
-  cancelReason      String?            @db.VarChar(500)
-  version           Int                @default(0)
-  createdBy         String             @db.Uuid
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
+  inspectionMediaIds    String[]           @default([]) @db.Uuid
+  cancelledAt           DateTime?
+  cancelledBy           String?            @db.Uuid
+  cancelReason          String?            @db.VarChar(500)
+  version               Int                @default(0)
+  createdBy             String             @db.Uuid
+  createdAt             DateTime           @default(now())
+  updatedAt             DateTime           @updatedAt
 
   lines WmsReceivingLine[]
 

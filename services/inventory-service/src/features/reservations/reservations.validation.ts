@@ -20,7 +20,7 @@ const LINES = Joi.array()
   .required();
 
 /** D-57b routing facts (optional; rules on value, district, distance). */
-/** D-80: GST state code of the quoted seller (only warehouses in it may ship). */
+/** D-80: state of the company GSTIN; warehouses of other states need their own GSTIN to ship. */
 const SELLER_STATE = Joi.string().pattern(/^\d{2}$/);
 
 const ROUTING = Joi.object({

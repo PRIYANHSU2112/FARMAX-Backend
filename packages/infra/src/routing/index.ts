@@ -45,7 +45,12 @@ export interface RoutingRuleV1 {
 }
 
 export type FallbackStrategy =
-  'NEXT_NEAREST' | 'ALTERNATE_REGIONAL_HUB' | 'NODE_LIST' | 'CENTRAL' | 'HOLD_ORDER';
+  | 'LOWEST_COST'
+  | 'NEXT_NEAREST'
+  | 'ALTERNATE_REGIONAL_HUB'
+  | 'NODE_LIST'
+  | 'CENTRAL'
+  | 'HOLD_ORDER';
 
 export interface RoutingFallbackV1 {
   strategy: FallbackStrategy;
@@ -86,6 +91,8 @@ export interface RoutingNode {
   stockUnits: number;
   equipment: string[];
   dispatchWithinHours: number | null;
+  /** D-80: FarmX's cost of sending the whole order from here; null / absent = not known. */
+  costPaise?: number | null;
 }
 
 export interface RoutingCandidateTrace {
@@ -109,6 +116,11 @@ export interface RoutingDecision {
   /** Warehouse ids best-first (rule winners, then the rest by the fallback strategy). */
   ordered: string[];
   fallbackUsed: boolean;
+  /**
+   * Warehouses to search for the cheapest plan (one or several shipments): the winners of a
+   * LOWEST_COST rule, or every usable node under the LOWEST_COST fallback. Empty = keep `ordered`.
+   */
+  cheapestOf: string[];
   /** HOLD_ORDER fallback: allocate nothing automatically (WMS raises an allocation issue). */
   hold: boolean;
   trace: RoutingTraceStep[];
@@ -125,6 +137,10 @@ export const distanceKm = (
     Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
   return Math.round(6371 * 2 * Math.asin(Math.sqrt(h)) * 10) / 10;
 };
+
+/** Cheapest first; nodes without a cost come last. */
+const byCost = (a: number | null | undefined, b: number | null | undefined): number =>
+  (a ?? Number.MAX_SAFE_INTEGER) - (b ?? Number.MAX_SAFE_INTEGER);
 
 /** Human text of one condition (rule table, trace). */
 export const conditionLabel = (c: RoutingCondition): string => {
@@ -220,8 +236,9 @@ const fallbackOrder = (
 ): string[] => {
   const limit = f.maxDistanceKm ?? null;
   const usable = nodes.filter((n) => {
-    if (!n.covered || !n.routable || n.throttled || (order.coldRequired && !n.coldChain))
-      return false;
+    if (!n.covered || !n.routable || n.throttled) return false;
+    // By cost, cold and normal items are sourced apart: a depot without cold storage still helps.
+    if (order.coldRequired && !n.coldChain && f.strategy !== 'LOWEST_COST') return false;
     const km = limit === null ? null : distanceKm(order, n);
     return km === null || limit === null || km <= limit;
   });
@@ -248,6 +265,9 @@ const fallbackOrder = (
         ...near.map((n) => n.warehouseId).filter((id) => id !== c),
       ];
     }
+    case 'LOWEST_COST':
+      // Sort is stable: nearest first on equal (or unknown) cost.
+      return [...near].sort((a, b) => byCost(a.costPaise, b.costPaise)).map((n) => n.warehouseId);
     case 'HOLD_ORDER':
     case 'NEXT_NEAREST':
       return near.map((n) => n.warehouseId);
@@ -292,6 +312,7 @@ export function evaluateRouting(
         distanceKm: km,
         idx: i,
         stock: n?.stockUnits ?? 0,
+        cost: n?.costPaise ?? null,
       };
     });
     trace.push({
@@ -314,7 +335,9 @@ export function evaluateRouting(
           a.idx - b.idx
         : r.rankBy === 'MOST_STOCK'
           ? b.stock - a.stock || a.idx - b.idx
-          : a.idx - b.idx,
+          : r.rankBy === 'LOWEST_COST'
+            ? byCost(a.cost, b.cost) || a.idx - b.idx
+            : a.idx - b.idx,
     );
     const head = ranked.map((c) => c.warehouseId);
     const rest = fallbackOrder(fallback, nodes, order).filter((id) => !head.includes(id));
@@ -323,15 +346,18 @@ export function evaluateRouting(
       ruleName: r.name,
       ordered: [...head, ...rest],
       fallbackUsed: false,
+      cheapestOf: r.rankBy === 'LOWEST_COST' ? head : [],
       hold: false,
       trace,
     };
   }
+  const ordered = fallbackOrder(fallback, nodes, order);
   return {
     ruleId: null,
     ruleName: null,
-    ordered: fallbackOrder(fallback, nodes, order),
+    ordered,
     fallbackUsed: true,
+    cheapestOf: fallback.strategy === 'LOWEST_COST' ? ordered : [],
     hold: fallback.strategy === 'HOLD_ORDER',
     trace,
   };

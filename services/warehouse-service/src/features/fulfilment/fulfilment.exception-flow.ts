@@ -1,4 +1,11 @@
-import { AppError, ConflictError, ErrorCode, ForbiddenError, NotFoundError, ValidationError } from '@farmx/common/errors';
+import {
+  AppError,
+  ConflictError,
+  ErrorCode,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
@@ -47,31 +54,58 @@ export class FulfilmentExceptionFlow {
     return this.deps.fulfilmentRepository;
   }
 
-  async assign(caller: Caller, id: string, input: { userId: string; note?: string | null; expectedVersion: number }) {
+  async assign(
+    caller: Caller,
+    id: string,
+    input: { userId: string; note?: string | null; expectedVersion: number },
+  ) {
     const pre = await this.visible(caller, id, 'fulfilment.manage');
-    if (!(await this.deps.authClient.scopeMembers(pre.warehouseId)).some((m) => m.userId === input.userId))
-      throw new AppError(ErrorCode.VALIDATION_ERROR, 'The assignee is not on this warehouse team', 422, {
-        details: { reason: 'NOT_A_MEMBER' },
-      });
-    await this.step(caller, id, input.expectedVersion, 'fulfilment.manage', ['OPEN', 'IN_REVIEW'], async (tx, e) => {
-      await this.repo.updateException(tx, id, { status: 'IN_REVIEW', assignedTo: input.userId });
-      await this.audit(tx, caller, 'exception.assigned', id, { assignedTo: input.userId }, input.note ?? null);
-      if (input.userId !== caller.userId)
-        await emitWarehouseEvent(
+    if (
+      !(await this.deps.authClient.scopeMembers(pre.warehouseId)).some(
+        (m) => m.userId === input.userId,
+      )
+    )
+      throw new AppError(
+        ErrorCode.VALIDATION_ERROR,
+        'The assignee is not on this warehouse team',
+        422,
+        {
+          details: { reason: 'NOT_A_MEMBER' },
+        },
+      );
+    await this.step(
+      caller,
+      id,
+      input.expectedVersion,
+      'fulfilment.manage',
+      ['OPEN', 'IN_REVIEW'],
+      async (tx, e) => {
+        await this.repo.updateException(tx, id, { status: 'IN_REVIEW', assignedTo: input.userId });
+        await this.audit(
           tx,
-          'warehouse.user_notice.v1',
-          {
-            userId: input.userId,
-            warehouseId: e.warehouseId,
-            kind: 'TASK_ASSIGNED',
-            refNo: e.exNo,
-            title: `Exception ${e.exNo} assigned to you`,
-            body: e.title,
-            deepLink: `/exceptions/${id}`,
-          },
-          caller.requestId,
+          caller,
+          'exception.assigned',
+          id,
+          { assignedTo: input.userId },
+          input.note ?? null,
         );
-    });
+        if (input.userId !== caller.userId)
+          await emitWarehouseEvent(
+            tx,
+            'warehouse.user_notice.v1',
+            {
+              userId: input.userId,
+              warehouseId: e.warehouseId,
+              kind: 'TASK_ASSIGNED',
+              refNo: e.exNo,
+              title: `Exception ${e.exNo} assigned to you`,
+              body: e.title,
+              deepLink: `/exceptions/${id}`,
+            },
+            caller.requestId,
+          );
+      },
+    );
     return this.deps.fulfilmentExceptions.get(caller, id);
   }
 
@@ -88,70 +122,135 @@ export class FulfilmentExceptionFlow {
       expectedVersion: number;
     },
   ) {
-    await this.step(caller, id, input.expectedVersion, 'fulfilment.manage', ['OPEN', 'IN_REVIEW'], async (tx, e) => {
-      const evidence = [...new Set([...e.evidenceKeys, ...(input.evidenceKeys ?? [])])];
-      if (evidence.length > 12)
-        throw new ValidationError([{ path: 'body.evidenceKeys', message: 'at most 12 evidence files per exception' }]);
-      await this.repo.updateException(tx, id, {
-        status: 'PENDING_APPROVAL',
-        rootCauseCode: input.rootCauseCode,
-        correctiveAction: input.correctiveAction,
-        inventoryImpactQty: input.inventoryImpactQty ?? null,
-        costImpactPaise: input.costImpactPaise === undefined || input.costImpactPaise === null ? null : BigInt(input.costImpactPaise),
-        evidenceKeys: evidence,
-        investigatedBy: caller.userId,
-        investigatedAt: new Date(),
-        assignedTo: e.assignedTo ?? caller.userId,
-      });
-      await this.audit(tx, caller, 'exception.investigated', id, {
-        rootCauseCode: input.rootCauseCode,
-        inventoryImpactQty: input.inventoryImpactQty ?? null,
-        costImpactPaise: input.costImpactPaise ?? null,
-      });
-    });
+    await this.step(
+      caller,
+      id,
+      input.expectedVersion,
+      'fulfilment.manage',
+      ['OPEN', 'IN_REVIEW'],
+      async (tx, e) => {
+        const evidence = [...new Set([...e.evidenceKeys, ...(input.evidenceKeys ?? [])])];
+        if (evidence.length > 12)
+          throw new ValidationError([
+            { path: 'body.evidenceKeys', message: 'at most 12 evidence files per exception' },
+          ]);
+        await this.repo.updateException(tx, id, {
+          status: 'PENDING_APPROVAL',
+          rootCauseCode: input.rootCauseCode,
+          correctiveAction: input.correctiveAction,
+          inventoryImpactQty: input.inventoryImpactQty ?? null,
+          costImpactPaise:
+            input.costImpactPaise === undefined || input.costImpactPaise === null
+              ? null
+              : BigInt(input.costImpactPaise),
+          evidenceKeys: evidence,
+          investigatedBy: caller.userId,
+          investigatedAt: new Date(),
+          assignedTo: e.assignedTo ?? caller.userId,
+        });
+        await this.audit(tx, caller, 'exception.investigated', id, {
+          rootCauseCode: input.rootCauseCode,
+          inventoryImpactQty: input.inventoryImpactQty ?? null,
+          costImpactPaise: input.costImpactPaise ?? null,
+        });
+      },
+    );
     return this.deps.fulfilmentExceptions.get(caller, id);
   }
 
   /** W15.05 approve → RESOLVED. The approver is neither the raiser nor the investigator. */
-  async approve(caller: Caller, id: string, input: { note?: string | null; expectedVersion: number }) {
-    await this.step(caller, id, input.expectedVersion, 'inventory.exception_approve', ['PENDING_APPROVAL'], async (tx, e) => {
-      if (caller.userId === e.reportedBy || caller.userId === e.investigatedBy)
-        throw new ForbiddenError('Someone else approves an exception you raised or investigated', {
-          details: { reason: 'SOD_VIOLATION' },
+  async approve(
+    caller: Caller,
+    id: string,
+    input: { note?: string | null; expectedVersion: number },
+  ) {
+    await this.step(
+      caller,
+      id,
+      input.expectedVersion,
+      'inventory.exception_approve',
+      ['PENDING_APPROVAL'],
+      async (tx, e) => {
+        if (caller.userId === e.reportedBy || caller.userId === e.investigatedBy)
+          throw new ForbiddenError(
+            'Someone else approves an exception you raised or investigated',
+            {
+              details: { reason: 'SOD_VIOLATION' },
+            },
+          );
+        const now = new Date();
+        await this.repo.updateException(tx, id, {
+          status: 'RESOLVED',
+          approvedBy: caller.userId,
+          approvedAt: now,
+          resolvedBy: caller.userId,
+          resolvedAt: now,
+          resolution: {
+            action: 'APPROVED',
+            rootCauseCode: e.rootCauseCode,
+            note: input.note ?? null,
+          },
         });
-      const now = new Date();
-      await this.repo.updateException(tx, id, {
-        status: 'RESOLVED',
-        approvedBy: caller.userId,
-        approvedAt: now,
-        resolvedBy: caller.userId,
-        resolvedAt: now,
-        resolution: { action: 'APPROVED', rootCauseCode: e.rootCauseCode, note: input.note ?? null },
-      });
-      await this.audit(tx, caller, 'exception.approved', id, { rootCauseCode: e.rootCauseCode }, input.note ?? null);
-      await this.deps.fulfilmentExceptions.afterResolved(tx, e);
-    });
+        await this.audit(
+          tx,
+          caller,
+          'exception.approved',
+          id,
+          { rootCauseCode: e.rootCauseCode },
+          input.note ?? null,
+        );
+        await this.deps.fulfilmentExceptions.afterResolved(tx, e);
+      },
+    );
     return this.deps.fulfilmentExceptions.get(caller, id);
   }
 
   /** W15.05 "Return for rework" → IN_REVIEW with the reason. */
   async sendBack(caller: Caller, id: string, input: { reason: string; expectedVersion: number }) {
-    await this.step(caller, id, input.expectedVersion, 'inventory.exception_approve', ['PENDING_APPROVAL'], async (tx) => {
-      await this.repo.updateException(tx, id, { status: 'IN_REVIEW' });
-      await this.audit(tx, caller, 'exception.returned', id, { status: 'IN_REVIEW' }, input.reason);
-    });
+    await this.step(
+      caller,
+      id,
+      input.expectedVersion,
+      'inventory.exception_approve',
+      ['PENDING_APPROVAL'],
+      async (tx) => {
+        await this.repo.updateException(tx, id, { status: 'IN_REVIEW' });
+        await this.audit(
+          tx,
+          caller,
+          'exception.returned',
+          id,
+          { status: 'IN_REVIEW' },
+          input.reason,
+        );
+      },
+    );
     return this.deps.fulfilmentExceptions.get(caller, id);
   }
 
   /** Raised in error → CANCELLED (terminal). A case awaiting approval is sent back first. */
   async cancel(caller: Caller, id: string, input: { reason: string; expectedVersion: number }) {
-    await this.step(caller, id, input.expectedVersion, 'fulfilment.manage', ['OPEN', 'IN_REVIEW'], async (tx) => {
-      await this.repo.updateException(tx, id, {
-        status: 'CANCELLED',
-        resolution: { action: 'CANCELLED', note: input.reason },
-      });
-      await this.audit(tx, caller, 'exception.cancelled', id, { status: 'CANCELLED' }, input.reason);
-    });
+    await this.step(
+      caller,
+      id,
+      input.expectedVersion,
+      'fulfilment.manage',
+      ['OPEN', 'IN_REVIEW'],
+      async (tx) => {
+        await this.repo.updateException(tx, id, {
+          status: 'CANCELLED',
+          resolution: { action: 'CANCELLED', note: input.reason },
+        });
+        await this.audit(
+          tx,
+          caller,
+          'exception.cancelled',
+          id,
+          { status: 'CANCELLED' },
+          input.reason,
+        );
+      },
+    );
     return this.deps.fulfilmentExceptions.get(caller, id);
   }
 
@@ -159,9 +258,18 @@ export class FulfilmentExceptionFlow {
   async escalate(caller: Caller, id: string, input: { reason: string; expectedVersion: number }) {
     await this.step(caller, id, input.expectedVersion, 'fulfilment.manage', OPEN, async (tx, e) => {
       if (e.escalationLevel >= MAX_LEVEL)
-        throw new ConflictError('Already at the top escalation level', { details: { reason: 'MAX_LEVEL' } });
+        throw new ConflictError('Already at the top escalation level', {
+          details: { reason: 'MAX_LEVEL' },
+        });
       await this.raiseLevel(tx, e, e.escalationLevel + 1, false, caller);
-      await this.audit(tx, caller, 'exception.escalated', id, { level: e.escalationLevel + 1 }, input.reason);
+      await this.audit(
+        tx,
+        caller,
+        'exception.escalated',
+        id,
+        { level: e.escalationLevel + 1 },
+        input.reason,
+      );
     });
     return this.deps.fulfilmentExceptions.get(caller, id);
   }
@@ -183,12 +291,21 @@ export class FulfilmentExceptionFlow {
           await this.deps.auditService.record(
             tx,
             { userId: null, ip: null, requestId: `ex-sla-${id}` },
-            { action: 'exception.escalated', targetType: 'exception', targetId: id, after: { level: 1, auto: true }, reason: 'SLA passed' },
+            {
+              action: 'exception.escalated',
+              targetType: 'exception',
+              targetId: id,
+              after: { level: 1, auto: true },
+              reason: 'SLA passed',
+            },
           );
           return 1;
         });
       } catch (err) {
-        this.deps.logger.warn({ err, exceptionId: id }, 'exception escalation failed; next sweep retries');
+        this.deps.logger.warn(
+          { err, exceptionId: id },
+          'exception escalation failed; next sweep retries',
+        );
       }
     return { checked: due.length, escalated };
   }
@@ -231,7 +348,17 @@ export class FulfilmentExceptionFlow {
         const id = `${type}:${severity}`;
         const r = byKey.get(id);
         return r === undefined
-          ? { id, type, typeLabel: TYPE_LABEL[type], severity, ownerPermission: 'fulfilment.manage', slaMinutes: hours[severity] * 60, escalationPermission: DEFAULT_ESCALATION, active: false, configured: false }
+          ? {
+              id,
+              type,
+              typeLabel: TYPE_LABEL[type],
+              severity,
+              ownerPermission: 'fulfilment.manage',
+              slaMinutes: hours[severity] * 60,
+              escalationPermission: DEFAULT_ESCALATION,
+              active: false,
+              configured: false,
+            }
           : { id, ...r, typeLabel: TYPE_LABEL[type], configured: true };
       }),
     );
@@ -242,12 +369,21 @@ export class FulfilmentExceptionFlow {
     caller: Caller,
     type: ExType,
     severity: Severity,
-    input: { ownerPermission: string; slaMinutes: number; escalationPermission: string; active: boolean; expectedVersion?: number },
+    input: {
+      ownerPermission: string;
+      slaMinutes: number;
+      escalationPermission: string;
+      active: boolean;
+      expectedVersion?: number;
+    },
   ) {
-    if (!caller.access.isGlobal('warehouse.configure')) throw new ForbiddenError('Exception SLA rules are set centrally');
+    if (!caller.access.isGlobal('warehouse.configure'))
+      throw new ForbiddenError('Exception SLA rules are set centrally');
     for (const k of ['ownerPermission', 'escalationPermission'] as const)
       if (!WAREHOUSE_PERMISSIONS.has(input[k]))
-        throw new ValidationError([{ path: `body.${k}`, message: 'is not a warehouse permission' }]);
+        throw new ValidationError([
+          { path: `body.${k}`, message: 'is not a warehouse permission' },
+        ]);
     // Open cases keep their due time: a rule only applies to cases raised after it is saved.
     return this.deps.runInTransaction(async (tx) => {
       const n = await this.repo.putExceptionRule(
@@ -264,11 +400,19 @@ export class FulfilmentExceptionFlow {
         input.expectedVersion,
       );
       if (n === 0)
-        throw new ConflictError('The rule changed; reload it', { details: { reason: 'VERSION_CONFLICT' } });
+        throw new ConflictError('The rule changed; reload it', {
+          details: { reason: 'VERSION_CONFLICT' },
+        });
       await this.deps.auditService.record(
         tx,
         { userId: caller.userId, ip: caller.ip, requestId: caller.requestId },
-        { action: 'exception_rule.saved', targetType: 'exception_rule', targetId: `${type}:${severity}`, after: { ...input }, reason: null },
+        {
+          action: 'exception_rule.saved',
+          targetType: 'exception_rule',
+          targetId: `${type}:${severity}`,
+          after: { ...input },
+          reason: null,
+        },
       );
       return this.repo.exceptionRule(type, severity, tx);
     });
@@ -278,10 +422,17 @@ export class FulfilmentExceptionFlow {
 
   async analysis(caller: Caller, f: { from: string; to: string; warehouseId?: string }) {
     const rows = await this.analysisRows(caller, f);
-    const sum = (k: 'raised' | 'open' | 'resolved' | 'resolvedOnTime' | 'cancelled' | 'impactQty') =>
-      rows.reduce((a, r) => a + r[k], 0);
-    const group = (key: (r: (typeof rows)[number]) => string | null, label: (r: (typeof rows)[number]) => string | null) => {
-      const m = new Map<string, { key: string | null; label: string | null; raised: number; costImpactPaise: bigint }>();
+    const sum = (
+      k: 'raised' | 'open' | 'resolved' | 'resolvedOnTime' | 'cancelled' | 'impactQty',
+    ) => rows.reduce((a, r) => a + r[k], 0);
+    const group = (
+      key: (r: (typeof rows)[number]) => string | null,
+      label: (r: (typeof rows)[number]) => string | null,
+    ) => {
+      const m = new Map<
+        string,
+        { key: string | null; label: string | null; raised: number; costImpactPaise: bigint }
+      >();
       for (const r of rows) {
         const k = key(r) ?? '';
         const g = m.get(k) ?? { key: key(r), label: label(r), raised: 0, costImpactPaise: 0n };
@@ -305,9 +456,18 @@ export class FulfilmentExceptionFlow {
         impactQty: sum('impactQty'),
         costImpactPaise: Number(rows.reduce((a, r) => a + r.costImpactPaise, 0n)),
       },
-      byType: group((r) => r.type, (r) => r.type),
-      byRootCause: group((r) => r.rootCauseCode, (r) => r.rootCauseCode ?? 'Not investigated'),
-      byVendor: group((r) => r.vendorId, (r) => r.vendorName ?? (r.vendorId === null ? 'No vendor' : null)),
+      byType: group(
+        (r) => r.type,
+        (r) => r.type,
+      ),
+      byRootCause: group(
+        (r) => r.rootCauseCode,
+        (r) => r.rootCauseCode ?? 'Not investigated',
+      ),
+      byVendor: group(
+        (r) => r.vendorId,
+        (r) => r.vendorName ?? (r.vendorId === null ? 'No vendor' : null),
+      ),
     };
   }
 
@@ -334,16 +494,32 @@ export class FulfilmentExceptionFlow {
 
   // ── helpers ──
 
-  private async analysisRows(caller: Caller, f: { from: string; to: string; warehouseId?: string }) {
+  private async analysisRows(
+    caller: Caller,
+    f: { from: string; to: string; warehouseId?: string },
+  ) {
     if (f.warehouseId !== undefined) caller.access.require('fulfilment.view', f.warehouseId);
     const from = istStart(f.from);
     const to = new Date(istStart(f.to).getTime() + 86_400_000);
     if (to <= from || to.getTime() - from.getTime() > MAX_RANGE_DAYS * 86_400_000)
-      throw new ValidationError([{ path: 'query.to', message: `range is 1–${String(MAX_RANGE_DAYS)} days` }]);
-    return this.deps.fulfilmentReadRepository.exceptionAnalysis(caller.access.scope('fulfilment.view'), f.warehouseId, from, to);
+      throw new ValidationError([
+        { path: 'query.to', message: `range is 1–${String(MAX_RANGE_DAYS)} days` },
+      ]);
+    return this.deps.fulfilmentReadRepository.exceptionAnalysis(
+      caller.access.scope('fulfilment.view'),
+      f.warehouseId,
+      from,
+      to,
+    );
   }
 
-  private async raiseLevel(tx: Tx, e: ExceptionRow, level: number, auto: boolean, caller: Caller | null) {
+  private async raiseLevel(
+    tx: Tx,
+    e: ExceptionRow,
+    level: number,
+    auto: boolean,
+    caller: Caller | null,
+  ) {
     const rule = await this.repo.exceptionRule(e.type, e.severity, tx);
     const now = new Date();
     await this.repo.updateException(tx, e.id, { escalationLevel: level, escalatedAt: now });
@@ -369,7 +545,8 @@ export class FulfilmentExceptionFlow {
   /** 404 when the case is not visible, 403 without `key` at its warehouse. */
   private async visible(caller: Caller, id: string, key: string) {
     const e = await this.repo.exception(id);
-    if (e === null || !caller.access.can('fulfilment.view', e.warehouseId)) throw new NotFoundError('Exception');
+    if (e === null || !caller.access.can('fulfilment.view', e.warehouseId))
+      throw new NotFoundError('Exception');
     caller.access.require(key, e.warehouseId);
     return e;
   }
@@ -398,7 +575,14 @@ export class FulfilmentExceptionFlow {
     });
   }
 
-  private audit(tx: Tx, caller: Caller, action: string, id: string, after: Record<string, unknown>, reason: string | null = null) {
+  private audit(
+    tx: Tx,
+    caller: Caller,
+    action: string,
+    id: string,
+    after: Record<string, unknown>,
+    reason: string | null = null,
+  ) {
     return this.deps.auditService.record(
       tx,
       { userId: caller.userId, ip: caller.ip, requestId: caller.requestId },

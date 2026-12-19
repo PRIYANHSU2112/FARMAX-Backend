@@ -19,8 +19,16 @@ import type {
 
 type Deps = Pick<
   Cradle,
-  'membershipRepository' | 'membershipProgramsService' | 'runInTransaction' | 'settingsService'
+  | 'membershipRepository'
+  | 'membershipProgramsService'
+  | 'runInTransaction'
+  | 'settingsService'
+  | 'loyaltyClient'
 >;
+
+const ORPHAN_AGE_MS = 30 * 60_000;
+const ORPHAN_BATCH = 100;
+const CLOSED_ORDERS = new Set(['FAILED', 'REJECTED', 'CANCELLED']);
 
 type Tier = ProgramRow['tiers'][number];
 type BenefitRow = Tier['benefits'][number];
@@ -45,8 +53,9 @@ const OFF: MemberBenefitsView = {
 
 /**
  * D-72: the benefits owner services apply (order-service checkout, vet-service consults) and the
- * quantity allowances (free tele-consults) counted in `membership_benefit_uses`. A use is keyed by
- * the owner's record (`refId`), so repeats are idempotent and a released use can come back.
+ * quantity allowances (free tele-consults, D-80 free deliveries) counted in
+ * `membership_benefit_uses`. A use is keyed by the owner's record (`refId`), so repeats are
+ * idempotent and a released use can come back.
  */
 export class MembershipBenefitsService {
   constructor(private readonly deps: Deps) {}
@@ -70,12 +79,23 @@ export class MembershipBenefitsService {
     };
   }
 
-  private async usageOf(userId: string, h: Held, now: Date, tx?: Tx): Promise<UsageItem[]> {
+  private async usageOf(
+    userId: string,
+    h: Held,
+    now: Date,
+    exceptRefId?: string,
+  ): Promise<UsageItem[]> {
     const items: UsageItem[] = [];
     for (const b of h.benefits) {
       if (!QUANTITY_BENEFITS.has(b.type) || b.quantity === null) continue;
       const p = periodOf(b.period, now, h.account?.validUntil ?? null);
-      const used = await this.deps.membershipRepository.countActiveUses(userId, b.type, p.key, tx);
+      const used = await this.deps.membershipRepository.countActiveUses(
+        userId,
+        b.type,
+        p.key,
+        undefined,
+        exceptRefId,
+      );
       items.push({
         type: b.type,
         quantity: b.quantity,
@@ -94,8 +114,15 @@ export class MembershipBenefitsService {
     return h === null ? [] : this.usageOf(userId, h, now);
   }
 
-  /** GET /internal/membership/benefits/:userId. */
-  async forUser(userId: string, now = new Date()): Promise<MemberBenefitsView> {
+  /**
+   * GET /internal/membership/benefits/:userId. `exceptRefId` = the caller's own record: a checkout
+   * retried after a crash must see the same allowance as its first try (D-80).
+   */
+  async forUser(
+    userId: string,
+    exceptRefId?: string,
+    now = new Date(),
+  ): Promise<MemberBenefitsView> {
     const h = await this.held(userId);
     if (h === null) return OFF;
     return {
@@ -111,14 +138,20 @@ export class MembershipBenefitsService {
         quantity: b.quantity,
         period: b.period,
         minOrderPaise: b.minOrderPaise === null ? null : Number(b.minOrderPaise),
+        amountPaise: b.amountPaise === null ? null : Number(b.amountPaise),
+        deliveryMode: b.deliveryMode,
+        maxWeightGrams: b.maxWeightGrams,
+        maxDistanceKm: b.maxDistanceKm,
+        coldPercentBp: b.coldPercentBp,
+        afterQuotaPercentBp: b.afterQuotaPercentBp,
       })),
-      usage: await this.usageOf(userId, h, now),
+      usage: await this.usageOf(userId, h, now, exceptRefId),
     };
   }
 
   /**
-   * Use one allowance for `refId` (a consultation). Same refId ACTIVE → the same answer; RELEASED →
-   * ACTIVE again only if the current period still has room. Serialised per user.
+   * Use one allowance for `refId` (a consultation, an order). Same refId ACTIVE → the same answer;
+   * RELEASED → ACTIVE again only if the current period still has room. Serialised per user.
    */
   async consume(
     input: { userId: string; type: BenefitType; refId: string },
@@ -158,14 +191,46 @@ export class MembershipBenefitsService {
     });
   }
 
-  /** Give one use back (cancelled / expired consult). Idempotent; unknown refId → false. */
-  async release(input: { type: BenefitType; refId: string }): Promise<{ released: boolean }> {
+  /** Give one use back (cancelled / expired consult, order). Idempotent; unknown refId → false. */
+  async release(
+    input: { type: BenefitType; refId: string },
+    tx?: Tx,
+  ): Promise<{ released: boolean }> {
     return {
       released: await this.deps.membershipRepository.releaseUse(
         input.type,
         input.refId,
         new Date(),
+        tx,
       ),
     };
+  }
+
+  /**
+   * D-80 backup (job, every 15 min): a checkout that crashed after `consume` leaves a delivery use
+   * without an order. Uses older than 30 min are checked once with order-service: no order, or a
+   * closed one → given back; a live one → verified (its later cancel releases it by event).
+   */
+  async releaseOrphanDeliveries(now = new Date()): Promise<{ checked: number; released: number }> {
+    const { membershipRepository: repo, loyaltyClient } = this.deps;
+    const uses = await repo.unverifiedDeliveryUses(
+      new Date(now.getTime() - ORPHAN_AGE_MS),
+      ORPHAN_BATCH,
+    );
+    if (uses.length === 0) return { checked: 0, released: 0 };
+    const statuses = await loyaltyClient.orderStatuses(uses.map((u) => u.refId));
+    const live = uses.filter((u) => {
+      const status = statuses.get(u.refId);
+      return status !== undefined && !CLOSED_ORDERS.has(status);
+    });
+    const orphans = uses.filter((u) => !live.includes(u));
+    let released = 0;
+    for (const u of orphans)
+      if ((await this.release({ type: 'FREE_FREIGHT', refId: u.refId })).released) released += 1;
+    await repo.verifyDeliveryUses(
+      live.map((u) => u.refId),
+      now,
+    );
+    return { checked: uses.length, released };
   }
 }

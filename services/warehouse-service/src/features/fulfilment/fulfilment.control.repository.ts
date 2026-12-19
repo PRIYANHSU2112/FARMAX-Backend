@@ -90,8 +90,9 @@ export class FulfilmentControlRepository {
 
   /** Shipments of the order with an open SHORTAGE (their invoice waits for the resolution). */
   async openShortages(orderId: string): Promise<Set<string>> {
-    const rows = await withPrismaErrors(() =>
-      this.db.$queryRaw<{ id: string }[]>`
+    const rows = await withPrismaErrors(
+      () =>
+        this.db.$queryRaw<{ id: string }[]>`
         SELECT DISTINCT "shipmentId"::text AS id FROM "warehouse_exceptions"
         WHERE "orderId" = ${orderId}::uuid AND "shipmentId" IS NOT NULL
           AND "type" = 'SHORTAGE' AND "status" IN ('OPEN','IN_REVIEW','PENDING_APPROVAL')`,
@@ -106,8 +107,9 @@ export class FulfilmentControlRepository {
 
   /** Sweep (b): orders with a shipment dirty since before `olderThan` (no error, no open SHORTAGE). */
   dirtyOrders(olderThan: Date, limit: number) {
-    return withPrismaErrors(() =>
-      this.db.$queryRaw<{ orderId: string; dirtyAt: Date }[]>`
+    return withPrismaErrors(
+      () =>
+        this.db.$queryRaw<{ orderId: string; dirtyAt: Date }[]>`
         SELECT s."orderId"::text AS "orderId", min(s."invoiceDirtyAt") AS "dirtyAt"
         FROM "warehouse_shipments" s
         WHERE s."invoiceDirtyAt" IS NOT NULL AND s."invoiceDirtyAt" < ${olderThan}
@@ -137,8 +139,9 @@ export class FulfilmentControlRepository {
    * no pending reallocation, no open SHORTAGE: the post-release job was lost.
    */
   stuckReleased(olderThan: Date, limit: number) {
-    return withPrismaErrors(() =>
-      this.db.$queryRaw<{ id: string; warehouseId: string; version: number }[]>`
+    return withPrismaErrors(
+      () =>
+        this.db.$queryRaw<{ id: string; warehouseId: string; version: number }[]>`
         SELECT s."id"::text AS id, s."warehouseId"::text AS "warehouseId", s."version"
         FROM "warehouse_shipments" s JOIN "warehouse_orders" o ON o."orderId" = s."orderId"
         WHERE s."status" = 'RELEASED' AND s."holdActive" = false AND s."releasedAt" < ${olderThan}
@@ -153,9 +156,15 @@ export class FulfilmentControlRepository {
   // ── 05.01 control summary ──
 
   /** Orders received + auto-allocated over [from, to] (IST days, daily counters). */
-  async dailyTotals(scope: WarehouseScope, warehouseId: string | undefined, from: string, to: string) {
-    const [r] = await withPrismaErrors(() =>
-      this.db.$queryRaw<{ received: number; autoAllocated: number }[]>`
+  async dailyTotals(
+    scope: WarehouseScope,
+    warehouseId: string | undefined,
+    from: string,
+    to: string,
+  ) {
+    const [r] = await withPrismaErrors(
+      () =>
+        this.db.$queryRaw<{ received: number; autoAllocated: number }[]>`
         SELECT coalesce(sum("received"), 0)::int AS received,
                coalesce(sum("autoAllocated"), 0)::int AS "autoAllocated"
         FROM "warehouse_fulfilment_daily"
@@ -166,8 +175,9 @@ export class FulfilmentControlRepository {
 
   /** Live: ready to pick (ALLOCATED + ASSIGNED) and open shipments due before `dueBy`. */
   async liveCounts(scope: WarehouseScope, warehouseId: string | undefined, dueBy: Date) {
-    const [r] = await withPrismaErrors(() =>
-      this.db.$queryRaw<{ readyToPick: number; dueToday: number }[]>`
+    const [r] = await withPrismaErrors(
+      () =>
+        this.db.$queryRaw<{ readyToPick: number; dueToday: number }[]>`
         SELECT count(*) FILTER (WHERE "status" IN ('ALLOCATED','ASSIGNED'))::int AS "readyToPick",
                count(*) FILTER (WHERE "slaDueAt" < ${dueBy})::int AS "dueToday"
         FROM "warehouse_shipments"
@@ -178,8 +188,9 @@ export class FulfilmentControlRepository {
 
   /** "Orders needing action": released / allocated shipments without a picker, most urgent first. */
   needsAction(scope: WarehouseScope, warehouseId: string | undefined, limit: number) {
-    return withPrismaErrors(() =>
-      this.db.$queryRaw<NeedsActionRow[]>`
+    return withPrismaErrors(
+      () =>
+        this.db.$queryRaw<NeedsActionRow[]>`
         SELECT s."id"::text AS "shipmentId", s."shipmentNo", s."orderId"::text AS "orderId",
                o."orderNo", o."customerName", s."status"::text AS status, s."holdActive",
                s."invoiceError", o."complianceStatus"::text AS "complianceStatus", s."slaDueAt",
@@ -192,8 +203,9 @@ export class FulfilmentControlRepository {
 
   /** The newest ALLOCATED shipment (auto pick plan waiting for a picker). */
   async latestAllocated(scope: WarehouseScope, warehouseId: string | undefined) {
-    const [r] = await withPrismaErrors(() =>
-      this.db.$queryRaw<{ id: string }[]>`
+    const [r] = await withPrismaErrors(
+      () =>
+        this.db.$queryRaw<{ id: string }[]>`
         SELECT "id"::text AS id FROM "warehouse_shipments"
         WHERE "status" = 'ALLOCATED' ${inScope('"warehouseId"', scope, warehouseId)}
         ORDER BY "allocatedAt" DESC NULLS LAST, "id" DESC LIMIT 1`,
@@ -227,8 +239,9 @@ export class FulfilmentControlRepository {
       after === null
         ? Prisma.empty
         : Prisma.sql`AND (${key}, s."id") > (coalesce(${after[0]}::timestamp, 'infinity'::timestamp), ${after[1]}::uuid)`;
-    return withPrismaErrors(() =>
-      this.db.$queryRaw<OpsRow[]>`
+    return withPrismaErrors(
+      () =>
+        this.db.$queryRaw<OpsRow[]>`
         SELECT s."id"::text AS "shipmentId", s."shipmentNo", s."orderId"::text AS "orderId",
                o."orderNo", o."customerName", s."status"::text AS status, s."priority"::text AS priority,
                s."value"::text AS value, s."unitCount" AS units, s."slaDueAt", s."atRisk"
@@ -241,8 +254,9 @@ export class FulfilmentControlRepository {
   /** Tab counts of the operations list. */
   async opsCounts(scope: WarehouseScope, warehouseId: string | undefined, highValue: string) {
     const now = new Date();
-    const [r] = await withPrismaErrors(() =>
-      this.db.$queryRaw<{ all: number; priority: number; highValue: number; delayed: number }[]>`
+    const [r] = await withPrismaErrors(
+      () =>
+        this.db.$queryRaw<{ all: number; priority: number; highValue: number; delayed: number }[]>`
         SELECT count(*)::int AS "all",
                count(*) FILTER (WHERE "priority" = 'PRIORITY')::int AS priority,
                count(*) FILTER (WHERE "value" >= ${highValue}::numeric)::int AS "highValue",

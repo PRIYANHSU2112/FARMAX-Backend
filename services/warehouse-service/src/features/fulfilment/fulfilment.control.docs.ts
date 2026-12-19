@@ -5,7 +5,10 @@ import { wmsDoc } from '../../docs/shared.js';
 export const CONTROL_AREA = 'Fulfilment control';
 
 const any = Joi.object().unknown(true);
-const reason = Joi.object({ code: Joi.string().example('ASSIGN'), label: Joi.string().example('Assign a picker') });
+const reason = Joi.object({
+  code: Joi.string().example('ASSIGN'),
+  label: Joi.string().example('Assign a picker'),
+});
 const step = Joi.object({
   step: Joi.number().integer().example(1),
   key: Joi.string().example('PREFERRED_NODE'),
@@ -22,7 +25,12 @@ const lot = Joi.object({
   imageUrl: Joi.string().allow(null),
   qty: Joi.number().integer().example(4),
   picked: Joi.number().integer().example(0),
-  bin: Joi.object({ id: Joi.string(), code: Joi.string().allow(null).example('C-02-03'), zone: Joi.string().allow(null), rack: Joi.string().allow(null) }).allow(null),
+  bin: Joi.object({
+    id: Joi.string(),
+    code: Joi.string().allow(null).example('C-02-03'),
+    zone: Joi.string().allow(null),
+    rack: Joi.string().allow(null),
+  }).allow(null),
   pallet: Joi.string().allow(null).example('PLT-2612-0007'),
   batchId: Joi.string(),
   batchNo: Joi.string().allow(null).example('LB2611A'),
@@ -42,7 +50,11 @@ const plan = Joi.object({
   deliveryType: Joi.string().example('STANDARD'),
   order: any,
   warehouse: Joi.object({ id: Joi.string(), code: Joi.string(), name: Joi.string() }).allow(null),
-  suggestedPicker: Joi.object({ userId: Joi.string(), name: Joi.string().allow(null), openTasks: Joi.number().integer() }).allow(null),
+  suggestedPicker: Joi.object({
+    userId: Joi.string(),
+    name: Joi.string().allow(null),
+    openTasks: Joi.number().integer(),
+  }).allow(null),
   packs: Joi.number().integer().example(12),
   lines: Joi.array().items(lot),
   actions: Joi.object({ assign: Joi.boolean() }),
@@ -102,7 +114,9 @@ export const documents = Joi.object({
     validUntil: Joi.string().allow(null),
   }),
   lrCopy: docRef.allow(null),
-  references: Joi.array().items(docRef).description('Every entry, newest first (cancelled ones too).'),
+  references: Joi.array()
+    .items(docRef)
+    .description('Every entry, newest first (cancelled ones too).'),
 });
 const opsRow = Joi.object({
   shipmentId: Joi.string(),
@@ -120,11 +134,13 @@ const opsRow = Joi.object({
   delayed: Joi.boolean(),
 });
 
-const SCOPE = '`warehouseId` limits to one warehouse (404 outside scope); without it, every warehouse in scope.';
+const SCOPE =
+  '`warehouseId` limits to one warehouse (404 outside scope); without it, every warehouse in scope.';
 
 /** D-75 fulfilment control (05.01, 05.04, 05.06, 05.07, 05.20). */
 export const controlDocs = (aud: 'panel' | 'admin') => {
-  const d = (s: string, p: string, o: Parameters<typeof wmsDoc>[4] = {}) => wmsDoc(aud, CONTROL_AREA, s, p, o);
+  const d = (s: string, p: string, o: Parameters<typeof wmsDoc>[4] = {}) =>
+    wmsDoc(aud, CONTROL_AREA, s, p, o);
   return {
     summary: d('05.01 control overview', 'fulfilment.view', {
       data: Joi.object({
@@ -176,7 +192,10 @@ export const controlDocs = (aud: 'panel' | 'admin') => {
       errors: [404, 409, 422],
       description:
         'Accepts the auto plan: PICK_PACK task + ASSIGNED, `warehouseConfirmedAt/By` stamped, the picker notified (warehouse.user_notice.v1). `assigneeUserId` defaults to the suggested picker; it must be an active member (422 NOT_A_MEMBER / NO_PICKER). One task under concurrent calls (409 ALREADY_ASSIGNED / NOT_ALLOCATED). `Idempotency-Key` replays the first answer for 24 h.',
-      requestExample: { assigneeUserId: '019a0000-0000-7000-8000-000000000001', priority: 'PRIORITY' },
+      requestExample: {
+        assigneeUserId: '019a0000-0000-7000-8000-000000000001',
+        priority: 'PRIORITY',
+      },
     }),
     opsOrders: d('05.20 priority orders', 'fulfilment.view', {
       paginated: true,

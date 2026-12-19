@@ -40,6 +40,23 @@ const reservationSchema = Joi.object({
       heldQty: Joi.number().integer().description('Units held now (0 unless ACTIVE / COMMITTED)'),
     }),
   ),
+  plannedShipments: Joi.array()
+    .items(
+      Joi.object({
+        warehouseId: Joi.string().guid(),
+        temperatureGroup: Joi.string().valid('NORMAL', 'COLD'),
+        roadKm: Joi.number().allow(null),
+        deliveryDays: Joi.number().integer().allow(null),
+        costPaise: Joi.number()
+          .integer()
+          .allow(null)
+          .description("FarmX's delivery cost (staff only); null = no rates or lane"),
+        lines: Joi.array().items(
+          Joi.object({ variantId: Joi.string().guid(), qty: Joi.number().integer() }),
+        ),
+      }),
+    )
+    .description('D-80: one shipment per warehouse and temperature group, as planned at checkout'),
 }).meta({ className: 'StockReservation' });
 
 const example = {
@@ -75,6 +92,24 @@ const example = {
       releasedQty: 0,
       issuedQty: 0,
       heldQty: 7,
+    },
+  ],
+  plannedShipments: [
+    {
+      warehouseId: IDS.warehouse,
+      temperatureGroup: 'NORMAL',
+      roadKm: 25,
+      deliveryDays: 2,
+      costPaise: 15000,
+      lines: [{ variantId: IDS.variant, qty: 5 }],
+    },
+    {
+      warehouseId: IDS.depot,
+      temperatureGroup: 'NORMAL',
+      roadKm: 120,
+      deliveryDays: 3,
+      costPaise: 29900,
+      lines: [{ variantId: IDS.variant, qty: 7 }],
     },
   ],
 };

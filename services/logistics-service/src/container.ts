@@ -11,6 +11,7 @@ import { EventsRuntime } from './adapters/events.js';
 import { JobsRuntime } from './adapters/jobs.js';
 import { MediaClient } from './adapters/media-client.js';
 import { PiiCrypto } from './adapters/pii-crypto.js';
+import { OrderClient } from './adapters/order-client.js';
 import { PaymentClient } from './adapters/payment-client.js';
 import { IfscClient } from './adapters/ifsc-client.js';
 import { WeatherClient } from './adapters/weather-client.js';
@@ -33,6 +34,8 @@ declare module '@fastify/awilix' {
     warehouseClient: WarehouseClient;
     /** payment-service: fund accounts + payouts (D-67 Phase 6). */
     paymentClient: PaymentClient;
+    /** order-service: delivery fees for trip costing (D-80 P8). */
+    orderClient: OrderClient;
     /** Home weather card (Open-Meteo, cached per grid cell). */
     weatherClient: WeatherClient;
     /** Bank + branch names of an IFSC (driver bank form). */
@@ -70,7 +73,9 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
       .disposer(async (client) => {
         await client.quit();
       }),
-    cache: asFunction(({ redis, logger: log }: Cradle) => createCache(redis, { logger: log })).singleton(),
+    cache: asFunction(({ redis, logger: log }: Cradle) =>
+      createCache(redis, { logger: log }),
+    ).singleton(),
     accessClient: asFunction(
       (cradle: Cradle) =>
         new AccessClient({
@@ -87,6 +92,9 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     ).singleton(),
     paymentClient: asFunction(
       (cradle: Cradle) => new PaymentClient({ config: cradle.config }),
+    ).singleton(),
+    orderClient: asFunction(
+      (cradle: Cradle) => new OrderClient({ config: cradle.config }),
     ).singleton(),
     ifscClient: asFunction(
       (cradle: Cradle) =>

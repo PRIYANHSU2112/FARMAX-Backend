@@ -92,6 +92,7 @@ export function buildSnapshot(
       coldCapable: t.coldCapable,
       isCourier: t.isCourier,
       warehouseIds: t.warehouseIds.length === 0 ? null : [...t.warehouseIds],
+      minDrops: t.minDrops,
     })),
     cards: cards.map((c) => ({
       vehicleCode: c.vehicleCode,

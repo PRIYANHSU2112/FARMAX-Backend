@@ -25,6 +25,8 @@ export const createRateCardBody = {
     perFailedStopPaise: PAISE.required(),
     perTransferDropPaise: PAISE.default(0),
     assetLossPaise: PAISE.default(0),
+    waitingFreeMin: Joi.number().integer().min(0).max(480).default(20),
+    waitingPerHourPaise: PAISE.default(0),
     effectiveFrom: DATE.required(),
     effectiveUntil: DATE,
   }),

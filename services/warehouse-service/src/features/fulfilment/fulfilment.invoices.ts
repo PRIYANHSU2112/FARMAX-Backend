@@ -50,6 +50,7 @@ export class FulfilmentInvoices {
       | 'config'
       | 'logger'
       | 'fulfilmentHandover'
+      | 'warehousesService'
     >,
   ) {}
 
@@ -88,7 +89,8 @@ export class FulfilmentInvoices {
         this.repo.openShortages(orderId),
       ]);
       const work = all.filter(
-        (s) => !s.holdActive && !shortages.has(s.id) && refused.get(s.id)?.hash !== plannedHash(s.lines),
+        (s) =>
+          !s.holdActive && !shortages.has(s.id) && refused.get(s.id)?.hash !== plannedHash(s.lines),
       );
       if (work.length === 0) break;
       let changed = false;
@@ -116,14 +118,22 @@ export class FulfilmentInvoices {
 
   /** One shipment: issue (or confirm) its planned-lines invoice and settle the flag. */
   private async one(s: InvoiceCandidate): Promise<Outcome> {
-    if ((await this.deps.fulfilmentSettings.get('fulfilment.invoiceAt', s.warehouseId)) === 'GATE_OUT')
+    if (
+      (await this.deps.fulfilmentSettings.get('fulfilment.invoiceAt', s.warehouseId)) === 'GATE_OUT'
+    )
       return this.settle(s.id, null);
     const lines = invoiceLinesPlanned(s.lines);
     if (lines === null) return { hash: 'NO_ORDER_LINE', message: NO_ORDER_LINE };
     const hash = invoiceLinesHash(lines);
     // Nothing billable, or the cached invoice already bills these lines.
-    if (lines.length === 0 || (hash === s.invoiceHash && s.invoiceDocNo !== null)) return this.settle(s.id, hash);
-    const r = await this.deps.orderClient.issueShipmentInvoice(s.orderId, s.id, { lines, linesHash: hash, by: null });
+    if (lines.length === 0 || (hash === s.invoiceHash && s.invoiceDocNo !== null))
+      return this.settle(s.id, hash);
+    const r = await this.deps.orderClient.issueShipmentInvoice(s.orderId, s.id, {
+      lines,
+      linesHash: hash,
+      by: null,
+      shipFrom: await this.deps.warehousesService.shipFrom(s.warehouseId),
+    });
     if (!r.ok) {
       const reason = (r.conflict.details as { reason?: string } | null)?.reason;
       // The goods left meanwhile: gate-out owns that invoice.
@@ -149,7 +159,9 @@ export class FulfilmentInvoices {
           cur,
           'INVOICE_ISSUED',
           SYSTEM_ACTOR,
-          inv.voidedDocNo === null ? inv.docNo : `${inv.docNo} (replaces ${inv.voidedDocNo}, credit note issued)`,
+          inv.voidedDocNo === null
+            ? inv.docNo
+            : `${inv.docNo} (replaces ${inv.voidedDocNo}, credit note issued)`,
         );
       return same ? 'DONE' : 'CHANGED';
     });
@@ -160,8 +172,13 @@ export class FulfilmentInvoices {
     return this.deps.runInTransaction(async (tx) => {
       const cur = await this.deps.fulfilmentRepository.lockShipment(tx, id);
       if (!cur?.invoiceDirtyAt) return 'DONE';
-      if (hash !== null && INVOICEABLE.includes(cur.status) && plannedHash(cur.lines) !== hash) return 'CHANGED';
-      await this.repo.setInvoice(tx, id, { invoiceDirtyAt: null, invoiceError: null, invoiceErrorAt: null });
+      if (hash !== null && INVOICEABLE.includes(cur.status) && plannedHash(cur.lines) !== hash)
+        return 'CHANGED';
+      await this.repo.setInvoice(tx, id, {
+        invoiceDirtyAt: null,
+        invoiceError: null,
+        invoiceErrorAt: null,
+      });
       return 'DONE';
     });
   }
@@ -189,7 +206,10 @@ export class FulfilmentInvoices {
         throw new ConflictError(`A ${s.status} shipment is not invoiced at confirmation`, {
           details: { reason: 'INVALID_STATE', status: s.status },
         });
-      if ((await this.deps.fulfilmentSettings.get('fulfilment.invoiceAt', s.warehouseId)) === 'GATE_OUT')
+      if (
+        (await this.deps.fulfilmentSettings.get('fulfilment.invoiceAt', s.warehouseId)) ===
+        'GATE_OUT'
+      )
         throw new ConflictError('This warehouse invoices at gate-out', {
           details: { reason: 'INVOICE_AT_GATE_OUT' },
         });
@@ -294,17 +314,15 @@ export class FulfilmentInvoices {
       {
         types: ['INVOICE'],
         candidates: async () =>
-          (await this.repo.invoiceErrors(2_000)).map(
-            (s): AlertCandidate => ({
-              warehouseId: s.warehouseId,
-              type: 'INVOICE',
-              severity: 'HIGH',
-              dedupeKey: `INVOICE:${s.id}`,
-              subject: { kind: 'SHIPMENT', id: s.id, label: s.shipmentNo },
-              detail: s.invoiceError ?? 'Invoice refused',
-              action: { label: 'Retry invoice', kind: 'INVOICE', refId: s.id },
-            }),
-          ),
+          (await this.repo.invoiceErrors(2_000)).map((s): AlertCandidate => ({
+            warehouseId: s.warehouseId,
+            type: 'INVOICE',
+            severity: 'HIGH',
+            dedupeKey: `INVOICE:${s.id}`,
+            subject: { kind: 'SHIPMENT', id: s.id, label: s.shipmentNo },
+            detail: s.invoiceError ?? 'Invoice refused',
+            action: { label: 'Retry invoice', kind: 'INVOICE', refId: s.id },
+          })),
       },
     ];
   }

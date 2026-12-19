@@ -137,6 +137,13 @@ export class FakeLoyalty {
     return this.pages[i] ?? { facts: [], nextCursor: null };
   }
 
+  /** D-80: order id → status, as order-service would answer (unknown ids absent). */
+  readonly statuses = new Map<string, string>();
+  async orderStatuses(ids: readonly string[]) {
+    await this.up();
+    return new Map([...this.statuses].filter(([id]) => ids.includes(id)));
+  }
+
   async orderHistory(userId: string) {
     await this.up();
     return { openOrPastOrders: this.orders.get(userId) ?? 0, firstPlacedAt: null };

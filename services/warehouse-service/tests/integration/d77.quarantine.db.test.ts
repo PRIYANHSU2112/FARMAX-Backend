@@ -308,6 +308,66 @@ describe.skipIf(DB_URL === undefined)('D-77 W14 quarantine (Postgres)', () => {
     expect(charges).toEqual([expect.objectContaining({ vendorId, amountPaise: '300000', qty: 6, kind: 'WRITE_OFF' })]);
   });
 
+  it('D-79 P11 damage incident from a hold: raise (×5 race) → vendor choice → carry out; cancel; FarmX stock refused', async () => {
+    const raiser = staff([...BASE, 'inventory.exception_raise', 'inventory.write_off']);
+    const onHold = async (batchId: string | undefined) =>
+      data<Hold>(await call(app, 'POST', '/wms/quarantine/holds', maker, { warehouseId: W, batchId, qty: 1, reasonCode: 'DAMAGE', notes: 'Torn bag at the rack' })).id;
+    const raise = (sourceId: string) =>
+      call(app, 'POST', '/wms/stock/damage-incidents', raiser, { sourceType: 'HOLD', sourceId, responsibility: 'VENDOR', returnFreight: 500, destructionFee: 200 }, { 'idempotency-key': randomUUID() });
+    interface Incident {
+      incidentId: string;
+      incidentNo: string;
+      status: string;
+      cancelled: boolean;
+      version: number;
+      dispositionNo: string | null;
+    }
+    const get = async (id: string) => {
+      const r = await call(app, 'GET', `/wms/stock/damage-incidents/${id}`, raiser);
+      expect(r.statusCode, r.body).toBe(200);
+      return data<Incident>(r);
+    };
+    const execute = (i: Incident, dispositionId: string) => call(app, 'POST', `/wms/dispositions/${i.incidentId}/execute`, raiser, { dispositionId, expectedVersion: i.version });
+
+    const source = await onHold(batch.D1);
+    const raised = await Promise.all(Array.from({ length: 5 }, () => raise(source)));
+    expect(raised.map((r) => r.statusCode), raised[0]?.body).toEqual([201, 201, 201, 201, 201]);
+    const ids = new Set(raised.map((r) => data<Incident>(r).incidentId));
+    expect(ids.size).toBe(1);
+    const [id = ''] = ids;
+    let i = await get(id);
+    expect(i).toMatchObject({ status: 'AWAITING_ELECTION', cancelled: false });
+    const listed = await call(app, 'GET', `/wms/stock/damage-incidents?warehouseId=${W}&status=AWAITING_ELECTION`, raiser);
+    expect(data<Incident[]>(listed).map((x) => x.incidentId)).toEqual([id]);
+    expect(errorOf(await execute(i, randomUUID())).details?.reason).toBe('NOT_CHOSEN');
+
+    await app.diContainer.resolve('vendorDamage').elect({ userId: randomUUID(), vendorId, ip: '127.0.0.1', requestId: 'it' }, id, { election: 'DESTROY' });
+    i = await get(id);
+    expect(i.status).toBe('DESTROY_CHOSEN');
+    const queue = await call(app, 'GET', `/wms/dispositions?warehouseId=${W}`, raiser);
+    expect(data<Incident[]>(queue).map((x) => x.incidentId)).toEqual([id]);
+    expect(errorOf(await execute(i, randomUUID())).details?.reason).toBe('DISPOSITION_NOT_DONE');
+    // The write-off of this batch posted with its certificate in the test above.
+    const wo = await db().wmsWriteOff.findFirstOrThrow({ where: { batchId: batch.D1, status: 'POSTED' } });
+    const done = await execute(i, wo.id);
+    expect(done.statusCode, done.body).toBe(200);
+    expect(data<Incident>(done)).toMatchObject({ status: 'CLOSED', dispositionNo: wo.woNo });
+
+    const second = data<Incident>(await raise(await onHold(batch.D1)));
+    const cancelled = await call(app, 'POST', `/wms/stock/damage-incidents/${second.incidentId}/cancel`, raiser, { reason: 'Raised on the wrong hold', expectedVersion: second.version });
+    expect(cancelled.statusCode, cancelled.body).toBe(200);
+    expect(data<Incident>(cancelled)).toMatchObject({ status: 'CLOSED', cancelled: true });
+
+    expect(errorOf(await raise(await onHold(batch.R1))).details?.reason).toBe('NOT_VENDOR_STOCK');
+    const events = (await outbox(app, 'warehouse.vendor_damage_changed.v1', W)).map((e) => [e.incidentId, e.change, e.status]);
+    expect(events).toEqual([
+      [id, 'RAISED', 'AWAITING_ELECTION'],
+      [id, 'EXECUTED', 'CLOSED'],
+      [second.incidentId, 'RAISED', 'AWAITING_ELECTION'],
+      [second.incidentId, 'CANCELLED', 'CANCELLED'],
+    ]);
+  });
+
   it('expired SOR stock → RTV (×5 race) → approve drafts a debit note → dispatch (×10 race) → close', async () => {
     await db().wmsBatch.update({ where: { id: batch.E1 }, data: { expiryDate: new Date('2026-01-01T00:00:00Z') } });
     await db().wmsStockPosition.updateMany({ where: { batchId: batch.E1 }, data: { expiryDate: new Date('2026-01-01T00:00:00Z') } });

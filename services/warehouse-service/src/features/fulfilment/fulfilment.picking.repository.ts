@@ -7,10 +7,16 @@ import type { WarehouseScope } from '../../middleware/access.js';
 
 const inScope = (col: string, scope: WarehouseScope, warehouseId?: string): Prisma.Sql => {
   if (warehouseId !== undefined) return Prisma.sql`AND ${Prisma.raw(col)} = ${warehouseId}::uuid`;
-  return scope === 'ALL' ? Prisma.empty : Prisma.sql`AND ${Prisma.raw(col)} = ANY(${[...scope]}::uuid[])`;
+  return scope === 'ALL'
+    ? Prisma.empty
+    : Prisma.sql`AND ${Prisma.raw(col)} = ANY(${[...scope]}::uuid[])`;
 };
 const whIn = (scope: WarehouseScope, warehouseId?: string) =>
-  warehouseId !== undefined ? { warehouseId } : scope === 'ALL' ? {} : { warehouseId: { in: [...scope] } };
+  warehouseId !== undefined
+    ? { warehouseId }
+    : scope === 'ALL'
+      ? {}
+      : { warehouseId: { in: [...scope] } };
 
 export type ShortPickRow = Prisma.WmsShortPickGetPayload<object>;
 export type WaveRow = Prisma.WmsPickBatchGetPayload<object>;
@@ -78,7 +84,10 @@ export class FulfilmentPickingRepository {
         ${r.detail === undefined || r.detail === null ? null : JSON.stringify(r.detail)}::jsonb)`;
   }
 
-  recentScans(scope: WarehouseScope, q: { warehouseId?: string; stage?: string; before?: [Date, string]; limit: number }) {
+  recentScans(
+    scope: WarehouseScope,
+    q: { warehouseId?: string; stage?: string; before?: [Date, string]; limit: number },
+  ) {
     return this.db.$queryRaw<
       {
         id: string;
@@ -109,7 +118,9 @@ export class FulfilmentPickingRepository {
       const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + i, 1));
       const to = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + i + 1, 1));
       const name = `warehouse_scan_logs_${from.toISOString().slice(0, 7).replace('-', '')}`;
-      const [hit] = await this.db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_class WHERE relname = ${name}`;
+      const [hit] = await this.db.$queryRaw<
+        { n: number }[]
+      >`SELECT count(*)::int AS n FROM pg_class WHERE relname = ${name}`;
       if ((hit?.n ?? 0) > 0) continue;
       await this.db.$executeRawUnsafe(
         `CREATE TABLE IF NOT EXISTS "${name}" PARTITION OF "warehouse_scan_logs" FOR VALUES FROM ('${from.toISOString()}') TO ('${to.toISOString()}')`,
@@ -145,19 +156,31 @@ export class FulfilmentPickingRepository {
     return this.shortPick(id, tx);
   }
 
-  updateShortPick(tx: Tx, id: string, data: Prisma.WmsShortPickUncheckedUpdateInput): Promise<ShortPickRow> {
+  updateShortPick(
+    tx: Tx,
+    id: string,
+    data: Prisma.WmsShortPickUncheckedUpdateInput,
+  ): Promise<ShortPickRow> {
     return tx.wmsShortPick.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
   }
 
   shortPicks(
     scope: WarehouseScope,
-    f: { warehouseId?: string; status?: string; shipmentId?: string; after: [string, string] | null; limit: number },
+    f: {
+      warehouseId?: string;
+      status?: string;
+      shipmentId?: string;
+      after: [string, string] | null;
+      limit: number;
+    },
   ): Promise<ShortPickRow[]> {
     return withPrismaErrors(() =>
       this.db.wmsShortPick.findMany({
         where: {
           ...whIn(scope, f.warehouseId),
-          ...(f.status === undefined || f.status === 'all' ? {} : { status: f.status as ShortPickRow['status'] }),
+          ...(f.status === undefined || f.status === 'all'
+            ? {}
+            : { status: f.status as ShortPickRow['status'] }),
           ...(f.shipmentId === undefined ? {} : { shipmentId: f.shipmentId }),
           ...(f.after === null
             ? {}
@@ -174,7 +197,11 @@ export class FulfilmentPickingRepository {
     );
   }
 
-  async countShortPicks(scope: WarehouseScope, warehouseId: string | undefined, status: 'OPEN'): Promise<number> {
+  async countShortPicks(
+    scope: WarehouseScope,
+    warehouseId: string | undefined,
+    status: 'OPEN',
+  ): Promise<number> {
     return this.db.wmsShortPick.count({ where: { ...whIn(scope, warehouseId), status } });
   }
 
@@ -184,7 +211,13 @@ export class FulfilmentPickingRepository {
 
   async openShortageOf(tx: Tx, shipmentId: string): Promise<boolean> {
     return (
-      (await tx.wmsException.count({ where: { shipmentId, type: 'SHORTAGE', status: { in: ['OPEN', 'IN_REVIEW', 'PENDING_APPROVAL'] } } })) > 0
+      (await tx.wmsException.count({
+        where: {
+          shipmentId,
+          type: 'SHORTAGE',
+          status: { in: ['OPEN', 'IN_REVIEW', 'PENDING_APPROVAL'] },
+        },
+      })) > 0
     );
   }
 
@@ -200,7 +233,10 @@ export class FulfilmentPickingRepository {
     if (shipmentIds.length === 0) return Promise.resolve([]);
     return withPrismaErrors(() =>
       (tx ?? this.db).wmsLotAllocation.findMany({
-        where: { shipmentId: { in: [...new Set(shipmentIds)] }, status: { in: ['ALLOCATED', 'PICKED'] } },
+        where: {
+          shipmentId: { in: [...new Set(shipmentIds)] },
+          status: { in: ['ALLOCATED', 'PICKED'] },
+        },
         orderBy: [{ shipmentId: 'asc' }, { lineNo: 'asc' }],
       }),
     );
@@ -208,7 +244,9 @@ export class FulfilmentPickingRepository {
 
   /** 06.02 by zone: open (unpicked) allocation lines per bin and shipment. */
   openByBin(scope: WarehouseScope, warehouseId?: string) {
-    return this.db.$queryRaw<{ binId: string | null; shipmentId: string; lines: number; units: number }[]>`
+    return this.db.$queryRaw<
+      { binId: string | null; shipmentId: string; lines: number; units: number }[]
+    >`
       SELECT a."binId"::text AS "binId", a."shipmentId"::text AS "shipmentId", count(*)::int AS lines,
         sum(a."qty" - a."pickedQty")::int AS units
       FROM "warehouse_lot_allocations" a
@@ -231,7 +269,10 @@ export class FulfilmentPickingRepository {
   // ── waves ──
 
   async waveStatus(tx: Tx | null, id: string): Promise<string | null> {
-    const w = await (tx ?? this.db).wmsPickBatch.findUnique({ where: { id }, select: { status: true, method: true } });
+    const w = await (tx ?? this.db).wmsPickBatch.findUnique({
+      where: { id },
+      select: { status: true, method: true },
+    });
     if (w === null) return null;
     return w.method === null ? null : w.status;
   }
@@ -270,7 +311,9 @@ export class FulfilmentPickingRepository {
         where: {
           method: { not: null },
           ...whIn(scope, f.warehouseId),
-          ...(f.status === undefined || f.status === 'all' ? {} : { status: f.status as WaveRow['status'] }),
+          ...(f.status === undefined || f.status === 'all'
+            ? {}
+            : { status: f.status as WaveRow['status'] }),
           ...(f.after === null
             ? {}
             : {
@@ -289,7 +332,9 @@ export class FulfilmentPickingRepository {
   /** Orders, units and picked units per wave (live tasks only). */
   waveTotals(waveIds: readonly string[]) {
     if (waveIds.length === 0) return Promise.resolve([]);
-    return this.db.$queryRaw<{ waveId: string; orders: number; units: number; picked: number; open: number }[]>`
+    return this.db.$queryRaw<
+      { waveId: string; orders: number; units: number; picked: number; open: number }[]
+    >`
       SELECT t."pickBatchId"::text AS "waveId", count(*)::int AS orders, sum(s."unitCount")::int AS units,
         COALESCE(sum(ln.picked), 0)::int AS picked,
         count(*) FILTER (WHERE s."status" IN ('ALLOCATED', 'ASSIGNED', 'PICKING'))::int AS open
@@ -314,7 +359,17 @@ export class FulfilmentPickingRepository {
   }
 
   /** 06.42 eligible: ALLOCATED shipments with no live task (not in a wave, not assigned). */
-  eligible(scope: WarehouseScope, f: { warehouseId?: string; routeId?: string; priority?: string; dueBefore?: Date; cold?: boolean }, limit: number) {
+  eligible(
+    scope: WarehouseScope,
+    f: {
+      warehouseId?: string;
+      routeId?: string;
+      priority?: string;
+      dueBefore?: Date;
+      cold?: boolean;
+    },
+    limit: number,
+  ) {
     return this.db.$queryRaw<
       {
         shipmentId: string;
@@ -344,7 +399,9 @@ export class FulfilmentPickingRepository {
   }
 
   async activeWaveCount(scope: WarehouseScope, warehouseId?: string): Promise<number> {
-    return this.db.wmsPickBatch.count({ where: { ...whIn(scope, warehouseId), method: { not: null }, status: 'RELEASED' } });
+    return this.db.wmsPickBatch.count({
+      where: { ...whIn(scope, warehouseId), method: { not: null }, status: 'RELEASED' },
+    });
   }
 
   async activePickers(scope: WarehouseScope, warehouseId?: string): Promise<number> {
@@ -359,7 +416,9 @@ export class FulfilmentPickingRepository {
   }
 
   async zoneOperator(waveId: string, zoneId: string): Promise<string | null> {
-    const z = await this.db.wmsWaveZone.findUnique({ where: { pickBatchId_zoneId: { pickBatchId: waveId, zoneId } } });
+    const z = await this.db.wmsWaveZone.findUnique({
+      where: { pickBatchId_zoneId: { pickBatchId: waveId, zoneId } },
+    });
     return z?.operatorUserId ?? null;
   }
 
@@ -396,39 +455,61 @@ export class FulfilmentPickingRepository {
     return this.container(id, tx);
   }
 
-  createContainer(tx: Tx, data: Prisma.WmsPickContainerUncheckedCreateInput): Promise<ContainerRow> {
+  createContainer(
+    tx: Tx,
+    data: Prisma.WmsPickContainerUncheckedCreateInput,
+  ): Promise<ContainerRow> {
     return withPrismaErrors(() => tx.wmsPickContainer.create({ data }));
   }
 
-  updateContainer(tx: Tx, id: string, data: Prisma.WmsPickContainerUncheckedUpdateInput): Promise<ContainerRow> {
-    return tx.wmsPickContainer.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
+  updateContainer(
+    tx: Tx,
+    id: string,
+    data: Prisma.WmsPickContainerUncheckedUpdateInput,
+  ): Promise<ContainerRow> {
+    return tx.wmsPickContainer.update({
+      where: { id },
+      data: { ...data, version: { increment: 1 } },
+    });
   }
 
   /** Live (OPEN / BLOCKED) slots of some containers. */
   liveSlots(containerIds: readonly string[], tx?: Tx): Promise<SlotRow[]> {
     if (containerIds.length === 0) return Promise.resolve([]);
     return (tx ?? this.db).wmsPickContainerSlot.findMany({
-      where: { containerId: { in: [...new Set(containerIds)] }, status: { in: ['OPEN', 'BLOCKED'] } },
+      where: {
+        containerId: { in: [...new Set(containerIds)] },
+        status: { in: ['OPEN', 'BLOCKED'] },
+      },
       orderBy: [{ containerId: 'asc' }, { slotNo: 'asc' }],
     });
   }
 
   slotsOfWave(waveId: string, tx?: Tx): Promise<SlotRow[]> {
-    return (tx ?? this.db).wmsPickContainerSlot.findMany({ where: { pickBatchId: waveId }, orderBy: { slotNo: 'asc' } });
+    return (tx ?? this.db).wmsPickContainerSlot.findMany({
+      where: { pickBatchId: waveId },
+      orderBy: { slotNo: 'asc' },
+    });
   }
 
   createSlot(tx: Tx, data: Prisma.WmsPickContainerSlotUncheckedCreateInput): Promise<SlotRow> {
     return withPrismaErrors(() => tx.wmsPickContainerSlot.create({ data }));
   }
 
-  setSlot(tx: Tx, id: string, data: Prisma.WmsPickContainerSlotUncheckedUpdateInput): Promise<SlotRow> {
+  setSlot(
+    tx: Tx,
+    id: string,
+    data: Prisma.WmsPickContainerSlotUncheckedUpdateInput,
+  ): Promise<SlotRow> {
     return tx.wmsPickContainerSlot.update({ where: { id }, data });
   }
 
   async lockLiveSlot(tx: Tx, containerId: string, slotNo: number): Promise<SlotRow | null> {
     await tx.$queryRaw`SELECT 1 FROM "warehouse_pick_container_slots"
       WHERE "containerId" = ${containerId}::uuid AND "slotNo" = ${slotNo} AND "status" IN ('OPEN', 'BLOCKED') FOR UPDATE`;
-    return tx.wmsPickContainerSlot.findFirst({ where: { containerId, slotNo, status: { in: ['OPEN', 'BLOCKED'] } } });
+    return tx.wmsPickContainerSlot.findFirst({
+      where: { containerId, slotNo, status: { in: ['OPEN', 'BLOCKED'] } },
+    });
   }
 
   /** Hold: the order's OPEN slots are skipped by consolidation; release reopens them. */

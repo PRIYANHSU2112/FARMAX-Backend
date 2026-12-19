@@ -25,10 +25,12 @@ import type {
 } from './pricing.types.js';
 import {
   type DeliveryFacts,
+  type FeeParts,
   bestFreightBenefit,
   freeDeliveryGap,
   freightFor,
   isColdChain,
+  memberDeliverySaving,
   outsideDeliveryLimits,
   waivedBy,
 } from './shipping.js';
@@ -141,7 +143,7 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
   // ── D: GST ──
   // D-80: place of supply = delivery address state (the farm state when unknown), GST-coded.
   const supply = toGstStateCode(buyer.deliveryStateCode ?? buyer.stateCode);
-  const interState = supply !== null && supply !== config.sellerStateCode;
+  const interState = supply !== null && supply !== (delivery?.stateCode ?? config.sellerStateCode);
   const lines: PricedLine[] = linesA.map((l, i) => {
     const lineOfferDiscount = l.bundleDiscount + l.offerDiscount;
     const couponDiscount = couponShares[i] ?? 0;
@@ -183,39 +185,47 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
       allocations,
     };
   });
-  // C (member): FREE_FREIGHT waives the whole freight once the items after discounts reach the
-  // tier's minimum; promo freight benefits then have nothing left to give.
-  const memberEligible =
-    membership?.freeFreight != null &&
-    freight > 0 &&
-    sum(lines.map((l) => l.taxableValue)) >= membership.freeFreight.minOrder;
-  let memberFreight = memberEligible ? freight : 0;
-  let feeBenefit: ReturnType<typeof applyDeliveryBenefit> | null = null;
-  if (quote !== null) {
-    // D-80 engine: the single largest saving (a tie goes to the admin promotion), and a fee left
-    // between ₹0 and the minimum is raised to the minimum.
-    const promo = freightBenefit;
-    feeBenefit = applyDeliveryBenefit(
-      freight,
-      [
-        ...(promo.promotionId === null
-          ? []
-          : [
-              { source: 'PROMOTION' as const, ref: promo.promotionId, savingPaise: promo.discount },
-            ]),
-        ...(memberEligible
-          ? [{ source: 'MEMBERSHIP' as const, ref: membership.tierCode, savingPaise: freight }]
-          : []),
-      ],
-      quote.minimumPaise,
-    );
-    const won = feeBenefit.benefit;
-    memberFreight = won?.source === 'MEMBERSHIP' ? won.savingPaise : 0;
-    freightBenefit =
-      won?.source === 'PROMOTION'
-        ? { discount: won.savingPaise, promotionId: won.ref }
-        : { discount: 0, promotionId: null };
-  } else if (memberFreight > 0) freightBenefit = { discount: 0, promotionId: null };
+  // C: the promotion's or the member's delivery benefit, whichever saves more (D-80: a tie goes to
+  // the admin promotion, so no member delivery is used up). A fee left between ₹0 and the minimum
+  // is raised to the minimum.
+  const items = sum(lines.map((l) => l.taxableValue));
+  const memberBenefit = membership?.freeFreight ?? null;
+  const memberSaving =
+    memberBenefit === null
+      ? { saving: 0, counted: false }
+      : memberDeliverySaving(memberBenefit, feeParts(freight, quote, facts), items, facts);
+  const feeBenefit = applyDeliveryBenefit(
+    freight,
+    [
+      ...(freightBenefit.promotionId === null
+        ? []
+        : [
+            {
+              source: 'PROMOTION' as const,
+              ref: freightBenefit.promotionId,
+              savingPaise: freightBenefit.discount,
+            },
+          ]),
+      ...(membership != null && memberSaving.saving > 0
+        ? [
+            {
+              source: 'MEMBERSHIP' as const,
+              ref: membership.tierCode,
+              savingPaise: memberSaving.saving,
+            },
+          ]
+        : []),
+    ],
+    quote?.minimumPaise ?? 0,
+  );
+  const won = feeBenefit.benefit;
+  const memberFreight = won?.source === 'MEMBERSHIP' ? won.savingPaise : 0;
+  const deliveriesLeft =
+    memberFreight > 0 && memberSaving.counted ? (memberBenefit?.left ?? 1) - 1 : null;
+  freightBenefit =
+    won?.source === 'PROMOTION'
+      ? { discount: won.savingPaise, promotionId: won.ref }
+      : { discount: 0, promotionId: null };
   const freightDiscount = freightBenefit.discount + memberFreight;
   const freightTaxable = freight - freightDiscount;
   const freightTax = gstFor(freightTaxable, config.freightGstRate, interState);
@@ -276,8 +286,9 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
             programVersion: membership.programVersion,
             priceDiscount: memberPrice,
             freightDiscount: memberFreight,
+            deliveriesLeft,
           },
-    ...(quote === null || delivery === null || feeBenefit === null
+    ...(quote === null || delivery === null
       ? {}
       : {
           delivery: {
@@ -301,6 +312,7 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
             fullFeePaise: quote.fullFeePaise,
             benefit: feeBenefit.benefit,
             payablePaise: feeBenefit.payablePaise,
+            failedDeliveryBp: delivery.rates.settings.failedDeliveryBp,
           },
         }),
   };
@@ -323,8 +335,24 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
     bundles: phaseA.bundles,
     couponStatus,
     freeDeliveryGap:
-      freightTaxable === 0 ? null : freeDeliveryGap(freight, linesA, ofKind('SHIPPING'), facts),
+      freightTaxable === 0
+        ? null
+        : freeDeliveryGap(
+            freight,
+            linesA,
+            ofKind('SHIPPING'),
+            facts,
+            memberBenefit === null ? null : { benefit: memberBenefit, items },
+          ),
   };
+}
+
+/** The cold-chain part of the fee (the whole fee when nothing else is in the cart) and the rest. */
+function feeParts(freight: Paise, quote: DeliveryQuote | null, facts: DeliveryFacts): FeeParts {
+  if (!facts.cold) return { normal: freight, cold: 0 };
+  const coldOnly = quote === null || quote.billable.normal.grams === 0;
+  const cold = coldOnly ? freight : Math.min(freight, Math.round(quote.parts.cold / 100) * 100);
+  return { normal: freight - cold, cold };
 }
 
 /** D-80: billable weight per temperature group of the cart → the full fee from the fee warehouse. */

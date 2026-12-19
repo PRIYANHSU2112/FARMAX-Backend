@@ -277,7 +277,9 @@ export class FulfilmentReadRepository {
 
   /** D-75 06.02 / 06.38 queue KPIs per open status: cold, due before `end`, priority due before `end`. */
   queueCounts(scope: WarehouseScope, warehouseId: string | undefined, end: Date) {
-    return this.db.$queryRaw<{ status: string; n: number; cold: number; dueToday: number; priorityDueToday: number }[]>`
+    return this.db.$queryRaw<
+      { status: string; n: number; cold: number; dueToday: number; priorityDueToday: number }[]
+    >`
       SELECT s."status"::text AS status, count(*)::int AS n, count(*) FILTER (WHERE s."coldRequired")::int AS cold,
         count(*) FILTER (WHERE s."slaDueAt" < ${end})::int AS "dueToday",
         count(*) FILTER (WHERE s."priority" = 'PRIORITY' AND s."slaDueAt" < ${end})::int AS "priorityDueToday"
@@ -361,7 +363,13 @@ export class FulfilmentReadRepository {
   }
 
   /** Current shipments per status (strip, tabs, donut). */
-  statusCounts(scope: WarehouseScope, warehouseId?: string, createdFrom?: Date, createdTo?: Date, channel?: string) {
+  statusCounts(
+    scope: WarehouseScope,
+    warehouseId?: string,
+    createdFrom?: Date,
+    createdTo?: Date,
+    channel?: string,
+  ) {
     return this.db.$queryRaw<{ status: string; n: number; held: number }[]>`
       SELECT s."status"::text AS status, count(*)::int AS n, count(*) FILTER (WHERE s."holdActive")::int AS held
       FROM "warehouse_shipments" s
@@ -456,7 +464,12 @@ export class FulfilmentReadRepository {
     return r ?? { due: 0, onTime: 0, withinWindow: 0, bufferDelay: 0, critical: 0, late: 0 };
   }
 
-  recentShipments(scope: WarehouseScope, warehouseId: string | undefined, limit: number, channel?: string) {
+  recentShipments(
+    scope: WarehouseScope,
+    warehouseId: string | undefined,
+    limit: number,
+    channel?: string,
+  ) {
     return this.db.$queryRaw<
       {
         id: string;

@@ -26,3 +26,6 @@ Thumbs.db
 # tool caches / code graphs
 graphify-out/
 .claude/
+.env
+.env.*
+!.env.example

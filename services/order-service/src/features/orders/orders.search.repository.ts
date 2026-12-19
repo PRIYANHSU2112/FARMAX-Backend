@@ -1,4 +1,4 @@
-import { readSnapshot } from '@farmx/database';
+import { readSnapshot, withPrismaErrors } from '@farmx/database';
 import type { OrderSearchDocV1, SearchDocsPage } from '@farmx/infra/search';
 import type { Cradle } from '@fastify/awilix';
 
@@ -177,6 +177,23 @@ export class OrdersSearchRepository {
             : null,
       };
     });
+  }
+
+  /** D-80 P8 trip costing: fee before discounts, what the buyer pays (before GST), checkout tier. */
+  deliveryFees(
+    ids: readonly string[],
+  ): Promise<
+    { orderId: string; tierCode: string | null; fullFeePaise: number; collectedPaise: number }[]
+  > {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<
+        { orderId: string; tierCode: string | null; fullFeePaise: number; collectedPaise: number }[]
+      >`
+        SELECT "id" AS "orderId", "priceTrace"->'invoice'->'membership'->>'tierCode' AS "tierCode",
+               ("freight" * 100)::int AS "fullFeePaise",
+               (("freight" - "freightDiscount") * 100)::int AS "collectedPaise"
+        FROM "orders" WHERE "id" = ANY(${[...ids]}::uuid[])`,
+    );
   }
 
   async orderHistory(

@@ -9,6 +9,11 @@ import { createPrisma } from './helpers/create-prisma.js';
  * scripts may import this entry point (ESLint `no-restricted-imports`).
  */
 export * from './generated/prisma/client.js';
+export {
+  type LaneChunk,
+  type LaneChunkOutcome,
+  DeliveryReadModel,
+} from './helpers/delivery-read-model.js';
 
 export interface DatabaseOptions {
   /** The single shared DATABASE_URL. */

@@ -12,10 +12,12 @@ export interface TripFacts {
   failed: number;
   drops: number;
   lostAssets: number;
+  /** Minutes at each finished stop (arrived → handover or failure). */
+  stopMinutes: readonly number[];
   rates: Rates | null;
 }
 
-export type LineType = 'BASE' | 'KM' | 'STOPS' | 'FAILED' | 'DROPS' | 'ASSET_LOSS';
+export type LineType = 'BASE' | 'KM' | 'STOPS' | 'FAILED' | 'DROPS' | 'WAITING' | 'ASSET_LOSS';
 export interface Line {
   type: LineType;
   label: string;
@@ -33,6 +35,19 @@ export interface KmReview {
 }
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
+
+/** Whole minutes between arriving at a stop and finishing it; null = it has no arrival or end. */
+export const stopMinutes = (v: {
+  status: string;
+  arrivedAt: Date | null;
+  occurredAt: Date | null;
+  failedAt: Date | null;
+}): number | null => {
+  const end = v.status === 'DELIVERED' ? v.occurredAt : v.status === 'FAILED' ? v.failedAt : null;
+  return v.arrivedAt === null || end === null
+    ? null
+    : Math.max(0, Math.floor((end.getTime() - v.arrivedAt.getTime()) / 60_000));
+};
 
 /**
  * Prices a day's trips (integer paise, HALF_UP). Paid km = trip GPS km to 0.1 km, never above the
@@ -115,6 +130,16 @@ export const priceTrips = (
         t.drops,
         r.perTransferDropPaise,
         t.drops * r.perTransferDropPaise,
+      );
+    // D-80 P8: the free minutes count per stop, not for the trip.
+    const waited = t.stopMinutes.reduce((n, m) => n + Math.max(0, m - r.waitingFreeMin), 0);
+    if (waited > 0 && r.waitingPerHourPaise > 0)
+      line(
+        'WAITING',
+        `${t.tripNo} waiting (minutes over ${String(r.waitingFreeMin)} per stop)`,
+        waited,
+        r.waitingPerHourPaise,
+        Math.round((waited * r.waitingPerHourPaise) / 60),
       );
     if (t.lostAssets > 0)
       line(

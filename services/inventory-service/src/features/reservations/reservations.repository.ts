@@ -11,6 +11,7 @@ import {
 import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
+import type { PlannedShipment } from './reservations.sourcing.js';
 import type {
   MatchRow,
   ReservationListQuery,
@@ -35,6 +36,7 @@ const VIEW = {
   releasedByUserId: true,
   version: true,
   createdAt: true,
+  plannedShipments: true,
   lines: {
     select: { warehouseId: true, variantId: true, qty: true, releasedQty: true, issuedQty: true },
     orderBy: [{ warehouseId: 'asc' }, { variantId: 'asc' }],
@@ -49,6 +51,7 @@ const HOLDING = new Set(['ACTIVE', 'COMMITTED']);
 const toView = (r: Row): ReservationView => ({
   ...r,
   status: r.status,
+  plannedShipments: (r.plannedShipments as PlannedShipment[] | null) ?? [],
   lines: r.lines.map((l) => ({
     ...l,
     heldQty: HOLDING.has(r.status) ? l.qty - l.releasedQty - l.issuedQty : 0,
@@ -176,12 +179,17 @@ export class ReservationsRepository {
       pinCode: string;
       expiresAt: Date;
       lines: { warehouseId: string; variantId: string; qty: number }[];
+      plannedShipments: PlannedShipment[];
     },
   ): Promise<CreateOutcome> {
     try {
-      const { lines, ...head } = data;
+      const { lines, plannedShipments, ...head } = data;
       const row = await tx.stockReservation.create({
-        data: { ...head, lines: { createMany: { data: lines } } },
+        data: {
+          ...head,
+          plannedShipments: plannedShipments as unknown as Prisma.InputJsonValue,
+          lines: { createMany: { data: lines } },
+        },
         select: VIEW,
       });
       return { ok: true, view: toView(row) };

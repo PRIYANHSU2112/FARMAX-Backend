@@ -7,6 +7,9 @@ export interface Rates {
   perFailedStopPaise: number;
   perTransferDropPaise: number;
   assetLossPaise: number;
+  /** D-80 P8: free minutes per stop, then pay per hour (0 = waiting is not paid). */
+  waitingFreeMin: number;
+  waitingPerHourPaise: number;
 }
 
 interface Scope {

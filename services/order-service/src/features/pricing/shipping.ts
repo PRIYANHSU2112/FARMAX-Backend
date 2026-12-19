@@ -1,7 +1,7 @@
 import { inScope } from './eligibility.js';
 import type { LineAfterA } from './line-offers.js';
 import { type Paise, percentOf, sum } from './money.js';
-import type { PricingConfig, PromoDef } from './pricing.types.js';
+import type { MemberDelivery, PricingConfig, PromoDef } from './pricing.types.js';
 
 const COLD_CHAIN = new Set(['CC_REF', 'CC_FRZ']);
 
@@ -91,8 +91,47 @@ export function bestFreightBenefit(
   return best;
 }
 
+/** The fee split a member benefit works on: cold-chain part and everything else. */
+export interface FeeParts {
+  normal: Paise;
+  cold: Paise;
+}
+
+const withinMemberLimits = (b: MemberDelivery, facts: DeliveryFacts): boolean =>
+  outsideDeliveryLimits(
+    { shipIncludeCold: true, shipMaxWeightGrams: b.maxGrams, shipMaxDistanceKm: b.maxKm },
+    facts,
+  ) === null;
+
 /**
- * D-80 "Add ₹799 more for free delivery": the smallest amount that unlocks a FREE_SHIPPING offer.
+ * D-80 P6: what the tier's delivery benefit takes off this fee. The mode (or the after-quota %)
+ * applies to the normal part, `coldBp` to the cold part. `counted` = a full benefit on the normal
+ * part, so the order uses one of the period's deliveries.
+ */
+export function memberDeliverySaving(
+  b: MemberDelivery,
+  fee: FeeParts,
+  items: Paise,
+  facts: DeliveryFacts,
+): { saving: Paise; counted: boolean } {
+  if (items < b.minOrder || !withinMemberLimits(b, facts)) return { saving: 0, counted: false };
+  const usedUp = b.left !== null && b.left <= 0;
+  const normal = usedUp
+    ? percentOf(fee.normal, b.afterQuotaBp)
+    : b.mode === 'FREE'
+      ? fee.normal
+      : b.mode === 'PERCENT'
+        ? percentOf(fee.normal, b.percentBp)
+        : Math.max(0, fee.normal - b.feePaise);
+  return {
+    saving: normal + percentOf(fee.cold, b.coldBp),
+    counted: b.left !== null && !usedUp && normal > 0,
+  };
+}
+
+/**
+ * D-80 "Add ₹799 more for free delivery": the smallest amount that unlocks a FREE_SHIPPING offer
+ * or the buyer's own free member delivery.
  * Hidden when the extra goods, at this cart's own kg per rupee, would break the offer's weight limit.
  */
 export function freeDeliveryGap(
@@ -100,16 +139,26 @@ export function freeDeliveryGap(
   lines: readonly LineAfterA[],
   shippingPromos: readonly PromoDef[],
   facts: DeliveryFacts,
+  member: { benefit: MemberDelivery; items: Paise } | null = null,
 ): Paise | null {
   if (freight === 0) return null;
+  /** Too heavy once the cart grows to `min` at its own kg per rupee? */
+  const tooHeavy = (min: Paise, base: Paise, maxGrams: number | null) =>
+    maxGrams !== null && ((facts.grams ?? 0) * min) / base > maxGrams;
   const gaps = shippingPromos
     .filter((p) => p.benefitType === 'FREE_SHIPPING' && shippingSaving(p, freight, facts) > 0)
     .flatMap((p) => {
       const base = eligibleBase(p, lines);
       const gap = p.minOrderAmount - base;
       if (base === 0 || gap <= 0) return [];
-      const heavier = ((facts.grams ?? 0) * p.minOrderAmount) / base;
-      return p.shipMaxWeightGrams !== null && heavier > p.shipMaxWeightGrams ? [] : [gap];
+      return tooHeavy(p.minOrderAmount, base, p.shipMaxWeightGrams) ? [] : [gap];
     });
+  if (member !== null) {
+    const { benefit: b, items } = member;
+    const free = b.mode === 'FREE' && (b.left === null || b.left > 0) && !facts.cold;
+    const gap = b.minOrder - items;
+    if (free && items > 0 && gap > 0 && withinMemberLimits(b, facts))
+      if (!tooHeavy(b.minOrder, items, b.maxGrams)) gaps.push(gap);
+  }
   return gaps.length === 0 ? null : Math.min(...gaps);
 }

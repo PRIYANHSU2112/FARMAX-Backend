@@ -7,6 +7,7 @@ export {
 } from './stock.module.js';
 export type { StockEngine, StockMove, ApplyContext } from './stock.engine.js';
 export type { StockService } from './stock.service.js';
+export type { VariantRow } from './stock.repository.js';
 export type { AdjustmentLine, AdjustmentPlan } from './stock.types.js';
 export type { CnInput, CnLineInput, CnResult, StockInbound } from './stock.inbound.js';
 export type { CnHeadRow, CnLineRow } from './stock.inbound.repository.js';

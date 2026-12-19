@@ -59,12 +59,21 @@ interface Ret {
   status: string;
   version: number;
   lines: { orderLineNo: number; qty: number; receivedQty: number; acceptedQty: number }[];
-  units: { id: string; batchId: string; qty: number; grade: string | null; disposition: string | null; dispositionRef: string | null }[];
+  units: {
+    id: string;
+    batchId: string;
+    qty: number;
+    grade: string | null;
+    disposition: string | null;
+    dispositionRef: string | null;
+  }[];
 }
 
 const db = () => app.diContainer.resolve('db');
 const summary = () =>
-  db().wmsStockSummary.findUnique({ where: { warehouseId_variantId: { warehouseId: W, variantId: A } } });
+  db().wmsStockSummary.findUnique({
+    where: { warehouseId_variantId: { warehouseId: W, variantId: A } },
+  });
 const get = async (id: string) => data<Ret>(await call(app, 'GET', `/wms/returns/${id}`, admin));
 const post = (id: string, step: string, body: object, user = admin) =>
   call(app, 'POST', `/wms/returns/${id}/${step}`, user, body);
@@ -100,7 +109,13 @@ const dispatched = async (qty: number, buyer: string) => {
     paymentDueAt: new Date().toISOString(),
     shipTo: { name: 'Buyer', district: 'Eluru', pinCode: PIN },
   });
-  await deliver(app, 'order.paid.v1', { orderId, orderNo, reservationId, paymentId: randomUUID(), amount: '500.00' });
+  await deliver(app, 'order.paid.v1', {
+    orderId,
+    orderNo,
+    reservationId,
+    paymentId: randomUUID(),
+    amount: '500.00',
+  });
   await deliver(app, 'inventory.reservation_committed.v1', {
     reservationId,
     orderRef: orderId,
@@ -117,16 +132,28 @@ const dispatched = async (qty: number, buyer: string) => {
   const [s] = await app.diContainer.resolve('fulfilmentRepository').shipmentsOfOrder(orderId);
   const sid = s?.id ?? '';
   await call(app, 'POST', `/wms/fulfilment/shipments/${sid}/allocations`, admin, {});
-  await call(app, 'POST', `/wms/fulfilment/shipments/${sid}/tasks`, admin, { assigneeUserId: admin });
+  await call(app, 'POST', `/wms/fulfilment/shipments/${sid}/tasks`, admin, {
+    assigneeUserId: admin,
+  });
   await call(app, 'POST', `/wms/fulfilment/shipments/${sid}/pick`, admin, {});
   await call(app, 'POST', `/wms/fulfilment/shipments/${sid}/pick/complete`, admin);
-  await call(app, 'POST', `/wms/fulfilment/shipments/${sid}/pack`, admin, { packages: [{ packageType: 'BAG', count: qty }] });
+  await call(app, 'POST', `/wms/fulfilment/shipments/${sid}/pack`, admin, {
+    packages: [{ packageType: 'BAG', count: qty }],
+  });
   await call(app, 'POST', `/wms/fulfilment/shipments/${sid}/qc`, admin, {
-    checks: ['qty_match', 'batch_match', 'packaging', 'labels'].map((key) => ({ key, passed: true })),
+    checks: ['qty_match', 'batch_match', 'packaging', 'labels'].map((key) => ({
+      key,
+      passed: true,
+    })),
   });
   await call(app, 'POST', `/wms/fulfilment/shipments/${sid}/stage`, admin, {});
   const trip = data<{ id: string }>(
-    await call(app, 'POST', '/wms/dispatch/trips', admin, { warehouseId: W, shipmentIds: [sid], vehicleId, driverId }),
+    await call(app, 'POST', '/wms/dispatch/trips', admin, {
+      warehouseId: W,
+      shipmentIds: [sid],
+      vehicleId,
+      driverId,
+    }),
   );
   await db().wmsTrip.update({ where: { id: trip.id }, data: { flowVersion: 0 } });
   const dep = await call(app, 'POST', `/wms/dispatch/trips/${trip.id}/depart`, admin, {});
@@ -184,32 +211,63 @@ describe.skipIf(DB_URL === undefined)('D-77 W17 returns (warehouse side)', () =>
       }),
     ).id;
     const zone = data<{ id: string }>(
-      await call(app, 'POST', `/admin/warehouses/${W}/zones`, admin, { code: 'A', name: 'Feed', temperatureClass: 'AMB' }),
+      await call(app, 'POST', `/admin/warehouses/${W}/zones`, admin, {
+        code: 'A',
+        name: 'Feed',
+        temperatureClass: 'AMB',
+      }),
     );
     await call(app, 'POST', `/admin/warehouses/${W}/zones/${zone.id}/racks`, admin, {
       maxWeightKg: 9000,
       volumeM3: 30,
       generateBins: { count: 2, maxWeightKg: 3000, volumeM3: 10 },
     });
-    bins = data<{ id: string }[]>(await call(app, 'GET', `/admin/warehouses/${W}/bins?limit=10`, admin)).map((x) => x.id);
+    bins = data<{ id: string }[]>(
+      await call(app, 'GET', `/admin/warehouses/${W}/bins?limit=10`, admin),
+    ).map((x) => x.id);
     const r = await call(
       app,
       'POST',
       '/admin/wms/stock/receipts',
       admin,
-      { warehouseId: W, lines: [{ variantId: A, batchNo: `R1-${TAG}`, expiryDate: '2027-09-01', qty: 40, binId: bins[0] }] },
+      {
+        warehouseId: W,
+        lines: [
+          { variantId: A, batchNo: `R1-${TAG}`, expiryDate: '2027-09-01', qty: 40, binId: bins[0] },
+        ],
+      },
       { 'idempotency-key': randomUUID() },
     );
     for (const l of data<{ lines: { batchId: string }[] }>(r).lines)
-      await call(app, 'POST', '/wms/stock/quality/release', admin, { warehouseId: W, batchId: l.batchId });
+      await call(app, 'POST', '/wms/stock/quality/release', admin, {
+        warehouseId: W,
+        batchId: l.batchId,
+      });
     vehicleId = data<{ id: string }>(
-      await call(app, 'POST', '/wms/dispatch/vehicles', admin, { regNo: `AP39${TAG}`, warehouseId: W, vehicleClass: 'TRUCK', capacityKg: 5000 }),
+      await call(app, 'POST', '/wms/dispatch/vehicles', admin, {
+        regNo: `AP39${TAG}`,
+        warehouseId: W,
+        vehicleClass: 'TRUCK',
+        capacityKg: 5000,
+      }),
     ).id;
     driverId = data<{ id: string }>(
-      await call(app, 'POST', '/wms/dispatch/drivers', admin, { name: 'Ravi', phone: '+919777766611', warehouseId: W }),
+      await call(app, 'POST', '/wms/dispatch/drivers', admin, {
+        name: 'Ravi',
+        phone: '+919777766611',
+        warehouseId: W,
+      }),
     ).id;
     // Warehouse-scoped staff: everything to process returns, but no GLOBAL quarantine release.
-    local = staff([], { [W]: ['returns.view', 'returns.manage', 'inventory.receive', 'quality.hold_release', 'quality.hold_create'] });
+    local = staff([], {
+      [W]: [
+        'returns.view',
+        'returns.manage',
+        'inventory.receive',
+        'quality.hold_release',
+        'quality.hold_create',
+      ],
+    });
   });
 
   afterAll(async () => {
@@ -221,15 +279,21 @@ describe.skipIf(DB_URL === undefined)('D-77 W17 returns (warehouse side)', () =>
     const buyer = customer();
     const d = await dispatched(4, buyer);
     const otp =
-      data<{ deliveryOtp: string | null }[]>(await call(app, 'GET', `/shipments?orderId=${d.orderId}`, buyer))[0]?.deliveryOtp ?? '';
+      data<{ deliveryOtp: string | null }[]>(
+        await call(app, 'GET', `/shipments?orderId=${d.orderId}`, buyer),
+      )[0]?.deliveryOtp ?? '';
     const ok = await call(app, 'POST', `/wms/fulfilment/shipments/${d.shipmentId}/deliver`, admin, {
       otp,
       receiverName: 'Buyer',
       podReceipts: [pod(admin)],
     });
     expect(ok.statusCode, ok.body).toBe(200);
-    await call(app, 'POST', `/wms/dispatch/trips/${d.tripId}/complete`, admin, { closureNote: 'Closed by the returns test' });
-    const [lot] = await db().wmsLotAllocation.findMany({ where: { shipmentId: d.shipmentId, status: 'ISSUED' } });
+    await call(app, 'POST', `/wms/dispatch/trips/${d.tripId}/complete`, admin, {
+      closureNote: 'Closed by the returns test',
+    });
+    const [lot] = await db().wmsLotAllocation.findMany({
+      where: { shipmentId: d.shipmentId, status: 'ISSUED' },
+    });
     const batchId = lot?.batchId ?? '';
 
     const orderReturnId = randomUUID();
@@ -249,38 +313,81 @@ describe.skipIf(DB_URL === undefined)('D-77 W17 returns (warehouse side)', () =>
     expect(rows).toHaveLength(1);
     const id = rows[0]?.id ?? '';
     const listed = data<{ id: string }[]>(
-      await call(app, 'GET', `/wms/returns?warehouseId=${W}&status=EXPECTED,PICKUP_SCHEDULED`, admin),
+      await call(
+        app,
+        'GET',
+        `/wms/returns?warehouseId=${W}&status=EXPECTED,PICKUP_SCHEDULED`,
+        admin,
+      ),
     );
     expect(listed.map((x) => x.id)).toContain(id);
     // D-78 C51 / N18 / N19
     const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
-    const row = data<{ id: string; productSummary: string | null; valuePaise: number | null; refund: null; reason: string | null }[]>(
+    const row = data<
+      {
+        id: string;
+        productSummary: string | null;
+        valuePaise: number | null;
+        refund: null;
+        reason: string | null;
+      }[]
+    >(
       await call(app, 'GET', `/wms/returns?warehouseId=${W}&from=${today}&to=${today}`, admin),
     ).find((x) => x.id === id);
     expect(row).toMatchObject({ refund: null, reason: null });
     expect(row?.productSummary).toBeTruthy();
-    expect(data<unknown[]>(await call(app, 'GET', `/wms/returns?warehouseId=${W}&from=2020-01-01&to=2020-01-02`, admin))).toHaveLength(0);
-    const rk = data<{ total: number; refundCreditPaise: null; delta: { basis: string } }>(await call(app, 'GET', `/wms/returns/kpis?warehouseId=${W}`, admin));
+    expect(
+      data<unknown[]>(
+        await call(
+          app,
+          'GET',
+          `/wms/returns?warehouseId=${W}&from=2020-01-01&to=2020-01-02`,
+          admin,
+        ),
+      ),
+    ).toHaveLength(0);
+    const rk = data<{ total: number; refundCreditPaise: null; delta: { basis: string } }>(
+      await call(app, 'GET', `/wms/returns/kpis?warehouseId=${W}`, admin),
+    );
     expect(rk.total).toBeGreaterThanOrEqual(1);
     expect(rk).toMatchObject({ refundCreditPaise: null, delta: { basis: 'PREVIOUS_PERIOD' } });
-    const ra = data<{ trend: unknown[]; reasons: { reason: string }[]; flow: unknown[] }>(await call(app, 'GET', `/wms/returns/analytics?warehouseId=${W}`, admin));
+    const ra = data<{ trend: unknown[]; reasons: { reason: string }[]; flow: unknown[] }>(
+      await call(app, 'GET', `/wms/returns/analytics?warehouseId=${W}`, admin),
+    );
     expect(ra.reasons.map((x) => x.reason)).toContain('CUSTOMER_RETURN');
     expect(ra.flow).toHaveLength(5);
 
     const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
-    const badDriver = await post(id, 'pickup', { expectedVersion: 0, pickupDate: tomorrow, driverId: randomUUID() });
+    const badDriver = await post(id, 'pickup', {
+      expectedVersion: 0,
+      pickupDate: tomorrow,
+      driverId: randomUUID(),
+    });
     expect(badDriver.statusCode).toBe(422);
-    let r = data<Ret>(await post(id, 'pickup', { expectedVersion: 0, pickupDate: tomorrow, driverId, vehicleId }));
+    let r = data<Ret>(
+      await post(id, 'pickup', { expectedVersion: 0, pickupDate: tomorrow, driverId, vehicleId }),
+    );
     expect(r.status).toBe('PICKUP_SCHEDULED');
-    r = data<Ret>(await post(id, 'pickup-failed', { expectedVersion: r.version, reason: 'Farm gate locked' }));
+    r = data<Ret>(
+      await post(id, 'pickup-failed', { expectedVersion: r.version, reason: 'Farm gate locked' }),
+    );
     expect(r.status).toBe('EXPECTED');
-    r = data<Ret>(await post(id, 'pickup', { expectedVersion: r.version, pickupDate: tomorrow, driverId, vehicleId }));
+    r = data<Ret>(
+      await post(id, 'pickup', {
+        expectedVersion: r.version,
+        pickupDate: tomorrow,
+        driverId,
+        vehicleId,
+      }),
+    );
     r = data<Ret>(await post(id, 'picked-up', { expectedVersion: r.version }));
     expect(r.status).toBe('PICKED_UP');
 
     const wrong = await post(id, 'receive', {
       expectedVersion: r.version,
-      lines: [{ orderLineNo: 1, batchId: randomUUID(), qty: 1, condition: 'INTACT', binId: bins[1] }],
+      lines: [
+        { orderLineNo: 1, batchId: randomUUID(), qty: 1, condition: 'INTACT', binId: bins[1] },
+      ],
     });
     expect(errorOf(wrong).details?.reason).toBe('WRONG_BATCH');
     const over = await post(id, 'receive', {
@@ -319,7 +426,12 @@ describe.skipIf(DB_URL === undefined)('D-77 W17 returns (warehouse side)', () =>
         expectedVersion: r.version,
         units: [
           { unitId: good.id, grade: 'RESELLABLE', coldChainIntact: true },
-          { unitId: broken.id, grade: 'NOT_ELIGIBLE', coldChainIntact: true, note: 'Bag torn by the buyer' },
+          {
+            unitId: broken.id,
+            grade: 'NOT_ELIGIBLE',
+            coldChainIntact: true,
+            note: 'Bag torn by the buyer',
+          },
         ],
       }),
     );
@@ -333,7 +445,10 @@ describe.skipIf(DB_URL === undefined)('D-77 W17 returns (warehouse side)', () =>
     const scoped = await post(
       id,
       'disposition',
-      { expectedVersion: r.version, units: [{ unitId: good.id, action: 'RESTOCK', note: 'Sealed, logger fine' }] },
+      {
+        expectedVersion: r.version,
+        units: [{ unitId: good.id, action: 'RESTOCK', note: 'Sealed, logger fine' }],
+      },
       local,
     );
     expect(scoped.statusCode).toBe(403);
@@ -354,29 +469,61 @@ describe.skipIf(DB_URL === undefined)('D-77 W17 returns (warehouse side)', () =>
     expect((end?.available ?? 0) - (mid?.available ?? 0)).toBe(2);
     expect((end?.quarantined ?? 0) - (mid?.quarantined ?? 0)).toBe(1);
     expect((end?.returned ?? 0) - (mid?.returned ?? 0)).toBe(-3);
-    const hold = await db().wmsQualityHold.findUnique({ where: { id: r.units[1]?.dispositionRef ?? '' } });
+    const hold = await db().wmsQualityHold.findUnique({
+      where: { id: r.units[1]?.dispositionRef ?? '' },
+    });
     expect(hold).toMatchObject({ source: 'RETURN', sourceRef: id, qty: 1, status: 'ACTIVE' });
 
-    const snaps = (await outbox(app, 'warehouse.return_updated.v1', W)).filter((e) => e.returnId === id);
+    const snaps = (await outbox(app, 'warehouse.return_updated.v1', W)).filter(
+      (e) => e.returnId === id,
+    );
     expect(snaps.map((e) => e.version)).toEqual([...snaps.keys()]);
-    expect(snaps.at(-1)).toMatchObject({ status: 'CLOSED', orderReturnId, lines: [{ receivedQty: 3, acceptedQty: 2 }] });
+    expect(snaps.at(-1)).toMatchObject({
+      status: 'CLOSED',
+      orderReturnId,
+      lines: [{ receivedQty: 3, acceptedQty: 2 }],
+    });
   });
 
   it('RTO: return-to-warehouse creates one RECEIVED return on the issued positions; cancel only before pickup', async () => {
     const d = await dispatched(3, customer());
-    await call(app, 'POST', `/wms/fulfilment/shipments/${d.shipmentId}/delivery-failed`, admin, { reason: 'Farm gate locked' });
-    const back = await call(app, 'POST', `/wms/fulfilment/shipments/${d.shipmentId}/return-to-warehouse`, admin, {
-      reason: 'Returned after failed attempt',
+    await call(app, 'POST', `/wms/fulfilment/shipments/${d.shipmentId}/delivery-failed`, admin, {
+      reason: 'Farm gate locked',
     });
+    const back = await call(
+      app,
+      'POST',
+      `/wms/fulfilment/shipments/${d.shipmentId}/return-to-warehouse`,
+      admin,
+      {
+        reason: 'Returned after failed attempt',
+        buyerFault: false,
+      },
+    );
     expect(back.statusCode, back.body).toBe(200);
     const [rto] = await db().wmsReturn.findMany({ where: { shipmentId: d.shipmentId } });
-    expect(rto).toMatchObject({ type: 'RTO', status: 'RECEIVED', sourceKey: `rto:${d.shipmentId}` });
+    expect(rto).toMatchObject({
+      type: 'RTO',
+      status: 'RECEIVED',
+      sourceKey: `rto:${d.shipmentId}`,
+      buyerFault: false,
+    });
     const id = rto?.id ?? '';
     let r = await get(id);
     expect(r.lines).toMatchObject([{ orderLineNo: 1, qty: 3, receivedQty: 3 }]);
-    const snap = (await outbox(app, 'warehouse.return_updated.v1', W)).find((e) => e.returnId === id);
-    expect(snap).toMatchObject({ type: 'RTO', orderReturnId: null, status: 'RECEIVED', version: 0 });
-    const noPickup = await post(id, 'pickup', { expectedVersion: r.version, pickupDate: '2026-12-31' });
+    const snap = (await outbox(app, 'warehouse.return_updated.v1', W)).find(
+      (e) => e.returnId === id,
+    );
+    expect(snap).toMatchObject({
+      type: 'RTO',
+      orderReturnId: null,
+      status: 'RECEIVED',
+      version: 0,
+    });
+    const noPickup = await post(id, 'pickup', {
+      expectedVersion: r.version,
+      pickupDate: '2026-12-31',
+    });
     expect(errorOf(noPickup).details?.reason).toBe('INVALID_STATE');
 
     r = data<Ret>(
@@ -390,7 +537,14 @@ describe.skipIf(DB_URL === undefined)('D-77 W17 returns (warehouse side)', () =>
       await post(
         id,
         'disposition',
-        { expectedVersion: r.version, units: r.units.map((u) => ({ unitId: u.id, action: 'RESTOCK', note: 'Unopened, back to stock' })) },
+        {
+          expectedVersion: r.version,
+          units: r.units.map((u) => ({
+            unitId: u.id,
+            action: 'RESTOCK',
+            note: 'Unopened, back to stock',
+          })),
+        },
         local,
       ),
     );
@@ -410,7 +564,9 @@ describe.skipIf(DB_URL === undefined)('D-77 W17 returns (warehouse side)', () =>
       approvedAt: new Date().toISOString(),
     });
     const [c] = await db().wmsReturn.findMany({ where: { orderReturnId: other.orderReturnId } });
-    const cancelled = data<Ret>(await post(c?.id ?? '', 'cancel', { expectedVersion: 0, reason: 'Customer kept the goods' }));
+    const cancelled = data<Ret>(
+      await post(c?.id ?? '', 'cancel', { expectedVersion: 0, reason: 'Customer kept the goods' }),
+    );
     expect(cancelled.status).toBe('CANCELLED');
     const late = await post(c?.id ?? '', 'picked-up', { expectedVersion: cancelled.version });
     expect(errorOf(late).details?.reason).toBe('INVALID_STATE');

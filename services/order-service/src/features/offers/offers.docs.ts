@@ -176,6 +176,12 @@ const deliveryFeeSchema = Joi.object({
   payable: MONEY.example('200.00').description(
     '= invoice.freight − invoice.freightDiscount; GST on top',
   ),
+  failedDelivery: Joi.object({
+    percent: Joi.number().example(60),
+    charge: MONEY.example('120.00'),
+  }).description(
+    'Show before payment: if the delivery fails because of the buyer (checked by the warehouse), `charge` + GST is taken from the refund; it is a share of `fullFee`, also when delivery was free',
+  ),
   freeDeliveryGap: MONEY.allow(null)
     .example('799.00')
     .description(
@@ -194,7 +200,14 @@ export const previewSchema = Joi.object({
       .description('UNAVAILABLE = membership could not be checked; the bill uses list prices'),
     tierCode: Joi.string().allow(null).example('GOLD'),
     priceDiscount: MONEY.example('629.92').description('Member price saving (inside totalSavings)'),
-    freightDiscount: MONEY.example('0.00').description('Member free-freight waiver'),
+    freightDiscount: MONEY.example('0.00').description('What the member delivery benefit saved'),
+    deliveriesLeft: Joi.number()
+      .integer()
+      .allow(null)
+      .example(null)
+      .description(
+        'D-80: set when this order uses one of the counted member deliveries: how many stay this period after it. null = none is used',
+      ),
   }).description('D-72 membership benefits on this bill'),
   billing: Joi.object({
     farmId: Joi.string().guid(),

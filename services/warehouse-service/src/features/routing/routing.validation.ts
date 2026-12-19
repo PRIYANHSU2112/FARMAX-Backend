@@ -5,6 +5,7 @@ import { PAGING } from '../../middleware/paging.js';
 
 export const RANK_BY = ['NEAREST', 'PRIORITY', 'MOST_STOCK', 'LOWEST_COST'] as const;
 export const STRATEGIES = [
+  'LOWEST_COST',
   'NEXT_NEAREST',
   'ALTERNATE_REGIONAL_HUB',
   'NODE_LIST',

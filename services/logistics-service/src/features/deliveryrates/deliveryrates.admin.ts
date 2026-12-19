@@ -27,6 +27,7 @@ export interface VehicleTypeInput {
   maxKm: number | null;
   coldCapable: boolean;
   isCourier: boolean;
+  minDrops: number | null;
   warehouseIds: string[];
 }
 export interface CostInput {
@@ -287,6 +288,81 @@ export class DeliveryRatesAdminService {
     });
   }
 
+  /**
+   * D-80 P8: writes a monthly suggestion into the DRAFT cost row and NORMAL card of one warehouse ×
+   * vehicle type (copied from the all-warehouse row when it has none). A publish request, approved
+   * by a second admin, is still needed before any buyer sees it.
+   */
+  async applyMeasured(
+    tx: Tx,
+    caller: Caller,
+    m: {
+      vehicleTypeId: string;
+      warehouseId: string;
+      routeKm: number;
+      drops: number;
+      routeShareBp: number;
+      basePaise: number;
+    },
+  ): Promise<void> {
+    const pick = <T extends { vehicleTypeId: string; warehouseId: string | null }>(
+      rows: readonly T[],
+    ) => {
+      const mine = rows.filter((r) => r.vehicleTypeId === m.vehicleTypeId);
+      return (
+        mine.find((r) => r.warehouseId === m.warehouseId) ??
+        mine.find((r) => r.warehouseId === null)
+      );
+    };
+    const [costs, cards] = await Promise.all([this.repo.costs(), this.repo.cards()]);
+    const cost = pick(costs);
+    const card = pick(cards.filter((c) => c.kind === 'NORMAL'));
+    if (cost === undefined || card === undefined)
+      throw unprocessable(
+        'NO_DRAFT_RATE',
+        'This vehicle type has no running cost or NORMAL rate card to change',
+      );
+    const by = { updatedBy: caller.userId };
+    const measured = { routeKm: m.routeKm, drops: m.drops };
+    const price = { routeShareBp: m.routeShareBp, basePaise: m.basePaise };
+    if (cost.warehouseId === null) {
+      const { perKmPaise, driverPaise, helperPaise, tollsPaise, vehicleTypeId } = cost;
+      await this.repo.createCost(tx, {
+        id: uuidv7(),
+        vehicleTypeId,
+        warehouseId: m.warehouseId,
+        perKmPaise,
+        driverPaise,
+        helperPaise,
+        tollsPaise,
+        ...measured,
+        ...by,
+      });
+    } else if (!(await this.repo.updateCost(tx, cost.id, cost.version, { ...measured, ...by })))
+      throw versionConflict(cost.version + 1);
+    if (card.warehouseId === null) {
+      const { includedGrams, perKmPaise, perExtraKgPaise, distanceBands, vehicleTypeId } = card;
+      await this.repo.createCard(tx, {
+        id: uuidv7(),
+        vehicleTypeId,
+        warehouseId: m.warehouseId,
+        kind: 'NORMAL',
+        includedGrams,
+        perKmPaise,
+        perExtraKgPaise,
+        distanceBands: [...distanceBands],
+        ...price,
+        ...by,
+      });
+    } else if (!(await this.repo.updateCard(tx, card.id, card.version, { ...price, ...by })))
+      throw versionConflict(card.version + 1);
+    await this.audit(tx, caller, 'measured_applied', card.id, {
+      warehouseId: m.warehouseId,
+      before: { cost, card },
+      after: { ...measured, ...price },
+    });
+  }
+
   // ── Courier zones + bulk card (whole lists) ──
 
   courier() {
@@ -405,6 +481,21 @@ export class DeliveryRatesAdminService {
         });
       await this.audit(tx, caller, 'fuel.added', row.id, { after: input });
       return { ...row, effectiveOn: ymd(row.effectiveOn) };
+    });
+  }
+
+  /** The date stays: a price for another day is a new row. */
+  async updateFuelPrice(caller: Caller, id: string, pricePaise: number) {
+    return this.deps.runInTransaction(async (tx) => {
+      const before = await this.repo.lockFuelPrice(tx, id);
+      if (before === null) throw notFound('Diesel price');
+      const row = await this.repo.setFuelPrice(tx, id, pricePaise);
+      const effectiveOn = ymd(row.effectiveOn);
+      await this.audit(tx, caller, 'fuel.updated', id, {
+        before: { effectiveOn, pricePaise: before.pricePaise },
+        after: { effectiveOn, pricePaise },
+      });
+      return { ...row, effectiveOn };
     });
   }
 

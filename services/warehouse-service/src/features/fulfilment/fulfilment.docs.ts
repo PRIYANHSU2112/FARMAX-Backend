@@ -200,7 +200,8 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
     }),
     summary: L('Allocation summary', 'fulfilment.view', {
       data: any,
-      description: 'Ordered / allocated / picked per line. D-75 06.05: each line adds `picked`, `difference` (allocated − picked) and `pickStatus` MATCHED | SHORT.',
+      description:
+        'Ordered / allocated / picked per line. D-75 06.05: each line adds `picked`, `difference` (allocated − picked) and `pickStatus` MATCHED | SHORT.',
     }),
     allocations: L('Pick list (allocated lots + bins)', 'fulfilment.view', {
       data: list,
@@ -227,7 +228,10 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
         'Unpicked lots back to AVAILABLE (optionally one `lineNo`); shipment back to RELEASED; open task cancelled.',
     }),
     // W3.06
-    operators: L('Operators (with open-task load)', 'fulfilment.view', { description: 'D-78: filter onShift; rows add onShift, shift and completedToday.', data: list }),
+    operators: L('Operators (with open-task load)', 'fulfilment.view', {
+      description: 'D-78: filter onShift; rows add onShift, shift and completedToday.',
+      data: list,
+    }),
     template: L('Checklist template', 'fulfilment.view', { data: any }),
     assign: L('Assign pick-pack task', 'fulfilment.manage', {
       status: 201,
@@ -251,7 +255,8 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
     tasks: L('Tasks (my tasks)', 'fulfilment.view', {
       paginated: true,
       data: list,
-      description: 'D-78: filters priority (URGENT | HIGH | STANDARD), q, date, type; rows add assignee, orderNo, priorityBand, linesSummary, firstBin. `assignee=me` for the floor handheld.',
+      description:
+        'D-78: filters priority (URGENT | HIGH | STANDARD), q, date, type; rows add assignee, orderNo, priorityBand, linesSummary, firstBin. `assignee=me` for the floor handheld.',
     }),
     task: L('Task detail', 'fulfilment.view', { data: any }),
     // W3.07
@@ -314,7 +319,8 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
     }),
     exception: E('Exception detail', 'fulfilment.view', {
       data: any,
-      description: 'D-75 06.16 / 06.49: `scannedRef` (what was scanned instead of `expectedRef`), `evidenceKeys` (photos) and, for an open stock exception, `nextFefo` = the next eligible lots (blocked bins excluded).',
+      description:
+        'D-75 06.16 / 06.49: `scannedRef` (what was scanned instead of `expectedRef`), `evidenceKeys` (photos) and, for an open stock exception, `nextFefo` = the next eligible lots (blocked bins excluded).',
     }),
     exCreate: E('Raise an exception', 'inventory.exception_raise', {
       status: 201,
@@ -330,7 +336,7 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
       data: any,
       errors: [404, 409, 422],
       description:
-        'REALLOCATE {warehouseId} (saga) · RETRY_ALLOCATION (FEFO again) · RESTOCK / WRITE_OFF {positionId, qty, from?} (lifecycle move) · SPLIT / BACKORDER / PARTIAL_SHIP (planning, Phase 5) · CANCEL_LINES (use the order cancellation) · NO_ACTION.',
+        'REALLOCATE {warehouseId} (saga) · RETRY_ALLOCATION (FEFO again) · RESTOCK / WRITE_OFF {positionId, qty, from?} (lifecycle move) · SPLIT / BACKORDER / PARTIAL_SHIP (planning, Phase 5) · CANCEL_LINES (use the order cancellation) · NO_ACTION · REATTEMPT {slotStart, slotEnd} · RETURN {buyerFault?} (failed delivery; `buyerFault: true` = the buyer caused it, checked by the warehouse → the failed-delivery charge is taken from the refund).',
     }),
     exBulk: E('Mass re-route / hold / close / assign', 'fulfilment.manage', {
       data: any,

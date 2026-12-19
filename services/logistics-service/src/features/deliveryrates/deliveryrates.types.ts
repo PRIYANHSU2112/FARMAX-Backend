@@ -43,6 +43,8 @@ export interface VehicleTypeRow {
   maxKm: number | null;
   coldCapable: boolean;
   isCourier: boolean;
+  /** P8: drops that cover the vehicle's day cost (a dispatch hint); null = no minimum. */
+  minDrops: number | null;
   status: 'ACTIVE' | 'PAUSED';
   warehouseIds: string[];
   version: number;

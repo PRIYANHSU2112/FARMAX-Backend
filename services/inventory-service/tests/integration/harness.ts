@@ -195,11 +195,19 @@ export const newWarehouse = async (
   app: FastifyInstance,
   _user: string,
   pin: string,
-  o: { priority?: number; hasColdChain?: boolean; isAllocatable?: boolean } = {},
+  o: {
+    priority?: number;
+    hasColdChain?: boolean;
+    isAllocatable?: boolean;
+    stateCode?: string;
+    gstin?: string;
+  } = {},
 ): Promise<string> => {
   const facts = warehouseFacts({
     temperatureClasses: o.hasColdChain === true ? ['AMB', 'CC_REF'] : ['AMB'],
     isAllocatable: o.isAllocatable ?? true,
+    stateCode: o.stateCode ?? '37',
+    gstin: o.gstin ?? null,
   });
   await deliver(app, 'warehouse.upserted.v1', facts);
   await deliver(app, 'warehouse.coverage_replaced.v1', {

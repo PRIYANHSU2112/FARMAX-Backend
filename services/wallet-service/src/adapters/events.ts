@@ -27,6 +27,10 @@ export const WALLET_BINDINGS = [
 export const LOYALTY_QUEUE = 'wallet-service.loyalty';
 export const LOYALTY_BINDINGS = [
   'order.delivered.v1',
+  // D-80: the monthly free delivery of an order that will not be delivered.
+  'order.rejected.v1',
+  'order.cancelled.v1',
+  'order.failed.v1',
   'payment.refund_processed.v1',
   'user.deleted.v1',
 ];

@@ -3,7 +3,16 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { DB_URL, buildTestApp, call, customer, data, deliverLoyalty, staff } from './harness.js';
+import {
+  DB_URL,
+  buildTestApp,
+  call,
+  customer,
+  data,
+  deliverLoyalty,
+  loyalty,
+  staff,
+} from './harness.js';
 
 let app: FastifyInstance;
 const db = () => app.diContainer.resolve('db');
@@ -44,6 +53,17 @@ const publish = async () => {
             { type: 'CUSTOM', label: 'Account manager' },
             { type: 'CUSTOM', label: 'Farm visit' },
             { type: 'LAB_CREDIT', label: 'Lab credit', amountPaise: 10_000, period: 'QUARTER' },
+            {
+              type: 'FREE_FREIGHT',
+              label: '4 free deliveries a month',
+              deliveryMode: 'FREE',
+              quantity: 4,
+              period: 'MONTH',
+              minOrderPaise: 99_900,
+              maxWeightGrams: 50_000,
+              coldPercentBp: 2_500,
+              afterQuotaPercentBp: 5_000,
+            },
           ],
         },
         {
@@ -153,6 +173,29 @@ describe.skipIf(DB_URL === undefined)('D-72 membership benefits (real Postgres)'
     await db().membershipBenefit.create({
       data: { tierId: gold.id, type: 'CUSTOM', label: 'Third custom', sortOrder: 9 },
     });
+    // D-80: the delivery fields, on a tier without the benefit.
+    const member = await db().membershipTier.findFirst({
+      where: { code: 'MEMBER', versionId: gold.versionId },
+    });
+    for (const bad of [
+      { deliveryMode: 'PERCENT' as const },
+      { deliveryMode: 'FIXED_FEE' as const },
+      { quantity: 4, period: 'NONE' as const },
+      { afterQuotaPercentBp: 5_000 },
+      { type: 'PRIORITY_FULFILMENT' as const, maxDistanceKm: 50 },
+    ])
+      await expect(
+        db().membershipBenefit.create({
+          data: {
+            tierId: member?.id ?? '',
+            type: 'FREE_FREIGHT',
+            label: 'x',
+            sortOrder: 9,
+            ...bad,
+          },
+        }),
+        JSON.stringify(bad),
+      ).rejects.toThrow(/membership_benefits_delivery_chk/);
     await call(
       app,
       'POST',
@@ -181,8 +224,20 @@ describe.skipIf(DB_URL === undefined)('D-72 membership benefits (real Postgres)'
       'FREE_TELE_CONSULT',
       'CUSTOM',
       'CUSTOM',
+      'FREE_FREIGHT',
     ]);
-    expect(r.usage).toMatchObject([{ type: 'FREE_TELE_CONSULT', remaining: 2 }]);
+    expect(r.usage).toMatchObject([
+      { type: 'FREE_TELE_CONSULT', remaining: 2 },
+      { type: 'FREE_FREIGHT', remaining: 4, period: 'MONTH' },
+    ]);
+    expect(r.benefits.at(-1)).toMatchObject({
+      deliveryMode: 'FREE',
+      quantity: 4,
+      maxWeightGrams: 50_000,
+      maxDistanceKm: null,
+      coldPercentBp: 2_500,
+      afterQuotaPercentBp: 5_000,
+    });
 
     const nobody = data<{ rank: number; benefits: unknown[] }>(
       await internal('GET', `/benefits/${randomUUID()}`),
@@ -214,7 +269,7 @@ describe.skipIf(DB_URL === undefined)('D-72 membership benefits (real Postgres)'
     const s = data<{ usage: { items: { used: number; remaining: number }[] } }>(
       await call(app, 'GET', '/membership/status', { user: userId }),
     );
-    expect(s.usage.items).toMatchObject([{ used: 2, remaining: 0 }]);
+    expect(s.usage.items).toMatchObject([{ used: 2, remaining: 0 }, { used: 0 }]);
   });
 
   it('release, then consume with the same refId → ACTIVE again; no quota left → USED_UP', async () => {
@@ -253,5 +308,113 @@ describe.skipIf(DB_URL === undefined)('D-72 membership benefits (real Postgres)'
     expect(data<Consumed>(await consume(owner, ref)).granted).toBe(true);
     const other = await goldMember();
     expect((await consume(other, ref)).statusCode).toBe(409);
+  });
+
+  // ── D-80 P6: counted free deliveries ──
+
+  const useDelivery = async (userId: string, orderId: string) =>
+    data<Consumed>(
+      await internal('POST', '/benefits/consume', { userId, type: 'FREE_FREIGHT', refId: orderId }),
+    );
+  const left = async (userId: string, refId?: string) =>
+    data<{ usage: { type: string; remaining: number }[] }>(
+      await internal('GET', `/benefits/${userId}${refId === undefined ? '' : `?refId=${refId}`}`),
+    ).usage.find((u) => u.type === 'FREE_FREIGHT')?.remaining;
+  const order = (type: string, orderId: string, scope = 'FULL') =>
+    deliverLoyalty(app, type, {
+      orderId,
+      orderNo: 'ORD-IT',
+      reservationId: null,
+      scope,
+      lines: [],
+      reasonCode: 'IT',
+    });
+
+  it('10 orders race for the last free delivery of the month → exactly one gets it', async () => {
+    const userId = await goldMember();
+    for (let i = 0; i < 3; i += 1) await useDelivery(userId, randomUUID());
+    expect(await left(userId)).toBe(1);
+    const out = await Promise.all(
+      Array.from({ length: 10 }, () => useDelivery(userId, randomUUID())),
+    );
+    expect(out.filter((o) => o.granted)).toHaveLength(1);
+    expect(out.filter((o) => o.reason === 'USED_UP')).toHaveLength(9);
+    expect(await left(userId)).toBe(0);
+  });
+
+  it('a checkout retried after a crash sees the same allowance and replays its own use', async () => {
+    const userId = await goldMember();
+    const orderId = randomUUID();
+    expect(await useDelivery(userId, orderId)).toMatchObject({ granted: true, remaining: 3 });
+    expect(await left(userId)).toBe(3);
+    expect(await left(userId, orderId)).toBe(4);
+    expect(await useDelivery(userId, orderId)).toMatchObject({ granted: true, remaining: 3 });
+  });
+
+  it('rejected, cancelled or failed order → given back once; a partial cancel keeps it used', async () => {
+    const userId = await goldMember();
+    const ids = [randomUUID(), randomUUID(), randomUUID()];
+    for (const id of ids) await useDelivery(userId, id);
+    expect(await left(userId)).toBe(1);
+    await order('order.cancelled.v1', ids[0]!, 'PARTIAL');
+    expect(await left(userId)).toBe(1);
+    await order('order.cancelled.v1', ids[0]!);
+    await order('order.rejected.v1', ids[1]!);
+    await order('order.failed.v1', ids[2]!);
+    await order('order.failed.v1', ids[2]!);
+    expect(await left(userId)).toBe(4);
+  });
+
+  it('orphan job: no order or a closed one → given back; a live order is checked only once', async () => {
+    const userId = await goldMember();
+    const [gone, closed, live, fresh] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    for (const id of [gone, closed, live, fresh]) await useDelivery(userId, id);
+    const old = new Date(Date.now() - 31 * 60_000);
+    await db().membershipBenefitUse.updateMany({
+      where: { refId: { in: [gone, closed, live] } },
+      data: { updatedAt: old },
+    });
+    loyalty.statuses.set(closed, 'REJECTED').set(live, 'CONFIRMED');
+    const benefits = app.diContainer.resolve('membershipBenefitsService');
+    loyalty.down = true;
+    await expect(benefits.releaseOrphanDeliveries()).rejects.toThrow(); // never guesses
+    loyalty.down = false;
+    await benefits.releaseOrphanDeliveries();
+    const rows = await db().membershipBenefitUse.findMany({ where: { userId } });
+    const of = (id: string) => rows.find((r) => r.refId === id);
+    expect(of(gone)?.status).toBe('RELEASED');
+    expect(of(closed)?.status).toBe('RELEASED');
+    expect(of(live)).toMatchObject({ status: 'ACTIVE' });
+    expect(of(live)?.verifiedAt).not.toBeNull();
+    expect(of(fresh)).toMatchObject({ status: 'ACTIVE', verifiedAt: null });
+  });
+
+  it('admin body refuses delivery fields that do not fit together', async () => {
+    const post = (benefit: object) =>
+      call(app, 'POST', '/admin/membership/programs', {
+        user: staff('wallet.configure', 'wallet.view'),
+        payload: {
+          reason: 'bad delivery benefit',
+          tiers: [
+            { code: 'MEMBER', name: 'Member', rank: 0, thresholdPaise: 0, benefits: [] },
+            {
+              code: 'GOLD',
+              name: 'Gold',
+              rank: 1,
+              thresholdPaise: GOLD,
+              benefits: [{ type: 'FREE_FREIGHT', label: 'Delivery', ...benefit }],
+            },
+          ],
+        },
+      });
+    for (const bad of [
+      { deliveryMode: 'PERCENT' },
+      { deliveryMode: 'FIXED_FEE' },
+      { deliveryMode: 'FREE', percentBp: 100 },
+      { quantity: 4 },
+      { afterQuotaPercentBp: 5_000 },
+      { type: 'PRIORITY_FULFILMENT', deliveryMode: 'FREE' },
+    ])
+      expect((await post(bad)).statusCode, JSON.stringify(bad)).toBe(422);
   });
 });

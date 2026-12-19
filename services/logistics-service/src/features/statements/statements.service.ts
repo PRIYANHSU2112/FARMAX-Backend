@@ -35,6 +35,7 @@ import {
   type TripFacts,
   fyRange,
   priceTrips,
+  stopMinutes,
   statementNo,
   tdsDue,
   totals,
@@ -154,6 +155,7 @@ export class StatementsService {
         failed: mine.filter((v) => v.status === 'FAILED').length,
         drops: drops.get(t.tripId) ?? 0,
         lostAssets: t.lostAssets,
+        stopMinutes: mine.flatMap((v) => stopMinutes(v) ?? []),
         rates,
       });
     }

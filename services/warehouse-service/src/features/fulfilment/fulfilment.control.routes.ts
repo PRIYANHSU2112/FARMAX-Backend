@@ -76,7 +76,12 @@ export const controlRoutes =
         return {
           success: true as const,
           data: r.page.items,
-          meta: { nextCursor: r.page.nextCursor, limit: r.page.limit, counts: r.counts, highValuePaise: r.highValuePaise },
+          meta: {
+            nextCursor: r.page.nextCursor,
+            limit: r.page.limit,
+            counts: r.counts,
+            highValuePaise: r.highValuePaise,
+          },
         };
       },
     );

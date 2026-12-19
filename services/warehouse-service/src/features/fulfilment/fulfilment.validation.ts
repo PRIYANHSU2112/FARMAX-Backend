@@ -21,8 +21,18 @@ export const rangeQuery = {
 };
 /** D-78 C42: the live dashboard reads also filter by sales channel. */
 const CHANNEL = Joi.string().trim().max(12);
-export const stripQuery = { querystring: Joi.object({ warehouseId: ID, fresh: FRESH, channel: CHANNEL }) };
-export const mixQuery = { querystring: Joi.object({ warehouseId: ID, from: DATE, to: DATE, fresh: FRESH, channel: CHANNEL }) };
+export const stripQuery = {
+  querystring: Joi.object({ warehouseId: ID, fresh: FRESH, channel: CHANNEL }),
+};
+export const mixQuery = {
+  querystring: Joi.object({
+    warehouseId: ID,
+    from: DATE,
+    to: DATE,
+    fresh: FRESH,
+    channel: CHANNEL,
+  }),
+};
 export const recentQuery = {
   querystring: Joi.object({
     channel: CHANNEL,
@@ -293,7 +303,15 @@ export const stageSchema = {
     palletCount: Joi.number().integer().min(0).max(500),
     dispatcherId: ID,
     handoverChecks: Joi.array()
-      .items(Joi.object({ key: Joi.string().trim().pattern(/^[A-Z][A-Z_]{1,29}$/).required(), ok: Joi.boolean().required() }))
+      .items(
+        Joi.object({
+          key: Joi.string()
+            .trim()
+            .pattern(/^[A-Z][A-Z_]{1,29}$/)
+            .required(),
+          ok: Joi.boolean().required(),
+        }),
+      )
       .max(12)
       .unique('key'),
   })
@@ -357,13 +375,24 @@ export const EX_TYPES = [
 ];
 export const SEVERITY = Joi.string().valid('LOW', 'MEDIUM', 'HIGH', 'CRITICAL');
 /** D-77: a document the exception is about (transfer, hold, return, e-way bill, sample …). */
-const REF_TYPE = Joi.string().trim().pattern(/^[A-Z][A-Z_]{1,29}$/).messages({ 'string.pattern.base': 'must be an UPPER_CASE type, e.g. TRANSFER' });
+const REF_TYPE = Joi.string()
+  .trim()
+  .pattern(/^[A-Z][A-Z_]{1,29}$/)
+  .messages({ 'string.pattern.base': 'must be an UPPER_CASE type, e.g. TRANSFER' });
 const REF_ID = Joi.string().trim().min(1).max(60);
 export const exceptionsQuery = {
   querystring: Joi.object({
     assigneeId: ID,
     type: Joi.string().valid('all', ...EX_TYPES),
-    status: Joi.string().valid('all', 'OPEN', 'IN_REVIEW', 'PENDING_APPROVAL', 'RESOLVED', 'CLOSED', 'CANCELLED'),
+    status: Joi.string().valid(
+      'all',
+      'OPEN',
+      'IN_REVIEW',
+      'PENDING_APPROVAL',
+      'RESOLVED',
+      'CLOSED',
+      'CANCELLED',
+    ),
     severity: SEVERITY,
     q: Q,
     from: DATE,
@@ -415,9 +444,18 @@ export const exceptionCreateSchema = {
     title: Joi.string().trim().min(5).max(200).required(),
     vendorId: ID,
     links: Joi.array()
-      .items(Joi.object({ refType: REF_TYPE.required(), refId: REF_ID.required(), label: Joi.string().trim().max(120) }))
+      .items(
+        Joi.object({
+          refType: REF_TYPE.required(),
+          refId: REF_ID.required(),
+          label: Joi.string().trim().max(120),
+        }),
+      )
       .max(10)
-      .unique((a: { refType: string; refId: string }, b: { refType: string; refId: string }) => a.refType === b.refType && a.refId === b.refId),
+      .unique(
+        (a: { refType: string; refId: string }, b: { refType: string; refId: string }) =>
+          a.refType === b.refType && a.refId === b.refId,
+      ),
   }),
 };
 export const exceptionPatchSchema = {
@@ -576,7 +614,15 @@ export const failedSchema = {
   ...idParams,
   body: Joi.object({ reason: Joi.string().trim().min(3).max(300).required(), note: NOTE }),
 };
-export const returnSchema = { ...idParams, body: Joi.object({ reason: REASON.required() }) };
+export const returnSchema = {
+  ...idParams,
+  body: Joi.object({
+    reason: REASON.required(),
+    buyerFault: Joi.boolean().description(
+      'D-80: the buyer caused the failed delivery (checked) → charge taken from the refund',
+    ),
+  }),
+};
 export const settleSchema = {
   ...idParams,
   body: Joi.object({

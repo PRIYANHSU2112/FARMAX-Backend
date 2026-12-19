@@ -266,40 +266,40 @@ model VndSequence {
 /// mismatch puts that vendor's unpaid runs (and unclaimed payables) of the period ON_HOLD; paid runs
 /// get a recovery task. Staff resolve by hand; nothing is released automatically.
 model VndTaxInvoice {
-  id            String    @id @default(uuid(7)) @db.Uuid
+  id           String    @id @default(uuid(7)) @db.Uuid
   /// FarmX reference VIN-YYMM-NNNN
-  invNo         String    @unique @db.VarChar(20)
-  vendorId      String    @db.Uuid
+  invNo        String    @unique @db.VarChar(20)
+  vendorId     String    @db.Uuid
   /// The vendor's own invoice number
-  number        String    @db.VarChar(40)
-  invoiceDate   DateTime  @db.Date
-  fromDay       DateTime  @db.Date
-  toDay         DateTime  @db.Date
-  units         Int
+  number       String    @db.VarChar(40)
+  invoiceDate  DateTime  @db.Date
+  fromDay      DateTime  @db.Date
+  toDay        DateTime  @db.Date
+  units        Int
   /// Invoice total incl. GST
-  amountPaise   BigInt
-  fileKey       String    @db.VarChar(300)
-  fileName      String?   @db.VarChar(200)
-  fileSha256    String?   @db.VarChar(64)
+  amountPaise  BigInt
+  fileKey      String    @db.VarChar(300)
+  fileName     String?   @db.VarChar(200)
+  fileSha256   String?   @db.VarChar(64)
   /// CHECKING (sales not priced yet) · MATCHED · MISMATCH · RESOLVED
-  status        String    @db.VarChar(10)
-  soldUnits     Int       @default(0)
-  soldPaise     BigInt    @default(0)
-  unpriced      Int       @default(0)
-  mismatch      String?   @db.VarChar(300)
+  status       String    @db.VarChar(10)
+  soldUnits    Int       @default(0)
+  soldPaise    BigInt    @default(0)
+  unpriced     Int       @default(0)
+  mismatch     String?   @db.VarChar(300)
   /// Exact holdReason written on held runs / payables (release finds them by it)
-  holdNote      String?   @db.VarChar(300)
-  heldRunIds    String[]  @db.Uuid
-  heldPayables  Int       @default(0)
-  paidRunIds    String[]  @db.Uuid
-  uploadedBy    String    @db.Uuid
-  checkedAt     DateTime?
-  resolvedBy    String?   @db.Uuid
-  resolvedAt    DateTime?
-  resolveNote   String?   @db.VarChar(500)
-  version       Int       @default(0)
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  holdNote     String?   @db.VarChar(300)
+  heldRunIds   String[]  @db.Uuid
+  heldPayables Int       @default(0)
+  paidRunIds   String[]  @db.Uuid
+  uploadedBy   String    @db.Uuid
+  checkedAt    DateTime?
+  resolvedBy   String?   @db.Uuid
+  resolvedAt   DateTime?
+  resolveNote  String?   @db.VarChar(500)
+  version      Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 
   @@unique([vendorId, number])
   @@index([vendorId, createdAt(sort: Desc), id])

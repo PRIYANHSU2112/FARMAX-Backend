@@ -51,34 +51,34 @@ model VndProfile {
 
 /// A licence / certification of a vendor; covers the listed categories while VERIFIED and valid.
 model VndLicence {
-  id             String    @id @default(uuid(7)) @db.Uuid
-  vendorId       String    @db.Uuid
+  id           String    @id @default(uuid(7)) @db.Uuid
+  vendorId     String    @db.Uuid
   /// document type key (vendor_document_types.key, kind LICENCE or CERTIFICATION)
-  type           String    @db.VarChar(40)
-  number         String    @db.VarChar(60)
-  categoryIds    String[]  @db.Uuid
-  validFrom      DateTime? @db.Date
+  type         String    @db.VarChar(40)
+  number       String    @db.VarChar(60)
+  categoryIds  String[]  @db.Uuid
+  validFrom    DateTime? @db.Date
   /// Valid THROUGH this IST date
-  expiresOn      DateTime  @db.Date
-  fileId         String?   @db.Uuid
+  expiresOn    DateTime  @db.Date
+  fileId       String?   @db.Uuid
   /// D-79 P4: private media key (vendor_document / vendor_kyc receipt) of the licence copy
-  fileKey        String?   @db.VarChar(300)
-  fileName       String?   @db.VarChar(200)
+  fileKey      String?   @db.VarChar(300)
+  fileName     String?   @db.VarChar(200)
   /// STAFF (licence centre entry) · VENDOR (renewal upload #110)
-  source         String    @default("STAFF") @db.VarChar(8)
+  source       String    @default("STAFF") @db.VarChar(8)
   /// Last expiry reminder band sent to the vendor (D90 · D60 · D30 · EXPIRED)
-  remindedBand   String?   @db.VarChar(8)
+  remindedBand String?   @db.VarChar(8)
   /// PENDING_VERIFY · VERIFIED · REJECTED · SUPERSEDED
-  status         String    @default("PENDING_VERIFY") @db.VarChar(16)
+  status       String    @default("PENDING_VERIFY") @db.VarChar(16)
   /// The licence this one renews (renewal → VERIFIED supersedes it)
-  renewsId       String?   @db.Uuid
-  enteredBy      String?   @db.Uuid
-  verifiedBy     String?   @db.Uuid
-  verifiedAt     DateTime?
-  decisionNote   String?   @db.VarChar(500)
-  version        Int       @default(0)
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  renewsId     String?   @db.Uuid
+  enteredBy    String?   @db.Uuid
+  verifiedBy   String?   @db.Uuid
+  verifiedAt   DateTime?
+  decisionNote String?   @db.VarChar(500)
+  version      Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 
   @@index([vendorId, status, expiresOn])
   @@index([status, expiresOn])
@@ -105,11 +105,11 @@ model VndDocumentType {
 
 /// Master: reason codes by type (#20): CORRECTION, PUTAWAY_DEVIATION, RETURN, DROP_EXCEPTION, DAMAGE, DISPOSITION, …
 model VndReasonCode {
-  type      String   @db.VarChar(30)
-  code      String   @db.VarChar(40)
-  label     String   @db.VarChar(160)
-  active    Boolean  @default(true)
-  sortOrder Int      @default(0)
+  type      String  @db.VarChar(30)
+  code      String  @db.VarChar(40)
+  label     String  @db.VarChar(160)
+  active    Boolean @default(true)
+  sortOrder Int     @default(0)
 
   @@id([type, code])
   @@index([type, active, sortOrder])
@@ -118,22 +118,22 @@ model VndReasonCode {
 
 /// A cross-service saga run (approval, advertiser link, vendor-admin invite). One row per run.
 model VndSaga {
-  id          String    @id @default(uuid(7)) @db.Uuid
+  id         String    @id @default(uuid(7)) @db.Uuid
   /// APPLICATION · ADVERTISER_LINK · INVITE
-  kind        String    @db.VarChar(20)
+  kind       String    @db.VarChar(20)
   /// applicationId · advertiserId · vendorId
-  sourceId    String    @db.Uuid
-  runNo       Int       @default(1)
+  sourceId   String    @db.Uuid
+  runNo      Int       @default(1)
   /// RUNNING · DONE · NEEDS_ATTENTION · ROLLED_BACK
-  status      String    @default("RUNNING") @db.VarChar(16)
-  vendorId    String?   @db.Uuid
-  input       Json      @default("{}")
-  startedBy   String?   @db.Uuid
-  lastError   String?   @db.VarChar(500)
-  finishedAt  DateTime?
-  version     Int       @default(0)
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  status     String    @default("RUNNING") @db.VarChar(16)
+  vendorId   String?   @db.Uuid
+  input      Json      @default("{}")
+  startedBy  String?   @db.Uuid
+  lastError  String?   @db.VarChar(500)
+  finishedAt DateTime?
+  version    Int       @default(0)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
 
   steps VndSagaStep[]
 
@@ -161,23 +161,23 @@ model VndSagaStep {
 
 /// Staff tasks of vendor-service: DUPLICATE_GSTIN, REGISTRY_CHECK, LICENCE_VERIFY, INVOICE_MISMATCH, …
 model VndTask {
-  id         String    @id @default(uuid(7)) @db.Uuid
-  kind       String    @db.VarChar(30)
-  vendorId   String?   @db.Uuid
-  refId      String?   @db.VarChar(64)
+  id        String    @id @default(uuid(7)) @db.Uuid
+  kind      String    @db.VarChar(30)
+  vendorId  String?   @db.Uuid
+  refId     String?   @db.VarChar(64)
   /// One open task per subject (kind:subject[:period])
-  dedupeKey  String    @unique @db.VarChar(120)
+  dedupeKey String    @unique @db.VarChar(120)
   /// OPEN · DONE · DISMISSED
-  status     String    @default("OPEN") @db.VarChar(10)
-  title      String    @db.VarChar(200)
-  payload    Json      @default("{}")
-  dueOn      DateTime? @db.Date
-  doneBy     String?   @db.Uuid
-  doneAt     DateTime?
-  note       String?   @db.VarChar(500)
-  version    Int       @default(0)
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
+  status    String    @default("OPEN") @db.VarChar(10)
+  title     String    @db.VarChar(200)
+  payload   Json      @default("{}")
+  dueOn     DateTime? @db.Date
+  doneBy    String?   @db.Uuid
+  doneAt    DateTime?
+  note      String?   @db.VarChar(500)
+  version   Int       @default(0)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
 
   @@index([kind, status, createdAt])
   @@index([vendorId, status])

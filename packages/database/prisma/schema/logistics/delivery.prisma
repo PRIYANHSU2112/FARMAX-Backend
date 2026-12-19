@@ -4,28 +4,28 @@
 
 /// Read model of warehouse.upserted.v1 (lanes are built from its location and status).
 model LgxWarehouse {
-  warehouseId     String   @id @db.Uuid
-  code            String   @db.VarChar(20)
-  name            String   @db.VarChar(120)
-  type            String   @db.VarChar(10)
-  status          String   @db.VarChar(10)
-  stateCode       String   @db.Char(2)
-  district        String?  @db.VarChar(80)
-  pinCode         String   @db.Char(6)
-  latitude        Decimal? @db.Decimal(9, 6)
-  longitude       Decimal? @db.Decimal(9, 6)
-  hasColdChain    Boolean  @default(false)
-  servesAllPins   Boolean  @default(false)
-  allPinsPriority Int      @default(900)
+  warehouseId     String    @id @db.Uuid
+  code            String    @db.VarChar(20)
+  name            String    @db.VarChar(120)
+  type            String    @db.VarChar(10)
+  status          String    @db.VarChar(10)
+  stateCode       String    @db.Char(2)
+  district        String?   @db.VarChar(80)
+  pinCode         String    @db.Char(6)
+  latitude        Decimal?  @db.Decimal(9, 6)
+  longitude       Decimal?  @db.Decimal(9, 6)
+  hasColdChain    Boolean   @default(false)
+  servesAllPins   Boolean   @default(false)
+  allPinsPriority Int       @default(900)
   sourceVersion   Int
   /// warehouse.coverage_replaced.v1 version last applied.
-  coverageVersion Int      @default(0)
+  coverageVersion Int       @default(0)
   /// D-80 P3: own counter of this warehouse's lanes (raised on every rebuild that changes them).
-  laneVersion     Int      @default(0)
+  laneVersion     Int       @default(0)
   /// Set (clock time, only moves up) by every change that needs a lane rebuild; the delayed job
   /// clears it when it rebuilt that state. Not null = rebuild pending.
   lanesDirtyAt    DateTime?
-  updatedAt       DateTime @updatedAt
+  updatedAt       DateTime  @updatedAt
 
   @@map("logistics_warehouses")
 }
@@ -43,16 +43,16 @@ model LgxWarehouseCoverage {
 
 /// All-India PIN centroid (India Post directory import) or an admin correction.
 model LgxPincodeGeo {
-  pinCode     String   @id @db.Char(6)
-  latitude    Decimal? @db.Decimal(9, 6)
-  longitude   Decimal? @db.Decimal(9, 6)
-  district    String?  @db.VarChar(80)
+  pinCode   String   @id @db.Char(6)
+  latitude  Decimal? @db.Decimal(9, 6)
+  longitude Decimal? @db.Decimal(9, 6)
+  district  String?  @db.VarChar(80)
   /// 2-digit GST state code; null when the import has no state match.
-  stateCode   String?  @db.Char(2)
+  stateCode String?  @db.Char(2)
   /// IMPORT · ADMIN (an admin correction is never overwritten by a re-import).
-  source      String   @default("IMPORT") @db.VarChar(10)
-  updatedBy   String?  @db.Uuid
-  updatedAt   DateTime @updatedAt
+  source    String   @default("IMPORT") @db.VarChar(10)
+  updatedBy String?  @db.Uuid
+  updatedAt DateTime @updatedAt
 
   @@index([district])
   @@map("logistics_pincode_geo")
@@ -71,6 +71,8 @@ model LgxVehicleType {
   isCourier    Boolean  @default(false)
   /// ACTIVE · PAUSED (a paused type is left out of the next published snapshot).
   status       String   @default("ACTIVE") @db.VarChar(10)
+  /// Drops a route needs to cover its day cost (hint on the dispatch screen; null = no hint).
+  minDrops     Int?
   /// Warehouses that have it; empty = every warehouse.
   warehouseIds String[] @default([]) @db.Uuid
   version      Int      @default(0)
@@ -200,15 +202,15 @@ model LgxFuelPrice {
 
 /// Built lane: road km and days from a warehouse to a PIN (rebuilt; admin overrides applied).
 model LgxDeliveryLane {
-  warehouseId     String   @db.Uuid
-  pinCode         String   @db.Char(6)
-  roadKm          Decimal  @db.Decimal(7, 1)
+  warehouseId     String  @db.Uuid
+  pinCode         String  @db.Char(6)
+  roadKm          Decimal @db.Decimal(7, 1)
   deliveryDays    Int
-  outOfRoutePaise Int      @default(0)
+  outOfRoutePaise Int     @default(0)
   /// km is a district (or warehouse) average, not this PIN's own centroid.
-  estimated       Boolean  @default(false)
+  estimated       Boolean @default(false)
   /// AUTO · ADMIN (an override was applied)
-  source          String   @default("AUTO") @db.VarChar(6)
+  source          String  @default("AUTO") @db.VarChar(6)
   laneVersion     Int
 
   @@id([warehouseId, pinCode])
@@ -249,4 +251,98 @@ model LgxDeliveryRatePublish {
 
   @@index([status, requestedAt])
   @@map("logistics_delivery_rate_publishes")
+}
+
+/// D-80 P8: what one completed trip (or courier consignment) really cost. The daily
+/// `delivery-costing` job re-reads the last 14 days (expenses are typed in late); `paidPaise` comes
+/// from the driver's settled statement. Day parts are shared by the vehicle's trips of that day.
+/// Null money = the vehicle has no type or the type has no cost row.
+model LgxTripCost {
+  /// Trip id or courier consignment id.
+  id              String   @id @db.Uuid
+  /// TRIP · COURIER
+  kind            String   @db.VarChar(8)
+  no              String   @db.VarChar(40)
+  warehouseId     String   @db.Uuid
+  vehicleId       String?  @db.Uuid
+  vehicleTypeCode String?  @db.VarChar(30)
+  completedAt     DateTime
+  /// Indian calendar day of completion.
+  day             DateTime @db.Date
+  km              Decimal  @db.Decimal(8, 1)
+  /// GPS · ESTIMATE (2 × the farthest stop's road km)
+  kmSource        String   @db.VarChar(8)
+  stops           Int
+  /// Σ road km warehouse → buyer over the stops (route share = km ÷ this).
+  buyerKm         Decimal  @db.Decimal(9, 1)
+  kmPaise         Int?
+  driverDayPaise  Int?
+  helperDayPaise  Int?
+  tollsDayPaise   Int?
+  /// Tolls + other expenses entered on the trip (warehouse W18.10): replace the day's tolls part.
+  /// COURIER: the planned courier cost.
+  expensePaise    Int?
+  /// PARTNER / THREE_PL driver: the statement pays for the vehicle too.
+  ownVehicle      Boolean  @default(false)
+  paidPaise       Int?
+  createdAt       DateTime @default(now())
+
+  @@index([day, warehouseId])
+  @@index([completedAt, id])
+  @@map("logistics_trip_costs")
+}
+
+/// D-80 P8: one shipment on a costed trip. The order's fee sits on its first delivery only (`carriesFee`,
+/// one per order: partial unique index); every further delivery is a split cost.
+model LgxDeliveryFact {
+  tripCostId     String   @db.Uuid
+  shipmentId     String   @db.Uuid
+  orderId        String   @db.Uuid
+  day            DateTime @db.Date
+  warehouseId    String   @db.Uuid
+  pinCode        String   @db.Char(6)
+  /// Membership tier at checkout (null = none).
+  tierCode       String?  @db.VarChar(30)
+  carriesFee     Boolean
+  /// Fee before discounts and what the buyer paid for delivery, both before GST.
+  fullFeePaise   Int      @default(0)
+  collectedPaise Int      @default(0)
+
+  @@id([tripCostId, shipmentId])
+  @@index([day])
+  @@index([orderId])
+  @@map("logistics_delivery_facts")
+}
+
+/// D-80 P8: monthly proposal per warehouse × vehicle type from real trips. Applying it edits the
+/// DRAFT cost row + rate card only; a publish (second admin) makes it a new version.
+model LgxRateSuggestion {
+  id                  String    @id @db.Uuid
+  /// First day of the month measured.
+  month               DateTime  @db.Date
+  warehouseId         String    @db.Uuid
+  vehicleTypeId       String    @db.Uuid
+  trips               Int
+  stops               Int
+  routeKm             Int
+  drops               Int
+  routeShareBp        Int
+  costPerDropPaise    Int
+  /// Average fee per paying order before discounts.
+  avgFeePaise         Int
+  /// Card values when the proposal was made, and the base that makes an average drop cover its cost.
+  currentRouteShareBp Int
+  currentBasePaise    Int
+  suggestedBasePaise  Int
+  /// Drops that cover one day's cost at the average fee.
+  suggestedMinDrops   Int?
+  /// OPEN · APPLIED · DISMISSED
+  status              String    @default("OPEN") @db.VarChar(10)
+  decidedBy           String?   @db.Uuid
+  decidedAt           DateTime?
+  decisionReason      String?   @db.VarChar(500)
+  createdAt           DateTime  @default(now())
+
+  @@unique([month, warehouseId, vehicleTypeId])
+  @@map("logistics_rate_suggestions")
 }

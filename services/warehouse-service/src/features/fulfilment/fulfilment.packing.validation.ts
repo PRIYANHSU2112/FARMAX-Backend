@@ -20,13 +20,24 @@ export const idParams = { params: Joi.object({ id: ID.required() }) };
 export const packScan = {
   ...idParams,
   body: Joi.object({
-    code: Joi.string().trim().min(1).max(120).required().description('Unit QR, carton / case label, GS1 / GTIN / vendor barcode'),
-    qty: Joi.number().integer().min(1).max(10_000).description('Barcode scans only (default 1); labels carry their own count'),
+    code: Joi.string()
+      .trim()
+      .min(1)
+      .max(120)
+      .required()
+      .description('Unit QR, carton / case label, GS1 / GTIN / vendor barcode'),
+    qty: Joi.number()
+      .integer()
+      .min(1)
+      .max(10_000)
+      .description('Barcode scans only (default 1); labels carry their own count'),
   }),
 };
 
 const packageItem = Joi.object({
-  materialId: ID.allow(null).description('An active CONTAINER material (size, type and kit come from it)'),
+  materialId: ID.allow(null).description(
+    'An active CONTAINER material (size, type and kit come from it)',
+  ),
   packageType: Joi.string().valid(...PACKAGE_TYPES),
   count: Joi.number().integer().min(1).max(50).default(1),
   lengthCm: CM,
@@ -44,7 +55,11 @@ export const savePackages = {
   ...idParams,
   body: Joi.object({
     stationId: ID.allow(null),
-    packages: Joi.array().items(packageItem).max(50).required().description('Replaces the OPEN packages; [] clears them'),
+    packages: Joi.array()
+      .items(packageItem)
+      .max(50)
+      .required()
+      .description('Replaces the OPEN packages; [] clears them'),
   }),
 };
 
@@ -58,16 +73,29 @@ export const verifyPackage = {
     heightCm: CM,
     sealNo: TAG.allow(''),
     checks: Joi.array()
-      .items(Joi.object({ key: Joi.string().valid(...PACK_CHECKS).required(), passed: Joi.boolean().required() }))
+      .items(
+        Joi.object({
+          key: Joi.string()
+            .valid(...PACK_CHECKS)
+            .required(),
+          passed: Joi.boolean().required(),
+        }),
+      )
       .length(PACK_CHECKS.length)
       .unique('key')
       .required(),
-    photoKeys: Joi.array().items(Joi.string().trim().max(300)).max(6).description('Media keys (purpose wms_evidence)'),
+    photoKeys: Joi.array()
+      .items(Joi.string().trim().max(300))
+      .max(6)
+      .description('Media keys (purpose wms_evidence)'),
     issueNote: NOTE,
   }),
 };
 
-export const packComplete = { ...idParams, body: Joi.object({ stationId: ID.allow(null), note: NOTE }) };
+export const packComplete = {
+  ...idParams,
+  body: Joi.object({ stationId: ID.allow(null), note: NOTE }),
+};
 
 export const cartonApply = {
   ...idParams,
@@ -86,7 +114,11 @@ export const stationList = { querystring: Joi.object({ warehouseId: ID, active: 
 export const stationCreate = {
   body: Joi.object({
     warehouseId: ID.required(),
-    code: Joi.string().trim().uppercase().pattern(/^[A-Z0-9-]{2,20}$/).required(),
+    code: Joi.string()
+      .trim()
+      .uppercase()
+      .pattern(/^[A-Z0-9-]{2,20}$/)
+      .required(),
     name: Joi.string().trim().min(2).max(80).required(),
     coldCapable: Joi.boolean(),
     note: NOTE,
@@ -104,11 +136,18 @@ export const stationPatch = {
 };
 
 const KIT = Joi.array()
-  .items(Joi.object({ materialId: ID.required(), qty: Joi.number().integer().min(1).max(100).required() }))
+  .items(
+    Joi.object({
+      materialId: ID.required(),
+      qty: Joi.number().integer().min(1).max(100).required(),
+    }),
+  )
   .max(10)
   .unique('materialId');
 const materialFields = {
-  packageType: Joi.string().valid(...PACKAGE_TYPES).allow(null),
+  packageType: Joi.string()
+    .valid(...PACKAGE_TYPES)
+    .allow(null),
   lengthCm: CM,
   widthCm: CM,
   heightCm: CM,
@@ -122,7 +161,11 @@ const materialFields = {
 export const materialList = { querystring: Joi.object({ kind: KIND, active: Joi.boolean() }) };
 export const materialCreate = {
   body: Joi.object({
-    code: Joi.string().trim().uppercase().pattern(/^[A-Z0-9-]{2,30}$/).required(),
+    code: Joi.string()
+      .trim()
+      .uppercase()
+      .pattern(/^[A-Z0-9-]{2,30}$/)
+      .required(),
     name: Joi.string().trim().min(2).max(120).required(),
     kind: KIND.required(),
     ...materialFields,
@@ -130,7 +173,12 @@ export const materialCreate = {
 };
 export const materialPatch = {
   ...idParams,
-  body: Joi.object({ name: Joi.string().trim().min(2).max(120), ...materialFields, active: Joi.boolean(), expectedVersion: VERSION }),
+  body: Joi.object({
+    name: Joi.string().trim().min(2).max(120),
+    ...materialFields,
+    active: Joi.boolean(),
+    expectedVersion: VERSION,
+  }),
 };
 
 export const stockQuery = { querystring: Joi.object({ warehouseId: ID.required(), kind: KIND }) };
@@ -146,16 +194,35 @@ export const stockLimits = {
 export const requestList = {
   querystring: Joi.object({
     warehouseId: ID,
-    status: Joi.string().valid(...REQUEST_STATUSES, 'all').default('all'),
+    status: Joi.string()
+      .valid(...REQUEST_STATUSES, 'all')
+      .default('all'),
     materialId: ID,
     cursor: PAGING.cursor,
     limit: Joi.number().integer().min(1).max(50).default(20),
   }),
 };
 export const requestCreate = {
-  body: Joi.object({ warehouseId: ID.required(), materialId: ID.required(), qty: QTY.required(), note: NOTE }),
+  body: Joi.object({
+    warehouseId: ID.required(),
+    materialId: ID.required(),
+    qty: QTY.required(),
+    note: NOTE,
+  }),
 };
-export const requestApprove = { ...idParams, body: Joi.object({ expectedVersion: VERSION, note: NOTE }) };
-export const requestReject = { ...idParams, body: Joi.object({ expectedVersion: VERSION, reason: REASON }) };
-export const requestReceive = { ...idParams, body: Joi.object({ expectedVersion: VERSION, receivedQty: QTY }) };
-export const requestCancel = { ...idParams, body: Joi.object({ expectedVersion: VERSION, note: NOTE }) };
+export const requestApprove = {
+  ...idParams,
+  body: Joi.object({ expectedVersion: VERSION, note: NOTE }),
+};
+export const requestReject = {
+  ...idParams,
+  body: Joi.object({ expectedVersion: VERSION, reason: REASON }),
+};
+export const requestReceive = {
+  ...idParams,
+  body: Joi.object({ expectedVersion: VERSION, receivedQty: QTY }),
+};
+export const requestCancel = {
+  ...idParams,
+  body: Joi.object({ expectedVersion: VERSION, note: NOTE }),
+};

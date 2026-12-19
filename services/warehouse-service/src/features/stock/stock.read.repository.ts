@@ -137,8 +137,17 @@ export class StockReadRepository {
    */
   private batchSet(scope: WarehouseScope, f: BatchListFilter): Prisma.Sql {
     const P = Prisma.raw(phys('p'));
-    const zone = f.zoneId === undefined ? Prisma.empty : Prisma.sql`AND p."binId" IN (SELECT z."id" FROM "warehouse_bins" z WHERE z."zoneId" = ${f.zoneId}::uuid)`;
-    const coa = { VALID: 'VALID', EXPIRED: 'EXPIRED', PENDING: 'SAMPLE_REFERENCE', NONE: 'NONE', REJECTED: 'REJECTED' } as const;
+    const zone =
+      f.zoneId === undefined
+        ? Prisma.empty
+        : Prisma.sql`AND p."binId" IN (SELECT z."id" FROM "warehouse_bins" z WHERE z."zoneId" = ${f.zoneId}::uuid)`;
+    const coa = {
+      VALID: 'VALID',
+      EXPIRED: 'EXPIRED',
+      PENDING: 'SAMPLE_REFERENCE',
+      NONE: 'NONE',
+      REJECTED: 'REJECTED',
+    } as const;
     const expiry =
       f.expiry === undefined
         ? Prisma.empty
@@ -179,7 +188,15 @@ export class StockReadRepository {
   /** Batches, units and compliance figures of the same set (N10; traceable = batch number from a receipt with a known expiry). */
   async batchFigures(scope: WarehouseScope, f: BatchListFilter) {
     const rows = await withPrismaErrors(
-      () => this.db.$queryRaw<{ batches: number; units: number; nearExpiry30d: number; coaValid: number; traceableUnits: number }[]>`
+      () => this.db.$queryRaw<
+        {
+          batches: number;
+          units: number;
+          nearExpiry30d: number;
+          coaValid: number;
+          traceableUnits: number;
+        }[]
+      >`
         SELECT count(*)::int AS "batches", COALESCE(sum(x."onHand"), 0)::int AS "units",
           count(*) FILTER (WHERE b."expiryDate" >= CURRENT_DATE AND b."expiryDate" <= CURRENT_DATE + 30)::int AS "nearExpiry30d",
           count(*) FILTER (WHERE b."certificateStatus"::text = 'VALID')::int AS "coaValid",
@@ -191,7 +208,10 @@ export class StockReadRepository {
 
   // ── D-78 N15 reorder rules list ──
 
-  private ruleSet(scope: WarehouseScope, f: { warehouseId?: string; q?: string; state?: string }): Prisma.Sql {
+  private ruleSet(
+    scope: WarehouseScope,
+    f: { warehouseId?: string; q?: string; state?: string },
+  ): Prisma.Sql {
     return Prisma.sql`
       FROM (
         SELECT t."warehouseId"::text AS "warehouseId", t."variantId"::text AS "variantId", v."sku", v."name", v."packLabel",
@@ -217,15 +237,26 @@ export class StockReadRepository {
       WHERE true ${f.state === undefined ? Prisma.empty : Prisma.sql`AND a."state" = ${f.state}`}`;
   }
 
-  rules(scope: WarehouseScope, f: { warehouseId?: string; q?: string; state?: string }, limit: number, offset: number) {
+  rules(
+    scope: WarehouseScope,
+    f: { warehouseId?: string; q?: string; state?: string },
+    limit: number,
+    offset: number,
+  ) {
     return withPrismaErrors(
       () => this.db.$queryRaw<RuleRow[]>`SELECT * ${this.ruleSet(scope, f)}
         ORDER BY a."state", a."available", a."warehouseId", a."variantId" LIMIT ${limit} OFFSET ${offset}`,
     );
   }
 
-  async rulesCount(scope: WarehouseScope, f: { warehouseId?: string; q?: string; state?: string }): Promise<number> {
-    const rows = await withPrismaErrors(() => this.db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS "n" ${this.ruleSet(scope, f)}`);
+  async rulesCount(
+    scope: WarehouseScope,
+    f: { warehouseId?: string; q?: string; state?: string },
+  ): Promise<number> {
+    const rows = await withPrismaErrors(
+      () =>
+        this.db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS "n" ${this.ruleSet(scope, f)}`,
+    );
     return rows[0]?.n ?? 0;
   }
 
@@ -465,7 +496,8 @@ export class StockReadRepository {
 
   /** D-78 C02: movement class per warehouse × SKU, and the newest GRN per warehouse × batch. */
   async recordFacts(rows: readonly { warehouseId: string; variantId: string; batchId: string }[]) {
-    if (rows.length === 0) return { velocity: new Map<string, string | null>(), grn: new Map<string, string>() };
+    if (rows.length === 0)
+      return { velocity: new Map<string, string | null>(), grn: new Map<string, string>() };
     const whs = [...new Set(rows.map((r) => r.warehouseId))];
     const variants = [...new Set(rows.map((r) => r.variantId))];
     const batches = [...new Set(rows.map((r) => r.batchId))];
@@ -619,7 +651,8 @@ export class StockReadRepository {
   /** Ledger filters shared by the list, the CSV and the KPI cards. shortcut: actor / zone filters have no index of their own; pass from + to on a large ledger. */
   private movementWhere(scope: WarehouseScope, f: MovementFilter): Prisma.Sql {
     const inside = Prisma.sql`('QC_HOLD','AVAILABLE','RESERVED','PICKED','PACKED','QUARANTINED','DAMAGED','EXPIRED','RETURNED')`;
-    const has = (col: string) => Prisma.sql`COALESCE(m.${Prisma.raw(`"${col}"`)}::text, '') IN ${inside}`;
+    const has = (col: string) =>
+      Prisma.sql`COALESCE(m.${Prisma.raw(`"${col}"`)}::text, '') IN ${inside}`;
     return Prisma.sql`true ${inScope('m."warehouseId"', scope, f.warehouseId)}
         ${f.type === undefined ? Prisma.empty : Prisma.sql`AND m."type" = ${f.type}::"WmsMovementType"`}
         ${f.types === undefined ? Prisma.empty : Prisma.sql`AND m."type"::text = ANY(${[...f.types]}::text[])`}
@@ -639,7 +672,16 @@ export class StockReadRepository {
   async movementTotals(scope: WarehouseScope, f: MovementFilter) {
     const inside = Prisma.sql`('QC_HOLD','AVAILABLE','RESERVED','PICKED','PACKED','QUARANTINED','DAMAGED','EXPIRED','RETURNED')`;
     const rows = await withPrismaErrors(
-      () => this.db.$queryRaw<{ movements: number; inCount: number; inUnits: number; outCount: number; outUnits: number; documents: number }[]>`
+      () => this.db.$queryRaw<
+        {
+          movements: number;
+          inCount: number;
+          inUnits: number;
+          outCount: number;
+          outUnits: number;
+          documents: number;
+        }[]
+      >`
         SELECT count(*)::int AS "movements",
           count(*) FILTER (WHERE COALESCE(m."toStatus"::text, '') IN ${inside} AND NOT COALESCE(m."fromStatus"::text, '') IN ${inside})::int AS "inCount",
           COALESCE(sum(m."qty") FILTER (WHERE COALESCE(m."toStatus"::text, '') IN ${inside} AND NOT COALESCE(m."fromStatus"::text, '') IN ${inside}), 0)::int AS "inUnits",
@@ -649,7 +691,9 @@ export class StockReadRepository {
         FROM "warehouse_stock_movements" m
         WHERE ${this.movementWhere(scope, f)}`,
     );
-    return rows[0] ?? { movements: 0, inCount: 0, inUnits: 0, outCount: 0, outUnits: 0, documents: 0 };
+    return (
+      rows[0] ?? { movements: 0, inCount: 0, inUnits: 0, outCount: 0, outUnits: 0, documents: 0 }
+    );
   }
 
   movements(
@@ -751,11 +795,27 @@ export class StockReadRepository {
   }
 
   /** D-74 donut / explorer: in-stock SKUs + physical per root category or brand. */
-  groupTotals(scope: WarehouseScope, warehouseId: string | undefined, by: 'category' | 'brand' | 'sub') {
+  groupTotals(
+    scope: WarehouseScope,
+    warehouseId: string | undefined,
+    by: 'category' | 'brand' | 'sub',
+  ) {
     // 'sub' = the second level of the category path (the SKU's own root when it has no child level).
-    const key = Prisma.raw(by === 'brand' ? 'v."brandId"' : by === 'sub' ? 'COALESCE(v."categoryPath"[2], v."rootCategoryId")' : 'v."rootCategoryId"');
+    const key = Prisma.raw(
+      by === 'brand'
+        ? 'v."brandId"'
+        : by === 'sub'
+          ? 'COALESCE(v."categoryPath"[2], v."rootCategoryId")'
+          : 'v."rootCategoryId"',
+    );
     return this.db.$queryRaw<
-      { key: string | null; name: string | null; skus: number; physical: number; parentKey: string | null }[]
+      {
+        key: string | null;
+        name: string | null;
+        skus: number;
+        physical: number;
+        parentKey: string | null;
+      }[]
     >`
       SELECT ${key} AS key, ${by === 'brand' ? Prisma.sql`max(v."brandName")` : Prisma.sql`NULL::text`} AS name,
         max(v."rootCategoryId"::text) AS "parentKey",

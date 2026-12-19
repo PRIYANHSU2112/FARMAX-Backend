@@ -27,7 +27,8 @@ const packReadiness = (status: string, held: boolean, boxed: boolean): string =>
   if (held) return 'HOLD';
   if (status === 'PACKING') return boxed ? 'PACKING' : 'READY_TO_PACK';
   if (status === 'QC') return 'IN_QC';
-  if (status === 'ALLOCATED' || status === 'ASSIGNED' || status === 'PICKING') return 'WAITING_PICK';
+  if (status === 'ALLOCATED' || status === 'ASSIGNED' || status === 'PICKING')
+    return 'WAITING_PICK';
   return 'PACKED';
 };
 
@@ -180,7 +181,12 @@ export class FulfilmentQueries {
 
   // ── W3.01 dashboard ──
 
-  async statusStrip(caller: Caller, warehouseId: string | undefined, fresh: boolean, channel?: string) {
+  async statusStrip(
+    caller: Caller,
+    warehouseId: string | undefined,
+    fresh: boolean,
+    channel?: string,
+  ) {
     return this.cached(caller, `strip:${channel ?? '-'}`, warehouseId, fresh, async () => {
       const scope = this.scope(caller, warehouseId);
       const [rows, tasks, nav] = await Promise.all([
@@ -194,7 +200,12 @@ export class FulfilmentQueries {
       const all = STRIP.reduce((x, b) => x + n(b.statuses), 0);
       return {
         buckets: [
-          ...STRIP.map((b) => ({ key: b.key, label: b.label, count: n(b.statuses), pct: pct(n(b.statuses), all) })),
+          ...STRIP.map((b) => ({
+            key: b.key,
+            label: b.label,
+            count: n(b.statuses),
+            pct: pct(n(b.statuses), all),
+          })),
           { key: 'EXCEPTIONS', label: 'Exceptions', count: nav.openExceptions, pct: null },
         ],
         activePickTasks: tasks,
@@ -389,7 +400,13 @@ export class FulfilmentQueries {
     };
   }
 
-  async statusMix(caller: Caller, warehouseId: string | undefined, from?: string, to?: string, channel?: string) {
+  async statusMix(
+    caller: Caller,
+    warehouseId: string | undefined,
+    from?: string,
+    to?: string,
+    channel?: string,
+  ) {
     const scope = this.scope(caller, warehouseId);
     const r = this.range(from, to, 30);
     const rows = await this.read.statusCounts(
@@ -433,7 +450,12 @@ export class FulfilmentQueries {
     };
   }
 
-  async recentOrders(caller: Caller, warehouseId: string | undefined, limit: number, channel?: string) {
+  async recentOrders(
+    caller: Caller,
+    warehouseId: string | undefined,
+    limit: number,
+    channel?: string,
+  ) {
     const scope = this.scope(caller, warehouseId);
     const rows = await this.read.recentShipments(scope, warehouseId, limit, channel);
     const names = new Map(
@@ -637,7 +659,11 @@ export class FulfilmentQueries {
       ),
       this.deps.fulfilmentPickingRepository.binsOfShipments(ids),
       this.deps.authClient
-        .contacts(page.items.flatMap((r) => [r.assigneeUserId, r.packerId].filter((x): x is string => x !== null)))
+        .contacts(
+          page.items.flatMap((r) =>
+            [r.assigneeUserId, r.packerId].filter((x): x is string => x !== null),
+          ),
+        )
         .catch(() => new Map<string, { fullName: string | null }>()),
     ]);
     // D-75 06.02: zones still to visit (open allocation bins).
@@ -684,8 +710,16 @@ export class FulfilmentQueries {
         coldRequired: r.coldRequired,
         zoneCodes: (zoneCodes.get(r.id) ?? []).sort(),
         packs: r.unitCount,
-        packer: r.packerId === null ? null : { id: r.packerId, name: names.get(r.packerId)?.fullName ?? null },
-        priorityBand: r.atRisk || (r.slaDueAt !== null && r.slaDueAt.getTime() < now) ? 'URGENT' : r.priority === 'PRIORITY' ? 'HIGH' : 'STANDARD',
+        packer:
+          r.packerId === null
+            ? null
+            : { id: r.packerId, name: names.get(r.packerId)?.fullName ?? null },
+        priorityBand:
+          r.atRisk || (r.slaDueAt !== null && r.slaDueAt.getTime() < now)
+            ? 'URGENT'
+            : r.priority === 'PRIORITY'
+              ? 'HIGH'
+              : 'STANDARD',
         packReadiness: packReadiness(r.status, r.holdActive, r.packerId !== null),
         taskId: r.taskId,
         pickBatchId: r.pickBatchId,

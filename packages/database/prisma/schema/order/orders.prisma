@@ -68,84 +68,84 @@ enum OrderRefundRequestStatus {
 }
 
 model Order {
-  id               String             @id @db.Uuid
+  id                 String             @id @db.Uuid
   /// ORD-yy-nnnnnnn (yearly sequence).
-  orderNo          String             @unique @db.VarChar(20)
-  userId           String             @db.Uuid
-  farmId           String             @db.Uuid
+  orderNo            String             @unique @db.VarChar(20)
+  userId             String             @db.Uuid
+  farmId             String             @db.Uuid
   /// APP · WEB · ASSISTED
-  channel          String             @default("APP") @db.VarChar(12)
+  channel            String             @default("APP") @db.VarChar(12)
   /// D-76: primary fulfilment node (the warehouse holding most of its lines at reservation commit).
-  nodeId           String?            @db.Uuid
-  status           OrderStatus        @default(PENDING_ADMIN_CONFIRMATION)
+  nodeId             String?            @db.Uuid
+  status             OrderStatus        @default(PENDING_ADMIN_CONFIRMATION)
   /// PAYMENT_NOT_COMPLETED · STOCK_UNAVAILABLE · STOCK_UNAVAILABLE_AFTER_PAYMENT · PLACEMENT_ERROR
-  failureCode      String?            @db.VarChar(40)
-  paymentMethod    OrderPaymentMethod @default(ONLINE)
-  paymentStatus    OrderPaymentStatus @default(PENDING)
-  stockStatus      OrderStockStatus   @default(PENDING)
-  refundStatus     OrderRefundStatus  @default(NONE)
+  failureCode        String?            @db.VarChar(40)
+  paymentMethod      OrderPaymentMethod @default(ONLINE)
+  paymentStatus      OrderPaymentStatus @default(PENDING)
+  stockStatus        OrderStockStatus   @default(PENDING)
+  refundStatus       OrderRefundStatus  @default(NONE)
   /// AMOUNT_MISMATCH: confirm is blocked (docs/oms R8).
-  paymentException String?            @db.VarChar(40)
-  currency         String             @default("INR") @db.Char(3)
-  itemSubtotal     Decimal            @db.Decimal(14, 2)
-  discountTotal    Decimal            @db.Decimal(14, 2)
-  taxableAmount    Decimal            @db.Decimal(14, 2)
-  cgst             Decimal            @db.Decimal(14, 2)
-  sgst             Decimal            @db.Decimal(14, 2)
-  igst             Decimal            @db.Decimal(14, 2)
-  freight          Decimal            @db.Decimal(14, 2)
-  freightDiscount  Decimal            @db.Decimal(14, 2)
+  paymentException   String?            @db.VarChar(40)
+  currency           String             @default("INR") @db.Char(3)
+  itemSubtotal       Decimal            @db.Decimal(14, 2)
+  discountTotal      Decimal            @db.Decimal(14, 2)
+  taxableAmount      Decimal            @db.Decimal(14, 2)
+  cgst               Decimal            @db.Decimal(14, 2)
+  sgst               Decimal            @db.Decimal(14, 2)
+  igst               Decimal            @db.Decimal(14, 2)
+  freight            Decimal            @db.Decimal(14, 2)
+  freightDiscount    Decimal            @db.Decimal(14, 2)
   /// D-80 P3 fee quote frozen at checkout: buyer parts, km, billable grams, fee warehouse and
   /// internal shipment cost (buyer views strip it). null = env rule (engine off or nothing published).
-  freightBreakdown Json?
+  freightBreakdown   Json?
   /// logistics.delivery_rates_published.v1 version that priced the fee (partial-cancel refunds reuse it).
   freightRateVersion Int?
-  grandTotal       Decimal            @db.Decimal(14, 2)
-  paidAmount       Decimal            @default(0) @db.Decimal(14, 2)
-  refundedAmount   Decimal            @default(0) @db.Decimal(14, 2)
+  grandTotal         Decimal            @db.Decimal(14, 2)
+  paidAmount         Decimal            @default(0) @db.Decimal(14, 2)
+  refundedAmount     Decimal            @default(0) @db.Decimal(14, 2)
   /// Σ cancelledQty × unitPrice of the lines (ex-GST). GMV = itemSubtotal − cancelledGross (D-76).
-  cancelledGross   Decimal            @default(0) @db.Decimal(14, 2)
+  cancelledGross     Decimal            @default(0) @db.Decimal(14, 2)
   /// Full pricing waterfall (BL-02), kept for the life of the order.
-  priceTrace       Json
+  priceTrace         Json
   /// K1 (D-76): every line was charged its published LIST / TIER / MEMBER price, checked against
   /// priceTrace in the transaction that writes the order. null = never checked.
-  priceVerified    Boolean?
+  priceVerified      Boolean?
   /// Farm, GSTIN (when billed to GST), ITC eligibility, place of supply.
-  billing          Json
+  billing            Json
   /// user-service address snapshot (never re-read).
-  deliveryAddress  Json
-  deliveryPromise  String?            @db.VarChar(40)
+  deliveryAddress    Json
+  deliveryPromise    String?            @db.VarChar(40)
   /// Buyer's own purchase-order reference (B2B, optional at checkout; D-57 §6a).
-  customerPoRef    String?            @db.VarChar(40)
+  customerPoRef      String?            @db.VarChar(40)
   /// Most advanced active shipment status (F1); drives who may still cancel.
-  fulfilmentStage  String?            @db.VarChar(30)
+  fulfilmentStage    String?            @db.VarChar(30)
   /// Latest known state per shipment {shipmentId: {status, version, deliveredLines}}; the highest
   /// shipment version wins, so late or out-of-order shipment events never move it back (F1).
-  shipmentStates   Json?
-  deliveredAt      DateTime?
-  completedAt      DateTime?
-  couponCode       String?            @db.VarChar(40)
-  cartVersion      Int
-  reservationId    String?            @db.Uuid
-  activePaymentId  String?            @db.Uuid
-  idempotencyKey   String             @unique @db.VarChar(64)
-  requestHash      String             @db.Char(64)
-  placedAt         DateTime           @default(now())
-  paymentDueAt     DateTime
-  paidAt           DateTime?
-  confirmedAt      DateTime?
-  confirmedBy      String?            @db.Uuid
-  rejectedAt       DateTime?
-  rejectedBy       String?            @db.Uuid
-  cancelledAt      DateTime?
-  cancelledBy      String?            @db.Uuid
-  failedAt         DateTime?
-  closeReasonCode  String?            @db.VarChar(40)
-  closeReason      String?            @db.VarChar(500)
+  shipmentStates     Json?
+  deliveredAt        DateTime?
+  completedAt        DateTime?
+  couponCode         String?            @db.VarChar(40)
+  cartVersion        Int
+  reservationId      String?            @db.Uuid
+  activePaymentId    String?            @db.Uuid
+  idempotencyKey     String             @unique @db.VarChar(64)
+  requestHash        String             @db.Char(64)
+  placedAt           DateTime           @default(now())
+  paymentDueAt       DateTime
+  paidAt             DateTime?
+  confirmedAt        DateTime?
+  confirmedBy        String?            @db.Uuid
+  rejectedAt         DateTime?
+  rejectedBy         String?            @db.Uuid
+  cancelledAt        DateTime?
+  cancelledBy        String?            @db.Uuid
+  failedAt           DateTime?
+  closeReasonCode    String?            @db.VarChar(40)
+  closeReason        String?            @db.VarChar(500)
   /// The review-SLA alert was sent (one order.review_overdue.v1 per order).
-  reviewOverdueAt  DateTime?
-  version          Int                @default(0)
-  updatedAt        DateTime           @default(now()) @updatedAt
+  reviewOverdueAt    DateTime?
+  version            Int                @default(0)
+  updatedAt          DateTime           @default(now()) @updatedAt
 
   lines OrderLine[]
 

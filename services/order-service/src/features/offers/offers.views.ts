@@ -81,6 +81,8 @@ export function previewView(
       tierCode: member?.tierCode ?? null,
       priceDiscount: fromPaise(inv.membership?.priceDiscount ?? 0),
       freightDiscount: fromPaise(inv.membership?.freightDiscount ?? 0),
+      /** D-80: this order uses a counted member delivery; how many stay after it. */
+      deliveriesLeft: inv.membership?.deliveriesLeft ?? null,
     },
     billing: {
       farmId: farm.farmId,
@@ -196,6 +198,11 @@ export function deliveryFeeView(d: DeliveryFee | undefined, freeDeliveryGap: num
             saving: fromPaise(d.benefit.savingPaise),
           },
     payable: fromPaise(d.payablePaise),
+    /** Shown before payment: what a delivery that fails because of the buyer costs (+ GST). */
+    failedDelivery: {
+      percent: (d.failedDeliveryBp ?? 0) / 100,
+      charge: fromPaise(Math.round((d.fullFeePaise * (d.failedDeliveryBp ?? 0)) / 10_000)),
+    },
     /** "Add ₹799 more for free delivery" (cart / preview only). */
     freeDeliveryGap: freeDeliveryGap === null ? null : fromPaise(freeDeliveryGap),
   };

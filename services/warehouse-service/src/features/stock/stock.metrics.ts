@@ -223,7 +223,9 @@ export interface LossTotals {
  * FarmX custody), per node; units it covers leave `unvaluedUnits`.
  */
 const withLoss = (rows: ReturnType<typeof valued>, loss: readonly NodeLoss[] | null) => {
-  const left = new Map((loss ?? []).map((l) => [l.warehouseId ?? '', { paise: l.amountPaise, qty: l.qty }]));
+  const left = new Map(
+    (loss ?? []).map((l) => [l.warehouseId ?? '', { paise: l.amountPaise, qty: l.qty }]),
+  );
   const out = rows.map((r) => {
     const l = r.ownerType === 'FARMX' ? undefined : left.get(r.warehouseId);
     if (l === undefined) return r;
@@ -234,7 +236,16 @@ const withLoss = (rows: ReturnType<typeof valued>, loss: readonly NodeLoss[] | n
   // Loss of a node with no matching write-off row in the range (posted across the boundary): ₹ only.
   for (const [warehouseId, l] of left)
     if (l.paise !== 0)
-      out.push({ warehouseId, variantId: '', ownerType: 'SOR', fromStatus: null, units: 0, events: 0, paise: l.paise, unvalued: 0 });
+      out.push({
+        warehouseId,
+        variantId: '',
+        ownerType: 'SOR',
+        fromStatus: null,
+        units: 0,
+        events: 0,
+        paise: l.paise,
+        unvalued: 0,
+      });
   return out;
 };
 
@@ -252,7 +263,8 @@ export const toWriteOff = (
   const events = sum(c, (r) => r.events);
   const value = rupees(sum(c, (r) => r.paise));
   const previous = rupees(sum(pv, (r) => r.paise));
-  const lossOf = (l: readonly NodeLoss[] | null) => (l === null ? null : rupees(l.reduce((a, x) => a + x.amountPaise, 0)));
+  const lossOf = (l: readonly NodeLoss[] | null) =>
+    l === null ? null : rupees(l.reduce((a, x) => a + x.amountPaise, 0));
   const group = <K extends string>(key: (r: (typeof c)[number]) => K) => {
     const m = new Map<K, { units: number; paise: number; unvalued: number }>();
     for (const r of c) {
@@ -601,7 +613,10 @@ export class StockMetrics {
         this.deps.vendorClient.lossTotals(cur.gte, cur.lt),
         this.deps.vendorClient.lossTotals(was.gte, was.lt),
       ]);
-      return toWriteOff(range, now, prev, costs, new Date().toISOString(), { cur: lossNow, prev: lossPrev });
+      return toWriteOff(range, now, prev, costs, new Date().toISOString(), {
+        cur: lossNow,
+        prev: lossPrev,
+      });
     });
   }
 

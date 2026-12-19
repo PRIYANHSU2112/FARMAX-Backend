@@ -8,44 +8,44 @@ enum WarehouseType {
 }
 
 model Warehouse {
-  id              String        @id @default(uuid(7)) @db.Uuid
+  id                  String        @id @default(uuid(7)) @db.Uuid
   /// Short UPPERCASE code, e.g. RJY-MW, NZV-DEP. Immutable after creation.
-  code            String        @unique @db.VarChar(20)
-  name            String        @db.VarChar(120)
-  type            WarehouseType
-  addressLine     String        @db.VarChar(250)
-  city            String        @db.VarChar(80)
-  stateCode       String        @db.Char(2)
-  pinCode         String        @db.Char(6)
+  code                String        @unique @db.VarChar(20)
+  name                String        @db.VarChar(120)
+  type                WarehouseType
+  addressLine         String        @db.VarChar(250)
+  city                String        @db.VarChar(80)
+  stateCode           String        @db.Char(2)
+  pinCode             String        @db.Char(6)
   /// Inactive: no new stock movements and never allocated.
-  isActive        Boolean       @default(true)
+  isActive            Boolean       @default(true)
   /// Allocatable: counted in availability and offered to reservations.
-  isAllocatable   Boolean       @default(true)
+  isAllocatable       Boolean       @default(true)
   /// Can store and ship 2–8 °C / frozen stock (cold-chain lines are allocated only here).
-  hasColdChain    Boolean       @default(false)
+  hasColdChain        Boolean       @default(false)
   /// D-57b routing (NEAREST rules, distance gates).
-  latitude        Decimal?      @db.Decimal(9, 6)
-  longitude       Decimal?      @db.Decimal(9, 6)
+  latitude            Decimal?      @db.Decimal(9, 6)
+  longitude           Decimal?      @db.Decimal(9, 6)
   /// Lower = preferred when two warehouses cover a PIN with the same coverage priority.
-  priority        Int           @default(100)
+  priority            Int           @default(100)
   /// D-80: serves every PIN (the central warehouse) at `allPinsPriority`, beside its coverage list.
-  servesAllPins   Boolean       @default(false)
+  servesAllPins       Boolean       @default(false)
   /// Coverage priority used for PINs not in its list (high = tried last; a backup).
-  allPinsPriority Int           @default(900)
+  allPinsPriority     Int           @default(900)
   /// D-80: GSTIN of the warehouse (phase 7 invoices per ship-from state).
-  gstin           String?       @db.VarChar(15)
+  gstin               String?       @db.VarChar(15)
   /// D-80 P5: newest lane set received in full.
-  completeLaneVersion Int       @default(0)
-  statusReason    String?       @db.VarChar(500)
+  completeLaneVersion Int           @default(0)
+  statusReason        String?       @db.VarChar(500)
   /// warehouse-service master-data version last applied.
-  version         Int           @default(0)
+  version             Int           @default(0)
   /// warehouse-service coverage version last applied.
-  coverageVersion Int           @default(0)
+  coverageVersion     Int           @default(0)
   /// Legacy (rows created before D-56); null for projected rows.
-  createdByUserId String?       @db.Uuid
-  updatedByUserId String?       @db.Uuid
-  createdAt       DateTime      @default(now())
-  updatedAt       DateTime      @updatedAt
+  createdByUserId     String?       @db.Uuid
+  updatedByUserId     String?       @db.Uuid
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
 
   coverage WarehouseCoverage[]
 

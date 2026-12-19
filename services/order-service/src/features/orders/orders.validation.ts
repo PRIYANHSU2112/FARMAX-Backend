@@ -253,6 +253,15 @@ export const shipmentInvoiceSchema = {
       .pattern(/^[0-9a-f]{16}$/)
       .required(),
     by: ID.allow(null).default(null),
+    /** D-80 phase 7: the warehouse the goods leave from = seller state and GSTIN of the invoice. */
+    shipFrom: Joi.object({
+      warehouseCode: Joi.string().max(20).required(),
+      stateCode: Joi.string()
+        .pattern(/^\d{2}$/)
+        .required(),
+      gstin: Joi.string().length(15).allow(null).required(),
+      address: Joi.string().max(300).required(),
+    }),
   }),
 };
 
@@ -423,6 +432,10 @@ export const orderHistorySchema = { params: Joi.object({ userId: ID.required() }
 /** D-79 P10 internal: buyer farm + district of up to 500 orders (vendor-service territory off-take). */
 export const orderGeoSchema = {
   body: Joi.object({ ids: Joi.array().items(ID.required()).min(1).max(500).unique().required() }),
+};
+
+export const deliveryFeesSchema = {
+  body: Joi.object({ ids: Joi.array().items(ID.required()).min(1).max(100).unique().required() }),
 };
 
 /** D-66 internal: search-service hydration (`ids` ≤ 100, or reindex paging with `after`). */

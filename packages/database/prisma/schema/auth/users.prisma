@@ -35,14 +35,14 @@ model User {
   username        String?   @unique
 
   // ── Profile (minimal; farm/customer profile belongs to a future customer service) ──
-  fullName          String
-  displayName       String?
-  avatarUrl         String?
+  fullName           String
+  displayName        String?
+  avatarUrl          String?
   /// INTERNAL staff only.
-  employeeCode      String? @unique
+  employeeCode       String?   @unique
   /// en | te (NFR-06).
-  preferredLanguage String  @default("en")
-  timezone          String  @default("Asia/Kolkata")
+  preferredLanguage  String    @default("en")
+  timezone           String    @default("Asia/Kolkata")
   /// D-78 N28: date format and default warehouse of the panels; version guards PUT /me/preferences.
   dateFormat         String    @default("DD/MM/YYYY") @db.VarChar(10)
   defaultWarehouseId String?   @db.Uuid

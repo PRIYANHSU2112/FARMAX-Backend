@@ -19,16 +19,52 @@ const benefit = Joi.object({
     .required(),
   label: Joi.string().trim().min(2).max(80).required(),
   lapseLabel: Joi.string().trim().max(120).allow(null),
-  percentBp: Joi.number().integer().min(1).max(5000).allow(null),
+  percentBp: Joi.number().integer().min(1).max(9900).allow(null),
   amountPaise: Joi.number().integer().min(1).max(1e11).allow(null),
   quantity: Joi.number().integer().min(1).max(100).allow(null),
-  period: Joi.string().valid('NONE', 'QUARTER', 'TIER_YEAR').default('NONE'),
+  period: Joi.string().valid('NONE', 'MONTH', 'QUARTER', 'TIER_YEAR').default('NONE'),
   minOrderPaise: Joi.number().integer().min(1).max(1e11).allow(null),
   hoursEarly: Joi.number().integer().min(1).max(720).allow(null),
+  // D-80 FREE_FREIGHT only.
+  deliveryMode: Joi.string().valid('FREE', 'PERCENT', 'FIXED_FEE').allow(null),
+  maxWeightGrams: Joi.number().integer().min(1).max(1e8).allow(null),
+  maxDistanceKm: Joi.number().integer().min(1).max(5000).allow(null),
+  coldPercentBp: Joi.number().integer().min(0).max(10_000).allow(null),
+  afterQuotaPercentBp: Joi.number().integer().min(0).max(9900).allow(null),
 })
   // The same rules as the DB CHECK, so a bad benefit is a 422 here, not a 500 there.
   .when(Joi.object({ type: 'PRICE_DISCOUNT_PCT' }).unknown(), {
-    then: Joi.object({ percentBp: Joi.required().invalid(null) }),
+    then: Joi.object({ percentBp: Joi.number().max(5000).required().invalid(null) }),
+  })
+  .when(Joi.object({ type: 'FREE_FREIGHT' }).unknown(), {
+    then: Joi.object({
+      percentBp: Joi.when('deliveryMode', {
+        is: 'PERCENT',
+        then: Joi.required().invalid(null),
+        otherwise: Joi.valid(null),
+      }),
+      amountPaise: Joi.when('deliveryMode', {
+        is: 'FIXED_FEE',
+        then: Joi.required().invalid(null),
+        otherwise: Joi.valid(null),
+      }),
+      // "4 a month" needs a period; no quantity = every order.
+      period: Joi.when('quantity', {
+        is: Joi.number().required(),
+        then: Joi.invalid('NONE').required(),
+      }),
+      afterQuotaPercentBp: Joi.when('quantity', {
+        is: Joi.number().required(),
+        otherwise: Joi.valid(null),
+      }),
+    }),
+    otherwise: Joi.object({
+      deliveryMode: Joi.valid(null),
+      maxWeightGrams: Joi.valid(null),
+      maxDistanceKm: Joi.valid(null),
+      coldPercentBp: Joi.valid(null),
+      afterQuotaPercentBp: Joi.valid(null),
+    }),
   })
   .when(Joi.object({ type: 'FREE_TELE_CONSULT' }).unknown(), {
     then: Joi.object({
@@ -112,10 +148,13 @@ export const backfillSchema = { body: Joi.object({ reason: REASON }) };
 
 // ── Internal (D-72: order-service, vet-service) ──
 
-const QUANTITY_TYPE = Joi.string().valid('FREE_TELE_CONSULT').required();
+const QUANTITY_TYPE = Joi.string().valid('FREE_TELE_CONSULT', 'FREE_FREIGHT').required();
 const REF_ID = Joi.string().trim().min(1).max(80).required();
 
-export const memberBenefitsSchema = { params: Joi.object({ userId: ID.required() }) };
+export const memberBenefitsSchema = {
+  params: Joi.object({ userId: ID.required() }),
+  querystring: Joi.object({ refId: Joi.string().trim().max(80) }),
+};
 export const consumeBenefitSchema = {
   body: Joi.object({ userId: ID.required(), type: QUANTITY_TYPE, refId: REF_ID }),
 };

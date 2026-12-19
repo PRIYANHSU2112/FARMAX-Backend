@@ -104,30 +104,30 @@ model VndPoDocument {
 /// A vendor dispatch against a PO (#67) = one warehouse ASN (vendorAsnRef = dispatchNo).
 /// PENDING until the warehouse took the ASN (the sweeper retries; the intake is idempotent), then SENT.
 model VndDispatch {
-  id           String   @id @default(uuid(7)) @db.Uuid
+  id           String    @id @default(uuid(7)) @db.Uuid
   /// VDS-YYMM-NNNNN
-  dispatchNo   String   @unique @db.VarChar(20)
-  vendorId     String   @db.Uuid
-  poId         String   @db.Uuid
-  poNo         String?  @db.VarChar(20)
-  warehouseId  String   @db.Uuid
+  dispatchNo   String    @unique @db.VarChar(20)
+  vendorId     String    @db.Uuid
+  poId         String    @db.Uuid
+  poNo         String?   @db.VarChar(20)
+  warehouseId  String    @db.Uuid
   /// PENDING · SENT
-  status       String   @default("PENDING") @db.VarChar(10)
-  vehicleRegNo String   @db.VarChar(16)
-  driverName   String   @db.VarChar(120)
-  driverMobile String   @db.VarChar(16)
-  loggerId     String?  @db.VarChar(40)
+  status       String    @default("PENDING") @db.VarChar(10)
+  vehicleRegNo String    @db.VarChar(16)
+  driverName   String    @db.VarChar(120)
+  driverMobile String    @db.VarChar(16)
+  loggerId     String?   @db.VarChar(40)
   etaAt        DateTime
   /// [{ variantId, qty, ratePaise, gstRate, ownerType }]
   lines        Json
   units        Int
   /// Σ qty × PO rate × (1 + GST) in paise
   valuePaise   BigInt
-  asnId        String?  @db.Uuid
-  attempts     Int      @default(0)
-  lastError    String?  @db.VarChar(300)
-  createdBy    String   @db.Uuid
-  createdAt    DateTime @default(now())
+  asnId        String?   @db.Uuid
+  attempts     Int       @default(0)
+  lastError    String?   @db.VarChar(300)
+  createdBy    String    @db.Uuid
+  createdAt    DateTime  @default(now())
   sentAt       DateTime?
 
   @@index([poId, createdAt])

@@ -15,6 +15,7 @@ import {
   driverCustodyModule,
 } from '../features/custody/index.js';
 import { DELIVERIES_AREA, deliveriesModule } from '../features/deliveries/index.js';
+import { DELIVERY_COSTS_AREA, deliveryCostsModule } from '../features/deliverycosts/index.js';
 import { DELIVERY_RATES_AREA, deliveryRatesModule } from '../features/deliveryrates/index.js';
 import {
   DOCUMENTS_AREA,
@@ -101,6 +102,7 @@ export const features: readonly ServiceModule[] = [
   projectionsModule,
   metricsModule,
   deliveryRatesModule,
+  deliveryCostsModule,
 ];
 
 const DRIVER_AREAS: [string, string][] = [
@@ -178,6 +180,11 @@ export const createDocsOptions = (config: LogisticsConfig): DocsOptions => ({
     {
       name: tagOf('admin', RATE_CARDS_AREA),
       description: 'Admin panel: driver rate cards (per trip, km, stop, node drop, lost asset).',
+    },
+    {
+      name: tagOf('admin', DELIVERY_COSTS_AREA),
+      description:
+        'D-80 delivery fee against the real trip cost (by month, warehouse, vehicle, PIN, member tier) and the monthly rate suggestions.',
     },
     {
       name: tagOf('admin', DELIVERY_RATES_AREA),

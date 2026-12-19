@@ -98,18 +98,30 @@ export interface ReservationLine {
   variantId: string;
   qty: number;
 }
+/** One planned shipment: a warehouse × cold / normal items (D-80 P5). The cost is internal. */
+export interface PlannedShipment {
+  warehouseId: string;
+  temperatureGroup: 'NORMAL' | 'COLD';
+  roadKm: number | null;
+  deliveryDays: number | null;
+  costPaise: number | null;
+  lines: { variantId: string; qty: number }[];
+}
+
 export interface Reservation {
   id: string;
   orderRef: string;
   status: string;
   lines: ReservationLine[];
   split?: boolean;
+  plannedShipments?: PlannedShipment[];
 }
 
 /** inventory-service `POST /internal/inventory/availability` (D-80 cart stock at the PIN). */
 export interface Availability {
   fulfillable: boolean;
   split: boolean;
+  shipments: PlannedShipment[];
   shortfall: { variantId: string; requested: number; available: number }[];
 }
 
@@ -132,7 +144,7 @@ export class InventoryClient {
       lat?: number;
       lng?: number;
     };
-    /** D-80: only warehouses in this GST state may ship. */
+    /** D-80: a warehouse without its own GSTIN may ship only from this GST state. */
     sellerStateCode?: string;
   }): Promise<Reservation> {
     return this.http.call('POST', '/internal/inventory/reservations', {
@@ -149,7 +161,7 @@ export class InventoryClient {
   }
 
   /**
-   * D-80 cart: can the delivery PIN get these lines from warehouses of the seller state? Read-only
+   * D-80 cart: can the delivery PIN get these lines from a warehouse that can invoice? Read-only
    * (no hold). `shortfall[].available` = units deliverable there. 409 NOT_SERVICEABLE /
    * SELLER_STATE_CHANGED = no warehouse. One try with the caller's timeout.
    */
@@ -291,10 +303,30 @@ export class WalletClient {
   }
 
   /** D-72: the buyer's LIVE membership benefits (checkout pricing + priority). */
-  membership(userId: string, fast?: { timeoutMs: number }): Promise<MemberBenefits> {
-    return this.http.call('GET', `/internal/membership/benefits/${userId}`, {
+  membership(
+    userId: string,
+    fast?: { timeoutMs: number },
+    /** D-80: this order's own counted delivery is left out of `usage` (checkout retry). */
+    refId?: string,
+  ): Promise<MemberBenefits> {
+    const query = refId === undefined ? '' : `?refId=${refId}`;
+    return this.http.call('GET', `/internal/membership/benefits/${userId}${query}`, {
       timeoutMs: fast?.timeoutMs ?? 3_000,
       once: fast !== undefined,
+    });
+  }
+
+  /** D-80: use one of the member's counted deliveries for this order. Idempotent per order id. */
+  consumeDelivery(userId: string, orderId: string): Promise<{ granted: boolean }> {
+    return this.http.call('POST', '/internal/membership/benefits/consume', {
+      body: { userId, type: 'FREE_FREIGHT', refId: orderId },
+    });
+  }
+
+  /** D-80: give it back (failed checkout). Idempotent; nothing used → `released: false`. */
+  releaseDelivery(orderId: string): Promise<{ released: boolean }> {
+    return this.http.call('POST', '/internal/membership/benefits/release', {
+      body: { type: 'FREE_FREIGHT', refId: orderId },
     });
   }
 }
@@ -311,7 +343,16 @@ export interface MemberBenefits {
     label: string;
     percentBp: number | null;
     minOrderPaise: number | null;
+    // D-80 FREE_FREIGHT (absent from a wallet-service older than D-80).
+    quantity?: number | null;
+    amountPaise?: number | null;
+    deliveryMode?: 'FREE' | 'PERCENT' | 'FIXED_FEE' | null;
+    maxWeightGrams?: number | null;
+    maxDistanceKm?: number | null;
+    coldPercentBp?: number | null;
+    afterQuotaPercentBp?: number | null;
   }[];
+  usage?: { type: string; remaining: number }[];
 }
 
 // ── user-service ──

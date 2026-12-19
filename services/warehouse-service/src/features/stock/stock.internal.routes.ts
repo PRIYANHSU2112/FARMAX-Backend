@@ -41,7 +41,8 @@ export const stockInternalRoutes: FastifyPluginAsync = async (app) => {
       schema: { hide: true, params: Joi.object({ batchId: Joi.string().uuid().required() }) },
       onRequest: [internalAuth(token)],
     },
-    async (req) => ok(await req.diScope.resolve('quarantineRepository').batchStock(req.params.batchId)),
+    async (req) =>
+      ok(await req.diScope.resolve('quarantineRepository').batchStock(req.params.batchId)),
   );
   // D-66 search-service hydration: stock totals per warehouse × variant (`<wh>:<variant>` ids).
   const KEY = Joi.string().pattern(/^[0-9a-fA-F-]{36}:[0-9a-fA-F-]{36}$/);
@@ -68,18 +69,40 @@ export const stockInternalRoutes: FastifyPluginAsync = async (app) => {
   const ACTOR = Joi.string().guid().allow(null).default(null);
   app.get<{ Querystring: { cursor?: string; limit: number } }>(
     '/vendors',
-    { schema: { hide: true, querystring: Joi.object({ cursor: Joi.string().guid(), limit: Joi.number().integer().min(1).max(500).default(200) }) }, onRequest: guard },
+    {
+      schema: {
+        hide: true,
+        querystring: Joi.object({
+          cursor: Joi.string().guid(),
+          limit: Joi.number().integer().min(1).max(500).default(200),
+        }),
+      },
+      onRequest: guard,
+    },
     async (req) => {
       const p = await ven().page(req.query.cursor, req.query.limit);
       return { success: true, data: p.items, meta: { nextCursor: p.nextCursor, limit: p.limit } };
     },
   );
-  app.put<{ Params: { key: string }; Body: { name: string; gstin: string | null; phone: string | null; email: string | null; actorUserId: string | null } }>(
+  app.put<{
+    Params: { key: string };
+    Body: {
+      name: string;
+      gstin: string | null;
+      phone: string | null;
+      email: string | null;
+      actorUserId: string | null;
+    };
+  }>(
     '/vendors/by-source/:key',
     {
       schema: {
         hide: true,
-        params: Joi.object({ key: Joi.string().pattern(/^(app|adv):[0-9a-f-]{36}$/).required() }),
+        params: Joi.object({
+          key: Joi.string()
+            .pattern(/^(app|adv):[0-9a-f-]{36}$/)
+            .required(),
+        }),
         body: Joi.object({
           name: Joi.string().trim().min(2).max(120).required(),
           gstin: Joi.string().trim().uppercase().max(15).allow(null).default(null),
@@ -95,14 +118,27 @@ export const stockInternalRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { id: string }; Body: { sourceKey: string; actorUserId: string | null } }>(
     '/vendors/:id/deactivate',
     {
-      schema: { hide: true, params: Joi.object({ id: Joi.string().guid().required() }), body: Joi.object({ sourceKey: Joi.string().max(60).required(), actorUserId: ACTOR }) },
+      schema: {
+        hide: true,
+        params: Joi.object({ id: Joi.string().guid().required() }),
+        body: Joi.object({ sourceKey: Joi.string().max(60).required(), actorUserId: ACTOR }),
+      },
       onRequest: guard,
     },
-    async (req) => ok(await ven().deactivateBySource(req.params.id, req.body.sourceKey, req.body.actorUserId)),
+    async (req) =>
+      ok(await ven().deactivateBySource(req.params.id, req.body.sourceKey, req.body.actorUserId)),
   );
   app.post<{ Body: { vendorIds: string[] } }>(
     '/vendors/supply-resend',
-    { schema: { hide: true, body: Joi.object({ vendorIds: Joi.array().items(Joi.string().guid()).min(1).max(500).required() }) }, onRequest: guard },
+    {
+      schema: {
+        hide: true,
+        body: Joi.object({
+          vendorIds: Joi.array().items(Joi.string().guid()).min(1).max(500).required(),
+        }),
+      },
+      onRequest: guard,
+    },
     async (req) => ok(await ven().resendSupply(req.body.vendorIds)),
   );
 };

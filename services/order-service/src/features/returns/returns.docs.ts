@@ -37,15 +37,29 @@ const CreditNoteRequest = Joi.object({
   returnId: Joi.string().uuid().allow(null),
   reasonCode: Joi.string(),
   reason: Joi.string(),
-  lines: Joi.array().items(Joi.object({ orderLineNo: Joi.number().integer(), qty: Joi.number().integer() })),
+  lines: Joi.array().items(
+    Joi.object({ orderLineNo: Joi.number().integer(), qty: Joi.number().integer() }),
+  ),
   estimate: Joi.string().description('Rupees: line shares of what was paid (preview)'),
   creditOutcome: Joi.string()
     .valid('ISSUED', 'NO_INVOICE', 'TIME_BARRED')
     .allow(null)
     .description('Set at approval'),
   creditNoteNo: Joi.string().allow(null),
-  creditNoteAmount: Joi.string().allow(null).description('Rupees; the credit note decides the amount'),
-  refundAmount: Joi.string().allow(null).description('Rupees requested from payment-service'),
+  creditNoteAmount: Joi.string()
+    .allow(null)
+    .description('Rupees; the credit note decides the amount'),
+  refundAmount: Joi.string()
+    .allow(null)
+    .description(
+      'Rupees requested from payment-service (the failed-delivery charge already taken off)',
+    ),
+  chargeAmount: Joi.string()
+    .example('141.60')
+    .description(
+      'D-80: failed-delivery charge incl. GST taken from the refund; a preview until approval',
+    ),
+  chargeDocNo: Joi.string().allow(null).description('Tax invoice of that charge (set at approval)'),
   makerId: Joi.string().uuid(),
   submittedAt: Joi.date().allow(null),
   decidedBy: Joi.string().uuid().allow(null),
@@ -77,10 +91,17 @@ const OrderReturn = Joi.object({
   shipmentId: Joi.string().uuid(),
   userId: Joi.string().uuid(),
   warehouseReturnId: Joi.string().uuid().allow(null),
-  warehouseStatus: Joi.string().allow(null).description('Last warehouse status (pickup, receiving, grading)'),
+  warehouseStatus: Joi.string()
+    .allow(null)
+    .description('Last warehouse status (pickup, receiving, grading)'),
   reasonCode: Joi.string(),
   remarks: Joi.string().allow(null),
-  biological: Joi.boolean().description('A cold-chain line: approval needs returns.biological_approve'),
+  biological: Joi.boolean().description(
+    'A cold-chain line: approval needs returns.biological_approve',
+  ),
+  buyerFault: Joi.boolean().description(
+    'RTO: the warehouse checked that the buyer caused the failed delivery',
+  ),
   integrityNote: Joi.string().allow(null),
   requestedBy: Joi.string().uuid().allow(null),
   decidedBy: Joi.string().uuid().allow(null),
@@ -117,12 +138,17 @@ const cnr = (d: Omit<RouteDocs, 'tag' | 'auth'> & { permission: string }): Route
   ...d,
 });
 const one = (description: string) => ({ status: 200 as const, description, data: OrderReturn });
-const oneCnr = (description: string) => ({ status: 200 as const, description, data: CreditNoteRequest });
+const oneCnr = (description: string) => ({
+  status: 200 as const,
+  description,
+  data: CreditNoteRequest,
+});
 
 export const RETURN_DOCS = {
   kpis: ret({
     summary: 'Returns dashboard counts (W17.01)',
-    description: 'Awaiting approval, with the warehouse, to settle, settlement pending, open RTOs, credit-note requests waiting for approval, and counts per status.',
+    description:
+      'Awaiting approval, with the warehouse, to settle, settlement pending, open RTOs, credit-note requests waiting for approval, and counts per status.',
     permission: 'returns.view',
     success: {
       status: 200,
@@ -143,17 +169,26 @@ export const RETURN_DOCS = {
     description:
       'Newest first, keyset paging (`cursor`, `limit` ≤ 100). Filters: `status`, `type` (CUSTOMER_RETURN · RTO), `orderId`, `q` (exact RET- or ORD- number), `from` / `to` (IST dates, inclusive).',
     permission: 'returns.view',
-    success: { status: 200, description: 'A page of returns', paginated: true, data: Joi.array().items(OrderReturn) },
+    success: {
+      status: 200,
+      description: 'A page of returns',
+      paginated: true,
+      data: Joi.array().items(OrderReturn),
+    },
     errors: [422],
   }),
   detail: ret({
     summary: 'Return detail',
-    description: 'Lines with received / accepted quantities, its credit-note requests and the audit history.',
+    description:
+      'Lines with received / accepted quantities, its credit-note requests and the audit history.',
     permission: 'returns.view',
     success: {
       status: 200,
       description: 'The return',
-      data: OrderReturn.keys({ creditNoteRequests: Joi.array().items(CreditNoteRequest), history: History }),
+      data: OrderReturn.keys({
+        creditNoteRequests: Joi.array().items(CreditNoteRequest),
+        history: History,
+      }),
     },
     errors: [404],
   }),
@@ -177,7 +212,10 @@ export const RETURN_DOCS = {
     summary: 'Approve a return (W17.03)',
     description: `REQUESTED → APPROVED; the warehouse is told to expect the goods (\`order.return_approved.v1\`). The requester cannot approve (**403 SOD_VIOLATION**). A biological return also needs \`returns.biological_approve\` (**403 BIOLOGICAL_APPROVAL_REQUIRED**) and \`integrityNote\` (cold-chain integrity assessment).${VERSION_NOTE}`,
     permission: 'returns.approve',
-    requestExample: { expectedVersion: 0, integrityNote: 'Logger shows 2–8 °C throughout; seal intact' },
+    requestExample: {
+      expectedVersion: 0,
+      integrityNote: 'Logger shows 2–8 °C throughout; seal intact',
+    },
     success: one('Approved'),
     errors: [403, 404, 409, 422],
   }),
@@ -199,7 +237,7 @@ export const RETURN_DOCS = {
   }),
   settle: ret({
     summary: 'Settle a return: refund / credit (W17.09)',
-    description: `Creates a **credit-note request** in PENDING_APPROVAL for the eligible units (customer return: graded \`acceptedQty\`, after INSPECTED; RTO: \`receivedQty\`, from RECEIVED) → the return is SETTLEMENT_PENDING. Approving the request (another person) issues the credit note and the refund. **409 QTY_NOT_ELIGIBLE** with \`eligible\`.${VERSION_NOTE}`,
+    description: `Creates a **credit-note request** in PENDING_APPROVAL for the eligible units (customer return: graded \`acceptedQty\`, after INSPECTED; RTO: \`receivedQty\`, from RECEIVED) → the return is SETTLEMENT_PENDING. Approving the request (another person) issues the credit note and the refund. **409 QTY_NOT_ELIGIBLE** with \`eligible\`.\n\n**Failed-delivery charge (D-80):** for an RTO with \`buyerFault: true\` settled as REFUND, the share of the delivery fee before discounts shown at checkout (60 %) + GST is taken from the refund, once per order; \`waiveCharge: true\` skips it (give the reason).${VERSION_NOTE}`,
     permission: 'returns.manage',
     requestExample: {
       expectedVersion: 3,
@@ -226,14 +264,23 @@ export const CNR_DOCS = {
     description:
       'Newest first, keyset paging. Filters: `status`, `orderId`, `returnId`, `q` (exact CNR- or ORD- number), `from` / `to` (IST dates).',
     permission: 'invoices.view',
-    success: { status: 200, description: 'A page of requests', paginated: true, data: Joi.array().items(CreditNoteRequest) },
+    success: {
+      status: 200,
+      description: 'A page of requests',
+      paginated: true,
+      data: Joi.array().items(CreditNoteRequest),
+    },
     errors: [422],
   }),
   detail: cnr({
     summary: 'Credit-note request detail',
     description: 'The request with its audit history.',
     permission: 'invoices.view',
-    success: { status: 200, description: 'The request', data: CreditNoteRequest.keys({ history: History }) },
+    success: {
+      status: 200,
+      description: 'The request',
+      data: CreditNoteRequest.keys({ history: History }),
+    },
     errors: [404],
   }),
   create: cnr({
@@ -263,7 +310,7 @@ export const CNR_DOCS = {
   }),
   approve: cnr({
     summary: 'Approve: issue the credit note and the refund',
-    description: `PENDING_APPROVAL → APPROVED by someone other than the maker (**403 SOD_VIOLATION**). In one transaction: the GST credit note against the shipment invoice (cumulative, never above invoiced) and — mode REFUND — the refund decision for the credit-note amount, capped at what is still refundable (payment-service runs it; its own approval threshold still applies). No invoice / past the CGST s.34 deadline: REFUND proceeds on the line shares (alerted), CREDIT_ONLY answers **409 NO_INVOICE / TIME_BARRED**. A repeat by the same approver returns the approved request. A linked return becomes SETTLED.${VERSION_NOTE}`,
+    description: `PENDING_APPROVAL → APPROVED by someone other than the maker (**403 SOD_VIOLATION**). In one transaction: the GST credit note against the shipment invoice (cumulative, never above invoiced) and — mode REFUND — the refund decision for the credit-note amount, capped at what is still refundable (payment-service runs it; its own approval threshold still applies). No invoice / past the CGST s.34 deadline: REFUND proceeds on the line shares (alerted), CREDIT_ONLY answers **409 NO_INVOICE / TIME_BARRED**. A repeat by the same approver returns the approved request. A linked return becomes SETTLED. A failed-delivery charge is computed again on the final refund, billed with its own tax invoice (\`chargeDocNo\`) and taken off the refund (never more than the refund).${VERSION_NOTE}`,
     permission: 'invoices.approve',
     headers: IDEM,
     requestExample: { expectedVersion: 1, note: 'Checked against the GRN photos' },

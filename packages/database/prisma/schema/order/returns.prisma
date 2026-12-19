@@ -59,6 +59,8 @@ model OrderReturn {
   remarks       String?           @db.VarChar(500)
   /// A line is cold chain (CC_REF / CC_FRZ): approval needs returns.biological_approve.
   biological    Boolean           @default(false)
+  /// D-80 P8, RTO: the buyer caused the failed delivery (warehouse check) → delivery charge.
+  buyerFault    Boolean           @default(false)
   /// Cold-chain integrity assessment recorded at approval (§20.3).
   integrityNote String?           @db.VarChar(500)
   requestedBy   String?           @db.Uuid
@@ -121,6 +123,9 @@ model CreditNoteRequest {
   creditNoteNo    String?                 @db.VarChar(16)
   creditNotePaise BigInt?
   refundPaise     BigInt?
+  /// D-80 P8: failed-delivery charge incl. GST taken from the refund (final at approval) + its invoice.
+  chargePaise     BigInt                  @default(0)
+  chargeDocNo     String?                 @db.VarChar(16)
   makerId         String                  @db.Uuid
   /// <staff id>:<Idempotency-Key> of the create (a retry returns the same request).
   idemKey         String?                 @unique @db.VarChar(110)

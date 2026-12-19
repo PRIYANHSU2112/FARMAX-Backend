@@ -9,7 +9,8 @@ import {
 } from '../../../src/features/pricing/money.js';
 import { gstFor } from '../../../src/features/pricing/gst.js';
 import { evaluateOffers, formatRupees, priceCart } from '../../../src/features/pricing/index.js';
-import { CAT, buyer, config, figma, line, promo } from './fixtures.js';
+import type { MemberDelivery } from '../../../src/features/pricing/index.js';
+import { CAT, buyer, config, figma, line, memberDelivery, promo } from './fixtures.js';
 
 const sumOf = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
@@ -697,7 +698,7 @@ describe('eligibility', () => {
 
 describe('D-72 membership pricing', () => {
   const gold = (
-    over: Partial<{ discountBp: number; freeFreight: { minOrder: number } | null }> = {},
+    over: Partial<{ discountBp: number; freeFreight: MemberDelivery | null }> = {},
   ) => ({
     tierCode: 'GOLD',
     programVersion: 1,
@@ -795,10 +796,15 @@ describe('D-72 membership pricing', () => {
 
   it('free freight only once items after discounts reach the minimum; never double with a promo', () => {
     const cc = (unitPrice: number) => [line({ unitPrice, qty: 1, temperatureClass: 'CC_REF' })];
-    const plat = gold({ freeFreight: { minOrder: 100_000 } });
+    const cold = (coldBp: number) =>
+      gold({ freeFreight: memberDelivery({ minOrder: 100_000, coldBp }) });
+    const plat = cold(10_000);
     const below = run(cc(100_000), plat);
     expect(below.invoice.freightDiscount).toBe(0);
     expect(below.invoice.freightGst).toBe(8_910);
+    // D-80: cold delivery is paid in full unless the tier sets a cold %.
+    expect(run(cc(110_000), cold(0)).invoice.freightDiscount).toBe(0);
+    expect(run(cc(110_000), plat).invoice.membership?.freightDiscount).toBe(49_500);
 
     const ship = promo({ kind: 'SHIPPING', benefitType: 'FREE_SHIPPING', title: 'Free freight' });
     const above = run(cc(110_000), plat, [ship]);
@@ -807,7 +813,9 @@ describe('D-72 membership pricing', () => {
       freightDiscount: 49_500,
       freightGst: 0,
     });
-    expect(above.invoice.membership?.freightDiscount).toBe(49_500);
+    // A tie goes to the admin promotion.
+    expect(above.invoice.membership?.freightDiscount).toBe(0);
+    expect(above.applied.map((a) => a.discount)).toEqual([49_500]);
     expect(above.invoice.totalSavings).toBe(2_200 + 49_500);
   });
 });

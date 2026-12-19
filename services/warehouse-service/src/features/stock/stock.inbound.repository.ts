@@ -49,7 +49,13 @@ export class StockInboundRepository {
   async latestCnOfBatches(warehouseId: string, batchIds: readonly string[]) {
     if (batchIds.length === 0) return [];
     return this.db.$queryRaw<
-      { batchId: string; receiptId: string; cnNo: string; grnNo: string | null; receivingId: string | null }[]
+      {
+        batchId: string;
+        receiptId: string;
+        cnNo: string;
+        grnNo: string | null;
+        receivingId: string | null;
+      }[]
     >`
       SELECT DISTINCT ON (l."batchId") l."batchId", r."id" AS "receiptId", r."cnNo", r."grnNo", r."receivingId"
       FROM "warehouse_receipt_lines" l JOIN "warehouse_receipts" r ON r."id" = l."receiptId"

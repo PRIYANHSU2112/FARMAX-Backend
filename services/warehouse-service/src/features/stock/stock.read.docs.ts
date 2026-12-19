@@ -73,7 +73,9 @@ const movement = Joi.object({
   movement: Joi.string().example('Transfer out'),
   source: Joi.object({ binId: Joi.string().allow(null), label: Joi.string().allow(null) }),
   destination: Joi.object({ binId: Joi.string().allow(null), label: Joi.string().allow(null) }),
-  refLink: Joi.object({ type: Joi.string(), id: Joi.string(), no: Joi.string().allow(null) }).allow(null),
+  refLink: Joi.object({ type: Joi.string(), id: Joi.string(), no: Joi.string().allow(null) }).allow(
+    null,
+  ),
   sku: Joi.string().allow(null),
   batchNo: Joi.string().allow(null),
   warehouse: named,
@@ -186,7 +188,11 @@ export const stockReadDocs = (aud: 'panel' | 'admin') => {
       Joi.object({
         batchId: Joi.string(),
         batchNo: Joi.string(),
-        product: Joi.object({ variantId: Joi.string(), sku: Joi.string().allow(null), name: Joi.string().allow(null) }),
+        product: Joi.object({
+          variantId: Joi.string(),
+          sku: Joi.string().allow(null),
+          name: Joi.string().allow(null),
+        }),
         manufacturer: Joi.string().allow(null),
         onHand: Joi.number(),
         uom: Joi.string().allow(null),
@@ -206,7 +212,9 @@ export const stockReadDocs = (aud: 'panel' | 'admin') => {
         units: Joi.number(),
         nearExpiry30d: Joi.number().description('Batches expiring within 30 days'),
         coaCompliantPct: Joi.number().allow(null).description('Batches with a valid certificate'),
-        traceablePct: Joi.number().allow(null).description('Units whose batch came in with a batch number and expiry'),
+        traceablePct: Joi.number()
+          .allow(null)
+          .description('Units whose batch came in with a batch number and expiry'),
         asOf: Joi.string(),
       }),
       description: CACHE,
@@ -225,14 +233,23 @@ export const stockReadDocs = (aud: 'panel' | 'admin') => {
         available: Joi.number(),
         inbound: Joi.number(),
         leadTimeDays: Joi.number().allow(null),
-        preferredVendor: Joi.object({ id: Joi.string(), name: Joi.string().allow(null) }).allow(null),
+        preferredVendor: Joi.object({ id: Joi.string(), name: Joi.string().allow(null) }).allow(
+          null,
+        ),
         recommendedQty: Joi.number(),
         state: Joi.string().valid('REFILL_NEEDED', 'WITHIN_LIMITS'),
       }),
       'One row per warehouse and SKU with a rule; refill-needed first.',
     ),
     mismatches: d('Physical vs accounting mismatches by SKU', {
-      data: Joi.object({ summary: Joi.object(), byCategory: Joi.array(), items: Joi.array(), page: Joi.number(), limit: Joi.number(), total: Joi.number() }),
+      data: Joi.object({
+        summary: Joi.object(),
+        byCategory: Joi.array(),
+        items: Joi.array(),
+        page: Joi.number(),
+        limit: Joi.number(),
+        total: Joi.number(),
+      }),
       description:
         'Live figures: a SKU is listed while units are accepted or held at receipt without a GRN. `RECOUNT_REQUESTED` = an open SKU count exists (`countId`). Resolved SKUs drop off the list. Past dates: see `stock/accounting/reconciliation`.',
     }),
@@ -253,7 +270,11 @@ export const stockReadDocs = (aud: 'panel' | 'admin') => {
           .description('Units in adjustments awaiting approval'),
         stockValue: stockValueDoc,
         traceabilityPct: Joi.number().allow(null),
-        delta: Joi.object().unknown(true).description('Per value: {previous, changePct, basis: YESTERDAY} or null without a snapshot'),
+        delta: Joi.object()
+          .unknown(true)
+          .description(
+            'Per value: {previous, changePct, basis: YESTERDAY} or null without a snapshot',
+          ),
         asOf: Joi.string(),
       }),
       description: CACHE,
@@ -302,8 +323,14 @@ export const stockReadDocs = (aud: 'panel' | 'admin') => {
           .description('On hand ÷ average daily issue (30 days)'),
         sorPct: Joi.number(),
         outrightPct: Joi.number().description('FarmX + JIT share'),
-        traceabilityPct: Joi.number().allow(null).description('Units whose batch came in with a batch number and expiry'),
-        delta: Joi.object().unknown(true).description('Per value: {previous, changePct, basis: YESTERDAY} or null without a snapshot'),
+        traceabilityPct: Joi.number()
+          .allow(null)
+          .description('Units whose batch came in with a batch number and expiry'),
+        delta: Joi.object()
+          .unknown(true)
+          .description(
+            'Per value: {previous, changePct, basis: YESTERDAY} or null without a snapshot',
+          ),
       }),
       description: CACHE,
     }),

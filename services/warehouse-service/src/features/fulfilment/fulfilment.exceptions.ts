@@ -181,7 +181,8 @@ export class FulfilmentExceptions {
       dedupeKey: i.dedupeKey ?? null,
       vendorId: i.vendorId ?? null,
     });
-    if (i.links !== undefined && i.links.length > 0) await this.repo.addExceptionLinks(tx, row.id, i.links);
+    if (i.links !== undefined && i.links.length > 0)
+      await this.repo.addExceptionLinks(tx, row.id, i.links);
     await this.repo.bumpDaily(tx, i.warehouseId, istDay(now), { exceptionsOpened: 1 });
     return row;
   }
@@ -190,7 +191,13 @@ export class FulfilmentExceptions {
    * D-77 W15.07: due time from the type × severity rule in WORKING minutes (W2.09 calendar,
    * fallback Mon–Sat 09:30–18:30); without an active rule the old 24×7 hours setting applies.
    */
-  async dueAt(type: ExType, severity: Severity, warehouseId: string, from: Date, tx?: Tx): Promise<Date> {
+  async dueAt(
+    type: ExType,
+    severity: Severity,
+    warehouseId: string,
+    from: Date,
+    tx?: Tx,
+  ): Promise<Date> {
     const rule = await this.repo.exceptionRule(type, severity, tx);
     if (rule?.active === true)
       return this.deps.calendarService.addWorkingMinutes(warehouseId, from, rule.slaMinutes);
@@ -289,21 +296,39 @@ export class FulfilmentExceptions {
     const assignees = await this.assignees(page.items);
     return {
       ...page,
-      items: page.items.map((r) => ({ ...this.row(r), assignedTo: r.assignedTo === null ? null : (assignees.get(r.assignedTo) ?? null) })),
+      items: page.items.map((r) => ({
+        ...this.row(r),
+        assignedTo: r.assignedTo === null ? null : (assignees.get(r.assignedTo) ?? null),
+      })),
     };
   }
 
   /** D-78 C35: name and role of the assignees on one page. */
   private async assignees(rows: { assignedTo: string | null; warehouseId: string }[]) {
     const ids = [...new Set(rows.flatMap((r) => (r.assignedTo === null ? [] : [r.assignedTo])))];
-    if (ids.length === 0) return new Map<string, { id: string; name: string | null; role: string | null }>();
-    const warehouses = [...new Set(rows.flatMap((r) => (r.assignedTo === null ? [] : [r.warehouseId])))];
+    if (ids.length === 0)
+      return new Map<string, { id: string; name: string | null; role: string | null }>();
+    const warehouses = [
+      ...new Set(rows.flatMap((r) => (r.assignedTo === null ? [] : [r.warehouseId]))),
+    ];
     const [contacts, members] = await Promise.all([
-      this.deps.authClient.contacts(ids).catch(() => new Map<string, { fullName: string | null }>()),
+      this.deps.authClient
+        .contacts(ids)
+        .catch(() => new Map<string, { fullName: string | null }>()),
       Promise.all(warehouses.map((w) => this.deps.authClient.scopeMembers(w).catch(() => []))),
     ]);
-    const roles = new Map(members.flat().map((m) => [m.userId, m.roles[0]?.roleName ?? null] as const));
-    return new Map(ids.map((id) => [id, { id, name: contacts.get(id)?.fullName ?? null, role: roles.get(id) ?? null }] as const));
+    const roles = new Map(
+      members.flat().map((m) => [m.userId, m.roles[0]?.roleName ?? null] as const),
+    );
+    return new Map(
+      ids.map(
+        (id) =>
+          [
+            id,
+            { id, name: contacts.get(id)?.fullName ?? null, role: roles.get(id) ?? null },
+          ] as const,
+      ),
+    );
   }
 
   async get(caller: Caller, id: string) {
@@ -318,7 +343,12 @@ export class FulfilmentExceptions {
     const live = e.status === 'OPEN' || e.status === 'IN_REVIEW';
     const nextFefo =
       live && e.shipmentId !== null && e.variantId !== null && !e.type.startsWith('BIN_')
-        ? await this.deps.fulfilmentFefo.nextLots(e.shipmentId, e.variantId, Math.max(e.impactedQty, 1), e.binId === null ? [] : [e.binId])
+        ? await this.deps.fulfilmentFefo.nextLots(
+            e.shipmentId,
+            e.variantId,
+            Math.max(e.impactedQty, 1),
+            e.binId === null ? [] : [e.binId],
+          )
         : [];
     return {
       ...this.row({ ...e, ...ctx }),
@@ -333,7 +363,10 @@ export class FulfilmentExceptions {
       actions: e.type === 'DELIVERY' ? DELIVERY_ACTIONS : STOCK_ACTIONS,
       // D-77 W15.02 / .04 / .05
       links,
-      slaMinutesLeft: e.slaDueAt === null || !OPEN.includes(e.status) ? null : Math.round((e.slaDueAt.getTime() - Date.now()) / 60_000),
+      slaMinutesLeft:
+        e.slaDueAt === null || !OPEN.includes(e.status)
+          ? null
+          : Math.round((e.slaDueAt.getTime() - Date.now()) / 60_000),
       investigation:
         e.investigatedAt === null
           ? null
@@ -345,7 +378,8 @@ export class FulfilmentExceptions {
               investigatedBy: e.investigatedBy,
               investigatedAt: e.investigatedAt,
             },
-      approval: e.approvedAt === null ? null : { approvedBy: e.approvedBy, approvedAt: e.approvedAt },
+      approval:
+        e.approvedAt === null ? null : { approvedBy: e.approvedBy, approvedAt: e.approvedAt },
       escalation: { level: e.escalationLevel, escalatedAt: e.escalatedAt },
     };
   }
@@ -356,7 +390,11 @@ export class FulfilmentExceptions {
       input.warehouseId,
       'inventory.exception_raise',
     );
-    if (input.vendorId !== undefined && input.vendorId !== null && (await this.deps.stockRepository.vendor(input.vendorId)) === null)
+    if (
+      input.vendorId !== undefined &&
+      input.vendorId !== null &&
+      (await this.deps.stockRepository.vendor(input.vendorId)) === null
+    )
       throw new ValidationError([{ path: 'body.vendorId', message: 'is not a known vendor' }]);
     const id = await this.deps.runInTransaction(async (tx) => {
       const e = await this.raise(tx, { ...input, reportedBy: caller.userId });
@@ -398,7 +436,10 @@ export class FulfilmentExceptions {
         ...(input.status === undefined ? {} : { status: input.status }),
         ...(input.severity === undefined
           ? {}
-          : { severity: input.severity, slaDueAt: await this.dueAt(e.type, input.severity, e.warehouseId, e.createdAt, tx) }),
+          : {
+              severity: input.severity,
+              slaDueAt: await this.dueAt(e.type, input.severity, e.warehouseId, e.createdAt, tx),
+            }),
         ...(input.assignedTo === undefined ? {} : { assignedTo: input.assignedTo }),
         ...(input.expectedRef === undefined ? {} : { expectedRef: input.expectedRef }),
         ...(input.reportedLocation === undefined
@@ -436,7 +477,9 @@ export class FulfilmentExceptions {
     if (DONE.includes(e.status))
       throw new ConflictError('The exception is closed', { details: { reason: 'INVALID_STATE' } });
     if (e.status === 'PENDING_APPROVAL')
-      throw new ConflictError('The exception awaits approval', { details: { reason: 'PENDING_APPROVAL' } });
+      throw new ConflictError('The exception awaits approval', {
+        details: { reason: 'PENDING_APPROVAL' },
+      });
     const params = input.params ?? {};
     let outcome: Record<string, unknown> = {};
     switch (input.action) {
@@ -568,8 +611,16 @@ export class FulfilmentExceptions {
         );
       else {
         await this.deps.fulfilmentHandover.returnDecisionInTx(tx, caller, s);
-        await this.deps.fulfilmentDelivery.returnInTx(tx, caller, s, note ?? `Exception ${e.exNo}`);
-        outcome = { decision: 'RETURN' };
+        const buyerFault =
+          typeof input.params?.buyerFault === 'boolean' ? input.params.buyerFault : null;
+        await this.deps.fulfilmentDelivery.returnInTx(
+          tx,
+          caller,
+          s,
+          note ?? `Exception ${e.exNo}`,
+          buyerFault,
+        );
+        outcome = { decision: 'RETURN', buyerFault };
       }
       await this.repo.updateException(tx, id, {
         status: 'RESOLVED',
@@ -582,7 +633,14 @@ export class FulfilmentExceptions {
           note,
         } as JsonInput,
       });
-      await this.audit(tx, caller, 'exception.resolved', id, { action: input.action, outcome }, note);
+      await this.audit(
+        tx,
+        caller,
+        'exception.resolved',
+        id,
+        { action: input.action, outcome },
+        note,
+      );
     });
     return this.get(caller, id);
   }

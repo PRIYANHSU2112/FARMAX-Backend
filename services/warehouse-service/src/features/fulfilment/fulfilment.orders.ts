@@ -126,7 +126,10 @@ export class FulfilmentOrders {
     ]);
     const page = toPageResult(rows, p, (r) => [r.placedAt.toISOString(), r.orderId], total);
     const whs = await this.names(page.items.flatMap((r) => r.warehouseIds));
-    const highValuePaise = await this.deps.fulfilmentSettings.get('fulfilment.highValuePaise', f.warehouseId ?? 'GLOBAL');
+    const highValuePaise = await this.deps.fulfilmentSettings.get(
+      'fulfilment.highValuePaise',
+      f.warehouseId ?? 'GLOBAL',
+    );
     const variants = new Map(
       (
         await this.deps.stockService.variantRows(
@@ -163,7 +166,11 @@ export class FulfilmentOrders {
           holdActive: r.holdActive,
           channel: r.channel,
           slaDueAt: r.slaDueAt,
-          priorityTag: r.priority ? 'PRIORITY' : Math.round(Number(r.grandTotal) * 100) >= highValuePaise ? 'HIGH_VALUE' : 'REGULAR',
+          priorityTag: r.priority
+            ? 'PRIORITY'
+            : Math.round(Number(r.grandTotal) * 100) >= highValuePaise
+              ? 'HIGH_VALUE'
+              : 'REGULAR',
           warehouses: r.warehouseIds.map((id) => whs.get(id) ?? { id, code: null, name: null }),
           shipmentStatuses: r.shipmentStatuses,
           needsAllocation: r.needsAllocation,
@@ -474,7 +481,11 @@ export class FulfilmentOrders {
         }
       }
       // D-75: a held order keeps its wave place; its cart / put-wall slot is skipped until release.
-      await this.deps.fulfilmentPickingRepository.holdSlots(tx, shipments.map((s) => s.id), true);
+      await this.deps.fulfilmentPickingRepository.holdSlots(
+        tx,
+        shipments.map((s) => s.id),
+        true,
+      );
       await this.recordAudit(
         tx,
         caller,
@@ -534,9 +545,14 @@ export class FulfilmentOrders {
         await this.repo.updateShipment(tx, s.id, { holdActive: false });
         await this.deps.shipmentFlow.note(tx, s, 'HOLD_RELEASED', actor, input.note ?? null);
         // D-75: held shipments waited for auto FEFO / the confirmation invoice.
-        if (s.status === 'RELEASED') this.deps.fulfilmentControl.queueReleased(tx, s.id, s.version + 1);
+        if (s.status === 'RELEASED')
+          this.deps.fulfilmentControl.queueReleased(tx, s.id, s.version + 1);
       }
-      await this.deps.fulfilmentPickingRepository.holdSlots(tx, shipments.map((s) => s.id), false);
+      await this.deps.fulfilmentPickingRepository.holdSlots(
+        tx,
+        shipments.map((s) => s.id),
+        false,
+      );
       this.deps.fulfilmentInvoices.queue(orderId, tx);
       if (caller !== null)
         await this.recordAudit(
@@ -974,30 +990,34 @@ export class FulfilmentOrders {
         });
       }
     }
-    // Target shipment: add the lines (new shipment → released at once; order is confirmed).
-    const target = (await this.repo.shipmentsOfOrder(r.orderId, tx)).find(
+    // Target shipment per temperature group: add the lines (new shipment → released at once; order
+    // is confirmed).
+    const atTarget = (await this.repo.shipmentsOfOrder(r.orderId, tx)).filter(
       (s) => s.warehouseId === r.toWarehouseId && IN_WAREHOUSE.includes(s.status),
     );
-    const grouped = new Map<string, number>();
-    for (const m of moves) grouped.set(m.variantId, (grouped.get(m.variantId) ?? 0) + m.qty);
-    if (target === undefined) {
-      const s = await this.deps.fulfilmentSync.createShipment(
-        tx,
-        order,
-        r.toWarehouseId,
-        [...grouped].map(([variantId, qty]) => ({ variantId, qty })),
-      );
-      if (order.orderStatus !== 'PENDING_ADMIN_CONFIRMATION')
-        await this.deps.fulfilmentSync.release(tx, s, new Date());
-    } else {
-      for (const [variantId, qty] of grouped) {
+    const moved = new Map<string, number>();
+    for (const m of moves) moved.set(m.variantId, (moved.get(m.variantId) ?? 0) + m.qty);
+    const groups = await this.deps.fulfilmentSync.temperatureGroups(
+      tx,
+      [...moved].map(([variantId, qty]) => ({ variantId, qty })),
+    );
+    for (const { cold, lines } of groups) {
+      const target = atTarget.find((s) => s.coldRequired === cold);
+      if (target === undefined) {
+        const s = await this.deps.fulfilmentSync.createShipment(tx, order, r.toWarehouseId, lines);
+        if (order.orderStatus !== 'PENDING_ADMIN_CONFIRMATION')
+          await this.deps.fulfilmentSync.release(tx, s, new Date());
+        continue;
+      }
+      let nextNo = Math.max(0, ...target.lines.map((x) => x.lineNo)) + 1;
+      for (const { variantId, qty } of lines) {
         const l = target.lines.find((x) => x.variantId === variantId);
         if (l !== undefined)
           await this.repo.updateLine(tx, target.id, l.lineNo, { qty: l.qty + qty });
         else
           await this.repo.addLine(tx, {
             shipmentId: target.id,
-            lineNo: Math.max(0, ...target.lines.map((x) => x.lineNo)) + 1,
+            lineNo: nextNo++,
             variantId,
             qty,
             orderLineNo: order.lines.find((x) => x.variantId === variantId)?.lineNo ?? null,

@@ -65,27 +65,27 @@ model OrderFarmProjection {
 /// D-80: read model of warehouse-service warehouses (warehouse.upserted.v1). The delivery fee uses
 /// the nearest ACTIVE warehouse serving the PIN; pause / daily caps live only in inventory.
 model OrderWarehouse {
-  warehouseId     String   @id @db.Uuid
-  code            String   @db.VarChar(20)
-  name            String   @db.VarChar(120)
+  warehouseId         String   @id @db.Uuid
+  code                String   @db.VarChar(20)
+  name                String   @db.VarChar(120)
   /// MOTHER · DEPOT
-  type            String   @db.VarChar(10)
+  type                String   @db.VarChar(10)
   /// SETUP · ACTIVE · LIMITED · INACTIVE
-  status          String   @db.VarChar(10)
+  status              String   @db.VarChar(10)
   /// 2-digit GST state code ("37").
-  stateCode       String   @db.Char(2)
-  gstin           String?  @db.VarChar(15)
-  pinCode         String   @db.Char(6)
-  latitude        Decimal? @db.Decimal(9, 6)
-  longitude       Decimal? @db.Decimal(9, 6)
-  hasColdChain    Boolean  @default(false)
-  servesAllPins   Boolean  @default(false)
-  allPinsPriority Int      @default(900)
-  priority        Int      @default(100)
-  sourceVersion   Int
+  stateCode           String   @db.Char(2)
+  gstin               String?  @db.VarChar(15)
+  pinCode             String   @db.Char(6)
+  latitude            Decimal? @db.Decimal(9, 6)
+  longitude           Decimal? @db.Decimal(9, 6)
+  hasColdChain        Boolean  @default(false)
+  servesAllPins       Boolean  @default(false)
+  allPinsPriority     Int      @default(900)
+  priority            Int      @default(100)
+  sourceVersion       Int
   /// D-80 P3: lane version whose every chunk has arrived (rows of older versions are then deleted).
-  completeLaneVersion Int  @default(0)
-  updatedAt       DateTime @updatedAt
+  completeLaneVersion Int      @default(0)
+  updatedAt           DateTime @updatedAt
 
   @@index([status, stateCode])
   @@map("order_warehouses")
@@ -105,12 +105,12 @@ model OrderDeliveryRates {
 /// D-80 P3: lane warehouse → PIN (logistics.delivery_lanes_changed.v1). Rows of a newer, still
 /// incomplete version are read too; only removed PINs wait for the version to complete.
 model OrderDeliveryLane {
-  warehouseId     String   @db.Uuid
-  pinCode         String   @db.Char(6)
-  roadKm          Decimal  @db.Decimal(7, 1)
+  warehouseId     String  @db.Uuid
+  pinCode         String  @db.Char(6)
+  roadKm          Decimal @db.Decimal(7, 1)
   deliveryDays    Int
-  outOfRoutePaise Int      @default(0)
-  estimated       Boolean  @default(false)
+  outOfRoutePaise Int     @default(0)
+  estimated       Boolean @default(false)
   laneVersion     Int
 
   @@id([warehouseId, pinCode])

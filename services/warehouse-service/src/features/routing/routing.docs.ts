@@ -87,7 +87,7 @@ export const routingDocs = (aud: 'panel' | 'admin') => {
     catalog: d('Condition builder options', 'fulfilment.view', {
       data: any,
       description:
-        'Condition types + fields, node gates, rankBy (LOWEST_COST `available: false`), fallback strategies, temperature classes, dock equipment, tags, every non-draft warehouse with its dock doors, limits.',
+        'Condition types + fields, node gates, rankBy (LOWEST_COST = FarmX delivery cost from the published rates and lanes), fallback strategies, temperature classes, dock equipment, tags, every non-draft warehouse with its dock doors, limits.',
     }),
     simulate: d('Rule Simulation (decision tree)', 'routing.manage', {
       data: any,
@@ -104,7 +104,7 @@ export const routingDocs = (aud: 'panel' | 'admin') => {
     fallback: d('Fallback Rules tab / W3.04 fallback policy', 'fulfilment.view', {
       data: any,
       description:
-        'Strategy (NEXT_NEAREST, ALTERNATE_REGIONAL_HUB, NODE_LIST, CENTRAL, HOLD_ORDER = "None (quarantine order)"), node list, central node, allow partial, max distance, routing mode label, and the "How it works" `pipeline[]` steps.',
+        'Strategy (LOWEST_COST = the cheapest warehouse or set of up to 3, the default; NEXT_NEAREST, ALTERNATE_REGIONAL_HUB, NODE_LIST, CENTRAL, HOLD_ORDER = "None (quarantine order)"), node list, central node, allow partial, max distance, routing mode label, and the "How it works" `pipeline[]` steps.',
     }),
     fallbackSave: d('Save the fallback policy', 'routing.manage', {
       data: any,

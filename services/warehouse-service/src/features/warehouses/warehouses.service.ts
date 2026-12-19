@@ -11,6 +11,7 @@ import type { Cradle } from '@fastify/awilix';
 
 import type { StaffContact } from '../../adapters/auth-client.js';
 import { emitWarehouseEvent } from '../../adapters/events.js';
+import type { ShipFrom } from '../../adapters/order-client.js';
 import type { WarehouseScope } from '../../middleware/access.js';
 import type { Caller } from '../../middleware/guards.js';
 import type { Actor } from '../audit/index.js';
@@ -301,6 +302,27 @@ export class WarehousesService {
   /** Header search (portal). */
   search(q: string, scope: WarehouseScope, limit: number): Promise<WarehouseRecord[]> {
     return this.repo.search(q, scope, limit);
+  }
+
+  /** D-80: seller facts (state, GSTIN, address) of the invoices of goods leaving a warehouse. */
+  async shipFrom(id: string): Promise<ShipFrom> {
+    const [w] = await this.findMany([id]);
+    if (w === undefined) throw new NotFoundError('Warehouse');
+    const address = [
+      w.addressLine,
+      w.city,
+      w.district,
+      `${stateName(w.stateCode) ?? ''} ${w.pinCode}`,
+    ];
+    return {
+      warehouseCode: w.code,
+      stateCode: w.stateCode,
+      gstin: w.gstin,
+      address: address
+        .filter((p) => p !== null && p !== '')
+        .join(', ')
+        .slice(0, 300),
+    };
   }
 
   findMany(ids: readonly string[]): Promise<WarehouseRecord[]> {

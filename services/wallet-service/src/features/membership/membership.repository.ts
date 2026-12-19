@@ -64,6 +64,11 @@ const tierCreate = (tiers: readonly TierInput[]) => ({
         period: b.period ?? 'NONE',
         minOrderPaise: b.minOrderPaise == null ? null : BigInt(b.minOrderPaise),
         hoursEarly: b.hoursEarly ?? null,
+        deliveryMode: b.deliveryMode ?? null,
+        maxWeightGrams: b.maxWeightGrams ?? null,
+        maxDistanceKm: b.maxDistanceKm ?? null,
+        coldPercentBp: b.coldPercentBp ?? null,
+        afterQuotaPercentBp: b.afterQuotaPercentBp ?? null,
         sortOrder: i,
       })),
     },
@@ -205,9 +210,21 @@ export class MembershipRepository {
     return tx.membershipBenefitUse.findUnique({ where: { type_refId: { type, refId } } });
   }
 
-  countActiveUses(userId: string, type: BenefitType, periodKey: string, tx?: Tx): Promise<number> {
+  countActiveUses(
+    userId: string,
+    type: BenefitType,
+    periodKey: string,
+    tx?: Tx,
+    exceptRefId?: string,
+  ): Promise<number> {
     return (tx ?? this.db).membershipBenefitUse.count({
-      where: { userId, type, periodKey, status: 'ACTIVE' },
+      where: {
+        userId,
+        type,
+        periodKey,
+        status: 'ACTIVE',
+        ...(exceptRefId === undefined ? {} : { refId: { not: exceptRefId } }),
+      },
     });
   }
 
@@ -221,17 +238,40 @@ export class MembershipRepository {
   async reactivateUse(tx: Tx, id: string, periodKey: string): Promise<void> {
     await tx.membershipBenefitUse.update({
       where: { id },
-      data: { status: 'ACTIVE', periodKey, releasedAt: null },
+      data: { status: 'ACTIVE', periodKey, releasedAt: null, verifiedAt: null },
     });
   }
 
   /** ACTIVE → RELEASED (conditional; an unknown or already released refId changes nothing). */
-  async releaseUse(type: BenefitType, refId: string, at: Date): Promise<boolean> {
-    const r = await this.db.membershipBenefitUse.updateMany({
+  async releaseUse(type: BenefitType, refId: string, at: Date, tx?: Tx): Promise<boolean> {
+    const r = await (tx ?? this.db).membershipBenefitUse.updateMany({
       where: { type, refId, status: 'ACTIVE' },
       data: { status: 'RELEASED', releasedAt: at },
     });
     return r.count === 1;
+  }
+
+  /** D-80 orphan job: delivery uses (re)taken before `before` whose order was not seen yet. */
+  unverifiedDeliveryUses(before: Date, limit: number): Promise<{ refId: string }[]> {
+    return this.db.membershipBenefitUse.findMany({
+      where: {
+        type: 'FREE_FREIGHT',
+        status: 'ACTIVE',
+        verifiedAt: null,
+        updatedAt: { lt: before },
+      },
+      orderBy: { updatedAt: 'asc' },
+      take: limit,
+      select: { refId: true },
+    });
+  }
+
+  async verifyDeliveryUses(refIds: readonly string[], at: Date): Promise<void> {
+    if (refIds.length === 0) return;
+    await this.db.membershipBenefitUse.updateMany({
+      where: { type: 'FREE_FREIGHT', refId: { in: [...refIds] } },
+      data: { verifiedAt: at },
+    });
   }
 
   // ── Accounts ──

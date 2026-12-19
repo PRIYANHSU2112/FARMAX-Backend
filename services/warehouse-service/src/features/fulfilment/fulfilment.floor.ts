@@ -57,7 +57,10 @@ export class FulfilmentFloor {
   /** D-74 01.08 dock-to-stock: CN unload → put-away done, counted on the put-away day. */
   async noteDockToStock(tx: Tx, warehouseId: string, from: Date, at: Date): Promise<void> {
     const min = Math.max(0, (at.getTime() - from.getTime()) / 60_000);
-    await this.repo.bumpDaily(tx, warehouseId, istDay(at), { dockToStockCount: 1, dockToStockMin: min });
+    await this.repo.bumpDaily(tx, warehouseId, istDay(at), {
+      dockToStockCount: 1,
+      dockToStockMin: min,
+    });
   }
 
   constructor(
@@ -81,6 +84,7 @@ export class FulfilmentFloor {
       | 'logger'
       | 'floorService'
       | 'fulfilmentPickingRepository'
+      | 'warehousesService'
     >,
   ) {}
 
@@ -91,7 +95,11 @@ export class FulfilmentFloor {
   // ── W3.06 assign ──
 
   /** Operators of a warehouse (work area filter) with their open task load (D-74: pick + floor + count, per kind). */
-  async operators(caller: Caller, warehouseId: string, q: { workArea?: string; q?: string; onShift?: boolean }) {
+  async operators(
+    caller: Caller,
+    warehouseId: string,
+    q: { workArea?: string; q?: string; onShift?: boolean },
+  ) {
     caller.access.require('fulfilment.view', warehouseId);
     const today = istToday();
     const [shifts, picked, done] = await Promise.all([
@@ -123,12 +131,27 @@ export class FulfilmentFloor {
         jobTitle: m.jobTitle,
         workAreas: m.workAreas,
         onShift: shiftOf(m.shiftId)?.onNow ?? false,
-        shift: m.shiftId === null || shiftOf(m.shiftId) === undefined ? null : { id: m.shiftId, name: shiftOf(m.shiftId)?.name ?? null },
+        shift:
+          m.shiftId === null || shiftOf(m.shiftId) === undefined
+            ? null
+            : { id: m.shiftId, name: shiftOf(m.shiftId)?.name ?? null },
         completedToday: (picked.get(m.userId) ?? 0) + (done.get(m.userId) ?? 0),
-        ...((pick: number, f: { PUTAWAY: number; REPLENISH: number; BIN_TRANSFER: number; COUNT: number }) => ({
+        ...((
+          pick: number,
+          f: { PUTAWAY: number; REPLENISH: number; BIN_TRANSFER: number; COUNT: number },
+        ) => ({
           openTasks: pick + f.PUTAWAY + f.REPLENISH + f.BIN_TRANSFER + f.COUNT,
-          load: { pick, putaway: f.PUTAWAY, replenish: f.REPLENISH, binTransfer: f.BIN_TRANSFER, count: f.COUNT },
-        }))(load.get(m.userId) ?? 0, floor.get(m.userId) ?? { PUTAWAY: 0, REPLENISH: 0, BIN_TRANSFER: 0, COUNT: 0 }),
+          load: {
+            pick,
+            putaway: f.PUTAWAY,
+            replenish: f.REPLENISH,
+            binTransfer: f.BIN_TRANSFER,
+            count: f.COUNT,
+          },
+        }))(
+          load.get(m.userId) ?? 0,
+          floor.get(m.userId) ?? { PUTAWAY: 0, REPLENISH: 0, BIN_TRANSFER: 0, COUNT: 0 },
+        ),
       }))
       .sort((a, b) => a.openTasks - b.openTasks || (a.name ?? '').localeCompare(b.name ?? ''));
   }
@@ -349,7 +372,9 @@ export class FulfilmentFloor {
       ...(q.cursor === undefined ? {} : { cursor: q.cursor }),
       ...(q.priority === undefined ? {} : { band: q.priority }),
       ...(q.type === undefined ? {} : { type: q.type }),
-      ...(q.q === undefined ? {} : { search: { q: q.q, shipmentIds: await this.repo.shipmentIdsLike(q.q) } }),
+      ...(q.q === undefined
+        ? {}
+        : { search: { q: q.q, shipmentIds: await this.repo.shipmentIdsLike(q.q) } }),
       ...(q.date === undefined ? {} : { createdFrom: new Date(`${q.date}T00:00:00+05:30`) }),
       limit: q.limit,
     });
@@ -370,7 +395,10 @@ export class FulfilmentFloor {
     for (const b of [...bins].sort((x, y) => {
       const a = locs.get(x.binId);
       const c = locs.get(y.binId);
-      return (a?.zoneSortOrder ?? 0) - (c?.zoneSortOrder ?? 0) || (a?.binCode ?? '').localeCompare(c?.binCode ?? '');
+      return (
+        (a?.zoneSortOrder ?? 0) - (c?.zoneSortOrder ?? 0) ||
+        (a?.binCode ?? '').localeCompare(c?.binCode ?? '')
+      );
     })) {
       const code = locs.get(b.binId)?.binCode;
       if (code !== undefined && !firstBin.has(b.shipmentId)) firstBin.set(b.shipmentId, code);
@@ -384,9 +412,18 @@ export class FulfilmentFloor {
           shipmentNo: s?.shipmentNo ?? null,
           shipmentStatus: s?.status ?? null,
           orderNo: s === undefined ? null : (orderNos.get(s.orderId) ?? null),
-          assignee: t.assigneeUserId === null ? null : { id: t.assigneeUserId, name: names.get(t.assigneeUserId)?.fullName ?? null },
-          priorityBand: t.deadlineAt !== null && t.deadlineAt.getTime() < now ? 'URGENT' : t.priority === 'PRIORITY' ? 'HIGH' : 'STANDARD',
-          linesSummary: s === undefined ? null : `${String(s.lineCount)} lines · ${String(s.unitCount)} units`,
+          assignee:
+            t.assigneeUserId === null
+              ? null
+              : { id: t.assigneeUserId, name: names.get(t.assigneeUserId)?.fullName ?? null },
+          priorityBand:
+            t.deadlineAt !== null && t.deadlineAt.getTime() < now
+              ? 'URGENT'
+              : t.priority === 'PRIORITY'
+                ? 'HIGH'
+                : 'STANDARD',
+          linesSummary:
+            s === undefined ? null : `${String(s.lineCount)} lines · ${String(s.unitCount)} units`,
           firstBin: firstBin.get(t.shipmentId) ?? null,
         };
       }),
@@ -444,8 +481,14 @@ export class FulfilmentFloor {
         throw new ConflictError('The order is on hold', { details: { reason: 'ON_HOLD' } });
       // D-75: a wave's orders are picked after the wave is released.
       const open = await this.repo.openTaskOf(tx, s.id);
-      if (open !== null && open.pickBatchId !== null && (await this.deps.fulfilmentPickingRepository.waveStatus(tx, open.pickBatchId)) === 'OPEN')
-        throw new ConflictError('The wave is not released yet', { details: { reason: 'WAVE_NOT_RELEASED' } });
+      if (
+        open !== null &&
+        open.pickBatchId !== null &&
+        (await this.deps.fulfilmentPickingRepository.waveStatus(tx, open.pickBatchId)) === 'OPEN'
+      )
+        throw new ConflictError('The wave is not released yet', {
+          details: { reason: 'WAVE_NOT_RELEASED' },
+        });
       const allocs = (await this.repo.allocations(s.id, tx)).filter(
         (a) => a.status === 'ALLOCATED',
       );
@@ -492,14 +535,20 @@ export class FulfilmentFloor {
           await this.repo.updateTask(tx, t.id, { status: 'IN_PROGRESS', startedAt: new Date() });
       }
       const units = moves.reduce((n, m) => n + m.qty, 0);
-      if (units > 0) await this.repo.bumpDaily(tx, s.warehouseId, istDay(new Date()), { itemsPicked: units });
+      if (units > 0)
+        await this.repo.bumpDaily(tx, s.warehouseId, istDay(new Date()), { itemsPicked: units });
     }
   }
 
   /** Every allocated unit picked → PACKING. */
   async pickComplete(caller: Caller, shipmentId: string, note?: string) {
     await this.deps.runInTransaction(async (tx) =>
-      this.pickCompleteInTx(tx, caller, await this.lock(tx, caller, shipmentId, 'inventory.pick'), note),
+      this.pickCompleteInTx(
+        tx,
+        caller,
+        await this.lock(tx, caller, shipmentId, 'inventory.pick'),
+        note,
+      ),
     );
     return this.state(shipmentId);
   }
@@ -521,10 +570,16 @@ export class FulfilmentFloor {
         });
       const pr = this.deps.fulfilmentPickingRepository;
       if (await pr.openShortPickOf(tx, s.id))
-        throw new ConflictError('A short pick is waiting for a supervisor', { details: { reason: 'SHORT_PICK_OPEN' } });
+        throw new ConflictError('A short pick is waiting for a supervisor', {
+          details: { reason: 'SHORT_PICK_OPEN' },
+        });
       if (await pr.openShortageOf(tx, s.id))
-        throw new ConflictError('A shortage exception is open on this shipment', { details: { reason: 'SHORTAGE_OPEN' } });
-      await this.deps.shipmentFlow.move(tx, s, 'PACKING', actorOf(caller), 'PICK_COMPLETED', { note: note ?? null });
+        throw new ConflictError('A shortage exception is open on this shipment', {
+          details: { reason: 'SHORTAGE_OPEN' },
+        });
+      await this.deps.shipmentFlow.move(tx, s, 'PACKING', actorOf(caller), 'PICK_COMPLETED', {
+        note: note ?? null,
+      });
     }
   }
 
@@ -615,7 +670,8 @@ export class FulfilmentFloor {
     for (const l of s.lines)
       await this.repo.updateLine(tx, s.id, l.lineNo, { packedQty: l.pickedQty });
     const units = picked.reduce((n, a) => n + a.qty, 0);
-    if (units > 0) await this.repo.bumpDaily(tx, s.warehouseId, istDay(new Date()), { itemsPacked: units });
+    if (units > 0)
+      await this.repo.bumpDaily(tx, s.warehouseId, istDay(new Date()), { itemsPacked: units });
   }
 
   /**
@@ -736,20 +792,31 @@ export class FulfilmentFloor {
   async stage(
     caller: Caller,
     shipmentId: string,
-    input: { stagingAreaId?: string | null; palletCount?: number; dispatcherId?: string; handoverChecks?: { key: string; ok: boolean }[] },
+    input: {
+      stagingAreaId?: string | null;
+      palletCount?: number;
+      dispatcherId?: string;
+      handoverChecks?: { key: string; ok: boolean }[];
+    },
   ) {
     // D-78 C40: the area must be this warehouse's, the dispatcher one of its staff.
     const before = await this.repo.shipment(shipmentId);
     if (before === null) throw new NotFoundError('Shipment');
     caller.access.require('fulfilment.manage', before.warehouseId);
     const area =
-      input.stagingAreaId == null ? null : await this.deps.docksService.stagingArea(before.warehouseId, input.stagingAreaId);
+      input.stagingAreaId == null
+        ? null
+        : await this.deps.docksService.stagingArea(before.warehouseId, input.stagingAreaId);
     if (input.stagingAreaId != null && area === null)
-      throw new ValidationError([{ path: 'body.stagingAreaId', message: 'unknown staging area of this warehouse' }]);
+      throw new ValidationError([
+        { path: 'body.stagingAreaId', message: 'unknown staging area of this warehouse' },
+      ]);
     if (input.dispatcherId !== undefined) {
       const members = await this.deps.authClient.scopeMembers(before.warehouseId);
       if (!members.some((m) => m.userId === input.dispatcherId))
-        throw new ValidationError([{ path: 'body.dispatcherId', message: 'not a member of this warehouse' }]);
+        throw new ValidationError([
+          { path: 'body.dispatcherId', message: 'not a member of this warehouse' },
+        ]);
     }
     await this.deps.runInTransaction(async (tx) => {
       const s = await this.lock(tx, caller, shipmentId, 'fulfilment.manage');
@@ -776,7 +843,10 @@ export class FulfilmentFloor {
         : await this.deps.authClient.contacts([input.dispatcherId]).catch(() => undefined);
     return {
       ...(await this.state(shipmentId)),
-      dispatcher: input.dispatcherId === undefined ? null : { id: input.dispatcherId, name: names?.get(input.dispatcherId)?.fullName ?? null },
+      dispatcher:
+        input.dispatcherId === undefined
+          ? null
+          : { id: input.dispatcherId, name: names?.get(input.dispatcherId)?.fullName ?? null },
       stagingArea: area === null ? null : { id: area.id, name: area.name },
       handoverChecks: input.handoverChecks ?? [],
     };
@@ -884,7 +954,13 @@ export class FulfilmentFloor {
       const linesHash = invoiceLinesHash(lines);
       let r: Awaited<ReturnType<typeof orderClient.issueShipmentInvoice>>;
       try {
-        r = await orderClient.issueShipmentInvoice(s.orderId, s.id, { lines, linesHash, by });
+        const shipFrom = await this.deps.warehousesService.shipFrom(s.warehouseId);
+        r = await orderClient.issueShipmentInvoice(s.orderId, s.id, {
+          lines,
+          linesHash,
+          by,
+          shipFrom,
+        });
       } catch (err) {
         if (!config.DISPATCH_REQUIRE_INVOICE) {
           skip(s, err);

@@ -37,6 +37,22 @@ export interface SyncItem {
   trips: DispatchTripChangedV1;
 }
 
+/** warehouse `GET /internal/wms/driver/costing` row (D-80 P8). */
+export interface CostingUnit {
+  id: string;
+  no: string;
+  warehouseId: string;
+  completedAt: string;
+  vehicleId: string | null;
+  vehicleTypeCode: string | null;
+  driverType: string | null;
+  /** Tolls + other expenses of the trip; courier: its planned cost. */
+  expensePaise: number | null;
+  /** 0 = no GPS points. */
+  gpsKm: number;
+  shipments: { shipmentId: string; orderId: string; pinCode: string | null }[];
+}
+
 /** One box of a shipment (warehouse `WmsPackage`). */
 export interface Package {
   packageId: string;
@@ -361,6 +377,24 @@ export class WarehouseClient {
     tripId: string,
   ): Promise<{ gpsKm: number; largestGapMin: number; points: number }> {
     return this.call('GET', `/internal/wms/driver/trips/${tripId}/distance?${qs({ driverId })}`);
+  }
+
+  /** D-80 P8: completed trips / handed-over courier parcels since a moment, oldest first. */
+  costing(q: {
+    kind: 'TRIP' | 'COURIER';
+    since: Date;
+    after: { at: string; id: string } | null;
+    limit: number;
+  }): Promise<CostingUnit[]> {
+    return this.call(
+      'GET',
+      `/internal/wms/driver/costing?${qs({
+        kind: q.kind,
+        since: q.since.toISOString(),
+        limit: String(q.limit),
+        ...(q.after === null ? {} : { afterAt: q.after.at, afterId: q.after.id }),
+      })}`,
+    );
   }
 
   tripAssets(

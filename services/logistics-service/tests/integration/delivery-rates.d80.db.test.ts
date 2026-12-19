@@ -20,6 +20,7 @@ const viewer = staff(['delivery_rates.view']);
 const types: string[] = [];
 const warehouses: string[] = [];
 const pins: string[] = [];
+const fuel: string[] = [];
 const pin = () => {
   let p: string;
   do p = String(randomInt(900_000, 999_999));
@@ -52,6 +53,7 @@ describe.skipIf(DB_URL === undefined)('D-80 P3 delivery fee rates (logistics)', 
     await db.lgxWarehouseCoverage.deleteMany({ where: { warehouseId: { in: warehouses } } });
     await db.lgxWarehouse.deleteMany({ where: { warehouseId: { in: warehouses } } });
     await db.lgxPincodeGeo.deleteMany({ where: { pinCode: { in: pins } } });
+    await db.lgxFuelPrice.deleteMany({ where: { id: { in: fuel } } });
     await app.close();
   });
 
@@ -128,6 +130,39 @@ describe.skipIf(DB_URL === undefined)('D-80 P3 delivery fee rates (logistics)', 
         })
       ).statusCode,
     ).toBe(403);
+  });
+
+  it('diesel price: corrected price keeps its date, both prices audited, viewers cannot edit', async () => {
+    // A day long ago: never the price in force.
+    const effectiveOn = `19${String(randomInt(10, 99))}-01-${String(randomInt(10, 28))}`;
+    const added = await call(app, 'POST', `${P}/fuel-prices`, maker, {
+      effectiveOn,
+      pricePaise: 9_300,
+    });
+    expect(added.statusCode).toBe(201);
+    const { id } = data<{ id: string }>(added);
+    fuel.push(id);
+    const url = `${P}/fuel-prices/${id}`;
+    const edited = await call(app, 'PATCH', url, maker, { pricePaise: 9_450 });
+    expect(edited.statusCode).toBe(200);
+    expect(data(edited)).toMatchObject({ id, effectiveOn, pricePaise: 9_450 });
+    const moved = { pricePaise: 9_450, effectiveOn: '1999-01-01' };
+    expect((await call(app, 'PATCH', url, maker, moved)).statusCode).toBe(422);
+    expect((await call(app, 'PATCH', url, maker, { pricePaise: 0 })).statusCode).toBe(422);
+    expect((await call(app, 'PATCH', url, viewer, { pricePaise: 1 })).statusCode).toBe(403);
+    const missing = `${P}/fuel-prices/${randomUUID()}`;
+    expect((await call(app, 'PATCH', missing, maker, { pricePaise: 1 })).statusCode).toBe(404);
+    // Five edits at once serialise: each audit row starts from the price the one before it left.
+    const prices = [1, 2, 3, 4, 5];
+    const edits = await Promise.all(
+      prices.map((pricePaise) => call(app, 'PATCH', url, maker, { pricePaise })),
+    );
+    expect(edits.every((r) => r.statusCode === 200)).toBe(true);
+    const audit = await app.diContainer.resolve('db').lgxAuditLog.findMany({
+      where: { action: 'delivery_rates.fuel.updated', targetId: id },
+    });
+    const before = audit.map((a) => (a.before as { pricePaise: number }).pricePaise);
+    expect([before.length, new Set(before).size]).toEqual([6, 6]);
   });
 
   it('courier + bulk lists: replaced whole, 10 savers from one version → one wins', async () => {
@@ -217,6 +252,18 @@ describe.skipIf(DB_URL === undefined)('D-80 P3 delivery fee rates (logistics)', 
     const rates = events[0]?.rates as { version: number; vehicleTypes: { code: string }[] };
     expect(rates.version).toBe(done.version);
     expect(rates.vehicleTypes.length).toBeGreaterThan(0); // frozen before the type was paused
+    // --resend sends the same live version again.
+    expect(await app.diContainer.resolve('deliveryRatesService').resendRates('it')).toBe(
+      done.version,
+    );
+    const sent = await outbox(
+      app,
+      'logistics.delivery_rates_published.v1',
+      'version',
+      done.version as never,
+    );
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.rates).toEqual(events[0]?.rates);
 
     const db = app.diContainer.resolve('db');
     await expect(
@@ -317,12 +364,18 @@ describe.skipIf(DB_URL === undefined)('D-80 P3 delivery fee rates (logistics)', 
     });
     expect(o.statusCode).toBe(200);
     // A job for an older stamp skips; the rebuild for the current stamp runs.
-    expect(await svc.rebuildLanes(w, 'it', new Date(0))).toMatchObject({ skipped: 'SUPERSEDED' });
+    expect(await svc.rebuildLanes(w, 'it', { stamp: new Date(0) })).toMatchObject({
+      skipped: 'SUPERSEDED',
+    });
     expect(await svc.rebuildLanes(w, 'it')).toMatchObject({
       changed: true,
       laneVersion: 2,
       estimated: 0,
     });
+    // --resend: nothing changed, yet the lanes go out again as the next version.
+    expect(await svc.rebuildLanes(w, 'it', { resend: true })).toMatchObject({ laneVersion: 3 });
+    const again = await outbox(app, 'logistics.delivery_lanes_changed.v1', 'warehouseId', w);
+    expect(again.map((e) => e.laneVersion).sort()).toEqual([1, 2, 3]);
     const list = await call(app, 'GET', `${P}/lanes?warehouseId=${w}&pinCode=${c}`, viewer);
     expect(data<{ roadKm: number; source: string }[]>(list)[0]).toMatchObject({
       roadKm: 42.5,
@@ -360,11 +413,11 @@ describe.skipIf(DB_URL === undefined)('D-80 P3 delivery fee rates (logistics)', 
       servesAllPins: true,
     });
     const all = await svc.rebuildLanes(w, 'it');
-    expect(all.laneVersion).toBe(3);
+    expect(all.laneVersion).toBe(4);
     expect(all.lanes).toBeGreaterThan(1_100);
     const chunks = (
       await outbox(app, 'logistics.delivery_lanes_changed.v1', 'warehouseId', w)
-    ).filter((e) => e.laneVersion === 3);
+    ).filter((e) => e.laneVersion === 4);
     expect(chunks.map((e) => e.chunk).sort()).toEqual(
       Array.from({ length: chunks[0]?.of as number }, (_, i) => i + 1),
     );

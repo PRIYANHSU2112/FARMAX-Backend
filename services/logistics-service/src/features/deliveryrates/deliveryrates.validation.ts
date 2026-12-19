@@ -19,6 +19,7 @@ const vehicleFields = {
   maxKm: KM.allow(null),
   coldCapable: Joi.boolean(),
   isCourier: Joi.boolean(),
+  minDrops: Joi.number().integer().min(1).max(500).allow(null),
   warehouseIds: Joi.array().items(ID).unique().max(50),
 };
 export const createVehicleTypeBody = {
@@ -30,6 +31,7 @@ export const createVehicleTypeBody = {
     maxKm: vehicleFields.maxKm.default(null),
     coldCapable: vehicleFields.coldCapable.default(false),
     isCourier: vehicleFields.isCourier.default(false),
+    minDrops: vehicleFields.minDrops.default(null),
     warehouseIds: vehicleFields.warehouseIds.default([]),
   }),
 };
@@ -39,7 +41,7 @@ export const updateVehicleTypeBody = {
     ...vehicleFields,
     status: Joi.string().valid('ACTIVE', 'PAUSED'),
     expectedVersion: VERSION.required(),
-  }).or('name', 'maxGrams', 'maxKm', 'coldCapable', 'isCourier', 'warehouseIds', 'status'),
+  }).or(...Object.keys(vehicleFields), 'status'),
 };
 
 const costFields = {
@@ -175,6 +177,10 @@ export const minimumBody = {
 
 export const fuelBody = {
   body: Joi.object({ effectiveOn: DATE.required(), pricePaise: PAISE.min(1).required() }),
+};
+export const fuelEdit = {
+  ...idParam,
+  body: Joi.object({ pricePaise: PAISE.min(1).required() }),
 };
 
 export const pinParam = { params: Joi.object({ pinCode: PIN.required() }) };

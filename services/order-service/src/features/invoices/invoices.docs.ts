@@ -170,25 +170,34 @@ const EInvoice = Joi.object({
   cancelReason: Joi.string().allow(null),
   version: Joi.number().integer(),
 }).unknown(true);
-const PROVIDER = 'With EINVOICE_PROVIDER=off (no IRP / GSP connection) → 409 `PROVIDER_OFF`; `mock` is for dev / tests only.';
+const PROVIDER =
+  'With EINVOICE_PROVIDER=off (no IRP / GSP connection) → 409 `PROVIDER_OFF`; `mock` is for dev / tests only.';
 
 export const ADMIN_DOCS = {
   einvoices: doc({
     summary: 'E-invoices (IRN)',
-    description: 'One row per B2B tax invoice / credit note (buyer GSTIN), created with the document. Newest first, keyset paging. Filters: status, q (exact document no. or buyer GSTIN).',
+    description:
+      'One row per B2B tax invoice / credit note (buyer GSTIN), created with the document. Newest first, keyset paging. Filters: status, q (exact document no. or buyer GSTIN).',
     permission: 'invoices.view',
-    success: { status: 200, description: 'A page of e-invoices', paginated: true, data: Joi.array().items(EInvoice) },
+    success: {
+      status: 200,
+      description: 'A page of e-invoices',
+      paginated: true,
+      data: Joi.array().items(EInvoice),
+    },
     errors: [422],
   }),
   einvoiceKpis: doc({
     summary: 'E-invoice counts',
-    description: 'To submit (DRAFT), pending, failed, generated, cancelled, and `connector` (NOT_AVAILABLE when no provider). Credit-note requests waiting for approval: `GET /v1/admin/orders/returns/kpis`.',
+    description:
+      'To submit (DRAFT), pending, failed, generated, cancelled, and `connector` (NOT_AVAILABLE when no provider). Credit-note requests waiting for approval: `GET /v1/admin/orders/returns/kpis`.',
     permission: 'invoices.view',
     success: { status: 200, description: 'Counts', data: Joi.object().unknown(true) },
   }),
   einvoice: doc({
     summary: 'E-invoice detail',
-    description: 'Workflow state plus the IRN, ack no. / date and signed QR stored on the tax document.',
+    description:
+      'Workflow state plus the IRN, ack no. / date and signed QR stored on the tax document.',
     permission: 'invoices.view',
     success: { status: 200, description: 'The e-invoice', data: EInvoice },
     errors: [404],
@@ -285,7 +294,7 @@ export const ADMIN_DOCS = {
   export: doc({
     summary: 'GST register export (CSV)',
     description:
-      'Returns **`text/csv`** (attachment), streamed: one row per document × GST rate, GSTR-1 shaped (document type / no. / date, original invoice for credit notes, buyer GSTIN and name, place of supply, supply type, reverse charge, GSTR-1 section, rate, taxable, IGST, CGST, SGST, cess, document value). `from` / `to`: IST dates, inclusive, at most 31 days (422 otherwise). Formula-like cells are neutralised (CSV injection). Audited.',
+      'Returns **`text/csv`** (attachment), streamed: one row per document × GST rate, GSTR-1 shaped (document type / no. / date, original invoice for credit notes, buyer GSTIN and name, place of supply, supply type, reverse charge, GSTR-1 section, rate, taxable, IGST, CGST, SGST, cess, document value, seller GSTIN: file GSTR-1 per seller GSTIN). `from` / `to`: IST dates, inclusive, at most 31 days (422 otherwise). Formula-like cells are neutralised (CSV injection). Audited.',
     permission: 'invoices.export',
     rateLimit: '5 per user per minute',
     success: {

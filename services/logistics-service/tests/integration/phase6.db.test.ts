@@ -63,7 +63,11 @@ describe.skipIf(DB_URL === undefined)('logistics-service Phase 6 against Postgre
    * One worked day of a new driver: shift (odometer 1000 → 1125), one trip of 42.37 GPS km with two
    * delivered stops (one after a failed first attempt), end of shift, trip COMPLETED.
    */
-  const workDay = async (warehouseId = W) => {
+  const workDay = async (
+    warehouseId = W,
+    /** D-80 P8: arrival / end times per finished stop. */
+    waited: (status: string) => object = () => ({}),
+  ) => {
     const vehicleId = randomUUID();
     await deliver(app, 'dispatch.vehicle_changed.v1', {
       vehicleId,
@@ -133,7 +137,15 @@ describe.skipIf(DB_URL === undefined)('logistics-service Phase 6 against Postgre
       [s2, 2, 'DELIVERED'],
     ] as const)
       await db().lgxStopVisit.create({
-        data: { tripId, shipmentId, attemptNo, driverId, warehouseId, status },
+        data: {
+          tripId,
+          shipmentId,
+          attemptNo,
+          driverId,
+          warehouseId,
+          status,
+          ...waited(status),
+        },
       });
     const ended = await call(app, 'POST', '/driver-app/shifts/current/end', userId, {
       odometerKm: 1125,
@@ -191,6 +203,28 @@ describe.skipIf(DB_URL === undefined)('logistics-service Phase 6 against Postgre
     });
     return day;
   };
+
+  it('D-80 P8: waiting over the free minutes is paid by the hour on the statement', async () => {
+    const warehouseId = randomUUID();
+    expect(
+      (await card(warehouseId, { waitingFreeMin: 15, waitingPerHourPaise: 12_000 })).statusCode,
+    ).toBe(201);
+    const end = Date.now();
+    const arrivedAt = new Date(end - 45 * 60_000);
+    const day = await workDay(warehouseId, (status) =>
+      status === 'DELIVERED'
+        ? { arrivedAt, occurredAt: new Date(end) }
+        : { arrivedAt: new Date(end - 10 * 60_000), failedAt: new Date(end) },
+    );
+    const st = await db().lgxEarningStatement.findUniqueOrThrow({ where: { id: day.statementId } });
+    // Two delivered stops of 45 min (30 over), one failed of 10 min (free): 60 min × ₹120.
+    expect(st.lines).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'WAITING', qty: 60, amountPaise: 12_000 }),
+      ]),
+    );
+    expect(st.grossPaise).toBe(91_860 + 12_000);
+  });
 
   it('rate cards; a day becomes a DRAFT at shift end, settles, is adjusted, and approved once by another person (x10)', async () => {
     expect((await card(W)).statusCode).toBe(201);

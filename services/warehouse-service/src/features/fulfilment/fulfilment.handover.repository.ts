@@ -41,11 +41,13 @@ export interface BoardFilter {
 }
 const ofBoard = (f: BoardFilter): Prisma.Sql => Prisma.sql`
   ${f.priority === undefined ? Prisma.empty : Prisma.sql`AND s."priority"::text = ${f.priority}`}
-  ${f.channel === undefined && f.zone === undefined
-    ? Prisma.empty
-    : Prisma.sql`AND EXISTS (SELECT 1 FROM "warehouse_orders" o WHERE o."orderId" = s."orderId"
+  ${
+    f.channel === undefined && f.zone === undefined
+      ? Prisma.empty
+      : Prisma.sql`AND EXISTS (SELECT 1 FROM "warehouse_orders" o WHERE o."orderId" = s."orderId"
         ${f.channel === undefined ? Prisma.empty : Prisma.sql`AND o."channel" = ${f.channel}`}
-        ${f.zone === undefined ? Prisma.empty : Prisma.sql`AND lower(o."district") = lower(${f.zone})`})`}`;
+        ${f.zone === undefined ? Prisma.empty : Prisma.sql`AND lower(o."district") = lower(${f.zone})`})`
+  }`;
 
 /** Statuses the dispatch activity feed shows (notes written in them included). */
 const DISPATCH_FEED = [
@@ -287,7 +289,12 @@ export class FulfilmentHandoverRepository {
   // ── dispatch board (07 / W11.01) ──
 
   /** One scan of the open dispatch shipments: ready, re-delivery, on the road, documents. */
-  async dispatchCounts(scope: WarehouseScope, warehouseId: string | undefined, ewayPaise: number, f: BoardFilter = {}) {
+  async dispatchCounts(
+    scope: WarehouseScope,
+    warehouseId: string | undefined,
+    ewayPaise: number,
+    f: BoardFilter = {},
+  ) {
     const [r] = await this.db.$queryRaw<
       {
         ready: number;
@@ -354,7 +361,12 @@ export class FulfilmentHandoverRepository {
   }
 
   /** D-78 C43: dispatched / delivered today and yesterday (IST), and the POD mix of 7 days. */
-  async dayMoves(scope: WarehouseScope, warehouseId: string | undefined, f: BoardFilter, today: Date) {
+  async dayMoves(
+    scope: WarehouseScope,
+    warehouseId: string | undefined,
+    f: BoardFilter,
+    today: Date,
+  ) {
     const yesterday = new Date(today.getTime() - 86_400_000);
     const week = new Date(today.getTime() - 6 * 86_400_000);
     const where = Prisma.sql`${inScope('s."warehouseId"', scope, warehouseId)} ${ofBoard(f)}`;
@@ -382,7 +394,8 @@ export class FulfilmentHandoverRepository {
 
   /** D-78 C45: delivered flag and box count per shipment (trip progress). */
   tripCargo(ids: readonly string[]) {
-    if (ids.length === 0) return Promise.resolve([] as { id: string; delivered: boolean; packages: number }[]);
+    if (ids.length === 0)
+      return Promise.resolve([] as { id: string; delivered: boolean; packages: number }[]);
     return this.db.$queryRaw<{ id: string; delivered: boolean; packages: number }[]>`
       SELECT s."id"::text AS id, s."deliveredAt" IS NOT NULL AS delivered,
         (SELECT count(*)::int FROM "warehouse_packages" p WHERE p."shipmentId" = s."id") AS packages
@@ -390,7 +403,12 @@ export class FulfilmentHandoverRepository {
   }
 
   /** D-78 N21: invoices and LR copies, newest first (keyset on at, id). */
-  registerDocs(scope: WarehouseScope, f: RegisterFilter, limit: number, after: { at: Date; id: string } | null) {
+  registerDocs(
+    scope: WarehouseScope,
+    f: RegisterFilter,
+    limit: number,
+    after: { at: Date; id: string } | null,
+  ) {
     return this.db.$queryRaw<RegisterDocRow[]>`
       SELECT x.* FROM (
         SELECT s."id"::text AS id, 'INVOICE' AS "docType", s."invoiceDocNo" AS "refNo", s."warehouseId"::text AS "warehouseId",

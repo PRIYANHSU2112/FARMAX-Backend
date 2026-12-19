@@ -1,4 +1,10 @@
-import { AppError, ConflictError, ErrorCode, ForbiddenError, NotFoundError } from '@farmx/common/errors';
+import {
+  AppError,
+  ConflictError,
+  ErrorCode,
+  ForbiddenError,
+  NotFoundError,
+} from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
@@ -6,14 +12,22 @@ import { emitWarehouseEvent } from '../../adapters/events.js';
 import type { Caller } from '../../middleware/guards.js';
 import { type Paging, decodeCursor, toPageResult } from '../../middleware/paging.js';
 import type { AlertCandidate, AlertSource } from '../dashboard/index.js';
-import type { MaterialRequestRow, MaterialRow, PackageRow, StationRow } from './fulfilment.packing.repository.js';
+import type {
+  MaterialRequestRow,
+  MaterialRow,
+  PackageRow,
+  StationRow,
+} from './fulfilment.packing.repository.js';
 import { materialNeeds, materialStatus } from './fulfilment.packing.rules.js';
 
-const num = (d: { toString(): string } | null): number | null => (d === null ? null : Number(d.toString()));
-const fix = (n: number | null | undefined, digits: number) => (n === null || n === undefined ? n : n.toFixed(digits));
+const num = (d: { toString(): string } | null): number | null =>
+  d === null ? null : Number(d.toString());
+const fix = (n: number | null | undefined, digits: number) =>
+  n === null || n === undefined ? n : n.toFixed(digits);
 const invalid = (reason: string, message: string, extra: Record<string, unknown> = {}) =>
   new AppError(ErrorCode.VALIDATION_ERROR, message, 422, { details: { reason, ...extra } });
-const changed = (what: string) => new ConflictError(`The ${what} changed`, { details: { reason: 'VERSION_CONFLICT' } });
+const changed = (what: string) =>
+  new ConflictError(`The ${what} changed`, { details: { reason: 'VERSION_CONFLICT' } });
 
 type Kit = { materialId: string; qty: number }[];
 type PackageType = 'BAG' | 'BOX' | 'PALLET' | 'DRUM' | 'CAN' | 'CASK' | 'TANK';
@@ -44,7 +58,12 @@ export class FulfilmentPackingSetup {
   constructor(
     private readonly deps: Pick<
       Cradle,
-      'fulfilmentPackingRepository' | 'fulfilmentQueries' | 'stockService' | 'auditService' | 'authClient' | 'runInTransaction'
+      | 'fulfilmentPackingRepository'
+      | 'fulfilmentQueries'
+      | 'stockService'
+      | 'auditService'
+      | 'authClient'
+      | 'runInTransaction'
     >,
   ) {}
 
@@ -57,8 +76,13 @@ export class FulfilmentPackingSetup {
   async stations(caller: Caller, q: { warehouseId?: string; active?: boolean }) {
     const scope = this.deps.fulfilmentQueries.scope(caller, q.warehouseId);
     const rows = await this.repo.stations(scope, q);
-    const [load, packers] = await Promise.all([this.repo.stationLoad(rows.map((r) => r.id)), this.repo.stationPackers(rows.map((r) => r.id))]);
-    const names = await this.deps.authClient.contacts([...new Set(packers.values())]).catch(() => new Map<string, { fullName: string | null }>());
+    const [load, packers] = await Promise.all([
+      this.repo.stationLoad(rows.map((r) => r.id)),
+      this.repo.stationPackers(rows.map((r) => r.id)),
+    ]);
+    const names = await this.deps.authClient
+      .contacts([...new Set(packers.values())])
+      .catch(() => new Map<string, { fullName: string | null }>());
     return {
       items: rows.map((r) => {
         const packer = packers.get(r.id);
@@ -66,13 +90,23 @@ export class FulfilmentPackingSetup {
         return {
           ...this.stationView(r, packing),
           state: packing > 0 ? 'ACTIVE' : 'IDLE',
-          currentPacker: packer === undefined ? null : { id: packer, name: names.get(packer)?.fullName ?? null },
+          currentPacker:
+            packer === undefined ? null : { id: packer, name: names.get(packer)?.fullName ?? null },
         };
       }),
     };
   }
 
-  async createStation(caller: Caller, input: { warehouseId: string; code: string; name: string; coldCapable?: boolean; note?: string | null }) {
+  async createStation(
+    caller: Caller,
+    input: {
+      warehouseId: string;
+      code: string;
+      name: string;
+      coldCapable?: boolean;
+      note?: string | null;
+    },
+  ) {
     caller.access.require('warehouse.configure', input.warehouseId);
     const row = await this.deps.runInTransaction(async (tx) => {
       const r = await this.repo.createStation(tx, {
@@ -83,13 +117,26 @@ export class FulfilmentPackingSetup {
         note: input.note ?? null,
         createdBy: caller.userId,
       });
-      await this.audit(tx, caller, 'fulfilment.pack_station_created', 'pack_station', r.id, { code: r.code, name: r.name });
+      await this.audit(tx, caller, 'fulfilment.pack_station_created', 'pack_station', r.id, {
+        code: r.code,
+        name: r.name,
+      });
       return r;
     });
     return this.stationView(row, 0);
   }
 
-  async patchStation(caller: Caller, id: string, input: { name?: string; coldCapable?: boolean; active?: boolean; note?: string | null; expectedVersion: number }) {
+  async patchStation(
+    caller: Caller,
+    id: string,
+    input: {
+      name?: string;
+      coldCapable?: boolean;
+      active?: boolean;
+      note?: string | null;
+      expectedVersion: number;
+    },
+  ) {
     const s0 = await this.repo.station(id);
     if (s0 === null) throw new NotFoundError('Packing station');
     caller.access.require('warehouse.configure', s0.warehouseId);
@@ -103,14 +150,27 @@ export class FulfilmentPackingSetup {
         ...(input.active === undefined ? {} : { active: input.active }),
         ...(input.note === undefined ? {} : { note: input.note }),
       });
-      await this.audit(tx, caller, 'fulfilment.pack_station_updated', 'pack_station', r.id, { code: r.code, active: r.active });
+      await this.audit(tx, caller, 'fulfilment.pack_station_updated', 'pack_station', r.id, {
+        code: r.code,
+        active: r.active,
+      });
       return r;
     });
     return this.stationView(row, (await this.repo.stationLoad([id])).get(id) ?? 0);
   }
 
   private stationView(r: StationRow, packing: number) {
-    return { id: r.id, warehouseId: r.warehouseId, code: r.code, name: r.name, coldCapable: r.coldCapable, active: r.active, note: r.note, packing, version: r.version };
+    return {
+      id: r.id,
+      warehouseId: r.warehouseId,
+      code: r.code,
+      name: r.name,
+      coldCapable: r.coldCapable,
+      active: r.active,
+      note: r.note,
+      packing,
+      version: r.version,
+    };
   }
 
   // ── materials (one master for all warehouses) ──
@@ -121,11 +181,15 @@ export class FulfilmentPackingSetup {
     return { items: rows.map((m) => this.materialView(m, names)) };
   }
 
-  async createMaterial(caller: Caller, input: MaterialInput & { code: string; name: string; kind: 'CONTAINER' | 'CONSUMABLE' }) {
+  async createMaterial(
+    caller: Caller,
+    input: MaterialInput & { code: string; name: string; kind: 'CONTAINER' | 'CONSUMABLE' },
+  ) {
     this.requireMaster(caller);
     const row = await this.deps.runInTransaction(async (tx) => {
       const kit = await this.checkKit(tx, null, input.kind, input.kit ?? []);
-      if (input.kind === 'CONTAINER' && input.packageType == null) throw invalid('PACKAGE_TYPE_REQUIRED', 'A container needs a package type');
+      if (input.kind === 'CONTAINER' && input.packageType == null)
+        throw invalid('PACKAGE_TYPE_REQUIRED', 'A container needs a package type');
       const r = await this.repo.createMaterial(tx, {
         code: input.code.trim().toUpperCase(),
         name: input.name.trim(),
@@ -142,22 +206,40 @@ export class FulfilmentPackingSetup {
         note: input.note ?? null,
         createdBy: caller.userId,
       });
-      await this.audit(tx, caller, 'fulfilment.pack_material_created', 'pack_material', r.id, { code: r.code, kind: r.kind });
+      await this.audit(tx, caller, 'fulfilment.pack_material_created', 'pack_material', r.id, {
+        code: r.code,
+        kind: r.kind,
+      });
       return r;
     });
-    return this.materialView(row, new Map((await this.repo.materialsByIds(this.kitOf(row).map((k) => k.materialId))).map((m) => [m.id, m])));
+    return this.materialView(
+      row,
+      new Map(
+        (await this.repo.materialsByIds(this.kitOf(row).map((k) => k.materialId))).map((m) => [
+          m.id,
+          m,
+        ]),
+      ),
+    );
   }
 
-  async patchMaterial(caller: Caller, id: string, input: MaterialInput & { expectedVersion: number }) {
+  async patchMaterial(
+    caller: Caller,
+    id: string,
+    input: MaterialInput & { expectedVersion: number },
+  ) {
     this.requireMaster(caller);
     const row = await this.deps.runInTransaction(async (tx) => {
       const cur = await this.repo.lockMaterial(tx, id);
       if (cur === null) throw new NotFoundError('Packing material');
       if (cur.version !== input.expectedVersion) throw changed('material');
-      const kit = input.kit === undefined ? undefined : await this.checkKit(tx, id, cur.kind, input.kit);
+      const kit =
+        input.kit === undefined ? undefined : await this.checkKit(tx, id, cur.kind, input.kit);
       const r = await this.repo.updateMaterial(tx, id, {
         ...(input.name === undefined ? {} : { name: input.name.trim() }),
-        ...(input.packageType === undefined || cur.kind !== 'CONTAINER' ? {} : { packageType: input.packageType }),
+        ...(input.packageType === undefined || cur.kind !== 'CONTAINER'
+          ? {}
+          : { packageType: input.packageType }),
         ...(input.lengthCm === undefined ? {} : { lengthCm: fix(input.lengthCm, 1) }),
         ...(input.widthCm === undefined ? {} : { widthCm: fix(input.widthCm, 1) }),
         ...(input.heightCm === undefined ? {} : { heightCm: fix(input.heightCm, 1) }),
@@ -169,25 +251,52 @@ export class FulfilmentPackingSetup {
         ...(input.note === undefined ? {} : { note: input.note }),
         ...(input.active === undefined ? {} : { active: input.active }),
       });
-      await this.audit(tx, caller, 'fulfilment.pack_material_updated', 'pack_material', r.id, { code: r.code, active: r.active });
+      await this.audit(tx, caller, 'fulfilment.pack_material_updated', 'pack_material', r.id, {
+        code: r.code,
+        active: r.active,
+      });
       return r;
     });
-    return this.materialView(row, new Map((await this.repo.materialsByIds(this.kitOf(row).map((k) => k.materialId))).map((m) => [m.id, m])));
+    return this.materialView(
+      row,
+      new Map(
+        (await this.repo.materialsByIds(this.kitOf(row).map((k) => k.materialId))).map((m) => [
+          m.id,
+          m,
+        ]),
+      ),
+    );
   }
 
   /** The master serves every warehouse: changing it needs `warehouse.configure` held globally. */
   private requireMaster(caller: Caller) {
-    if (!caller.access.isGlobal('warehouse.configure')) throw new ForbiddenError('Packing materials are changed centrally (warehouse.configure, all warehouses)');
+    if (!caller.access.isGlobal('warehouse.configure'))
+      throw new ForbiddenError(
+        'Packing materials are changed centrally (warehouse.configure, all warehouses)',
+      );
   }
 
   /** A kit lists active consumables (never a container, never itself), each once. */
-  private async checkKit(tx: Tx, selfId: string | null, kind: 'CONTAINER' | 'CONSUMABLE', kit: Kit): Promise<Kit> {
+  private async checkKit(
+    tx: Tx,
+    selfId: string | null,
+    kind: 'CONTAINER' | 'CONSUMABLE',
+    kit: Kit,
+  ): Promise<Kit> {
     if (kit.length === 0) return [];
     if (kind !== 'CONTAINER') throw invalid('KIT_NOT_ALLOWED', 'Only a container has a kit');
-    const found = new Map((await this.repo.materialsByIds(kit.map((k) => k.materialId), tx)).map((m) => [m.id, m]));
+    const found = new Map(
+      (
+        await this.repo.materialsByIds(
+          kit.map((k) => k.materialId),
+          tx,
+        )
+      ).map((m) => [m.id, m]),
+    );
     for (const k of kit) {
       const m = found.get(k.materialId);
-      if (k.materialId === selfId || m?.kind !== 'CONSUMABLE') throw invalid('KIT_INVALID', 'A kit holds consumables only', { materialId: k.materialId });
+      if (k.materialId === selfId || m?.kind !== 'CONSUMABLE')
+        throw invalid('KIT_INVALID', 'A kit holds consumables only', { materialId: k.materialId });
     }
     return kit.map((k) => ({ materialId: k.materialId, qty: k.qty }));
   }
@@ -214,7 +323,12 @@ export class FulfilmentPackingSetup {
       maxKg: num(m.maxKg),
       tareKg: num(m.tareKg),
       coldCapable: m.coldCapable,
-      kit: this.kitOf(m).map((k) => ({ materialId: k.materialId, code: all.get(k.materialId)?.code ?? null, name: all.get(k.materialId)?.name ?? null, qty: k.qty })),
+      kit: this.kitOf(m).map((k) => ({
+        materialId: k.materialId,
+        code: all.get(k.materialId)?.code ?? null,
+        name: all.get(k.materialId)?.name ?? null,
+        qty: k.qty,
+      })),
       uom: m.uom,
       note: m.note,
       active: m.active,
@@ -254,31 +368,58 @@ export class FulfilmentPackingSetup {
           reorderQty,
           status: materialStatus(onHand, minStock),
           suggestedQty: Math.max(reorderQty, minStock * 2 - onHand, 0),
-          openRequest: r === undefined ? null : { id: r.id, requestNo: r.requestNo, status: r.status, qty: r.qty },
+          openRequest:
+            r === undefined
+              ? null
+              : { id: r.id, requestNo: r.requestNo, status: r.status, qty: r.qty },
         };
       }),
     };
   }
 
-  async setLimits(caller: Caller, materialId: string, input: { warehouseId: string; minStock?: number; reorderQty?: number }) {
+  async setLimits(
+    caller: Caller,
+    materialId: string,
+    input: { warehouseId: string; minStock?: number; reorderQty?: number },
+  ) {
     caller.access.require('warehouse.configure', input.warehouseId);
     const [m] = await this.repo.materialsByIds([materialId]);
     if (m === undefined) throw new NotFoundError('Packing material');
     const r = await this.repo.setLimits(input.warehouseId, materialId, input);
-    return { materialId, warehouseId: r.warehouseId, onHand: r.onHand, minStock: r.minStock, reorderQty: r.reorderQty, status: materialStatus(r.onHand, r.minStock) };
+    return {
+      materialId,
+      warehouseId: r.warehouseId,
+      onHand: r.onHand,
+      minStock: r.minStock,
+      reorderQty: r.reorderQty,
+      status: materialStatus(r.onHand, r.minStock),
+    };
   }
 
   /** 06.31 what some packages use (containers + kits) against the stock now. */
   async requirements(warehouseId: string, packages: readonly { materialId: string }[]) {
-    const containers = new Map((await this.repo.materialsByIds(packages.map((p) => p.materialId))).map((m) => [m.id, m]));
+    const containers = new Map(
+      (await this.repo.materialsByIds(packages.map((p) => p.materialId))).map((m) => [m.id, m]),
+    );
     const need = materialNeeds(packages, (id) => this.kitOfId(containers, id));
-    const [materials, stock] = await Promise.all([this.repo.materialsByIds([...need.keys()]), this.repo.stock(warehouseId, [...need.keys()])]);
+    const [materials, stock] = await Promise.all([
+      this.repo.materialsByIds([...need.keys()]),
+      this.repo.stock(warehouseId, [...need.keys()]),
+    ]);
     const m = new Map(materials.map((x) => [x.id, x]));
     const st = new Map(stock.map((x) => [x.materialId, x]));
     return [...need.entries()].map(([id, required]) => {
       const available = st.get(id)?.onHand ?? 0;
       const minStock = st.get(id)?.minStock ?? 0;
-      return { materialId: id, code: m.get(id)?.code ?? null, name: m.get(id)?.name ?? id, required, available, minStock, after: available - required };
+      return {
+        materialId: id,
+        code: m.get(id)?.code ?? null,
+        name: m.get(id)?.name ?? id,
+        required,
+        available,
+        minStock,
+        after: available - required,
+      };
     });
   }
 
@@ -286,32 +427,67 @@ export class FulfilmentPackingSetup {
    * Pack complete: the packages' containers and kits leave stock (rows locked in id order; stock
    * may go below zero — the PACK_MATERIAL alert asks for a restock). One ledger row per material.
    */
-  async consumeInTx(tx: Tx, userId: string, s: { id: string; warehouseId: string }, pkgs: readonly PackageRow[]) {
+  async consumeInTx(
+    tx: Tx,
+    userId: string,
+    s: { id: string; warehouseId: string },
+    pkgs: readonly PackageRow[],
+  ) {
     const used = pkgs.flatMap((p) => (p.materialId === null ? [] : [{ materialId: p.materialId }]));
-    if (pkgs.length > 0) await this.repo.markConsumed(tx, pkgs.map((p) => p.id), new Date());
+    if (pkgs.length > 0)
+      await this.repo.markConsumed(
+        tx,
+        pkgs.map((p) => p.id),
+        new Date(),
+      );
     if (used.length === 0) return;
-    const containers = new Map((await this.repo.materialsByIds(used.map((u) => u.materialId), tx)).map((m) => [m.id, m]));
+    const containers = new Map(
+      (
+        await this.repo.materialsByIds(
+          used.map((u) => u.materialId),
+          tx,
+        )
+      ).map((m) => [m.id, m]),
+    );
     const need = materialNeeds(used, (id) => this.kitOfId(containers, id));
     const stock = await this.repo.lockStock(tx, s.warehouseId, [...need.keys()]);
     const moves = [];
     for (const [materialId, qty] of [...need.entries()].sort(([a], [b]) => a.localeCompare(b))) {
       const after = (stock.get(materialId)?.onHand ?? 0) - qty;
       await this.repo.setOnHand(tx, s.warehouseId, materialId, after);
-      moves.push({ warehouseId: s.warehouseId, materialId, type: 'CONSUME' as const, qty: -qty, balance: after, shipmentId: s.id, userId });
+      moves.push({
+        warehouseId: s.warehouseId,
+        materialId,
+        type: 'CONSUME' as const,
+        qty: -qty,
+        balance: after,
+        shipmentId: s.id,
+        userId,
+      });
     }
     await this.repo.addMoves(tx, moves);
   }
 
   // ── 06.33 restock requests ──
 
-  async requests(caller: Caller, q: { warehouseId?: string; status?: string; materialId?: string } & Paging) {
+  async requests(
+    caller: Caller,
+    q: { warehouseId?: string; status?: string; materialId?: string } & Paging,
+  ) {
     const scope = this.deps.fulfilmentQueries.scope(caller, q.warehouseId);
-    const rows = await this.repo.requests(scope, { ...q, after: decodeCursor(q.cursor) as [string, string] | null, limit: q.limit });
+    const rows = await this.repo.requests(scope, {
+      ...q,
+      after: decodeCursor(q.cursor) as [string, string] | null,
+      limit: q.limit,
+    });
     const page = toPageResult(rows, q, (r) => [r.createdAt.toISOString(), r.id]);
     return { ...page, items: await this.requestViews(page.items) };
   }
 
-  async createRequest(caller: Caller, input: { warehouseId: string; materialId: string; qty: number; note?: string | null }) {
+  async createRequest(
+    caller: Caller,
+    input: { warehouseId: string; materialId: string; qty: number; note?: string | null },
+  ) {
     caller.access.require('inventory.restock_request', input.warehouseId);
     const [m] = await this.repo.materialsByIds([input.materialId]);
     if (m?.active !== true) throw invalid('MATERIAL_INVALID', 'Choose an active packing material');
@@ -319,7 +495,9 @@ export class FulfilmentPackingSetup {
       await this.repo.lockStock(tx, input.warehouseId, [input.materialId]);
       const live = await this.repo.liveRequest(tx, input.warehouseId, input.materialId);
       if (live !== null)
-        throw new ConflictError(`${live.requestNo} is already ${live.status.toLowerCase()}`, { details: { reason: 'RESTOCK_OPEN', requestId: live.id, requestNo: live.requestNo } });
+        throw new ConflictError(`${live.requestNo} is already ${live.status.toLowerCase()}`, {
+          details: { reason: 'RESTOCK_OPEN', requestId: live.id, requestNo: live.requestNo },
+        });
       const r = await this.repo.createRequest(tx, {
         requestNo: await this.deps.stockService.nextDocNo(tx, 'RQ'),
         warehouseId: input.warehouseId,
@@ -328,7 +506,14 @@ export class FulfilmentPackingSetup {
         note: input.note ?? null,
         requestedBy: caller.userId,
       });
-      await this.audit(tx, caller, 'fulfilment.pack_material_requested', 'pack_material_request', r.id, { requestNo: r.requestNo, materialId: r.materialId, qty: r.qty });
+      await this.audit(
+        tx,
+        caller,
+        'fulfilment.pack_material_requested',
+        'pack_material_request',
+        r.id,
+        { requestNo: r.requestNo, materialId: r.materialId, qty: r.qty },
+      );
       return r;
     });
     const [v] = await this.requestViews([row]);
@@ -336,7 +521,11 @@ export class FulfilmentPackingSetup {
   }
 
   /** OPEN → APPROVED by a supervisor who is not the requester. */
-  async approve(caller: Caller, id: string, input: { expectedVersion: number; note?: string | null }) {
+  async approve(
+    caller: Caller,
+    id: string,
+    input: { expectedVersion: number; note?: string | null },
+  ) {
     return this.decide(caller, id, input.expectedVersion, ['OPEN'], true, (r) => ({
       status: 'APPROVED',
       decidedBy: caller.userId,
@@ -361,7 +550,11 @@ export class FulfilmentPackingSetup {
   }
 
   /** The requester (or a supervisor) withdraws an OPEN / APPROVED request. */
-  async cancel(caller: Caller, id: string, input: { expectedVersion: number; note?: string | null }) {
+  async cancel(
+    caller: Caller,
+    id: string,
+    input: { expectedVersion: number; note?: string | null },
+  ) {
     return this.decide(caller, id, input.expectedVersion, ['OPEN', 'APPROVED'], false, () => ({
       status: 'CANCELLED',
       decisionNote: input.note ?? null,
@@ -372,7 +565,11 @@ export class FulfilmentPackingSetup {
   }
 
   /** APPROVED → RECEIVED: the received quantity goes into stock (+ ledger row) in the same tx. */
-  async receive(caller: Caller, id: string, input: { expectedVersion: number; receivedQty?: number }) {
+  async receive(
+    caller: Caller,
+    id: string,
+    input: { expectedVersion: number; receivedQty?: number },
+  ) {
     const r0 = await this.repo.request(id);
     if (r0 === null) throw new NotFoundError('Restock request');
     caller.access.require('fulfilment.supervise', r0.warehouseId);
@@ -380,15 +577,45 @@ export class FulfilmentPackingSetup {
       const r = await this.repo.lockRequest(tx, id);
       if (r === null) throw new NotFoundError('Restock request');
       if (r.version !== input.expectedVersion) throw changed('request');
-      if (r.status !== 'APPROVED') throw new ConflictError(`The request is ${r.status}`, { details: { reason: 'INVALID_STATE' } });
+      if (r.status !== 'APPROVED')
+        throw new ConflictError(`The request is ${r.status}`, {
+          details: { reason: 'INVALID_STATE' },
+        });
       const qty = input.receivedQty ?? r.qty;
       const stock = await this.repo.lockStock(tx, r.warehouseId, [r.materialId]);
       const after = (stock.get(r.materialId)?.onHand ?? 0) + qty;
       await this.repo.setOnHand(tx, r.warehouseId, r.materialId, after);
-      await this.repo.addMoves(tx, [{ warehouseId: r.warehouseId, materialId: r.materialId, type: 'RECEIVE', qty, balance: after, requestId: r.id, userId: caller.userId }]);
-      const done = await this.repo.updateRequest(tx, r.id, { status: 'RECEIVED', receivedQty: qty, receivedBy: caller.userId, receivedAt: new Date() });
-      await this.audit(tx, caller, 'fulfilment.pack_material_received', 'pack_material_request', r.id, { requestNo: r.requestNo, qty, onHand: after });
-      await this.notice(tx, done, `Restock ${r.requestNo} received`, `${String(qty)} added, ${String(after)} on hand`);
+      await this.repo.addMoves(tx, [
+        {
+          warehouseId: r.warehouseId,
+          materialId: r.materialId,
+          type: 'RECEIVE',
+          qty,
+          balance: after,
+          requestId: r.id,
+          userId: caller.userId,
+        },
+      ]);
+      const done = await this.repo.updateRequest(tx, r.id, {
+        status: 'RECEIVED',
+        receivedQty: qty,
+        receivedBy: caller.userId,
+        receivedAt: new Date(),
+      });
+      await this.audit(
+        tx,
+        caller,
+        'fulfilment.pack_material_received',
+        'pack_material_request',
+        r.id,
+        { requestNo: r.requestNo, qty, onHand: after },
+      );
+      await this.notice(
+        tx,
+        done,
+        `Restock ${r.requestNo} received`,
+        `${String(qty)} added, ${String(after)} on hand`,
+      );
       return done;
     });
     const [v] = await this.requestViews([row]);
@@ -420,15 +647,31 @@ export class FulfilmentPackingSetup {
       const r = await this.repo.lockRequest(tx, id);
       if (r === null) throw new NotFoundError('Restock request');
       if (r.version !== expectedVersion) throw changed('request');
-      if (!from.includes(r.status)) throw new ConflictError(`The request is ${r.status}`, { details: { reason: 'INVALID_STATE' } });
-      if (supervise && r.requestedBy === caller.userId) throw new ConflictError('Another supervisor must decide your request', { details: { reason: 'SAME_USER' } });
+      if (!from.includes(r.status))
+        throw new ConflictError(`The request is ${r.status}`, {
+          details: { reason: 'INVALID_STATE' },
+        });
+      if (supervise && r.requestedBy === caller.userId)
+        throw new ConflictError('Another supervisor must decide your request', {
+          details: { reason: 'SAME_USER' },
+        });
       const n = next(r);
       const done = await this.repo.updateRequest(tx, r.id, {
         status: n.status,
-        ...(n.decidedBy === undefined ? {} : { decidedBy: n.decidedBy, decidedAt: n.decidedAt ?? new Date() }),
+        ...(n.decidedBy === undefined
+          ? {}
+          : { decidedBy: n.decidedBy, decidedAt: n.decidedAt ?? new Date() }),
         decisionNote: n.decisionNote,
       });
-      await this.audit(tx, caller, n.action, 'pack_material_request', r.id, { requestNo: r.requestNo, status: n.status }, n.reason);
+      await this.audit(
+        tx,
+        caller,
+        n.action,
+        'pack_material_request',
+        r.id,
+        { requestNo: r.requestNo, status: n.status },
+        n.reason,
+      );
       if (n.notice !== null) await this.notice(tx, done, n.notice.title, n.notice.body);
       return done;
     });
@@ -441,16 +684,26 @@ export class FulfilmentPackingSetup {
     const [materials, names] = await Promise.all([
       this.repo.materialsByIds(rows.map((r) => r.materialId)),
       this.deps.authClient
-        .contacts(rows.flatMap((r) => [r.requestedBy, r.decidedBy, r.receivedBy].filter((u): u is string => u !== null)))
+        .contacts(
+          rows.flatMap((r) =>
+            [r.requestedBy, r.decidedBy, r.receivedBy].filter((u): u is string => u !== null),
+          ),
+        )
         .catch(() => new Map<string, { fullName: string | null }>()),
     ]);
     const m = new Map(materials.map((x) => [x.id, x]));
-    const who = (u: string | null) => (u === null ? null : { userId: u, name: names.get(u)?.fullName ?? null });
+    const who = (u: string | null) =>
+      u === null ? null : { userId: u, name: names.get(u)?.fullName ?? null };
     return rows.map((r) => ({
       id: r.id,
       requestNo: r.requestNo,
       warehouseId: r.warehouseId,
-      material: { id: r.materialId, code: m.get(r.materialId)?.code ?? null, name: m.get(r.materialId)?.name ?? null, uom: m.get(r.materialId)?.uom ?? null },
+      material: {
+        id: r.materialId,
+        code: m.get(r.materialId)?.code ?? null,
+        name: m.get(r.materialId)?.name ?? null,
+        uom: m.get(r.materialId)?.uom ?? null,
+      },
       qty: r.qty,
       receivedQty: r.receivedQty,
       status: r.status,
@@ -474,17 +727,18 @@ export class FulfilmentPackingSetup {
       {
         types: ['PACK_MATERIAL'],
         candidates: async () =>
-          (await this.repo.lowStock(2_000)).map(
-            (r): AlertCandidate => ({
-              warehouseId: r.warehouseId,
-              type: 'PACK_MATERIAL',
-              severity: r.onHand < 0 ? 'HIGH' : 'MEDIUM',
-              dedupeKey: `PACK_MATERIAL:${r.warehouseId}:${r.materialId}`,
-              subject: { kind: 'PACK_MATERIAL', id: r.materialId, label: r.name },
-              detail: r.onHand < 0 ? `${String(r.onHand)} on hand (used beyond stock)` : `${String(r.onHand)} on hand, minimum ${String(r.minStock)}`,
-              action: { label: 'Request restock', kind: 'PACK_MATERIAL', refId: r.materialId },
-            }),
-          ),
+          (await this.repo.lowStock(2_000)).map((r): AlertCandidate => ({
+            warehouseId: r.warehouseId,
+            type: 'PACK_MATERIAL',
+            severity: r.onHand < 0 ? 'HIGH' : 'MEDIUM',
+            dedupeKey: `PACK_MATERIAL:${r.warehouseId}:${r.materialId}`,
+            subject: { kind: 'PACK_MATERIAL', id: r.materialId, label: r.name },
+            detail:
+              r.onHand < 0
+                ? `${String(r.onHand)} on hand (used beyond stock)`
+                : `${String(r.onHand)} on hand, minimum ${String(r.minStock)}`,
+            action: { label: 'Request restock', kind: 'PACK_MATERIAL', refId: r.materialId },
+          })),
       },
     ];
   }
@@ -493,12 +747,32 @@ export class FulfilmentPackingSetup {
     await emitWarehouseEvent(
       tx,
       'warehouse.user_notice.v1',
-      { userId: r.requestedBy, warehouseId: r.warehouseId, kind: 'RESTOCK', refNo: r.requestNo, title, body, deepLink: '/picking/pack-material-requests' },
+      {
+        userId: r.requestedBy,
+        warehouseId: r.warehouseId,
+        kind: 'RESTOCK',
+        refNo: r.requestNo,
+        title,
+        body,
+        deepLink: '/picking/pack-material-requests',
+      },
       r.id,
     );
   }
 
-  private async audit(tx: Tx, caller: Caller, action: string, targetType: 'pack_station' | 'pack_material' | 'pack_material_request', targetId: string, after: Record<string, unknown>, reason: string | null = null) {
-    await this.deps.auditService.record(tx, { userId: caller.userId, ip: caller.ip, requestId: caller.requestId }, { action, targetType, targetId, after, reason });
+  private async audit(
+    tx: Tx,
+    caller: Caller,
+    action: string,
+    targetType: 'pack_station' | 'pack_material' | 'pack_material_request',
+    targetId: string,
+    after: Record<string, unknown>,
+    reason: string | null = null,
+  ) {
+    await this.deps.auditService.record(
+      tx,
+      { userId: caller.userId, ip: caller.ip, requestId: caller.requestId },
+      { action, targetType, targetId, after, reason },
+    );
   }
 }

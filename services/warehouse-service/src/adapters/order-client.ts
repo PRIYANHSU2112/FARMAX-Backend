@@ -64,6 +64,14 @@ export interface FulfilmentFacts {
   version: number;
 }
 
+/** D-80 phase 7: seller of a shipment's invoice = the warehouse the goods leave from. */
+export interface ShipFrom {
+  warehouseCode: string;
+  stateCode: string;
+  gstin: string | null;
+  address: string;
+}
+
 /** order-service `POST /internal/orders/:id/shipments/:shipmentId/invoice` (D-61). */
 export interface ShipmentInvoice {
   docId: string;
@@ -142,7 +150,12 @@ export class OrderClient {
   async issueShipmentInvoice(
     orderId: string,
     shipmentId: string,
-    body: { lines: { lineNo: number; qty: number }[]; linesHash: string; by: string | null },
+    body: {
+      lines: { lineNo: number; qty: number }[];
+      linesHash: string;
+      by: string | null;
+      shipFrom: ShipFrom;
+    },
   ): Promise<
     | { ok: true; invoice: ShipmentInvoice }
     | { ok: false; conflict: { message: string; details: unknown } }

@@ -230,7 +230,7 @@ describe.skipIf(DB_URL === undefined)('D-57b routing rules against Postgres', ()
   });
 
   let rule: Rule;
-  it('rule CRUD: create publishes a snapshot; gates pick the stocked node; LOWEST_COST is refused', async () => {
+  it('rule CRUD: create publishes a snapshot; gates pick the stocked node', async () => {
     const before = (await snapshots()).length;
     const res = await call(app, 'POST', '/admin/wms/routing/rules', admin, {
       name: `Eluru belt ${PIN}`,
@@ -265,15 +265,6 @@ describe.skipIf(DB_URL === undefined)('D-57b routing rules against Postgres', ()
     const low = await simulate(order({ orderValue: 500 }));
     expect(low.tree[0]?.outcome).toBe('NOT_MATCHED');
     expect(low.decision.fallbackUsed).toBe(true);
-
-    const cost = await call(app, 'POST', '/admin/wms/routing/rules', admin, {
-      name: 'Cheapest',
-      conditions: [],
-      primaryWarehouseId: NEAR,
-      rankBy: 'LOWEST_COST',
-    });
-    expect(cost.statusCode).toBe(422);
-    expect(errorOf(cost).details?.reason).toBe('NOT_AVAILABLE');
 
     // Writes are admin-panel only; panel reads work.
     expect((await call(app, 'POST', '/wms/routing/rules', admin, { name: 'x' })).statusCode).toBe(
@@ -416,7 +407,7 @@ describe.skipIf(DB_URL === undefined)('D-57b routing rules against Postgres', ()
       rankBy: { value: string; available: boolean }[];
       warehouses: { id: string }[];
     }>(await call(app, 'GET', '/wms/routing/condition-catalog', viewer));
-    expect(cat.rankBy.find((r) => r.value === 'LOWEST_COST')?.available).toBe(false);
+    expect(cat.rankBy.find((r) => r.value === 'LOWEST_COST')?.available).toBe(true);
     expect(cat.warehouses.map((w) => w.id)).toEqual(expect.arrayContaining([NEAR, FAR]));
 
     const sum = data<{ active: number; draft: number; loadStatus: string }>(

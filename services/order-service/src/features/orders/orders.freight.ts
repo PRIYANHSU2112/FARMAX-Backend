@@ -3,9 +3,9 @@ import {
   applyDeliveryBenefit,
   billableGrams,
   quoteDelivery,
-  shipmentCost,
 } from '@farmx/infra/delivery';
 
+import type { PlannedShipment } from '../../adapters/internal-clients.js';
 import { type DeliveryFee, gstFor } from '../pricing/index.js';
 
 /** One order line's pack facts, frozen at checkout (a partial cancel reprices the kept units). */
@@ -32,32 +32,9 @@ export interface FreightBreakdown extends DeliveryFee {
   interState: boolean;
   bulkBuyer: boolean;
   lines: FrozenFreightLine[];
-  shipments: {
-    warehouseId: string;
-    kind: 'NORMAL' | 'COLD';
-    vehicleCode: string;
-    grams: number;
-    costPaise: number | null;
-  }[];
+  /** The reservation's planned shipments with FarmX's cost; [] until the stock is held. */
+  shipments: PlannedShipment[];
   billed?: { taxablePaise: number; cgstPaise: number; sgstPaise: number; igstPaise: number };
-}
-
-/** FarmX's cost of the fee's shipments (normal + cold parts). Internal only. */
-export function shipmentsOf(rates: DeliveryRates, d: DeliveryFee): FreightBreakdown['shipments'] {
-  const out: FreightBreakdown['shipments'] = [];
-  const add = (kind: 'NORMAL' | 'COLD', code: string | null, grams: number) => {
-    if (code === null || grams <= 0) return;
-    out.push({
-      warehouseId: d.warehouseId,
-      kind,
-      vehicleCode: code,
-      grams,
-      costPaise: shipmentCost(rates, d.warehouseId, code, d.km, grams, kind),
-    });
-  };
-  add('NORMAL', d.vehicleCode, d.billableGrams.normal);
-  add('COLD', d.coldVehicleCode, d.billableGrams.cold);
-  return out;
 }
 
 const taxTotal = (t: { cgst: number; sgst: number; igst: number }) => t.cgst + t.sgst + t.igst;

@@ -253,7 +253,9 @@ export class StockRollupsRepository {
     const cases = edges.map(
       (d, i) => Prisma.sql`WHEN p."firstReceivedAt" >= ${new Date(now - d * 86_400_000)} THEN ${i}`,
     );
-    const rows = await this.db.$queryRaw<{ b: number; u: bigint; n: bigint; v: string }[]>(Prisma.sql`
+    const rows = await this.db.$queryRaw<
+      { b: number; u: bigint; n: bigint; v: string }[]
+    >(Prisma.sql`
       SELECT (CASE ${Prisma.join(cases, ' ')} ELSE ${edges.length} END)::int AS "b",
              SUM(${PHYS_P}) AS "u",
              COUNT(DISTINCT p."variantId") AS "n",

@@ -30,6 +30,7 @@ export const LOGISTICS_PERMISSIONS = new Set([
   'delivery_rates.view',
   'delivery_rates.manage',
   'delivery_rates.approve',
+  'delivery_margin.view',
   'logistics.statements_view',
   'logistics.statements_approve',
   'logistics.bank_change_approve',

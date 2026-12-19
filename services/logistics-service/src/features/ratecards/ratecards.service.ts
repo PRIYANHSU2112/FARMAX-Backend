@@ -20,6 +20,8 @@ export interface RateCardInput {
   perFailedStopPaise: number;
   perTransferDropPaise: number;
   assetLossPaise: number;
+  waitingFreeMin: number;
+  waitingPerHourPaise: number;
   effectiveFrom: string;
   effectiveUntil?: string;
 }
@@ -38,6 +40,8 @@ const view = (c: RateCardRow) => {
     perFailedStopPaise: c.perFailedStopPaise,
     perTransferDropPaise: c.perTransferDropPaise,
     assetLossPaise: c.assetLossPaise,
+    waitingFreeMin: c.waitingFreeMin,
+    waitingPerHourPaise: c.waitingPerHourPaise,
     effectiveFrom: ymd(c.effectiveFrom),
     effectiveUntil: until === OPEN_END ? null : until,
     status: c.status,
@@ -192,6 +196,8 @@ export class RateCardsService {
           perFailedStopPaise: card.perFailedStopPaise,
           perTransferDropPaise: card.perTransferDropPaise,
           assetLossPaise: card.assetLossPaise,
+          waitingFreeMin: card.waitingFreeMin,
+          waitingPerHourPaise: card.waitingPerHourPaise,
         };
   }
 }

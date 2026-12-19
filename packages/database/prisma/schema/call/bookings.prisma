@@ -172,20 +172,20 @@ model CallConsent {
 }
 
 model CallAttempt {
-  id              String            @id @default(uuid(7)) @db.Uuid
-  bookingId       String            @db.Uuid
-  attemptNo       Int               @db.SmallInt
+  id              String             @id @default(uuid(7)) @db.Uuid
+  bookingId       String             @db.Uuid
+  attemptNo       Int                @db.SmallInt
   /// Which side did not pick up (NO_ANSWER / BUSY); null for CONNECTED / FAILED.
   side            CallParty?
   /// null while the call is open (D-79 P9 manual calls: set by the disposition).
   result          CallAttemptResult?
   /// D-79 P9: the rep user who revealed the number and called (manual fallback, no bridge).
-  startedByUserId String?           @db.Uuid
+  startedByUserId String?            @db.Uuid
   startedAt       DateTime
   endedAt         DateTime?
   /// Telephony webhook event id (dedupe).
-  providerEventId String?           @unique @db.VarChar(120)
-  createdAt       DateTime          @default(now())
+  providerEventId String?            @unique @db.VarChar(120)
+  createdAt       DateTime           @default(now())
 
   booking CallBooking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
 

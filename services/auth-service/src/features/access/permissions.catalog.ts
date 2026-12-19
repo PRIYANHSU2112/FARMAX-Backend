@@ -971,6 +971,17 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
     ],
   },
   {
+    module: 'delivery_margin',
+    label: 'Delivery margin (D-80)',
+    permissions: [
+      {
+        key: 'delivery_margin.view',
+        description: 'View delivery fees against the real trip cost',
+        scopes: G,
+      },
+    ],
+  },
+  {
     module: 'drivers',
     label: 'Driver app & fleet',
     permissions: [

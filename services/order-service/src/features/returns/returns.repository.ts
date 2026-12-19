@@ -3,7 +3,7 @@ import type { Prisma } from '@farmx/database/client';
 import type { Paginated } from '@farmx/common/types';
 import type { Cradle } from '@fastify/awilix';
 
-import type { CnrListQuery, ReturnListQuery, ReturnStatus } from './returns.types.js';
+import type { CnrListQuery, CnrStatus, ReturnListQuery, ReturnStatus } from './returns.types.js';
 
 const WITH_LINES = { lines: { orderBy: { orderLineNo: 'asc' } } } as const;
 const NEWEST = [{ createdAt: 'desc' }, { id: 'desc' }] as const;
@@ -17,7 +17,9 @@ const dayRange = (from?: string, to?: string) =>
     : {
         createdAt: {
           ...(from === undefined ? {} : { gte: new Date(`${from}T00:00:00+05:30`) }),
-          ...(to === undefined ? {} : { lt: new Date(new Date(`${to}T00:00:00+05:30`).getTime() + 86_400_000) }),
+          ...(to === undefined
+            ? {}
+            : { lt: new Date(new Date(`${to}T00:00:00+05:30`).getTime() + 86_400_000) }),
         },
       };
 
@@ -63,7 +65,9 @@ export class ReturnsRepository {
     const rows = await tx.$queryRaw<{ id: string }[]>`
       SELECT "id" FROM "order_returns" WHERE "expectId" = ${expectId}::uuid FOR UPDATE`;
     const id = rows[0]?.id;
-    return id === undefined ? null : tx.orderReturn.findUnique({ where: { id }, include: WITH_LINES });
+    return id === undefined
+      ? null
+      : tx.orderReturn.findUnique({ where: { id }, include: WITH_LINES });
   }
 
   async returnIdByKey(tx: Tx, idemKey: string): Promise<string | null> {
@@ -203,6 +207,24 @@ export class ReturnsRepository {
       data: { ...data, version: { increment: 1 } },
       select: { id: true },
     });
+  }
+
+  /** D-80 P8: the order already has a failed-delivery charge on another request (one per order). */
+  async chargedElsewhere(
+    tx: Tx,
+    orderId: string,
+    exceptId: string | null,
+    statuses: readonly CnrStatus[],
+  ): Promise<boolean> {
+    const n = await tx.creditNoteRequest.count({
+      where: {
+        orderId,
+        chargePaise: { gt: 0 },
+        status: { in: [...statuses] },
+        ...(exceptId === null ? {} : { id: { not: exceptId } }),
+      },
+    });
+    return n > 0;
   }
 
   async cnrCounts(): Promise<{ status: string; count: number }[]> {

@@ -37,18 +37,31 @@ export const exceptionFlowRoutes =
     );
     app.get(
       '/fulfilment/exceptions/analysis/export.csv',
-      { schema: { ...V.analysisQuery, ...routeDocs(D.analysisCsv) }, preHandler: [...R, rateLimit('export', 5, 60)] },
+      {
+        schema: { ...V.analysisQuery, ...routeDocs(D.analysisCsv) },
+        preHandler: [...R, rateLimit('export', 5, 60)],
+      },
       async (req, reply) =>
         reply
           .header('content-type', 'text/csv; charset=utf-8')
-          .header('content-disposition', `attachment; filename="exception-analysis-${String(q(req).from)}-${String(q(req).to)}.csv"`)
+          .header(
+            'content-disposition',
+            `attachment; filename="exception-analysis-${String(q(req).from)}-${String(q(req).to)}.csv"`,
+          )
           .send(Readable.from(flow(req).analysisCsv(callerOf(req), range(req)))),
     );
     app.get(
       '/fulfilment/exceptions/:id/history',
       { schema: { ...V.historyQuery, ...routeDocs(D.history) }, preHandler: R },
       async (req) =>
-        ok(await flow(req).history(callerOf(req), id(req), q(req).cursor === undefined ? null : String(q(req).cursor), Number(q(req).limit ?? 50))),
+        ok(
+          await flow(req).history(
+            callerOf(req),
+            id(req),
+            q(req).cursor === undefined ? null : String(q(req).cursor),
+            Number(q(req).limit ?? 50),
+          ),
+        ),
     );
     app.post(
       '/fulfilment/exceptions/:id/assign',
@@ -87,7 +100,10 @@ export const exceptionFlowRoutes =
     );
     app.put(
       '/fulfilment/exception-rules/:type/:severity',
-      { schema: { ...V.ruleSchema, ...routeDocs(D.putRule) }, preHandler: audWrite(aud, 'warehouse.configure') },
+      {
+        schema: { ...V.ruleSchema, ...routeDocs(D.putRule) },
+        preHandler: audWrite(aud, 'warehouse.configure'),
+      },
       async (req) => {
         const { type, severity } = req.params as { type: never; severity: never };
         return ok(await flow(req).putRule(callerOf(req), type, severity, b(req)));

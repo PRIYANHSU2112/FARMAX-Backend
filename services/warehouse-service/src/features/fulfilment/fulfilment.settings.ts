@@ -18,10 +18,11 @@ export class FulfilmentSettings {
 
   constructor(private readonly deps: Pick<Cradle, 'stockSettings'>) {}
 
-  async all(scope = 'GLOBAL'): Promise<FulfilmentSettingValues> {
+  /** Inside a transaction pass its `tx` (a second connection could starve the pool). */
+  async all(scope = 'GLOBAL', tx?: Tx): Promise<FulfilmentSettingValues> {
     const hit = this.cache.get(scope);
     if (hit !== undefined && Date.now() - hit.at < 15_000) return hit.values;
-    const raw = await this.deps.stockSettings.raw(FULFILMENT_KEYS, scope);
+    const raw = await this.deps.stockSettings.raw(FULFILMENT_KEYS, scope, tx);
     const values = { ...FULFILMENT_SETTINGS } as Record<string, unknown>;
     for (const k of FULFILMENT_KEYS) if (raw.has(k)) values[k] = raw.get(k);
     const typed = values as unknown as FulfilmentSettingValues;

@@ -22,6 +22,21 @@ export type ConsignmentRow = Prisma.WmsCourierConsignmentGetPayload<{
 }>;
 const OPEN: TripRow['status'][] = ['PLANNED', 'LOADING', 'DEPARTED'];
 
+const NIL_UUID = '00000000-0000-0000-0000-000000000000';
+/** D-80 P8: a completed trip or courier consignment as logistics costs it. */
+export interface CostingUnit {
+  id: string;
+  no: string;
+  warehouseId: string;
+  completedAt: Date;
+  vehicleId: string | null;
+  vehicleTypeCode: string | null;
+  driverType: string | null;
+  /** Tolls + other expenses entered on the trip; courier: the planned courier cost. null = none. */
+  expensePaise: number | null;
+  shipments: { shipmentId: string; orderId: string; pinCode: string | null }[];
+}
+
 const scoped = (scope: WarehouseScope, warehouseId?: string) =>
   warehouseId !== undefined
     ? { warehouseId }
@@ -131,7 +146,10 @@ export class DispatchRepository {
    * completed by the window end) and the capacity of its active vehicles.
    */
   async carrierStats(ids: readonly string[], vehicleClass?: string) {
-    const out = new Map<string, { onTimePct: number | null; capacityKg: number; hasClass: boolean }>();
+    const out = new Map<
+      string,
+      { onTimePct: number | null; capacityKg: number; hasClass: boolean }
+    >();
     if (ids.length === 0) return out;
     const [trips, vehicles] = await Promise.all([
       this.db.$queryRaw<{ carrierId: string; n: number; onTime: number }[]>`
@@ -139,7 +157,10 @@ export class DispatchRepository {
         FROM "warehouse_dispatch_trips" WHERE "carrierId" = ANY(${[...ids]}::uuid[]) AND "status" = 'COMPLETED'
           AND "windowEnd" IS NOT NULL AND "completedAt" >= ${new Date(Date.now() - 90 * 86_400_000)}
         GROUP BY "carrierId"`,
-      this.db.wmsVehicle.findMany({ where: { carrierId: { in: [...ids] }, status: 'ACTIVE' }, select: { carrierId: true, capacityKg: true, vehicleClass: true } }),
+      this.db.wmsVehicle.findMany({
+        where: { carrierId: { in: [...ids] }, status: 'ACTIVE' },
+        select: { carrierId: true, capacityKg: true, vehicleClass: true },
+      }),
     ]);
     for (const id of ids) {
       const t = trips.find((x) => x.carrierId === id);
@@ -190,7 +211,9 @@ export class DispatchRepository {
           ...(q.status === undefined ? {} : { status: q.status as VehicleRow['status'] }),
           ...(q.carrierId === undefined ? {} : { carrierId: q.carrierId }),
           ...(q.q === undefined ? {} : { regNo: { contains: q.q.toUpperCase() } }),
-          ...(q.vehicleClass === undefined ? {} : { vehicleClass: q.vehicleClass as VehicleRow['vehicleClass'] }),
+          ...(q.vehicleClass === undefined
+            ? {}
+            : { vehicleClass: q.vehicleClass as VehicleRow['vehicleClass'] }),
         },
         orderBy: { regNo: 'asc' },
         take: 500,
@@ -767,6 +790,52 @@ export class DispatchRepository {
   }
 
   /** D-67 Phase 6: every stored point of a trip (paid km). */
+  /**
+   * D-80 P8: completed delivery trips by (completedAt, id), each with its shipments and expenses.
+   * Fuel and repair entries are left out: the vehicle type's cost per km already covers them, and
+   * one fill lasts several trips.
+   */
+  costingTrips(since: Date, after: { at: Date; id: string } | null, limit: number) {
+    return this.db.$queryRaw<CostingUnit[]>`
+      SELECT t."id", t."tripNo" AS "no", t."warehouseId", t."completedAt", t."vehicleId",
+             v."vehicleTypeCode", d."driverType"::text AS "driverType", e.paise::float8 AS "expensePaise",
+             s.shipments
+      FROM "warehouse_dispatch_trips" t
+      LEFT JOIN "warehouse_dispatch_vehicles" v ON v."id" = t."vehicleId"
+      LEFT JOIN "warehouse_dispatch_drivers" d ON d."id" = t."driverId"
+      LEFT JOIN LATERAL (
+        SELECT sum(c."amountPaise") AS paise FROM "warehouse_dispatch_trip_costs" c
+        WHERE c."tripId" = t."id" AND c."status" = 'ACTIVE' AND c."type" IN ('TOLL', 'OTHER')) e ON true
+      JOIN LATERAL (
+        SELECT jsonb_agg(jsonb_build_object('shipmentId', x."id", 'orderId', x."orderId",
+                 'pinCode', o."pinCode") ORDER BY ts."seq", x."id") AS shipments
+        FROM "warehouse_dispatch_trip_shipments" ts
+        JOIN "warehouse_shipments" x ON x."id" = ts."shipmentId"
+        JOIN "warehouse_orders" o ON o."orderId" = x."orderId"
+        WHERE ts."tripId" = t."id") s ON s.shipments IS NOT NULL
+      WHERE t."status" = 'COMPLETED' AND t."completedAt" >= ${since}
+        AND (t."completedAt", t."id") > (${after?.at ?? since}, ${after?.id ?? NIL_UUID}::uuid)
+      ORDER BY t."completedAt", t."id"
+      LIMIT ${limit}`;
+  }
+
+  /** D-80 P8: handed-over courier consignments by (handedOverAt, id) with the planned courier cost. */
+  costingCourier(since: Date, after: { at: Date; id: string } | null, limit: number) {
+    return this.db.$queryRaw<CostingUnit[]>`
+      SELECT c."id", c."awbNo" AS "no", c."warehouseId", c."handedOverAt" AS "completedAt",
+             NULL::uuid AS "vehicleId", NULL::text AS "vehicleTypeCode", NULL::text AS "driverType",
+             x."estimatedCostPaise"::float8 AS "expensePaise", 0::float8 AS "gpsKm",
+             jsonb_build_array(jsonb_build_object('shipmentId', x."id", 'orderId', x."orderId",
+               'pinCode', o."pinCode")) AS shipments
+      FROM "warehouse_courier_consignments" c
+      JOIN "warehouse_shipments" x ON x."id" = c."shipmentId"
+      JOIN "warehouse_orders" o ON o."orderId" = x."orderId"
+      WHERE c."status" = 'HANDED_OVER' AND c."handedOverAt" >= ${since}
+        AND (c."handedOverAt", c."id") > (${after?.at ?? since}, ${after?.id ?? NIL_UUID}::uuid)
+      ORDER BY c."handedOverAt", c."id"
+      LIMIT ${limit}`;
+  }
+
   pingsOf(tripId: string) {
     return this.db.wmsTripPing.findMany({
       where: { tripId },
@@ -1222,7 +1291,9 @@ export class DispatchRepository {
 
   /** D-76 #44: active running costs entered in [gte, lt), per trip, with the trip's shipments. */
   costsByTrip(gte: Date, lt: Date) {
-    return this.db.$queryRaw<{ tripId: string; warehouseId: string; paise: number; shipmentIds: string[] }[]>`
+    return this.db.$queryRaw<
+      { tripId: string; warehouseId: string; paise: number; shipmentIds: string[] }[]
+    >`
       SELECT c."tripId", min(c."warehouseId"::text) AS "warehouseId", c.paise::float8 AS paise,
         array_remove(array_agg(ts."shipmentId"), NULL)::text[] AS "shipmentIds"
       FROM (

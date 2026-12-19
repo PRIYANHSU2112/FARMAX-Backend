@@ -33,6 +33,7 @@ export const queueConnection = (url: string): ConnectionOptions => {
  *   membership-remind   every 15 min  "remind me" reminders due (launched only)
  *   membership-notice   09:00 IST     7-day lapse notices (launched only)
  *   membership-backfill on demand     the launch backfill (admin), resumable
+ *   membership-delivery-orphans every 15 min  D-80: free deliveries used by a checkout that crashed
  *   referral-expire     02:00 IST     ATTACHED past qualifyBy → EXPIRED
  */
 export class JobsRuntime {
@@ -59,6 +60,7 @@ export class JobsRuntime {
     await every('membership-evaluate', 15 * 60_000);
     await every('membership-review', 15 * 60_000);
     await every('membership-remind', 15 * 60_000);
+    await every('membership-delivery-orphans', 15 * 60_000);
     const dailyIST = (name: string, pattern: string) =>
       this.queue?.upsertJobScheduler(name, { pattern, tz: 'Asia/Kolkata' }, { name });
     await dailyIST('membership-notice', '0 9 * * *');
@@ -86,6 +88,8 @@ export class JobsRuntime {
             return this.cradle.membershipService.reviewDue();
           case 'membership-remind':
             return this.cradle.membershipService.remindDue();
+          case 'membership-delivery-orphans':
+            return this.cradle.membershipBenefitsService.releaseOrphanDeliveries();
           case 'membership-notice':
             return this.cradle.membershipService.noticeDue();
           case 'membership-backfill':

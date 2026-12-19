@@ -144,30 +144,30 @@ model WmsColdExcursion {
 /// W10.09 alarm limits and escalation timing. scopeKey = a cold-room zone id or 'ALL'. One ACTIVE
 /// per scope (partial unique); activation by another person than the maker.
 model WmsColdAlarmPolicy {
-  id              String              @id @default(uuid(7)) @db.Uuid
-  name            String              @db.VarChar(80)
-  scopeKey        String              @db.VarChar(36)
-  minC            Decimal             @db.Decimal(5, 2)
-  maxC            Decimal             @db.Decimal(5, 2)
+  id               String              @id @default(uuid(7)) @db.Uuid
+  name             String              @db.VarChar(80)
+  scopeKey         String              @db.VarChar(36)
+  minC             Decimal             @db.Decimal(5, 2)
+  maxC             Decimal             @db.Decimal(5, 2)
   /// Beyond these: straight to stock hold.
-  hardMinC        Decimal             @db.Decimal(5, 2)
-  hardMaxC        Decimal             @db.Decimal(5, 2)
-  warnAfterMin    Int
+  hardMinC         Decimal             @db.Decimal(5, 2)
+  hardMaxC         Decimal             @db.Decimal(5, 2)
+  warnAfterMin     Int
   criticalAfterMin Int
-  holdAfterMin    Int
+  holdAfterMin     Int
   /// Spike: a rise of at least this within spikeWithinSec → stock hold. null = off.
-  spikeDeltaC     Decimal?            @db.Decimal(4, 1)
-  spikeWithinSec  Int?
-  offlineAfterMin Int                 @default(30)
-  status          WmsColdPolicyStatus @default(DRAFT)
-  reference       String?             @db.VarChar(80)
-  remarks         String?             @db.VarChar(500)
-  createdBy       String              @db.Uuid
-  createdAt       DateTime            @default(now())
-  activatedBy     String?             @db.Uuid
-  activatedAt     DateTime?
-  endedAt         DateTime?
-  version         Int                 @default(0)
+  spikeDeltaC      Decimal?            @db.Decimal(4, 1)
+  spikeWithinSec   Int?
+  offlineAfterMin  Int                 @default(30)
+  status           WmsColdPolicyStatus @default(DRAFT)
+  reference        String?             @db.VarChar(80)
+  remarks          String?             @db.VarChar(500)
+  createdBy        String              @db.Uuid
+  createdAt        DateTime            @default(now())
+  activatedBy      String?             @db.Uuid
+  activatedAt      DateTime?
+  endedAt          DateTime?
+  version          Int                 @default(0)
 
   @@index([scopeKey, status])
   @@map("warehouse_cold_alarm_policies")
@@ -175,26 +175,26 @@ model WmsColdAlarmPolicy {
 
 /// W10.12 product stability: scopeKey = a variant id or a temperature class (CC_REF …).
 model WmsStabilityPolicy {
-  id                   String              @id @default(uuid(7)) @db.Uuid
-  name                 String              @db.VarChar(80)
-  scopeKey             String              @db.VarChar(36)
-  minC                 Decimal             @db.Decimal(5, 2)
-  maxC                 Decimal             @db.Decimal(5, 2)
+  id                  String              @id @default(uuid(7)) @db.Uuid
+  name                String              @db.VarChar(80)
+  scopeKey            String              @db.VarChar(36)
+  minC                Decimal             @db.Decimal(5, 2)
+  maxC                Decimal             @db.Decimal(5, 2)
   /// Cumulative minutes outside [minC, maxC] a batch may take over its life.
-  maxExcursionMinutes  Int
-  maxMktC              Decimal?            @db.Decimal(5, 2)
+  maxExcursionMinutes Int
+  maxMktC             Decimal?            @db.Decimal(5, 2)
   /// Cold packing: logger required, coolant kind, longest transit.
-  requiresLogger       Boolean             @default(true)
-  coolant              String?             @db.VarChar(40)
-  maxTransitHours      Int?
-  status               WmsColdPolicyStatus @default(DRAFT)
-  reference            String?             @db.VarChar(80)
-  createdBy            String              @db.Uuid
-  createdAt            DateTime            @default(now())
-  activatedBy          String?             @db.Uuid
-  activatedAt          DateTime?
-  endedAt              DateTime?
-  version              Int                 @default(0)
+  requiresLogger      Boolean             @default(true)
+  coolant             String?             @db.VarChar(40)
+  maxTransitHours     Int?
+  status              WmsColdPolicyStatus @default(DRAFT)
+  reference           String?             @db.VarChar(80)
+  createdBy           String              @db.Uuid
+  createdAt           DateTime            @default(now())
+  activatedBy         String?             @db.Uuid
+  activatedAt         DateTime?
+  endedAt             DateTime?
+  version             Int                 @default(0)
 
   @@index([scopeKey, status])
   @@map("warehouse_stability_policies")

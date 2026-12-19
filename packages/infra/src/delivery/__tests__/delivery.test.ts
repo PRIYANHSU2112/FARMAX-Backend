@@ -5,6 +5,7 @@ import {
   type ShipItem,
   applyDeliveryBenefit,
   billableGrams,
+  cheapestShipment,
   costPerDrop,
   fuelFactorBp,
   quoteDelivery,
@@ -308,6 +309,20 @@ describe('D-80 PDF worked examples', () => {
 
   it('split shipments at buyer-rate costs: ₹150 depot + ₹299 courier = ₹449 for FarmX', () => {
     expect(shipmentCost(rates(), W, 'COURIER', 120, 12_150)).toBe(29_900);
+  });
+
+  it('cheapest shipment: the lowest cost among the vehicles that can carry it', () => {
+    const best = (km: number, grams: number) => cheapestShipment(rates(), W, km, grams, 'NORMAL');
+    const all = (km: number, grams: number) =>
+      rates()
+        .vehicleTypes.map((v) => shipmentCost(rates(), W, v.code, km, grams))
+        .filter((c) => c !== null);
+    expect(best(25, 20_000)).toEqual({ vehicleCode: 'SMALL_TRUCK', costPaise: 14_875 });
+    expect(best(120, 12_150)).toEqual({ vehicleCode: 'COURIER', costPaise: 29_900 });
+    expect(best(5, 1_000)?.costPaise).toBeLessThanOrEqual(Math.min(...all(5, 1_000)));
+    expect(cheapestShipment({ ...rates(), costs: [], courier: [] }, W, 25, 20_000, 'NORMAL')).toBe(
+      null,
+    );
   });
 });
 

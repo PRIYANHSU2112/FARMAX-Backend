@@ -457,11 +457,26 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
       expect(r2.statusCode, `admin ${path} ${r2.body}`).toBe(200);
     }
     // D-78 C44
-    const carriers = data<{ onTimePct: number | null; capacityKg: number; rating: null }[]>(await call(app, 'GET', '/wms/dispatch/carriers', admin));
+    const carriers = data<{ onTimePct: number | null; capacityKg: number; rating: unknown }[]>(
+      await call(app, 'GET', '/wms/dispatch/carriers', admin),
+    );
     expect(carriers.every((x) => typeof x.capacityKg === 'number' && x.rating === null)).toBe(true);
-    expect(data<{ onTimePct: number | null }[]>(await call(app, 'GET', '/wms/dispatch/carriers?minOnTimePct=100', admin)).every((x) => x.onTimePct === 100)).toBe(true);
-    expect((await call(app, 'GET', '/wms/dispatch/carriers?minOnTimePct=101', admin)).statusCode).toBe(422);
-    const vans = data<{ vehicleClass: string; documents: unknown }[]>(await call(app, 'GET', `/wms/dispatch/vehicles?warehouseId=${W}&vehicleClass=MINI_TRUCK`, admin));
+    expect(
+      data<{ onTimePct: number | null }[]>(
+        await call(app, 'GET', '/wms/dispatch/carriers?minOnTimePct=100', admin),
+      ).every((x) => x.onTimePct === 100),
+    ).toBe(true);
+    expect(
+      (await call(app, 'GET', '/wms/dispatch/carriers?minOnTimePct=101', admin)).statusCode,
+    ).toBe(422);
+    const vans = data<{ vehicleClass: string; documents: unknown }[]>(
+      await call(
+        app,
+        'GET',
+        `/wms/dispatch/vehicles?warehouseId=${W}&vehicleClass=MINI_TRUCK`,
+        admin,
+      ),
+    );
     expect(vans.every((v) => v.vehicleClass === 'MINI_TRUCK')).toBe(true);
     const summary = data<{ bay: string; transit: { status: string } }>(
       await call(app, 'GET', `/wms/fulfilment/shipments/${s1.shipmentId}/dispatch-summary`, admin),
@@ -588,6 +603,9 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
     const sent = orderService.invoiceCalls.filter((c) => c.shipmentId === s1.shipmentId).at(-1);
     expect(sent?.lines).toEqual([{ lineNo: 1, qty: 3 }]);
     expect(sent?.linesHash).toBe(invoiceLinesHash([{ lineNo: 1, qty: 3 }]));
+    // D-80 P7: the invoice is issued by the warehouse the goods leave from.
+    expect(sent?.shipFrom.stateCode).toMatch(/^\d{2}$/);
+    expect(sent?.shipFrom.address).toMatch(/\d{6}$/);
     expect(await shipmentStatus()).toBe('DISPATCHED');
 
     // 4. Under the row lock: a stale hash or a missing invoice never dispatches.
@@ -1803,22 +1821,43 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
       expect(kpis.tripsInTransit).toBeGreaterThanOrEqual(1);
       expect(kpis.shipmentsInTransit).toBeGreaterThanOrEqual(2);
       // D-78 C43 / C45
-      const k2 = kpis as unknown as { dispatchedToday: number; delta: { basis: string }; statusMix: unknown[]; podMix: unknown[] };
+      const k2 = kpis as unknown as {
+        dispatchedToday: number;
+        delta: { basis: string };
+        statusMix: unknown[];
+        podMix: unknown[];
+      };
       expect(k2.dispatchedToday).toBeGreaterThanOrEqual(2);
       expect(k2).toMatchObject({ delta: { basis: 'YESTERDAY' } });
       expect(k2.statusMix).toHaveLength(4);
       expect(k2.podMix).toHaveLength(3);
-      const none = data<{ dispatchedToday: number }>(await call(app, 'GET', `/wms/dispatch/board/kpis?warehouseId=${W}&channel=NOPE`, boss));
+      const none = data<{ dispatchedToday: number }>(
+        await call(app, 'GET', `/wms/dispatch/board/kpis?warehouseId=${W}&channel=NOPE`, boss),
+      );
       expect(none.dispatchedToday).toBe(0);
-      expect(await (async () => data<unknown[]>(await call(app, 'GET', `/wms/dispatch/board?tab=in_transit&warehouseId=${W}&channel=NOPE`, boss)))()).toHaveLength(0);
-      const row = data<{ shipmentId: string; priority: string; packages: number; pallets: number }[]>(
-        await call(app, 'GET', `/wms/dispatch/board?tab=in_transit&warehouseId=${W}`, boss),
-      ).find((x) => x.shipmentId === s1.shipmentId);
+      expect(
+        await (async () =>
+          data<unknown[]>(
+            await call(
+              app,
+              'GET',
+              `/wms/dispatch/board?tab=in_transit&warehouseId=${W}&channel=NOPE`,
+              boss,
+            ),
+          ))(),
+      ).toHaveLength(0);
+      const row = data<
+        { shipmentId: string; priority: string; packages: number; pallets: number }[]
+      >(await call(app, 'GET', `/wms/dispatch/board?tab=in_transit&warehouseId=${W}`, boss)).find(
+        (x) => x.shipmentId === s1.shipmentId,
+      );
       expect(row?.priority).toBe('STANDARD');
       expect(row?.packages).toBeGreaterThanOrEqual(1);
-      const tripRow = data<{ id: string; stopsTotal: number; stopsDone: number; packages: number }[]>(
-        await call(app, 'GET', `/wms/dispatch/trips?warehouseId=${W}&page=1&limit=100`, boss),
-      ).find((x) => x.id === t.id);
+      const tripRow = data<
+        { id: string; stopsTotal: number; stopsDone: number; packages: number }[]
+      >(await call(app, 'GET', `/wms/dispatch/trips?warehouseId=${W}&page=1&limit=100`, boss)).find(
+        (x) => x.id === t.id,
+      );
       expect(tripRow).toMatchObject({ stopsTotal: 2, stopsDone: 0 });
       expect(tripRow?.packages).toBeGreaterThanOrEqual(2);
       const feed = data<{ shipmentId: string; toStatus: string }[]>(
@@ -2001,7 +2040,7 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
       ) =>
         call(app, 'POST', `/wms/fulfilment/exceptions/${e.id}/resolve`, who, {
           action,
-          params: action === 'REATTEMPT' ? slot : {},
+          params: action === 'REATTEMPT' ? slot : { buyerFault: true },
           expectedVersion: e.version,
         });
       const e1 = await openEx();
@@ -2087,6 +2126,12 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
       expect(back.statusCode, back.body).toBe(200);
       expect(await status(s.shipmentId)).toBe('RETURNED_TO_WAREHOUSE');
       expect((await call(app, 'GET', `/public/track/${token}`)).statusCode).toBe(410);
+      // D-80 P8: the warehouse's "the buyer caused it" reaches order-service with the return.
+      const rto = await db().wmsReturn.findFirstOrThrow({ where: { shipmentId: s.shipmentId } });
+      expect(rto.buyerFault).toBe(true);
+      expect(
+        (await outbox(app, 'warehouse.return_updated.v1', W)).find((e) => e.returnId === rto.id),
+      ).toMatchObject({ type: 'RTO', buyerFault: true });
     });
 
     it('tracking link: public page, rotate x2 leaves one live token (old 410); notify at most 3 an hour, ids only', async () => {
@@ -2628,6 +2673,132 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
           call(app, 'GET', `/wms/dispatch/fleet/running-cost?warehouseId=${W}&${q}`, boss);
         expect(reason(await range('from=2026-12-10&to=2026-12-01'))).toBe('BAD_RANGE');
         expect(reason(await range('from=2025-01-01&to=2026-12-01'))).toBe('RANGE_TOO_LONG');
+      });
+
+      it('D-80 P8: vehicle type from the published rates, route-load hint, trip feed for logistics (tolls + other only)', async () => {
+        const version = 990_000_000 + Math.floor(Math.random() * 1_000_000);
+        await deliver(app, 'logistics.delivery_rates_published.v1', {
+          version,
+          publishedAt: new Date().toISOString(),
+          rates: {
+            version,
+            settings: {
+              minFeePaise: 4_900,
+              warehouseMinFeePaise: {},
+              volumetricDivisor: 5_000_000,
+              bulkKg: 5_000,
+              defaultGrams: 1_000,
+              defaultGramsByCategory: {},
+              fuel: { basePaise: 9_000, stepPaise: 300, stepBp: 200, currentPaise: null },
+              failedDeliveryBp: 6_000,
+              handlingPaise: 3_000,
+              latePenaltyPaise: 100_000,
+              roadFactorBp: 13_000,
+              baseDeliveryDays: 2,
+              kmPerExtraDay: 100,
+            },
+            vehicleTypes: [
+              {
+                code: 'SMALL_TRUCK',
+                name: 'Small truck',
+                maxGrams: 5_000_000,
+                maxKm: null,
+                coldCapable: true,
+                isCourier: false,
+                warehouseIds: null,
+                minDrops: 3,
+              },
+            ],
+            cards: [],
+            courier: [],
+            bulk: [],
+            costs: [],
+          },
+        });
+        try {
+          const f = await fleet();
+          const setType = async (vehicleTypeCode: string | null) => {
+            const v = await db().wmsVehicle.findUniqueOrThrow({ where: { id: f.vehicleId } });
+            return call(app, 'PATCH', `/wms/dispatch/vehicles/${f.vehicleId}`, boss, {
+              expectedVersion: v.version,
+              vehicleTypeCode,
+            });
+          };
+          expect((await setType('NO_SUCH_TYPE')).statusCode).toBe(422);
+          const set = await setType('SMALL_TRUCK');
+          expect(set.statusCode, set.body).toBe(200);
+
+          const since = new Date(Date.now() - 1_000).toISOString();
+          const s = await readyShipment(1);
+          const t = created([await newTrip([s.shipmentId], f)]);
+          expect(
+            data<{ routeLoad: unknown }>(await call(app, 'GET', trip(t), boss)).routeLoad,
+          ).toEqual({ drops: 1, minDrops: 3, belowMinimum: true });
+
+          const costs = await call(
+            app,
+            'POST',
+            trip(t, '/costs'),
+            boss,
+            {
+              items: [
+                { type: 'FUEL', amountPaise: 450_000 },
+                { type: 'TOLL', amountPaise: 12_500 },
+                { type: 'OTHER', amountPaise: 5_000, note: 'Parking' },
+              ],
+            },
+            idem(),
+          );
+          expect(costs.statusCode, costs.body).toBe(201);
+          await wizard(t);
+          const done = await call(app, 'POST', trip(t, '/complete'), boss, {
+            closureNote: 'Boxes stay at the farm gate',
+          });
+          expect(done.statusCode, done.body).toBe(200);
+
+          interface Unit {
+            id: string;
+            completedAt: string;
+            vehicleTypeCode: string | null;
+            expensePaise: number | null;
+            shipments: { shipmentId: string; orderId: string; pinCode: string | null }[];
+          }
+          const feed = async (query: string) =>
+            app.inject({
+              method: 'GET',
+              url: `/internal/wms/driver/costing?${query}`,
+              headers: { [INTERNAL_TOKEN_HEADER]: INTERNAL_TOKEN },
+            });
+          const page = await feed(`kind=TRIP&since=${since}&limit=50`);
+          expect(page.statusCode, page.body).toBe(200);
+          const units = data<Unit[]>(page);
+          const mine = units.filter((u) => u.id === t);
+          expect(mine).toHaveLength(1);
+          expect(mine[0]).toMatchObject({
+            vehicleTypeCode: 'SMALL_TRUCK',
+            expensePaise: 17_500,
+            shipments: [{ shipmentId: s.shipmentId, pinCode: PIN }],
+          });
+          // Keyset: nothing repeats after the last trip read.
+          const last = units.at(-1);
+          const next = await feed(
+            `kind=TRIP&since=${since}&afterAt=${last?.completedAt ?? ''}&afterId=${last?.id ?? ''}`,
+          );
+          expect(data<Unit[]>(next).map((u) => u.id)).not.toContain(t);
+          const courier = await feed(`kind=COURIER&since=${since}`);
+          expect(courier.statusCode, courier.body).toBe(200);
+          expect((await feed(`kind=TRIP&since=${since}&afterId=${t}`)).statusCode).toBe(422);
+          expect(
+            (
+              await app.inject({
+                method: 'GET',
+                url: `/internal/wms/driver/costing?kind=TRIP&since=${since}`,
+              })
+            ).statusCode,
+          ).toBe(401);
+        } finally {
+          await db().wmsDeliveryRates.deleteMany({ where: { version } });
+        }
       });
 
       it('maintenance: schedule (past 422), refused on a trip, start x10 → one, parked vehicle, one at a time, complete → ACTIVE; alert, reminder, cancel', async () => {

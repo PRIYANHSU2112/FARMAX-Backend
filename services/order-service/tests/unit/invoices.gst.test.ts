@@ -98,7 +98,10 @@ describe('GST identifiers and formatting', () => {
     const no = formatDocNo('FX', '2627', 123);
     expect(no).toBe('FX/2627/0000123');
     expect(formatDocNo('ABC', '2627', 9_999_999)).toBe('ABC/2627/9999999');
-    expect(() => formatDocNo('ABCD', '2627', 1)).toThrow(/16 characters/);
+    // D-80: a state series has fewer digits, never more than 16 characters.
+    expect(formatDocNo('FX36', '2627', 123)).toBe('FX36/2627/000123');
+    expect(formatDocNo('ABC36', '2627', 123)).toBe('ABC36/2627/00123');
+    expect(() => formatDocNo('FX36', '2627', 1_000_000)).toThrow(/16 characters/);
   });
 
   it('amount in words (Indian numbering)', () => {
@@ -209,6 +212,69 @@ describe('buildInvoice', () => {
     ).toBe('B2B');
   });
 
+  it('D-80: one line shipped from two states adds up to the order exactly, whatever checkout showed', () => {
+    const TS: SellerInfo = {
+      ...SELLER,
+      gstin: gstin('36'),
+      stateCode: '36',
+      invoiceSeries: 'FX36',
+    };
+    // 18 % on 101.01 + …: an odd half; checkout quoted CGST + SGST (AP) or IGST = 2 × half (TS).
+    const intra = line(1, 7, 3_331n, 5n, 1800);
+    const half = intra.cgstPaise;
+    for (const l of [intra, { ...intra, cgstPaise: 0n, sgstPaise: 0n, igstPaise: 2n * half }]) {
+      const f = facts({
+        lines: [l],
+        freight: {
+          sac: '996511',
+          gstRateBp: 1800,
+          taxablePaise: 20_000n,
+          cgstPaise: l.cgstPaise === 0n ? 0n : 1_800n,
+          sgstPaise: l.cgstPaise === 0n ? 0n : 1_800n,
+          igstPaise: l.cgstPaise === 0n ? 3_600n : 0n,
+        },
+      });
+      const depot = buildInvoice(
+        f,
+        none,
+        { shipmentId: 'ts', lines: [{ lineNo: 1, qty: 3 }] },
+        TS,
+      ).draft;
+      const central = buildInvoice(
+        f,
+        { qtyByLine: new Map([[1, 3]]), freightInvoiced: true },
+        { shipmentId: 'ap', lines: [{ lineNo: 1, qty: 4 }] },
+        SELLER,
+      ).draft;
+      expect(depot?.supplyType).toBe('INTER'); // Telangana depot → AP address
+      expect(depot?.totals.cgstPaise).toBe(0n);
+      expect(depot?.lines[1]).toMatchObject({ kind: 'FREIGHT', igstPaise: 3_600n, cgstPaise: 0n });
+      expect(central?.supplyType).toBe('INTRA');
+      expect(central?.totals.igstPaise).toBe(0n);
+      expect(central?.totals.cgstPaise).toBe(central?.totals.sgstPaise);
+      expect((depot?.lines[0]?.igstPaise ?? 0n) + 2n * (central?.totals.cgstPaise ?? 0n)).toBe(
+        2n * half,
+      );
+      expect((depot?.totals.grandTotalPaise ?? 0n) + (central?.totals.grandTotalPaise ?? 0n)).toBe(
+        l.taxablePaise + 2n * half + 23_600n,
+      );
+    }
+  });
+
+  it('D-80: a warehouse needs a GSTIN of its own state and of the company PAN', () => {
+    const ship = { shipmentId: 's', lines: [{ lineNo: 1, qty: 1 }] };
+    const noGstin = buildInvoice(facts(), none, ship, { ...SELLER, stateCode: '36' });
+    expect(noGstin.draft).toBeNull();
+    expect(noGstin.issues[0]).toMatchObject({ path: 'seller.stateCode' });
+    const otherPan = buildInvoice(facts(), none, ship, {
+      ...SELLER,
+      gstin: gstin('36', 'ZZZCF1234A'),
+      stateCode: '36',
+      companyPan: 'AABCF1234A',
+    });
+    expect(otherPan.issues[0]?.path).toBe('seller.gstin');
+  });
+
   it('only 0 % lines → bill of supply', () => {
     const r = buildInvoice(
       facts({ lines: [line(1, 2, 5_000n, 0n, 0)] }),
@@ -296,9 +362,9 @@ describe('buildInvoice', () => {
     expect(wrongState.issues[0]?.path).toBe('seller.stateCode');
   });
 
-  it('flags order lines whose tax does not match the supply type', () => {
+  it('flags an odd IGST (orders before D-80) that cannot be split into CGST + SGST', () => {
     const r = buildInvoice(
-      facts({ lines: [line(1, 1, 10_000n, 0n, 1800, true)] }),
+      facts({ lines: [line(1, 1, 10_003n, 0n, 1800, true)] }),
       none,
       { shipmentId: 's', lines: [{ lineNo: 1, qty: 1 }] },
       SELLER,

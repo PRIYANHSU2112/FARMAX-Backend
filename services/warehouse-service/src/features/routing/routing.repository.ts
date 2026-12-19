@@ -1,10 +1,18 @@
 import { type Tx, withPrismaErrors } from '@farmx/database';
-import type { Prisma } from '@farmx/database/client';
+import { DeliveryReadModel, type Prisma } from '@farmx/database/client';
+import type { DeliveryRates } from '@farmx/infra/delivery';
 import type { Cradle } from '@fastify/awilix';
 
 export type RuleRow = Prisma.WmsRoutingRuleGetPayload<object>;
 export type ThrottleRow = Prisma.WmsRoutingThrottleGetPayload<object>;
 export type JsonInput = Prisma.InputJsonValue;
+
+/** `warehouse_delivery_rates`, `_lanes`, `_lane_chunks` (D-80 P5 read models). */
+export class DeliveryCostRepository extends DeliveryReadModel<DeliveryRates> {
+  constructor({ db }: Pick<Cradle, 'db'>) {
+    super(db, 'warehouse');
+  }
+}
 
 /** Only place that touches the routing tables (W3.12). */
 export class RoutingRepository {

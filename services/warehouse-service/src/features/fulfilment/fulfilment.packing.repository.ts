@@ -5,7 +5,11 @@ import type { Cradle } from '@fastify/awilix';
 import type { WarehouseScope } from '../../middleware/access.js';
 
 const whIn = (scope: WarehouseScope, warehouseId?: string) =>
-  warehouseId !== undefined ? { warehouseId } : scope === 'ALL' ? {} : { warehouseId: { in: [...scope] } };
+  warehouseId !== undefined
+    ? { warehouseId }
+    : scope === 'ALL'
+      ? {}
+      : { warehouseId: { in: [...scope] } };
 
 export type PackageRow = Prisma.WmsPackageGetPayload<object>;
 export type StationRow = Prisma.WmsPackStationGetPayload<object>;
@@ -25,7 +29,9 @@ export class FulfilmentPackingRepository {
   // ── packages ──
 
   packages(shipmentId: string, tx?: Tx): Promise<PackageRow[]> {
-    return withPrismaErrors(() => (tx ?? this.db).wmsPackage.findMany({ where: { shipmentId }, orderBy: { boxNo: 'asc' } }));
+    return withPrismaErrors(() =>
+      (tx ?? this.db).wmsPackage.findMany({ where: { shipmentId }, orderBy: { boxNo: 'asc' } }),
+    );
   }
 
   async lockPackage(tx: Tx, id: string): Promise<PackageRow | null> {
@@ -36,7 +42,8 @@ export class FulfilmentPackingRepository {
   /** Replaces the shipment's OPEN packages (verified ones stay). */
   async replaceOpen(tx: Tx, shipmentId: string, rows: readonly PackageInsert[]) {
     await tx.wmsPackage.deleteMany({ where: { shipmentId, status: 'OPEN' } });
-    if (rows.length > 0) await tx.wmsPackage.createMany({ data: rows.map((r) => ({ ...r, shipmentId })) });
+    if (rows.length > 0)
+      await tx.wmsPackage.createMany({ data: rows.map((r) => ({ ...r, shipmentId })) });
   }
 
   updatePackage(tx: Tx, id: string, data: Prisma.WmsPackageUpdateInput): Promise<PackageRow> {
@@ -44,7 +51,8 @@ export class FulfilmentPackingRepository {
   }
 
   async markConsumed(tx: Tx, ids: readonly string[], at: Date) {
-    if (ids.length > 0) await tx.wmsPackage.updateMany({ where: { id: { in: [...ids] } }, data: { consumedAt: at } });
+    if (ids.length > 0)
+      await tx.wmsPackage.updateMany({ where: { id: { in: [...ids] } }, data: { consumedAt: at } });
   }
 
   /** 06.36 verification history: the shipment's package verify / issue notes, newest first. */
@@ -64,11 +72,17 @@ export class FulfilmentPackingRepository {
   /** The shipment's picked allocations, locked in id order. */
   async lockPicked(tx: Tx, shipmentId: string) {
     await tx.$queryRaw`SELECT 1 FROM "warehouse_lot_allocations" WHERE "shipmentId" = ${shipmentId}::uuid AND "status" = 'PICKED' ORDER BY "id" FOR UPDATE`;
-    return tx.wmsLotAllocation.findMany({ where: { shipmentId, status: 'PICKED' }, orderBy: [{ lineNo: 'asc' }, { id: 'asc' }] });
+    return tx.wmsLotAllocation.findMany({
+      where: { shipmentId, status: 'PICKED' },
+      orderBy: [{ lineNo: 'asc' }, { id: 'asc' }],
+    });
   }
 
   async addPackScanned(tx: Tx, id: string, qty: number) {
-    await tx.wmsLotAllocation.update({ where: { id }, data: { packScannedQty: { increment: qty } } });
+    await tx.wmsLotAllocation.update({
+      where: { id },
+      data: { packScannedQty: { increment: qty } },
+    });
   }
 
   /** Unit / label codes already confirmed by an OK pack scan of this shipment. */
@@ -86,10 +100,16 @@ export class FulfilmentPackingRepository {
 
   // ── stations ──
 
-  stations(scope: WarehouseScope, f: { warehouseId?: string; active?: boolean }): Promise<StationRow[]> {
+  stations(
+    scope: WarehouseScope,
+    f: { warehouseId?: string; active?: boolean },
+  ): Promise<StationRow[]> {
     return withPrismaErrors(() =>
       this.db.wmsPackStation.findMany({
-        where: { ...whIn(scope, f.warehouseId), ...(f.active === undefined ? {} : { active: f.active }) },
+        where: {
+          ...whIn(scope, f.warehouseId),
+          ...(f.active === undefined ? {} : { active: f.active }),
+        },
         orderBy: [{ warehouseId: 'asc' }, { code: 'asc' }],
         take: 200,
       }),
@@ -110,14 +130,24 @@ export class FulfilmentPackingRepository {
   }
 
   updateStation(tx: Tx, id: string, data: Prisma.WmsPackStationUpdateInput): Promise<StationRow> {
-    return withPrismaErrors(() => tx.wmsPackStation.update({ where: { id }, data: { ...data, version: { increment: 1 } } }));
+    return withPrismaErrors(() =>
+      tx.wmsPackStation.update({ where: { id }, data: { ...data, version: { increment: 1 } } }),
+    );
   }
 
   /** Shipments packing at each station now. */
   async stationLoad(ids: readonly string[]): Promise<Map<string, number>> {
     if (ids.length === 0) return new Map();
-    const rows = await this.db.wmsShipment.groupBy({ by: ['packStationId'], where: { packStationId: { in: [...ids] }, status: 'PACKING' }, _count: { _all: true } });
-    return new Map(rows.flatMap((r) => (r.packStationId === null ? [] : [[r.packStationId, r._count._all] as const])));
+    const rows = await this.db.wmsShipment.groupBy({
+      by: ['packStationId'],
+      where: { packStationId: { in: [...ids] }, status: 'PACKING' },
+      _count: { _all: true },
+    });
+    return new Map(
+      rows.flatMap((r) =>
+        r.packStationId === null ? [] : [[r.packStationId, r._count._all] as const],
+      ),
+    );
   }
 
   /** D-78 C37: who boxed last at each station's shipments now in PACKING. */
@@ -133,10 +163,16 @@ export class FulfilmentPackingRepository {
 
   // ── materials ──
 
-  materials(f: { kind?: 'CONTAINER' | 'CONSUMABLE'; active?: boolean }, tx?: Tx): Promise<MaterialRow[]> {
+  materials(
+    f: { kind?: 'CONTAINER' | 'CONSUMABLE'; active?: boolean },
+    tx?: Tx,
+  ): Promise<MaterialRow[]> {
     return withPrismaErrors(() =>
       (tx ?? this.db).wmsPackMaterial.findMany({
-        where: { ...(f.kind === undefined ? {} : { kind: f.kind }), ...(f.active === undefined ? {} : { active: f.active }) },
+        where: {
+          ...(f.kind === undefined ? {} : { kind: f.kind }),
+          ...(f.active === undefined ? {} : { active: f.active }),
+        },
         orderBy: { code: 'asc' },
         take: 500,
       }),
@@ -145,7 +181,9 @@ export class FulfilmentPackingRepository {
 
   materialsByIds(ids: readonly string[], tx?: Tx): Promise<MaterialRow[]> {
     if (ids.length === 0) return Promise.resolve([]);
-    return withPrismaErrors(() => (tx ?? this.db).wmsPackMaterial.findMany({ where: { id: { in: [...new Set(ids)] } } }));
+    return withPrismaErrors(() =>
+      (tx ?? this.db).wmsPackMaterial.findMany({ where: { id: { in: [...new Set(ids)] } } }),
+    );
   }
 
   async lockMaterial(tx: Tx, id: string): Promise<MaterialRow | null> {
@@ -157,22 +195,39 @@ export class FulfilmentPackingRepository {
     return withPrismaErrors(() => tx.wmsPackMaterial.create({ data }));
   }
 
-  updateMaterial(tx: Tx, id: string, data: Prisma.WmsPackMaterialUpdateInput): Promise<MaterialRow> {
-    return withPrismaErrors(() => tx.wmsPackMaterial.update({ where: { id }, data: { ...data, version: { increment: 1 } } }));
+  updateMaterial(
+    tx: Tx,
+    id: string,
+    data: Prisma.WmsPackMaterialUpdateInput,
+  ): Promise<MaterialRow> {
+    return withPrismaErrors(() =>
+      tx.wmsPackMaterial.update({ where: { id }, data: { ...data, version: { increment: 1 } } }),
+    );
   }
 
   // ── material stock + ledger ──
 
-  stock(warehouseId: string, materialIds?: readonly string[], tx?: Tx): Promise<MaterialStockRow[]> {
+  stock(
+    warehouseId: string,
+    materialIds?: readonly string[],
+    tx?: Tx,
+  ): Promise<MaterialStockRow[]> {
     return withPrismaErrors(() =>
       (tx ?? this.db).wmsPackMaterialStock.findMany({
-        where: { warehouseId, ...(materialIds === undefined ? {} : { materialId: { in: [...materialIds] } }) },
+        where: {
+          warehouseId,
+          ...(materialIds === undefined ? {} : { materialId: { in: [...materialIds] } }),
+        },
       }),
     );
   }
 
   /** Stock rows of some materials at one warehouse (created at 0 when missing), locked in id order. */
-  async lockStock(tx: Tx, warehouseId: string, materialIds: readonly string[]): Promise<Map<string, MaterialStockRow>> {
+  async lockStock(
+    tx: Tx,
+    warehouseId: string,
+    materialIds: readonly string[],
+  ): Promise<Map<string, MaterialStockRow>> {
     const ids = [...new Set(materialIds)].sort();
     if (ids.length === 0) return new Map();
     await tx.$executeRaw`
@@ -184,15 +239,30 @@ export class FulfilmentPackingRepository {
   }
 
   async setOnHand(tx: Tx, warehouseId: string, materialId: string, onHand: number) {
-    await tx.wmsPackMaterialStock.update({ where: { materialId_warehouseId: { materialId, warehouseId } }, data: { onHand } });
+    await tx.wmsPackMaterialStock.update({
+      where: { materialId_warehouseId: { materialId, warehouseId } },
+      data: { onHand },
+    });
   }
 
-  setLimits(warehouseId: string, materialId: string, l: { minStock?: number; reorderQty?: number }): Promise<MaterialStockRow> {
+  setLimits(
+    warehouseId: string,
+    materialId: string,
+    l: { minStock?: number; reorderQty?: number },
+  ): Promise<MaterialStockRow> {
     return withPrismaErrors(() =>
       this.db.wmsPackMaterialStock.upsert({
         where: { materialId_warehouseId: { materialId, warehouseId } },
-        create: { materialId, warehouseId, minStock: l.minStock ?? 0, reorderQty: l.reorderQty ?? 0 },
-        update: { ...(l.minStock === undefined ? {} : { minStock: l.minStock }), ...(l.reorderQty === undefined ? {} : { reorderQty: l.reorderQty }) },
+        create: {
+          materialId,
+          warehouseId,
+          minStock: l.minStock ?? 0,
+          reorderQty: l.reorderQty ?? 0,
+        },
+        update: {
+          ...(l.minStock === undefined ? {} : { minStock: l.minStock }),
+          ...(l.reorderQty === undefined ? {} : { reorderQty: l.reorderQty }),
+        },
       }),
     );
   }
@@ -203,7 +273,16 @@ export class FulfilmentPackingRepository {
 
   /** Alerts: active materials at or below their minimum, or below zero (bounded). */
   lowStock(limit: number) {
-    return this.db.$queryRaw<{ materialId: string; warehouseId: string; code: string; name: string; onHand: number; minStock: number }[]>`
+    return this.db.$queryRaw<
+      {
+        materialId: string;
+        warehouseId: string;
+        code: string;
+        name: string;
+        onHand: number;
+        minStock: number;
+      }[]
+    >`
       SELECT s."materialId"::text AS "materialId", s."warehouseId"::text AS "warehouseId", m."code", m."name", s."onHand", s."minStock"
       FROM "warehouse_pack_material_stock" s JOIN "warehouse_pack_materials" m ON m."id" = s."materialId"
       WHERE m."active" AND (s."onHand" < 0 OR (s."minStock" > 0 AND s."onHand" <= s."minStock"))
@@ -212,12 +291,17 @@ export class FulfilmentPackingRepository {
 
   // ── restock requests ──
 
-  createRequest(tx: Tx, data: Prisma.WmsPackMaterialRequestUncheckedCreateInput): Promise<MaterialRequestRow> {
+  createRequest(
+    tx: Tx,
+    data: Prisma.WmsPackMaterialRequestUncheckedCreateInput,
+  ): Promise<MaterialRequestRow> {
     return withPrismaErrors(() => tx.wmsPackMaterialRequest.create({ data }));
   }
 
   request(id: string, tx?: Tx): Promise<MaterialRequestRow | null> {
-    return withPrismaErrors(() => (tx ?? this.db).wmsPackMaterialRequest.findUnique({ where: { id } }));
+    return withPrismaErrors(() =>
+      (tx ?? this.db).wmsPackMaterialRequest.findUnique({ where: { id } }),
+    );
   }
 
   async lockRequest(tx: Tx, id: string): Promise<MaterialRequestRow | null> {
@@ -225,32 +309,58 @@ export class FulfilmentPackingRepository {
     return this.request(id, tx);
   }
 
-  updateRequest(tx: Tx, id: string, data: Prisma.WmsPackMaterialRequestUpdateInput): Promise<MaterialRequestRow> {
-    return tx.wmsPackMaterialRequest.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
+  updateRequest(
+    tx: Tx,
+    id: string,
+    data: Prisma.WmsPackMaterialRequestUpdateInput,
+  ): Promise<MaterialRequestRow> {
+    return tx.wmsPackMaterialRequest.update({
+      where: { id },
+      data: { ...data, version: { increment: 1 } },
+    });
   }
 
   liveRequest(tx: Tx, warehouseId: string, materialId: string): Promise<MaterialRequestRow | null> {
-    return tx.wmsPackMaterialRequest.findFirst({ where: { warehouseId, materialId, status: { in: ['OPEN', 'APPROVED'] } } });
+    return tx.wmsPackMaterialRequest.findFirst({
+      where: { warehouseId, materialId, status: { in: ['OPEN', 'APPROVED'] } },
+    });
   }
 
   liveRequests(warehouseId: string): Promise<MaterialRequestRow[]> {
-    return withPrismaErrors(() => this.db.wmsPackMaterialRequest.findMany({ where: { warehouseId, status: { in: ['OPEN', 'APPROVED'] } } }));
+    return withPrismaErrors(() =>
+      this.db.wmsPackMaterialRequest.findMany({
+        where: { warehouseId, status: { in: ['OPEN', 'APPROVED'] } },
+      }),
+    );
   }
 
   requests(
     scope: WarehouseScope,
-    f: { warehouseId?: string; status?: string; materialId?: string; after: [string, string] | null; limit: number },
+    f: {
+      warehouseId?: string;
+      status?: string;
+      materialId?: string;
+      after: [string, string] | null;
+      limit: number;
+    },
   ): Promise<MaterialRequestRow[]> {
     const after = f.after;
     return withPrismaErrors(() =>
       this.db.wmsPackMaterialRequest.findMany({
         where: {
           ...whIn(scope, f.warehouseId),
-          ...(f.status === undefined || f.status === 'all' ? {} : { status: f.status as MaterialRequestRow['status'] }),
+          ...(f.status === undefined || f.status === 'all'
+            ? {}
+            : { status: f.status as MaterialRequestRow['status'] }),
           ...(f.materialId === undefined ? {} : { materialId: f.materialId }),
           ...(after === null
             ? {}
-            : { OR: [{ createdAt: { lt: new Date(after[0]) } }, { createdAt: new Date(after[0]), id: { lt: after[1] } }] }),
+            : {
+                OR: [
+                  { createdAt: { lt: new Date(after[0]) } },
+                  { createdAt: new Date(after[0]), id: { lt: after[1] } },
+                ],
+              }),
         },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: f.limit + 1,

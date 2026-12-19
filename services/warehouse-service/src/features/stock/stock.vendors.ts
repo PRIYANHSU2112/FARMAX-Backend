@@ -11,7 +11,8 @@ const actorOf = (c: Caller) => ({ userId: c.userId, ip: c.ip, requestId: c.reque
 
 /** D-79: fields vendor-service owns once a profile snapshot was applied (profileVersion set). */
 export const VENDOR_OWNED_FIELDS = ['name', 'gstin', 'phone', 'email', 'status'] as const;
-const lockedOf = (v: { profileVersion: number | null }) => (v.profileVersion === null ? [] : [...VENDOR_OWNED_FIELDS]);
+const lockedOf = (v: { profileVersion: number | null }) =>
+  v.profileVersion === null ? [] : [...VENDOR_OWNED_FIELDS];
 const SYSTEM = { userId: null, ip: null, requestId: null };
 
 /** Minimal vendor master (D-57a, until W22): supplier of a SKU and its ownership model. */
@@ -113,7 +114,9 @@ export class StockVendors {
     await this.deps.runInTransaction(async (tx) => {
       const before = await this.deps.stockRepository.vendor(id, tx);
       if (before === null) throw new NotFoundError('Vendor');
-      const owned = VENDOR_OWNED_FIELDS.filter((f) => data[f] !== undefined && before.profileVersion !== null);
+      const owned = VENDOR_OWNED_FIELDS.filter(
+        (f) => data[f] !== undefined && before.profileVersion !== null,
+      );
       if (owned.length > 0)
         throw new ConflictError('These fields are managed in the vendor profile', {
           details: { reason: 'OWNED_BY_VENDOR_SERVICE', fields: owned },
@@ -181,23 +184,52 @@ export class StockVendors {
   async emitSupply(tx: Tx, vendorId: string): Promise<void> {
     const snap = await this.deps.stockRepository.supplySnapshot(tx, vendorId);
     if (snap === null) return;
-    await emitWarehouseEvent(tx, 'warehouse.vendor_supply_changed.v1', { vendorId, ...snap }, `vendor-supply:${vendorId}:${String(snap.version)}`);
+    await emitWarehouseEvent(
+      tx,
+      'warehouse.vendor_supply_changed.v1',
+      { vendorId, ...snap },
+      `vendor-supply:${vendorId}:${String(snap.version)}`,
+    );
   }
 
   /** Approval / link saga step 1: create the vendor for this source key, or return (and reactivate) it. */
-  async upsertBySource(sourceKey: string, input: { name: string; gstin: string | null; phone: string | null; email: string | null; actorUserId: string | null }) {
+  async upsertBySource(
+    sourceKey: string,
+    input: {
+      name: string;
+      gstin: string | null;
+      phone: string | null;
+      email: string | null;
+      actorUserId: string | null;
+    },
+  ) {
     const run = () =>
       this.deps.runInTransaction(async (tx) => {
         const existing = await this.deps.stockRepository.vendorBySource(sourceKey, tx);
         if (existing !== null) {
           if (existing.status !== 'ACTIVE') {
-            await this.deps.stockRepository.updateVendor(tx, existing.id, existing.version, { status: 'ACTIVE', updatedByUserId: input.actorUserId });
-            await this.deps.auditService.record(tx, { ...SYSTEM, userId: input.actorUserId }, { action: 'vendor.reactivated', targetType: 'vendor', targetId: existing.id, after: { sourceKey } });
+            await this.deps.stockRepository.updateVendor(tx, existing.id, existing.version, {
+              status: 'ACTIVE',
+              updatedByUserId: input.actorUserId,
+            });
+            await this.deps.auditService.record(
+              tx,
+              { ...SYSTEM, userId: input.actorUserId },
+              {
+                action: 'vendor.reactivated',
+                targetType: 'vendor',
+                targetId: existing.id,
+                after: { sourceKey },
+              },
+            );
           }
           return { vendorId: existing.id, code: existing.code, created: false };
         }
         const v = await this.deps.stockRepository.createVendor(tx, {
-          code: `V${Date.now().toString(36).toUpperCase()}${Math.floor(Math.random() * 1296).toString(36).toUpperCase().padStart(2, '0')}`,
+          code: `V${Date.now().toString(36).toUpperCase()}${Math.floor(Math.random() * 1296)
+            .toString(36)
+            .toUpperCase()
+            .padStart(2, '0')}`,
           name: input.name,
           gstin: input.gstin,
           phone: input.phone,
@@ -208,14 +240,24 @@ export class StockVendors {
           createdByUserId: input.actorUserId,
           updatedByUserId: input.actorUserId,
         });
-        await this.deps.auditService.record(tx, { ...SYSTEM, userId: input.actorUserId }, { action: 'vendor.created', targetType: 'vendor', targetId: v.id, after: { sourceKey, name: input.name } });
+        await this.deps.auditService.record(
+          tx,
+          { ...SYSTEM, userId: input.actorUserId },
+          {
+            action: 'vendor.created',
+            targetType: 'vendor',
+            targetId: v.id,
+            after: { sourceKey, name: input.name },
+          },
+        );
         return { vendorId: v.id, code: v.code, created: true };
       });
     try {
       return await run();
     } catch (err) {
       // Same key twice at once (or a code clash): the second attempt reads the winner / takes a new code.
-      if (isUniqueViolation(err) || (err instanceof Error && isUniqueViolation(err.cause))) return run();
+      if (isUniqueViolation(err) || (err instanceof Error && isUniqueViolation(err.cause)))
+        return run();
       throw err;
     }
   }
@@ -224,9 +266,22 @@ export class StockVendors {
   async deactivateBySource(id: string, sourceKey: string, actorUserId: string | null) {
     return this.deps.runInTransaction(async (tx) => {
       const v = await this.deps.stockRepository.vendor(id, tx);
-      if (v === null || v.sourceKey !== sourceKey || v.status === 'INACTIVE') return { deactivated: false };
-      await this.deps.stockRepository.updateVendor(tx, id, v.version, { status: 'INACTIVE', updatedByUserId: actorUserId });
-      await this.deps.auditService.record(tx, { ...SYSTEM, userId: actorUserId }, { action: 'vendor.deactivated', targetType: 'vendor', targetId: id, after: { sourceKey, reason: 'saga roll back' } });
+      if (v === null || v.sourceKey !== sourceKey || v.status === 'INACTIVE')
+        return { deactivated: false };
+      await this.deps.stockRepository.updateVendor(tx, id, v.version, {
+        status: 'INACTIVE',
+        updatedByUserId: actorUserId,
+      });
+      await this.deps.auditService.record(
+        tx,
+        { ...SYSTEM, userId: actorUserId },
+        {
+          action: 'vendor.deactivated',
+          targetType: 'vendor',
+          targetId: id,
+          after: { sourceKey, reason: 'saga roll back' },
+        },
+      );
       return { deactivated: true };
     });
   }

@@ -40,6 +40,13 @@ type Deps = Pick<
 /** D-80 cart reads: membership answers within 150 ms or the cart is priced without it. */
 const CART_TIMEOUT_MS = 150;
 
+interface LoadOptions {
+  /** Cart read: short timeout, priced without membership when it is slow. */
+  fast?: boolean;
+  /** Checkout: the order id a counted member delivery is booked under. */
+  checkoutId?: string;
+}
+
 /** D-72: the buyer's membership as pricing and checkout see it. */
 export interface MemberContext {
   /** ACTIVE = programme live (any tier); NONE = off; UNAVAILABLE = wallet-service unreachable. */
@@ -104,7 +111,9 @@ export class OffersService {
     variants: readonly VariantFacts[],
     delivery?: DeliveryTo,
   ) {
-    const { pricing, farm, member } = await this.load(user, input, variants, delivery, true);
+    const { pricing, farm, member } = await this.load(user, input, variants, delivery, {
+      fast: true,
+    });
     const result = evaluateOffers(pricing);
     return {
       offers: offersView(result),
@@ -112,11 +121,16 @@ export class OffersService {
         result.pricing,
         farm,
         false,
-        this.deps.config.SELLER_STATE_CODE,
+        this.sellerState(pricing),
         member,
         delivery?.stateCode,
       ),
     };
+  }
+
+  /** D-80: state of the fee warehouse, else of the company GSTIN. */
+  private sellerState(p: Pick<WaterfallInput, 'delivery'>): string {
+    return p.delivery?.stateCode ?? this.deps.config.SELLER_STATE_CODE;
   }
 
   async preview(user: AuthUser, input: PreviewInput) {
@@ -127,15 +141,22 @@ export class OffersService {
       priceCart(pricing),
       farm,
       input.billToGst,
-      this.deps.config.SELLER_STATE_CODE,
+      this.sellerState(pricing),
       member,
       delivery?.stateCode,
     );
   }
 
   /** Checkout: the same server-side pricing as the preview, returned raw (result + facts). */
-  async priceForCheckout(user: AuthUser, input: PreviewInput, delivery?: DeliveryTo) {
-    const { pricing, farm, variants, member } = await this.load(user, input, undefined, delivery);
+  async priceForCheckout(
+    user: AuthUser,
+    input: PreviewInput,
+    delivery: DeliveryTo,
+    checkoutId: string,
+  ) {
+    const { pricing, farm, variants, member } = await this.load(user, input, undefined, delivery, {
+      checkoutId,
+    });
     return { result: priceCart(pricing), farm, variants, member };
   }
 
@@ -154,11 +175,12 @@ export class OffersService {
    * D-72 membership benefits from wallet-service. Unreachable → priced at the list price, so a
    * wallet outage never blocks a checkout; checkout's `expectedTotal` shows a member the change.
    */
-  private async member(userId: string, fast = false): Promise<MemberContext> {
+  private async member(userId: string, how: LoadOptions): Promise<MemberContext> {
     try {
       const m = await this.deps.walletClient.membership(
         userId,
-        fast ? { timeoutMs: CART_TIMEOUT_MS } : undefined,
+        how.fast === true ? { timeoutMs: CART_TIMEOUT_MS } : undefined,
+        how.checkoutId,
       );
       if (!m.launched || m.tierCode === null || m.programVersion === null)
         return { status: 'NONE', ...NO_MEMBER };
@@ -173,7 +195,23 @@ export class OffersService {
           tierCode: m.tierCode,
           programVersion: m.programVersion,
           discountBp: pct?.percentBp ?? 0,
-          freeFreight: freight === undefined ? null : { minOrder: freight.minOrderPaise ?? 0 },
+          freeFreight:
+            freight === undefined
+              ? null
+              : {
+                  mode: freight.deliveryMode ?? 'FREE',
+                  percentBp: freight.percentBp ?? 0,
+                  feePaise: freight.amountPaise ?? 0,
+                  minOrder: freight.minOrderPaise ?? 0,
+                  maxGrams: freight.maxWeightGrams ?? null,
+                  maxKm: freight.maxDistanceKm ?? null,
+                  coldBp: freight.coldPercentBp ?? 0,
+                  left:
+                    freight.quantity == null
+                      ? null
+                      : (m.usage?.find((u) => u.type === 'FREE_FREIGHT')?.remaining ?? 0),
+                  afterQuotaBp: freight.afterQuotaPercentBp ?? 0,
+                },
         },
       };
     } catch (err) {
@@ -187,7 +225,7 @@ export class OffersService {
     input: OffersInput,
     preloaded?: readonly VariantFacts[],
     delivery?: DeliveryTo,
-    fast = false,
+    how: LoadOptions = {},
   ): Promise<{
     pricing: WaterfallInput;
     farm: FarmFacts;
@@ -204,7 +242,7 @@ export class OffersService {
       preloaded ?? projectionsService.variants(input.lines.map((l) => l.variantId)),
       promotionsService.activeForPricing(now),
       promotionsService.farmOrderCount(farm.farmId),
-      this.member(user.id, fast),
+      this.member(user.id, how),
       // D-80: the delivery address PIN, else the farm PIN (local read models, no HTTP).
       this.deps.deliveryService.context(delivery?.pinCode ?? farm.pinCode, farm.category),
     ]);

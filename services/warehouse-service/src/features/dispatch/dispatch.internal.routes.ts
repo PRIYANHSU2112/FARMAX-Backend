@@ -423,6 +423,42 @@ export const dispatchInternalRoutes: FastifyPluginAsync = async (app) => {
         ),
       ),
   );
+  // D-80 P8: logistics trip costing (margin report, monthly rate proposals).
+  app.get(
+    '/costing',
+    {
+      schema: {
+        hide: true,
+        querystring: Joi.object({
+          kind: Joi.string().valid('TRIP', 'COURIER').required(),
+          since: Joi.date().iso().required(),
+          afterAt: Joi.date().iso(),
+          afterId: ID,
+          limit: Joi.number().integer().min(1).max(50).default(20),
+        }).and('afterAt', 'afterId'),
+      },
+      onRequest: guard,
+    },
+    async (req) => {
+      const q = req.query as {
+        kind: 'TRIP' | 'COURIER';
+        since: string;
+        afterAt?: string;
+        afterId?: string;
+        limit: number;
+      };
+      return ok(
+        await driver(req).costing({
+          kind: q.kind,
+          since: new Date(q.since),
+          ...(q.afterAt === undefined || q.afterId === undefined
+            ? {}
+            : { after: { at: new Date(q.afterAt), id: q.afterId } }),
+          limit: q.limit,
+        }),
+      );
+    },
+  );
   app.get(
     '/trips/:tripId/assets',
     {

@@ -256,33 +256,33 @@ model WmsBatch {
 /// Physical stock at (warehouse, batch, bin, owner, vendor). One column per at-rest status;
 /// physical on-hand = their sum. Unique NULLS NOT DISTINCT on the dimensions (migration SQL).
 model WmsStockPosition {
-  id           String       @id @default(uuid(7)) @db.Uuid
-  warehouseId  String       @db.Uuid
-  variantId    String       @db.Uuid
-  batchId      String       @db.Uuid
+  id              String       @id @default(uuid(7)) @db.Uuid
+  warehouseId     String       @db.Uuid
+  variantId       String       @db.Uuid
+  batchId         String       @db.Uuid
   /// null = not in a bin yet (opening balance): not allocatable.
-  binId        String?      @db.Uuid
-  ownerType    WmsOwnerType
-  vendorId     String?      @db.Uuid
-  qcHold       Int          @default(0)
-  available    Int          @default(0)
-  reserved     Int          @default(0)
-  picked       Int          @default(0)
-  packed       Int          @default(0)
-  quarantined  Int          @default(0)
-  damaged      Int          @default(0)
-  expired      Int          @default(0)
-  returned     Int          @default(0)
+  binId           String?      @db.Uuid
+  ownerType       WmsOwnerType
+  vendorId        String?      @db.Uuid
+  qcHold          Int          @default(0)
+  available       Int          @default(0)
+  reserved        Int          @default(0)
+  picked          Int          @default(0)
+  packed          Int          @default(0)
+  quarantined     Int          @default(0)
+  damaged         Int          @default(0)
+  expired         Int          @default(0)
+  returned        Int          @default(0)
   /// Copied from the batch (FEFO / expiry filters without a join).
-  expiryDate   DateTime?    @db.Date
-  receivedAt   DateTime     @default(now())
+  expiryDate      DateTime?    @db.Date
+  receivedAt      DateTime     @default(now())
   /// D-77 W19.06: first receipt of this batch × owner × vendor anywhere (a new position inherits the
   /// earliest one), so putaway / transfers never reset SOR ageing.
-  firstReceivedAt DateTime   @default(now())
+  firstReceivedAt DateTime     @default(now())
   /// Imported data still to confirm (ownerType, bin, batch).
-  reviewFields String[]     @default([])
-  version      Int          @default(0)
-  updatedAt    DateTime     @updatedAt
+  reviewFields    String[]     @default([])
+  version         Int          @default(0)
+  updatedAt       DateTime     @updatedAt
 
   @@index([warehouseId, variantId])
   /// D-79 P7 vendor portal stock views (own positions only).
@@ -739,22 +739,22 @@ model WmsTransferPackage {
 }
 
 model WmsTransferLine {
-  transferId  String       @db.Uuid
-  lineNo      Int
-  variantId   String       @db.Uuid
-  batchId     String       @db.Uuid
-  ownerType   WmsOwnerType
-  vendorId    String?      @db.Uuid
-  qty         Int
-  receivedQty Int          @default(0)
+  transferId       String       @db.Uuid
+  lineNo           Int
+  variantId        String       @db.Uuid
+  batchId          String       @db.Uuid
+  ownerType        WmsOwnerType
+  vendorId         String?      @db.Uuid
+  qty              Int
+  receivedQty      Int          @default(0)
   /// D-77: where the units were picked (cancel / short scan-out puts them back there).
-  sourcePositionId String? @db.Uuid
-  scannedOutQty    Int     @default(0)
-  scannedInQty     Int     @default(0)
+  sourcePositionId String?      @db.Uuid
+  scannedOutQty    Int          @default(0)
+  scannedInQty     Int          @default(0)
   /// Picked but not scanned out (qty was reduced by this much).
-  shortOutQty      Int     @default(0)
+  shortOutQty      Int          @default(0)
   /// Short / damaged quantity under an open or approved claim.
-  claimedQty       Int     @default(0)
+  claimedQty       Int          @default(0)
 
   transfer WmsTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
 

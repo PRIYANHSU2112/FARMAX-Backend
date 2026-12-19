@@ -63,9 +63,13 @@ export const financialYear = (at: Date): string => {
   return `${yy(start)}${yy(start + 1)}`;
 };
 
-/** FX/2627/0000123 — ≤ 16 characters (GST rule 46: serial, unique per financial year). */
+/**
+ * FX/2627/0000123 — ≤ 16 characters (GST rule 46: serial, unique per financial year). A state series
+ * (D-80: FX36/2627/000123) gets fewer digits.
+ */
 export const formatDocNo = (series: string, fy: string, seq: number): string => {
-  const docNo = `${series}/${fy}/${String(seq).padStart(7, '0')}`;
+  const digits = Math.min(7, 14 - series.length - fy.length);
+  const docNo = `${series}/${fy}/${String(seq).padStart(digits, '0')}`;
   if (docNo.length > 16) throw new Error(`document number ${docNo} exceeds 16 characters`);
   return docNo;
 };

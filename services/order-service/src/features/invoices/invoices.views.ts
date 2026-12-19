@@ -135,6 +135,7 @@ export const REGISTER_HEADER = [
   'SGST',
   'Cess',
   'Document value',
+  'Seller GSTIN',
 ] as const;
 
 const istDate = (d: Date | string) =>
@@ -146,6 +147,7 @@ export interface RegisterSource {
   status: string;
   orderNo: string;
   issuedAt: Date;
+  sellerGstin: string;
   buyerGstin: string | null;
   placeOfSupply: string;
   supplyType: string;
@@ -190,6 +192,7 @@ export const registerRows = (d: RegisterSource): string[][] => {
       fromPaise(r.sgst),
       '0.00',
       fromPaise(Number(d.grandTotalPaise)),
+      d.sellerGstin,
     ]);
 };
 

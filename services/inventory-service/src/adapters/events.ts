@@ -30,6 +30,9 @@ export const INVENTORY_BINDINGS = [
   // D-57b: issue at dispatch.
   'shipment.dispatched.v1',
   'warehouse.routing_rules_replaced.v1',
+  // D-80 P5: delivery cost of each warehouse (lowest-cost sourcing).
+  'logistics.delivery_rates_published.v1',
+  'logistics.delivery_lanes_changed.v1',
 ];
 
 export type EventHandlerMap = Partial<

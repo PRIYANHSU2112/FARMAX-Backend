@@ -1,4 +1,5 @@
 import type { Tx } from '@farmx/database';
+import type { DeliveryRates } from '@farmx/infra/delivery';
 import type { WarehouseCoverageReplacedV1, WarehouseUpsertedV1 } from '@farmx/infra/events';
 import type { Cradle } from '@fastify/awilix';
 
@@ -102,9 +103,14 @@ export class DeliveryRatesService {
   /**
    * Rebuilds one warehouse's lanes. With `stamp` (delayed job) it skips when a newer change is
    * queued or the work is already done. A changed lane set gets the next `laneVersion` and goes out
-   * as chunked `logistics.delivery_lanes_changed.v1` events in the same transaction.
+   * as chunked `logistics.delivery_lanes_changed.v1` events in the same transaction. `resend` cuts a
+   * new version even when nothing changed (a service that started listening later gets the lanes).
    */
-  rebuildLanes(warehouseId: string, correlationId: string, stamp?: Date): Promise<LaneRebuild> {
+  rebuildLanes(
+    warehouseId: string,
+    correlationId: string,
+    { stamp, resend = false }: { stamp?: Date; resend?: boolean } = {},
+  ): Promise<LaneRebuild> {
     return this.deps.runInTransaction(async (tx) => {
       const none = {
         warehouseId,
@@ -126,7 +132,7 @@ export class DeliveryRatesService {
       const overrides = await this.repo.laneOverrides(tx, warehouseId);
       const stored = await this.repo.storedLanes(tx, warehouseId);
       const built = buildLanes(w, pins, overrides, settings);
-      const changed = !sameLanes(stored, built.lanes);
+      const changed = resend || !sameLanes(stored, built.lanes);
       let laneVersion = w.laneVersion;
       if (changed) {
         laneVersion += 1;
@@ -161,11 +167,30 @@ export class DeliveryRatesService {
   }
 
   /** Every warehouse, one transaction each (the lanes:rebuild script and the admin button). */
-  async rebuildAllLanes(correlationId: string): Promise<LaneRebuild[]> {
+  async rebuildAllLanes(correlationId: string, resend = false): Promise<LaneRebuild[]> {
     const out: LaneRebuild[] = [];
     for (const id of await this.repo.allWarehouseIds())
-      out.push(await this.rebuildLanes(id, correlationId));
+      out.push(await this.rebuildLanes(id, correlationId, { resend }));
     return out;
+  }
+
+  /** Sends the live rate version again (consumers that have it ignore it). null = none published. */
+  resendRates(correlationId: string): Promise<number | null> {
+    return this.deps.runInTransaction(async (tx) => {
+      const p = await this.repo.livePublish(tx);
+      if (p?.version == null) return null;
+      await emitLogisticsEvent(
+        tx,
+        'logistics.delivery_rates_published.v1',
+        {
+          version: p.version,
+          publishedAt: (p.decidedAt ?? new Date()).toISOString(),
+          rates: { ...(p.snapshot as DeliveryRates), version: p.version },
+        },
+        correlationId,
+      );
+      return p.version;
+    });
   }
 
   // ── PIN centroids (import script) ──
@@ -182,6 +207,11 @@ export class DeliveryRatesService {
       keptAdmin: rows.length - upserted,
       withoutCoordinates: counts.withoutCoordinates,
     };
+  }
+
+  /** The rates in force (the newest approved version); null = none published yet. */
+  async publishedRates(): Promise<DeliveryRates | null> {
+    return ((await this.repo.latestPublished())?.snapshot as DeliveryRates | undefined) ?? null;
   }
 
   warehousesWithoutLocation() {

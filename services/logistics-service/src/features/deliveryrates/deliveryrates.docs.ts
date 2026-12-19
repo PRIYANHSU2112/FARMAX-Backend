@@ -21,6 +21,7 @@ const vehicleType = {
   maxKm: 200,
   coldCapable: false,
   isCourier: false,
+  minDrops: 14,
   status: 'ACTIVE',
   warehouseIds: [],
   version: 0,
@@ -146,7 +147,7 @@ export const deliveryRatesDocs = {
   ),
   createVehicleType: write(
     'Add a delivery vehicle type',
-    `\`code\` is fixed for life (rate cards and costs refer to it); \`warehouseIds\` empty = every warehouse; \`maxKm\` null = any distance. 409 \`VEHICLE_CODE_TAKEN\`. ${DRAFT}`,
+    `\`code\` is fixed for life (rate cards and costs refer to it); \`warehouseIds\` empty = every warehouse; \`maxKm\` null = any distance; \`minDrops\` = drops a route needs to cover the vehicle's day cost (after publishing, dispatch shows a hint on shorter trips; nothing is blocked or charged). 409 \`VEHICLE_CODE_TAKEN\`. ${DRAFT}`,
     { code: 'SMALL_TRUCK', name: 'Small truck (Tata Ace)', maxGrams: 750_000, maxKm: 200 },
     one(vehicleType),
     { status: 201, errors: [403, 409, 422] },
@@ -347,6 +348,13 @@ export const deliveryRatesDocs = {
     { effectiveOn: '2026-12-18', pricePaise: 9_300 },
     one({ id: IDS.checklist, area: 'ALL', effectiveOn: '2026-12-18', pricePaise: 9_300 }),
     { status: 201, errors: [403, 409, 422] },
+  ),
+  updateFuelPrice: write(
+    'Correct a diesel price',
+    `The date cannot change; add another price for another day. No version guard: the last save wins and the audit keeps both prices. ${DRAFT}`,
+    { pricePaise: 9_450 },
+    one({ id: IDS.checklist, area: 'ALL', effectiveOn: '2026-12-18', pricePaise: 9_450 }),
+    { errors: [403, 404, 422] },
   ),
   pincode: read(
     'PIN location',

@@ -429,11 +429,16 @@ export class StockService {
       // D-77 decision 8: one quarantine release path, Super Admin only, never past a quality block.
       if (from === 'QUARANTINED') {
         if (!caller.access.isGlobal('inventory.quarantine_release'))
-          throw new ForbiddenError('Only a Super Admin releases quarantine (inventory.quarantine_release)');
+          throw new ForbiddenError(
+            'Only a Super Admin releases quarantine (inventory.quarantine_release)',
+          );
         if ((await this.mustBatch(input.batchId)).qualityBlocked)
-          throw new ConflictError('Quality has blocked this batch; release it in Quality release first', {
-            details: { reason: 'BATCH_BLOCKED' },
-          });
+          throw new ConflictError(
+            'Quality has blocked this batch; release it in Quality release first',
+            {
+              details: { reason: 'BATCH_BLOCKED' },
+            },
+          );
       }
       return this.qualityMove(caller, input, from, 'AVAILABLE', 'QC_RELEASE', 'quality.released');
     }
@@ -615,10 +620,17 @@ export class StockService {
         input.binId,
       );
       // Checked under the position locks a W14 hold also takes, so a new hold is always seen.
-      if (from === 'QUARANTINED' && (await this.lazy.quarantineRepository.openHoldCount(input.warehouseId, input.batchId, tx)) > 0)
-        throw new ConflictError('This batch is under a quality hold: release it from the hold (W14.08)', {
-          details: { reason: 'RELEASE_VIA_HOLD' },
-        });
+      if (
+        from === 'QUARANTINED' &&
+        (await this.lazy.quarantineRepository.openHoldCount(input.warehouseId, input.batchId, tx)) >
+          0
+      )
+        throw new ConflictError(
+          'This batch is under a quality hold: release it from the hold (W14.08)',
+          {
+            details: { reason: 'RELEASE_VIA_HOLD' },
+          },
+        );
       const col = COLUMN[from as keyof typeof COLUMN];
       const have = positions.reduce((s, p) => s + p[col], 0);
       const want = input.qty ?? have;
@@ -823,7 +835,11 @@ export class StockService {
     const value = await this.adjustmentValue(plan.lines);
     // D-78 C27: the quantity each line had when it was asked for (shown as before → after).
     const now = new Map(
-      (await this.repo.positionsByIds(plan.lines.flatMap((l) => (l.positionId === null ? [] : [l.positionId])))).map((p) => [p.id, p]),
+      (
+        await this.repo.positionsByIds(
+          plan.lines.flatMap((l) => (l.positionId === null ? [] : [l.positionId])),
+        )
+      ).map((p) => [p.id, p]),
     );
     const beforeOf = (l: AdjustmentLine) => {
       const p = l.positionId === null ? undefined : now.get(l.positionId);
@@ -1083,7 +1099,9 @@ export class StockService {
   }
 
   /** D-78 C27: `requester{id,name}` and before / after per line (null on requests made before D-78). */
-  private async adjustmentViews<T extends { requestedBy: string; lines: unknown }>(rows: readonly T[]) {
+  private async adjustmentViews<T extends { requestedBy: string; lines: unknown }>(
+    rows: readonly T[],
+  ) {
     const names = await this.lazy.authClient
       .contacts([...new Set(rows.map((r) => r.requestedBy))])
       .catch(() => new Map<string, { fullName: string }>());

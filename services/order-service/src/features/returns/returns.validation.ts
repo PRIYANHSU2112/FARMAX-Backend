@@ -1,14 +1,11 @@
 import Joi from 'joi';
 
 import { ID, PAGE, REASON, idParams } from '../../middleware/http.js';
-import {
-  CNR_REASONS,
-  CNR_STATUSES,
-  RETURN_REASONS,
-  RETURN_STATUSES,
-} from './returns.types.js';
+import { CNR_REASONS, CNR_STATUSES, RETURN_REASONS, RETURN_STATUSES } from './returns.types.js';
 
-const DAY = Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).message('use YYYY-MM-DD');
+const DAY = Joi.string()
+  .pattern(/^\d{4}-\d{2}-\d{2}$/)
+  .message('use YYYY-MM-DD');
 const VERSION = Joi.number().integer().min(0).required();
 const LINES = Joi.array()
   .items(
@@ -41,7 +38,9 @@ export const returnCreateSchema = {
     orderId: ID.required(),
     shipmentId: ID.required(),
     lines: LINES,
-    reasonCode: Joi.string().valid(...RETURN_REASONS).required(),
+    reasonCode: Joi.string()
+      .valid(...RETURN_REASONS)
+      .required(),
     remarks: Joi.string().trim().max(500),
   }),
 };
@@ -67,6 +66,9 @@ export const returnSettleSchema = {
     mode: Joi.string().valid('REFUND', 'CREDIT_ONLY').required(),
     lines: LINES,
     reason: REASON,
+    waiveCharge: Joi.boolean().description(
+      'D-80: do not take the failed-delivery charge (the reason is recorded)',
+    ),
   }),
 };
 

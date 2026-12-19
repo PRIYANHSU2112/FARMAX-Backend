@@ -22,9 +22,25 @@ const benefit = Joi.object({
   percentBp: Joi.number().integer().allow(null).description('200 = 2 %'),
   amountPaise: Joi.number().integer().allow(null),
   quantity: Joi.number().integer().allow(null),
-  period: Joi.string().valid('NONE', 'QUARTER', 'TIER_YEAR'),
+  period: Joi.string().valid('NONE', 'MONTH', 'QUARTER', 'TIER_YEAR'),
   minOrderPaise: Joi.number().integer().allow(null),
   hoursEarly: Joi.number().integer().allow(null),
+  deliveryMode: Joi.string()
+    .valid('FREE', 'PERCENT', 'FIXED_FEE')
+    .allow(null)
+    .description(
+      'FREE_FREIGHT only (D-80), null = FREE. PERCENT uses percentBp, FIXED_FEE uses amountPaise. `quantity` per `period` full benefits, then afterQuotaPercentBp; no quantity = every order',
+    ),
+  maxWeightGrams: Joi.number().integer().allow(null).description('FREE_FREIGHT: up to this weight'),
+  maxDistanceKm: Joi.number().integer().allow(null).description('FREE_FREIGHT: up to this road km'),
+  coldPercentBp: Joi.number()
+    .integer()
+    .allow(null)
+    .description('FREE_FREIGHT: off the cold-chain part (null = 0, cold is paid in full)'),
+  afterQuotaPercentBp: Joi.number()
+    .integer()
+    .allow(null)
+    .description('FREE_FREIGHT: off the normal part once the allowance is used up'),
   availability: Joi.string()
     .valid('LIVE', 'COMING_SOON')
     .description(
@@ -43,6 +59,11 @@ const GOLD_BENEFITS = [
     period: 'NONE',
     minOrderPaise: null,
     hoursEarly: null,
+    deliveryMode: null,
+    maxWeightGrams: null,
+    maxDistanceKm: null,
+    coldPercentBp: null,
+    afterQuotaPercentBp: null,
     availability: 'LIVE',
   },
   {
@@ -55,16 +76,21 @@ const GOLD_BENEFITS = [
     period: 'QUARTER',
     minOrderPaise: null,
     hoursEarly: null,
+    deliveryMode: null,
+    maxWeightGrams: null,
+    maxDistanceKm: null,
+    coldPercentBp: null,
+    afterQuotaPercentBp: null,
     availability: 'LIVE',
   },
 ];
 
 const usageItem = Joi.object({
-  type: Joi.string().valid('FREE_TELE_CONSULT'),
+  type: Joi.string().valid('FREE_TELE_CONSULT', 'FREE_FREIGHT'),
   quantity: Joi.number().integer(),
   used: Joi.number().integer(),
   remaining: Joi.number().integer(),
-  period: Joi.string().valid('NONE', 'QUARTER', 'TIER_YEAR'),
+  period: Joi.string().valid('NONE', 'MONTH', 'QUARTER', 'TIER_YEAR'),
   resetsOn: Joi.string().allow(null).description('IST date the allowance starts again'),
 }).meta({ className: 'MembershipUsage' });
 
@@ -202,7 +228,20 @@ const PROGRAM_EXAMPLE = {
       name: 'Platinum',
       rank: 2,
       thresholdPaise: 200000000,
-      benefits: [{ type: 'PRIORITY_FULFILMENT', label: 'Priority fulfilment' }],
+      benefits: [
+        { type: 'PRIORITY_FULFILMENT', label: 'Priority fulfilment' },
+        {
+          type: 'FREE_FREIGHT',
+          label: '4 free deliveries a month',
+          deliveryMode: 'FREE',
+          quantity: 4,
+          period: 'MONTH',
+          minOrderPaise: 99900,
+          maxWeightGrams: 50000,
+          coldPercentBp: 2500,
+          afterQuotaPercentBp: 5000,
+        },
+      ],
     },
   ],
 };
@@ -214,7 +253,7 @@ export const MEMBERSHIP_DOCS = {
     tag: MEMBERSHIP_TAG,
     summary: 'My membership (C-16b) and the lapse modal',
     description:
-      'Tier, validity, progress to the next tier on the rolling 12-month **delivered** spend (settled = past the return hold; pending = still in it), benefits, free tele-consult allowance (`usage`) and the lapse warning. `{ status: "NOT_AVAILABLE" }` until the program launches. Benefits are `LIVE` (checkout applies the member price % and free freight, vet bookings use the free consults, warehouse picks priority orders first, CUSTOM is text) or `COMING_SOON` (lab credit, clearance early access).',
+      'Tier, validity, progress to the next tier on the rolling 12-month **delivered** spend (settled = past the return hold; pending = still in it), benefits, free tele-consult and free delivery allowances (`usage`) and the lapse warning. `{ status: "NOT_AVAILABLE" }` until the program launches. Benefits are `LIVE` (checkout applies the member price % and the delivery benefit, vet bookings use the free consults, warehouse picks priority orders first, CUSTOM is text) or `COMING_SOON` (lab credit, clearance early access).',
     auth: AUTH_CUSTOMER,
     rateLimit: '120 per user per minute',
     success: {

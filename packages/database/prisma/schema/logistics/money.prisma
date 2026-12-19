@@ -18,6 +18,9 @@ model LgxRateCard {
   perTransferDropPaise Int      @default(0)
   /// Deducted per shipper / logger the warehouse marks LOST.
   assetLossPaise       Int      @default(0)
+  /// D-80 P8 waiting at a stop: free minutes per stop, then this much per hour (0 = not paid).
+  waitingFreeMin       Int      @default(20)
+  waitingPerHourPaise  Int      @default(0)
   effectiveFrom        DateTime @db.Date
   /// Exclusive; 9999-12-31 = open-ended. ACTIVE cards of one scope never overlap (EXCLUDE, SQL).
   effectiveUntil       DateTime @db.Date

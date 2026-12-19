@@ -52,8 +52,9 @@ export class DeliveryReadModel<Rates> {
     return n > 0;
   }
 
-  async latestRates(): Promise<Rates | null> {
-    const rows = await this.db.$queryRaw<{ snapshot: Rates }[]>`
+  /** Inside a transaction pass its `tx`: a second connection could starve the pool. */
+  async latestRates(tx?: Tx): Promise<Rates | null> {
+    const rows = await (tx ?? this.db).$queryRaw<{ snapshot: Rates }[]>`
       SELECT "snapshot" FROM ${this.rates} ORDER BY "version" DESC LIMIT 1`;
     return rows[0]?.snapshot ?? null;
   }
@@ -65,8 +66,11 @@ export class DeliveryReadModel<Rates> {
   }
 
   /** Lanes to one PIN (any warehouse). */
-  lanesTo(pinCode: string): Promise<{ warehouseId: string; km: number; deliveryDays: number }[]> {
-    return this.db.$queryRaw<{ warehouseId: string; km: number; deliveryDays: number }[]>`
+  lanesTo(
+    pinCode: string,
+    tx?: Tx,
+  ): Promise<{ warehouseId: string; km: number; deliveryDays: number }[]> {
+    return (tx ?? this.db).$queryRaw<{ warehouseId: string; km: number; deliveryDays: number }[]>`
       SELECT "warehouseId", "roadKm"::float8 AS "km", "deliveryDays"
       FROM ${this.lanes} WHERE "pinCode" = ${pinCode}`;
   }

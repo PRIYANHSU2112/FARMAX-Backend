@@ -48,6 +48,9 @@ export const WAREHOUSE_BINDINGS = [
   'logistics.eligibility_changed.v1',
   'logistics.trip_response.v1',
   'logistics.custody_changed.v1',
+  // D-80 P5: delivery cost per shipment (lowest-cost routing, split screen).
+  'logistics.delivery_rates_published.v1',
+  'logistics.delivery_lanes_changed.v1',
   // D-79 vendor-service: vendor identity (name, GSTIN, contact, status) of the vendor master.
   'vendor.profile_updated.v1',
 ];
@@ -125,6 +128,7 @@ export class EventsRuntime {
         this.cradle.atpEventHandlers,
         this.cradle.dispatchEventHandlers,
         this.cradle.returnsEventHandlers,
+        this.cradle.routingEventHandlers,
       ),
     });
     this.consumer = new RabbitConsumer({

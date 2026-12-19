@@ -127,6 +127,11 @@ export const deliveryRatesRoutes: FastifyPluginAsync = async (app) => {
     { schema: { ...V.fuelBody, ...routeDocs(D.addFuelPrice) }, ...w(MANAGE) },
     async (req, reply) => reply.code(201).send(ok(await s().addFuelPrice(callerOf(req), req.body))),
   );
+  app.patch<Id & Body<{ pricePaise: number }>>(
+    '/fuel-prices/:id',
+    { schema: { ...V.fuelEdit, ...routeDocs(D.updateFuelPrice) }, ...w(MANAGE) },
+    async (req) => ok(await s().updateFuelPrice(callerOf(req), req.params.id, req.body.pricePaise)),
+  );
 
   // PIN locations + lanes
   app.get<{ Params: { pinCode: string } }>(

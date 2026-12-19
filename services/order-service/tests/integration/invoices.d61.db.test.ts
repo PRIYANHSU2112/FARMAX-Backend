@@ -4,7 +4,15 @@ import { extractText, getDocumentProxy } from 'unpdf';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { linesHash } from '../../src/features/invoices/index.js';
-import { cold, confirmedOrder, issue, startInvoiceApp, taxed } from './invoices.fixtures.js';
+import {
+  SELLER_GSTIN,
+  cold,
+  confirmedOrder,
+  gstin,
+  issue,
+  startInvoiceApp,
+  taxed,
+} from './invoices.fixtures.js';
 import { DB_URL, app, call, customer, data, deliver, reason, staff } from './orders.harness.js';
 
 /**
@@ -19,11 +27,26 @@ interface Line {
 const db = () => app.diContainer.resolve('db');
 const invoices = () => app.diContainer.resolve('invoicesService');
 
-const gateOut = (orderId: string, shipmentId: string, lines: Line[], hash = linesHash(lines)) =>
+const gateOut = (
+  orderId: string,
+  shipmentId: string,
+  lines: Line[],
+  hash = linesHash(lines),
+  shipFrom?: object,
+) =>
   call('POST', `/internal/orders/${orderId}/shipments/${shipmentId}/invoice`, {
     internal: true,
-    payload: { lines, linesHash: hash, by: null },
+    payload: { lines, linesHash: hash, by: null, ...(shipFrom === undefined ? {} : { shipFrom }) },
   });
+/** D-80 P7: the same call from a warehouse (the Telangana depot by default). */
+const DEPOT = {
+  warehouseCode: 'TS-01',
+  stateCode: '36',
+  gstin: gstin('36', 'AABCF1234A') as string | null,
+  address: 'Depot road, Khammam, Telangana 507001',
+};
+const gateOutFrom = (orderId: string, shipmentId: string, qty: number, from: object = DEPOT) =>
+  gateOut(orderId, shipmentId, [{ lineNo: 1, qty }], undefined, from);
 
 const shipmentEvent = (
   order: { id: string; orderNo: string },
@@ -127,6 +150,103 @@ describe.skipIf(DB_URL === undefined)('D-61 invoices: dispatch saga, credit note
     expect(same.statusCode).toBe(200);
     expect(data<{ replayed: boolean }>(same).replayed).toBe(true);
     expect(await docs(order.id)).toHaveLength(1);
+  });
+
+  // ── D-80 P7 · each shipment is invoiced from its own warehouse ──
+
+  it('P7: depot + central shipments of one order: own GSTIN, series and tax split; Σ = order', async () => {
+    const order = await confirmedOrder([
+      { variantId: taxed, qty: 7 },
+      { variantId: cold, qty: 1 },
+    ]);
+    const [s1, s2] = [randomUUID(), randomUUID()];
+    // Ten gate-outs at once, half from the depot: every shipment still gets exactly one invoice.
+    const all = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        i % 2 === 0
+          ? gateOutFrom(order.id, s1, 3)
+          : gateOut(order.id, s2, [
+              { lineNo: 1, qty: 4 },
+              { lineNo: 2, qty: 1 },
+            ]),
+      ),
+    );
+    for (const r of all) expect(r.statusCode, r.body).toBe(200);
+    const rows = await docs(order.id);
+    expect(rows).toHaveLength(2);
+    const depot = rows.find((d) => d.shipmentId === s1);
+    const central = rows.find((d) => d.shipmentId === s2);
+    expect(depot).toMatchObject({
+      sellerGstin: DEPOT.gstin,
+      sellerStateCode: '36',
+      supplyType: 'INTER',
+      cgstPaise: 0n,
+      sgstPaise: 0n,
+    });
+    expect(depot?.igstPaise).toBeGreaterThan(0n);
+    expect(depot?.docNo).toMatch(/^[A-Z]{3}36\/\d{4}\/\d{5}$/);
+    expect((depot?.snapshot as { seller: object }).seller).toMatchObject({
+      gstin: DEPOT.gstin,
+      address: DEPOT.address,
+    });
+    expect(central).toMatchObject({
+      sellerGstin: SELLER_GSTIN,
+      supplyType: 'INTRA',
+      igstPaise: 0n,
+    });
+    expect((depot?.grandTotalPaise ?? 0n) + (central?.grandTotalPaise ?? 0n)).toBe(
+      BigInt(order.totalPaise),
+    );
+
+    // A void of the depot invoice: credit note of the same GSTIN, in its own series.
+    await shipmentEvent(order, s1, 'CANCELLED', 9);
+    const [cn] = await creditNotesOf(depot?.id ?? '');
+    expect(cn).toMatchObject({
+      sellerGstin: DEPOT.gstin,
+      supplyType: 'INTER',
+      igstPaise: depot?.igstPaise,
+    });
+    expect(cn?.docNo).toMatch(/^[A-Z]{3}36\//);
+    // Both registrations are in the register, told apart by the last column.
+    const day = new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10);
+    const csv = await call('GET', `/admin/invoices/export.csv?from=${day}&to=${day}`, {
+      user: staff('invoices.view', 'invoices.export'),
+    });
+    const line = csv.body.split('\r\n').find((l) => l.includes(depot?.docNo ?? '-'));
+    expect(line?.endsWith(DEPOT.gstin ?? '-')).toBe(true);
+  });
+
+  it('P7: moved to another warehouse before gate-out → re-issued; after gate-out it stays', async () => {
+    const order = await confirmedOrder([{ variantId: taxed, qty: 2 }]);
+    const s = randomUUID();
+    const first = data<{ docNo: string }>(await gateOut(order.id, s, [{ lineNo: 1, qty: 2 }]));
+    const moved = data<{ docNo: string; voidedDocNo: string; replayed: boolean }>(
+      await gateOutFrom(order.id, s, 2),
+    );
+    expect(moved).toMatchObject({ voidedDocNo: first.docNo, replayed: false });
+    await shipmentEvent(order, s, 'DISPATCHED', 3);
+    const replay = data<{ docNo: string; replayed: boolean }>(
+      await gateOutFrom(order.id, s, 2, { ...DEPOT, stateCode: '37', gstin: SELLER_GSTIN }),
+    );
+    expect(replay).toMatchObject({ docNo: moved.docNo, replayed: true });
+  });
+
+  it('P7: a warehouse of another state without a GSTIN, or with a foreign PAN, cannot invoice', async () => {
+    const order = await confirmedOrder([{ variantId: taxed, qty: 1 }]);
+    const s = randomUUID();
+    for (const bad of [
+      { ...DEPOT, gstin: null },
+      { ...DEPOT, gstin: gstin('36', 'ZZZCF1234A') },
+    ]) {
+      const r = await gateOutFrom(order.id, s, 1, bad);
+      expect(r.statusCode).toBe(409);
+      expect(reason(r)?.reason).toBe('INVOICE_INVALID');
+    }
+    expect(await docs(order.id)).toHaveLength(0);
+    // The home-state warehouse without its own GSTIN ships on the company's.
+    const home = { ...DEPOT, stateCode: '37', gstin: null };
+    expect((await gateOutFrom(order.id, s, 1, home)).statusCode).toBe(200);
+    expect((await docs(order.id))[0]?.sellerGstin).toBe(SELLER_GSTIN);
   });
 
   // ── 2 · Credit notes: financial accuracy ──

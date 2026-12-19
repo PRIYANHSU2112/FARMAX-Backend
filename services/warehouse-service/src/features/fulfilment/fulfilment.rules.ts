@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 
+import type { FallbackStrategy } from '@farmx/infra/routing';
+
 /** Pure fulfilment rules (D-57b): shipment state machine, SLA, distances, KPI maths. No I/O. */
 
 export const SHIPMENT_STATUSES = [
@@ -321,7 +323,7 @@ export interface FulfilmentSettingValues {
   'fulfilment.otpResendCooldownSec': number;
   'fulfilment.otpMaxResends': number;
   'fulfilment.allocationFallback': {
-    strategy: 'NEXT_NEAREST' | 'ALTERNATE_REGIONAL_HUB' | 'NODE_LIST' | 'CENTRAL' | 'HOLD_ORDER';
+    strategy: FallbackStrategy;
     nodeIds: string[];
     centralWarehouseId: string | null;
     allowPartial: boolean;
@@ -389,7 +391,8 @@ export const FULFILMENT_SETTINGS: FulfilmentSettingValues = {
   'fulfilment.otpResendCooldownSec': 60,
   'fulfilment.otpMaxResends': 5,
   'fulfilment.allocationFallback': {
-    strategy: 'NEXT_NEAREST',
+    // D-80 P5: the cheapest warehouse (or set); nearest first until delivery rates are published.
+    strategy: 'LOWEST_COST',
     nodeIds: [],
     centralWarehouseId: null,
     allowPartial: true,
@@ -484,8 +487,9 @@ export const invoiceLinesFrom = <L extends { orderLineNo: number | null }>(
 };
 
 /** What a shipment's invoice bills at gate-out: order line + packed qty. */
-export const invoiceLinesOf = (lines: readonly { orderLineNo: number | null; packedQty: number }[]) =>
-  invoiceLinesFrom(lines, (l) => l.packedQty);
+export const invoiceLinesOf = (
+  lines: readonly { orderLineNo: number | null; packedQty: number }[],
+) => invoiceLinesFrom(lines, (l) => l.packedQty);
 
 /** D-75 invoice at confirmation: order line + planned qty (ordered − cancelled). */
 export const invoiceLinesPlanned = (

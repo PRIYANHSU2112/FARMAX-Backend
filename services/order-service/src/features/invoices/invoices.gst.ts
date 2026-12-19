@@ -55,6 +55,11 @@ export const creditNoteDeadline = (fy: string): Date => {
  * so all shipments of a line add up to the order line EXACTLY (no stored running totals, no
  * drift), whatever the split; units cancelled before dispatch are simply never billed.
  * Freight is billed in full on the first invoice of the order.
+ *
+ * D-80 phase 7: CGST + SGST or IGST follows the state of the warehouse THIS shipment leaves from,
+ * not the split shown at checkout. The total never changes: CGST = SGST = half, IGST = 2 × half
+ * (pricing `gstFor`), and the shares are taken on the half, so a line shipped from two states still
+ * adds up exactly.
  */
 
 const INVOICEABLE = new Set([
@@ -72,6 +77,24 @@ export const cumulative = (amount: bigint, n: number, d: number): bigint =>
 const share = (amount: bigint, before: number, k: number, qty: number): bigint =>
   cumulative(amount, before + k, qty) - cumulative(amount, before, qty);
 
+interface Tax {
+  cgstPaise: bigint;
+  sgstPaise: bigint;
+  igstPaise: bigint;
+}
+const taxOf = (t: Tax) => t.cgstPaise + t.sgstPaise + t.igstPaise;
+
+/** The tax of units `before + 1 … before + k` of an amount taxed as `t`, for this supply type. */
+const taxShare = (t: Tax, intra: boolean, before: number, k: number, qty: number): Tax => {
+  // Odd = an IGST rounded as one amount (orders before D-80): never split, see the issue below.
+  if (taxOf(t) % 2n !== 0n)
+    return { cgstPaise: 0n, sgstPaise: 0n, igstPaise: share(t.igstPaise, before, k, qty) };
+  const half = share(taxOf(t) / 2n, before, k, qty);
+  return intra
+    ? { cgstPaise: half, sgstPaise: half, igstPaise: 0n }
+    : { cgstPaise: 0n, sgstPaise: 0n, igstPaise: 2n * half };
+};
+
 export function buildInvoice(
   facts: InvoiceOrderFacts,
   already: AlreadyInvoiced,
@@ -88,13 +111,19 @@ export function buildInvoice(
     add('seller', 'seller GSTIN, legal name and address must be configured');
   else if (!isValidGstin(seller.gstin)) add('seller.gstin', 'invalid GSTIN (format or checksum)');
   else if (seller.gstin.slice(0, 2) !== seller.stateCode)
-    add('seller.stateCode', 'seller state code does not match the GSTIN');
+    add(
+      'seller.stateCode',
+      `the goods leave from state ${seller.stateCode} but the GSTIN is of ${seller.gstin.slice(0, 2)}; add the GSTIN of that state to the warehouse`,
+    );
+  else if (seller.companyPan !== undefined && seller.gstin.slice(2, 12) !== seller.companyPan)
+    add('seller.gstin', "the warehouse's GSTIN belongs to another PAN than the company's");
   const buyerGstin = facts.billing.gstin;
   if (buyerGstin !== null && !isValidGstin(buyerGstin))
     add('buyer.gstin', 'invalid GSTIN (format or checksum)');
   const pos = facts.billing.placeOfSupply;
   if (STATE_NAMES[pos] === undefined) add('buyer.placeOfSupply', `unknown state code "${pos}"`);
   const supplyType = pos === seller.stateCode ? 'INTRA' : 'INTER';
+  const intra = supplyType === 'INTRA';
 
   // ── Lines ──
   if (shipment.lines.length === 0) add('shipment.lines', 'nothing to invoice');
@@ -116,13 +145,11 @@ export function buildInvoice(
       continue;
     }
     if (!isValidHsn(line.hsnCode)) add(`${path}.hsn`, `invalid HSN "${line.hsnCode}"`);
-    if (supplyType === 'INTRA' ? line.igstPaise !== 0n : line.cgstPaise + line.sgstPaise !== 0n)
+    if (intra && taxOf(line) % 2n !== 0n)
       add(`${path}.tax`, 'order line tax does not match the supply type');
     const gross = share(line.grossPaise, before, req.qty, line.qty);
     const taxable = share(line.taxablePaise, before, req.qty, line.qty);
-    const cgst = share(line.cgstPaise, before, req.qty, line.qty);
-    const sgst = share(line.sgstPaise, before, req.qty, line.qty);
-    const igst = share(line.igstPaise, before, req.qty, line.qty);
+    const tax = taxShare(line, intra, before, req.qty, line.qty);
     lines.push({
       lineNo: lines.length + 1,
       kind: 'GOODS',
@@ -137,10 +164,8 @@ export function buildInvoice(
       discountPaise: gross - taxable,
       taxablePaise: taxable,
       gstRateBp: line.gstRateBp,
-      cgstPaise: cgst,
-      sgstPaise: sgst,
-      igstPaise: igst,
-      totalPaise: taxable + cgst + sgst + igst,
+      ...tax,
+      totalPaise: taxable + taxOf(tax),
     });
   }
 
@@ -148,6 +173,9 @@ export function buildInvoice(
   const f = facts.freight;
   if (f !== null && f.taxablePaise > 0n && !already.freightInvoiced && lines.length > 0) {
     if (!isValidHsn(f.sac)) add('freight.sac', `invalid SAC "${f.sac}"`);
+    if (intra && taxOf(f) % 2n !== 0n)
+      add('freight.tax', 'freight tax does not match the supply type');
+    const tax = taxShare(f, intra, 0, 1, 1);
     lines.push({
       lineNo: lines.length + 1,
       kind: 'FREIGHT',
@@ -162,10 +190,8 @@ export function buildInvoice(
       discountPaise: 0n,
       taxablePaise: f.taxablePaise,
       gstRateBp: f.gstRateBp,
-      cgstPaise: f.cgstPaise,
-      sgstPaise: f.sgstPaise,
-      igstPaise: f.igstPaise,
-      totalPaise: f.taxablePaise + f.cgstPaise + f.sgstPaise + f.igstPaise,
+      ...tax,
+      totalPaise: f.taxablePaise + taxOf(tax),
     });
   }
 

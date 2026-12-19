@@ -549,58 +549,58 @@ model WmsHold {
 }
 
 model WmsException {
-  id               String             @id @default(uuid(7)) @db.Uuid
+  id                 String             @id @default(uuid(7)) @db.Uuid
   /// EX-YYMM-####
-  exNo             String             @unique @db.VarChar(20)
-  type             WmsExceptionType
-  cause            WmsExceptionCause?
-  severity         WmsSeverity        @default(MEDIUM)
-  status           WmsExceptionStatus @default(OPEN)
-  orderId          String?            @db.Uuid
-  shipmentId       String?            @db.Uuid
-  warehouseId      String             @db.Uuid
-  variantId        String?            @db.Uuid
-  batchId          String?            @db.Uuid
-  requiredQty      Int                @default(0)
-  availableQty     Int                @default(0)
-  impactedQty      Int                @default(0)
-  impactedKg       Decimal            @default(0) @db.Decimal(12, 3)
-  reportedLocation String?            @db.VarChar(60)
+  exNo               String             @unique @db.VarChar(20)
+  type               WmsExceptionType
+  cause              WmsExceptionCause?
+  severity           WmsSeverity        @default(MEDIUM)
+  status             WmsExceptionStatus @default(OPEN)
+  orderId            String?            @db.Uuid
+  shipmentId         String?            @db.Uuid
+  warehouseId        String             @db.Uuid
+  variantId          String?            @db.Uuid
+  batchId            String?            @db.Uuid
+  requiredQty        Int                @default(0)
+  availableQty       Int                @default(0)
+  impactedQty        Int                @default(0)
+  impactedKg         Decimal            @default(0) @db.Decimal(12, 3)
+  reportedLocation   String?            @db.VarChar(60)
   /// D-74: bin exceptions (BIN_*) — the bin is blocked for allocation while one is open.
-  binId            String?            @db.Uuid
-  expectedRef      String?            @db.VarChar(60)
+  binId              String?            @db.Uuid
+  expectedRef        String?            @db.VarChar(60)
   /// D-75 06.16: what was scanned instead of `expectedRef`, and evidence photos (media keys).
-  scannedRef       String?            @db.VarChar(60)
-  evidenceKeys     String[]           @default([])
-  title            String             @db.VarChar(200)
-  diagnostic       Json               @default("{}")
-  proposal         Json               @default("{}")
-  resolution       Json?
-  slaDueAt         DateTime?
-  reportedBy       String?            @db.Uuid
-  assignedTo       String?            @db.Uuid
-  resolvedBy       String?            @db.Uuid
-  resolvedAt       DateTime?
+  scannedRef         String?            @db.VarChar(60)
+  evidenceKeys       String[]           @default([])
+  title              String             @db.VarChar(200)
+  diagnostic         Json               @default("{}")
+  proposal           Json               @default("{}")
+  resolution         Json?
+  slaDueAt           DateTime?
+  reportedBy         String?            @db.Uuid
+  assignedTo         String?            @db.Uuid
+  resolvedBy         String?            @db.Uuid
+  resolvedAt         DateTime?
   /// One open exception per dedupe key (job-raised exceptions never duplicate).
-  dedupeKey        String?            @db.VarChar(120)
+  dedupeKey          String?            @db.VarChar(120)
   /// D-77 W15/W19: vendor-level flags (ownership, settlement discrepancies).
-  vendorId         String?            @db.Uuid
+  vendorId           String?            @db.Uuid
   /// D-77 W15.04 investigation.
-  rootCauseCode    String?            @db.VarChar(40)
-  correctiveAction String?            @db.VarChar(1000)
+  rootCauseCode      String?            @db.VarChar(40)
+  correctiveAction   String?            @db.VarChar(1000)
   inventoryImpactQty Int?
-  costImpactPaise  BigInt?
-  investigatedBy   String?            @db.Uuid
-  investigatedAt   DateTime?
+  costImpactPaise    BigInt?
+  investigatedBy     String?            @db.Uuid
+  investigatedAt     DateTime?
   /// D-77 W15.05 approval (approver ≠ raiser / investigator).
-  approvedBy       String?            @db.Uuid
-  approvedAt       DateTime?
+  approvedBy         String?            @db.Uuid
+  approvedAt         DateTime?
   /// D-77 escalation (manual or the SLA job): 0 = none.
-  escalationLevel  Int                @default(0)
-  escalatedAt      DateTime?
-  version          Int                @default(0)
-  createdAt        DateTime           @default(now())
-  updatedAt        DateTime           @updatedAt
+  escalationLevel    Int                @default(0)
+  escalatedAt        DateTime?
+  version            Int                @default(0)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
 
   @@index([warehouseId, status, type, slaDueAt])
   @@index([orderId])
@@ -614,9 +614,9 @@ model WmsException {
 
 /// D-77 W15: records an exception is about (transfer, return, RTV, sample, COA, invoice, …).
 model WmsExceptionLink {
-  exceptionId String @db.Uuid
-  refType     String @db.VarChar(30)
-  refId       String @db.VarChar(60)
+  exceptionId String  @db.Uuid
+  refType     String  @db.VarChar(30)
+  refId       String  @db.VarChar(60)
   label       String? @db.VarChar(120)
 
   @@id([exceptionId, refType, refId])

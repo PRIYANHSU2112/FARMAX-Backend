@@ -11,7 +11,11 @@ const pkg = Joi.object({
   boxNo: Joi.number().integer().example(1),
   code: Joi.string().example('SHP-2612-0042-01'),
   packageType: Joi.string().example('PALLET'),
-  material: Joi.object({ id: Joi.string(), code: Joi.string().example('PAL-RATED'), name: Joi.string() }).allow(null),
+  material: Joi.object({
+    id: Joi.string(),
+    code: Joi.string().example('PAL-RATED'),
+    name: Joi.string(),
+  }).allow(null),
   lengthCm: Joi.number().allow(null).example(120),
   widthCm: Joi.number().allow(null).example(80),
   heightCm: Joi.number().allow(null).example(75),
@@ -25,7 +29,9 @@ const pkg = Joi.object({
   tempMinC: Joi.number().allow(null),
   tempMaxC: Joi.number().allow(null),
   status: Joi.string().valid('OPEN', 'VERIFIED', 'ISSUE'),
-  checks: Joi.array().items(Joi.object({ key: Joi.string(), passed: Joi.boolean() })).allow(null),
+  checks: Joi.array()
+    .items(Joi.object({ key: Joi.string(), passed: Joi.boolean() }))
+    .allow(null),
   photoKeys: Joi.array().items(Joi.string()),
   issueNote: Joi.string().allow(null),
   note: Joi.string().allow(null),
@@ -36,7 +42,12 @@ const pkg = Joi.object({
 });
 const packing = Joi.object({
   shipment: any.description('FEFO header + packer + qcPassedAt'),
-  station: Joi.object({ id: Joi.string(), code: Joi.string().example('P-01'), name: Joi.string(), coldCapable: Joi.boolean() }).allow(null),
+  station: Joi.object({
+    id: Joi.string(),
+    code: Joi.string().example('P-01'),
+    name: Joi.string(),
+    coldCapable: Joi.boolean(),
+  }).allow(null),
   lines: Joi.array().items(
     Joi.object({
       allocationId: Joi.string(),
@@ -52,10 +63,31 @@ const packing = Joi.object({
     }).unknown(true),
   ),
   packages: Joi.array().items(pkg),
-  totals: Joi.object({ picked: Joi.number(), scanned: Joi.number(), packages: Joi.number(), verified: Joi.number(), netKg: Joi.number(), grossKg: Joi.number() }),
-  checks: Joi.array().items(Joi.object({ key: Joi.string().example('SEAL_CONDITION'), label: Joi.string() })),
-  readiness: Joi.object({ allScanned: Joi.boolean(), allVerified: Joi.boolean(), canComplete: Joi.boolean(), blockers: Joi.array().items(Joi.string()) }),
-  history: Joi.array().items(Joi.object({ at: Joi.string(), action: Joi.string().example('PACKAGE_VERIFIED'), note: Joi.string().allow(null), by: who })),
+  totals: Joi.object({
+    picked: Joi.number(),
+    scanned: Joi.number(),
+    packages: Joi.number(),
+    verified: Joi.number(),
+    netKg: Joi.number(),
+    grossKg: Joi.number(),
+  }),
+  checks: Joi.array().items(
+    Joi.object({ key: Joi.string().example('SEAL_CONDITION'), label: Joi.string() }),
+  ),
+  readiness: Joi.object({
+    allScanned: Joi.boolean(),
+    allVerified: Joi.boolean(),
+    canComplete: Joi.boolean(),
+    blockers: Joi.array().items(Joi.string()),
+  }),
+  history: Joi.array().items(
+    Joi.object({
+      at: Joi.string(),
+      action: Joi.string().example('PACKAGE_VERIFIED'),
+      note: Joi.string().allow(null),
+      by: who,
+    }),
+  ),
 });
 const station = Joi.object({
   id: Joi.string(),
@@ -80,7 +112,14 @@ const material = Joi.object({
   maxKg: Joi.number().allow(null).example(250),
   tareKg: Joi.number().allow(null).example(5),
   coldCapable: Joi.boolean(),
-  kit: Joi.array().items(Joi.object({ materialId: Joi.string(), code: Joi.string().allow(null), name: Joi.string().allow(null), qty: Joi.number().integer() })),
+  kit: Joi.array().items(
+    Joi.object({
+      materialId: Joi.string(),
+      code: Joi.string().allow(null),
+      name: Joi.string().allow(null),
+      qty: Joi.number().integer(),
+    }),
+  ),
   uom: Joi.string().example('EA'),
   note: Joi.string().allow(null),
   active: Joi.boolean(),
@@ -98,13 +137,23 @@ const stockRow = Joi.object({
   reorderQty: Joi.number().integer(),
   status: Joi.string().valid('IN_STOCK', 'LOW', 'OUT', 'NEGATIVE'),
   suggestedQty: Joi.number().integer().example(22),
-  openRequest: Joi.object({ id: Joi.string(), requestNo: Joi.string(), status: Joi.string(), qty: Joi.number().integer() }).allow(null),
+  openRequest: Joi.object({
+    id: Joi.string(),
+    requestNo: Joi.string(),
+    status: Joi.string(),
+    qty: Joi.number().integer(),
+  }).allow(null),
 });
 const request = Joi.object({
   id: Joi.string(),
   requestNo: Joi.string().example('RQ-2612-0003'),
   warehouseId: Joi.string(),
-  material: Joi.object({ id: Joi.string(), code: Joi.string().allow(null), name: Joi.string().allow(null), uom: Joi.string().allow(null) }),
+  material: Joi.object({
+    id: Joi.string(),
+    code: Joi.string().allow(null),
+    name: Joi.string().allow(null),
+    uom: Joi.string().allow(null),
+  }),
   qty: Joi.number().integer().example(20),
   receivedQty: Joi.number().integer().allow(null),
   status: Joi.string().valid('OPEN', 'APPROVED', 'REJECTED', 'RECEIVED', 'CANCELLED'),
@@ -119,7 +168,13 @@ const request = Joi.object({
   createdAt: Joi.string(),
 });
 const plan = Joi.object({
-  material: Joi.object({ id: Joi.string(), code: Joi.string(), name: Joi.string(), packageType: Joi.string().allow(null), note: Joi.string().allow(null) }),
+  material: Joi.object({
+    id: Joi.string(),
+    code: Joi.string(),
+    name: Joi.string(),
+    packageType: Joi.string().allow(null),
+    note: Joi.string().allow(null),
+  }),
   packageCount: Joi.number().integer().example(2),
   netKgPerPackage: Joi.number().example(200),
   estGrossKgPerPackage: Joi.number().allow(null).example(205),
@@ -130,17 +185,20 @@ const plan = Joi.object({
 });
 const page = Joi.object({ nextCursor: Joi.string().allow(null), limit: Joi.number().integer() });
 
-const SCOPE = '`warehouseId` limits to one warehouse (404 outside scope); without it, every warehouse in scope.';
+const SCOPE =
+  '`warehouseId` limits to one warehouse (404 outside scope); without it, every warehouse in scope.';
 const VERSIONED = 'Send `expectedVersion` (409 VERSION_CONFLICT when it moved).';
 const STATE = 'The shipment must be PACKING (409 INVALID_STATE).';
 
 /** D-75 packing (06.06–06.40): pack scan, packages, verify, complete, cartonisation, consumables. */
 export const packingDocs = (aud: 'panel' | 'admin') => {
-  const d = (s: string, p: string, o: Parameters<typeof wmsDoc>[4] = {}) => wmsDoc(aud, PACKING_AREA, s, p, o);
+  const d = (s: string, p: string, o: Parameters<typeof wmsDoc>[4] = {}) =>
+    wmsDoc(aud, PACKING_AREA, s, p, o);
   return {
     view: d('06.07 pack order', 'fulfilment.view', {
       data: packing,
-      description: 'The pack screen: picked vs pack-scanned units per lot (batch, expiry), packages with their checks, station, totals, readiness (`blockers`) and the verification history (06.36).',
+      description:
+        'The pack screen: picked vs pack-scanned units per lot (batch, expiry), packages with their checks, station, totals, readiness (`blockers`) and the verification history (06.36).',
     }),
     scan: d('06.34 scan picked units', 'fulfilment.manage', {
       data: Joi.object({
@@ -159,7 +217,10 @@ export const packingDocs = (aud: 'panel' | 'admin') => {
       data: packing,
       errors: [404, 409, 422],
       description: `Replaces the OPEN packages (VERIFIED / ISSUE ones stay; box numbers continue after them). \`materialId\` = an active CONTAINER (type, size and kit come from it). Cold boxes: \`shipperTag\` + \`loggerSerial\` must be registered assets of this warehouse, free, the logger calibrated (422 ASSET_* / LOGGER_CALIBRATION_EXPIRED, 409 ASSET_NOT_AVAILABLE); they are bound to the shipment now. 422 INCOMPATIBLE_TEMPERATURE_CLASSES / HAZ_SEGREGATION as in the old pack. At most 200 packages. ${STATE}`,
-      requestExample: { stationId: '019a0000-0000-7000-8000-0000000000c1', packages: [{ materialId: '019a0000-0000-7000-8000-0000000000d1', count: 2, grossKg: 205 }] },
+      requestExample: {
+        stationId: '019a0000-0000-7000-8000-0000000000c1',
+        packages: [{ materialId: '019a0000-0000-7000-8000-0000000000d1', count: 2, grossKg: 205 }],
+      },
     }),
     verify: d('06.09 verify a package', 'fulfilment.manage', {
       data: packing,
@@ -197,21 +258,32 @@ export const packingDocs = (aud: 'panel' | 'admin') => {
         recommended: plan.allow(null),
         alternatives: Joi.array().items(plan),
         requirements: Joi.array().items(
-          Joi.object({ materialId: Joi.string(), code: Joi.string().allow(null), name: Joi.string(), required: Joi.number().integer(), available: Joi.number().integer(), minStock: Joi.number().integer(), after: Joi.number().integer() }),
+          Joi.object({
+            materialId: Joi.string(),
+            code: Joi.string().allow(null),
+            name: Joi.string(),
+            required: Joi.number().integer(),
+            available: Joi.number().integer(),
+            minStock: Joi.number().integer(),
+            after: Joi.number().integer(),
+          }),
         ),
         warnings: Joi.array().items(Joi.string().example('Pallet wrap below minimum stock')),
       }),
-      description: 'Active containers that suit the shipment (cold → cold-capable only; otherwise plain ones): fewest packages for the net weight, then least spare load. Dimensional weight = L × W × H ÷ `fulfilment.carrierDivisor` (5000 cm³/kg). Requirements = containers + their kits against the stock now.',
+      description:
+        'Active containers that suit the shipment (cold → cold-capable only; otherwise plain ones): fewest packages for the net weight, then least spare load. Dimensional weight = L × W × H ÷ `fulfilment.carrierDivisor` (5000 cm³/kg). Requirements = containers + their kits against the stock now.',
     }),
     cartonApply: d('06.31 save the packing plan', 'fulfilment.manage', {
       data: packing,
       errors: [404, 409, 422],
-      description: 'Saves `packageCount` × the container (default: the recommendation) as the OPEN packages, net weight split evenly — same rules as PUT packages.',
+      description:
+        'Saves `packageCount` × the container (default: the recommendation) as the OPEN packages, net weight split evenly — same rules as PUT packages.',
       requestExample: { packageCount: 2, grossKg: 205 },
     }),
     deliveryNote: d('05.04 delivery note (PDF)', 'fulfilment.view', {
       errors: [404],
-      description: 'A4 PDF: one row per lot shipped (batch, expiry, qty), packages, seals, invoice number. Rendered outside any transaction.',
+      description:
+        'A4 PDF: one row per lot shipped (batch, expiry, qty), packages, seals, invoice number. Rendered outside any transaction.',
     }),
     stations: d('06.07 packing stations', 'fulfilment.view', {
       data: Joi.object({ items: Joi.array().items(station) }),
@@ -222,7 +294,12 @@ export const packingDocs = (aud: 'panel' | 'admin') => {
       data: station,
       errors: [409, 422],
       description: 'Code unique per warehouse (409).',
-      requestExample: { warehouseId: '019a0000-0000-7000-8000-0000000000aa', code: 'P-01', name: 'Station P-01', coldCapable: false },
+      requestExample: {
+        warehouseId: '019a0000-0000-7000-8000-0000000000aa',
+        code: 'P-01',
+        name: 'Station P-01',
+        coldCapable: false,
+      },
     }),
     stationPatch: d('06.07 change a packing station', 'warehouse.configure', {
       data: station,
@@ -232,14 +309,27 @@ export const packingDocs = (aud: 'panel' | 'admin') => {
     }),
     materials: d('06.31 packing materials', 'fulfilment.view', {
       data: Joi.object({ items: Joi.array().items(material) }),
-      description: 'One master for every warehouse: containers (become packages; size, rated load, own weight, cold-capable, kit of consumables per package) and consumables.',
+      description:
+        'One master for every warehouse: containers (become packages; size, rated load, own weight, cold-capable, kit of consumables per package) and consumables.',
     }),
     materialCreate: d('06.31 add a packing material', 'warehouse.configure', {
       status: 201,
       data: material,
       errors: [409, 422],
-      description: 'Changing the master needs `warehouse.configure` held for all warehouses (403). A container needs `packageType`; a kit lists consumables only (422 KIT_INVALID). Code unique (409).',
-      requestExample: { code: 'PAL-RATED', name: 'Rated pallet', kind: 'CONTAINER', packageType: 'PALLET', lengthCm: 120, widthCm: 80, heightCm: 75, maxKg: 250, tareKg: 5, kit: [{ materialId: '019a0000-0000-7000-8000-0000000000e1', qty: 1 }] },
+      description:
+        'Changing the master needs `warehouse.configure` held for all warehouses (403). A container needs `packageType`; a kit lists consumables only (422 KIT_INVALID). Code unique (409).',
+      requestExample: {
+        code: 'PAL-RATED',
+        name: 'Rated pallet',
+        kind: 'CONTAINER',
+        packageType: 'PALLET',
+        lengthCm: 120,
+        widthCm: 80,
+        heightCm: 75,
+        maxKg: 250,
+        tareKg: 5,
+        kit: [{ materialId: '019a0000-0000-7000-8000-0000000000e1', qty: 1 }],
+      },
     }),
     materialPatch: d('06.31 change a packing material', 'warehouse.configure', {
       data: material,
@@ -249,13 +339,25 @@ export const packingDocs = (aud: 'panel' | 'admin') => {
     }),
     stock: d('06.32 packing material stock', 'fulfilment.view', {
       data: Joi.object({ warehouseId: Joi.string(), items: Joi.array().items(stockRow) }),
-      description: 'Every active material at one warehouse: on hand (below zero when packing used more than was booked in), minimum, status IN_STOCK / LOW / OUT / NEGATIVE, suggested restock quantity and the live request.',
+      description:
+        'Every active material at one warehouse: on hand (below zero when packing used more than was booked in), minimum, status IN_STOCK / LOW / OUT / NEGATIVE, suggested restock quantity and the live request.',
     }),
     stockLimits: d('06.32 set minimum / reorder quantity', 'warehouse.configure', {
-      data: Joi.object({ materialId: Joi.string(), warehouseId: Joi.string(), onHand: Joi.number().integer(), minStock: Joi.number().integer(), reorderQty: Joi.number().integer(), status: Joi.string() }),
+      data: Joi.object({
+        materialId: Joi.string(),
+        warehouseId: Joi.string(),
+        onHand: Joi.number().integer(),
+        minStock: Joi.number().integer(),
+        reorderQty: Joi.number().integer(),
+        status: Joi.string(),
+      }),
       errors: [404, 422],
       description: 'Per warehouse. The PACK_MATERIAL alert fires at or below the minimum.',
-      requestExample: { warehouseId: '019a0000-0000-7000-8000-0000000000aa', minStock: 20, reorderQty: 40 },
+      requestExample: {
+        warehouseId: '019a0000-0000-7000-8000-0000000000aa',
+        minStock: 20,
+        reorderQty: 40,
+      },
     }),
     requests: d('06.33 restock requests', 'fulfilment.view', {
       paginated: true,
@@ -267,8 +369,13 @@ export const packingDocs = (aud: 'panel' | 'admin') => {
       status: 201,
       data: request,
       errors: [409, 422],
-      description: 'One live (OPEN / APPROVED) request per material and warehouse (409 RESTOCK_OPEN with its number).',
-      requestExample: { warehouseId: '019a0000-0000-7000-8000-0000000000aa', materialId: '019a0000-0000-7000-8000-0000000000e1', qty: 20 },
+      description:
+        'One live (OPEN / APPROVED) request per material and warehouse (409 RESTOCK_OPEN with its number).',
+      requestExample: {
+        warehouseId: '019a0000-0000-7000-8000-0000000000aa',
+        materialId: '019a0000-0000-7000-8000-0000000000e1',
+        qty: 20,
+      },
     }),
     requestApprove: d('06.33 approve a restock', 'fulfilment.supervise', {
       data: request,

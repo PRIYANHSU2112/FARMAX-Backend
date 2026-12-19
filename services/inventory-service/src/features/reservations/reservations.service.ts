@@ -8,6 +8,7 @@ import {
   type OrderStockReleaseV1,
   type ShipmentDispatchedV1,
 } from '@farmx/infra/events';
+import { billableGrams, cheapestShipment } from '@farmx/infra/delivery';
 import { type RoutingDecision, evaluateRouting } from '@farmx/infra/routing';
 import type { Cradle } from '@fastify/awilix';
 
@@ -16,6 +17,12 @@ import { requestHash } from '../../middleware/http.js';
 import type { Actor } from '../audit/index.js';
 import { type StockMove, byLockOrder } from '../stock/index.js';
 import { type AllocationPlan, planAllocation } from './reservations.allocation.js';
+import {
+  type PlannedShipment,
+  type ShipmentCostFn,
+  planLowestCost,
+  shipmentsOf,
+} from './reservations.sourcing.js';
 import type {
   AvailabilityCheckInput,
   ReservationListQuery,
@@ -32,6 +39,7 @@ type Deps = Pick<
   | 'stockService'
   | 'warehousesService'
   | 'projectionsService'
+  | 'deliveryCostRepository'
   | 'settingsService'
   | 'auditService'
   | 'ordersClient'
@@ -51,6 +59,8 @@ export interface EventContext {
   causationId?: string;
 }
 
+/** An order ships from at most this many warehouses when the plan is chosen by cost. */
+const MAX_SPLIT = 3;
 const EXPIRY_BATCH = 200;
 const EXPIRY_MAX_BATCHES = 10;
 const ORPHAN_AGE_MS = 60 * 60_000;
@@ -127,6 +137,7 @@ export class ReservationsService {
             pinCode: input.pinCode,
             expiresAt: new Date(Date.now() + ttlSeconds * 1000),
             lines: plan.allocations,
+            plannedShipments: plan.shipments,
           });
           if (!created.ok)
             throw created.conflict === 'IDEMPOTENCY_KEY' ? new KeyTaken() : new OrderRefTaken();
@@ -175,6 +186,7 @@ export class ReservationsService {
           fulfillable: true,
           split: plan.split,
           allocations: plan.allocations,
+          shipments: plan.shipments,
           shortfall: [],
           routing: trace,
         }
@@ -182,6 +194,7 @@ export class ReservationsService {
           fulfillable: false,
           split: false,
           allocations: [],
+          shipments: [],
           shortfall: plan.shortfall,
           routing: trace,
         };
@@ -671,26 +684,29 @@ export class ReservationsService {
     allowSplit: boolean,
     routing?: ReserveInput['routing'],
     sellerStateCode?: string,
-  ): Promise<AllocationPlan & { routing?: RoutingDecision }> {
-    const [variants, serving, snapshot] = await Promise.all([
+  ): Promise<AllocationPlan & { routing?: RoutingDecision; shipments: PlannedShipment[] }> {
+    const [variants, serving, published, rates, lanes] = await Promise.all([
       this.deps.projectionsService.requireActive(
         lines.map((l) => l.variantId),
         (i) => `body.lines[${String(i)}].variantId`,
       ),
       this.deps.warehousesService.candidatesForPin(pinCode),
       this.deps.settingsService.routingSnapshot(),
+      this.deps.deliveryCostRepository.latestRates(),
+      this.deps.deliveryCostRepository.lanesTo(pinCode),
     ]);
     if (serving.length === 0)
       throw new ConflictError('No warehouse serves this PIN code', {
         details: { reason: 'NOT_SERVICEABLE', pinCode },
       });
-    // D-80: GST was quoted for one seller state; only its warehouses may ship (until phase 7).
+    // D-80 phase 7: a shipment is invoiced from its warehouse's state, so a warehouse without its
+    // own GSTIN may ship only from the state of the company GSTIN (`sellerStateCode`).
     const coverage =
       sellerStateCode === undefined
         ? serving
-        : serving.filter((c) => c.stateCode === sellerStateCode);
+        : serving.filter((c) => c.gstin !== null || c.stateCode === sellerStateCode);
     if (coverage.length === 0)
-      throw new ConflictError('No warehouse in the quoted seller state serves this PIN code', {
+      throw new ConflictError('No warehouse with a GSTIN for its state serves this PIN code', {
         details: { reason: 'SELLER_STATE_CHANGED', pinCode, sellerStateCode },
       });
     const sellable = await this.deps.stockService.sellableMap(
@@ -698,10 +714,43 @@ export class ReservationsService {
       lines.map((l) => l.variantId),
     );
     const at = (w: string, v: string) => sellable.get(`${w}|${v}`) ?? 0;
-    // D-57b W3.12: routing rules reorder the PIN's warehouses (coverage order otherwise).
+    const isCold = (v: string) => variants.get(v)?.coldChain ?? false;
+    const laneOf = new Map(
+      lanes.map((l) => [l.warehouseId, { km: l.km, days: l.deliveryDays }] as const),
+    );
+    // FarmX's cost of one shipment; null until rates are published and the lane is known.
+    const cost: ShipmentCostFn = (warehouseId, group, items) => {
+      const lane = laneOf.get(warehouseId);
+      if (rates === null || lane === undefined) return null;
+      const billable = billableGrams(
+        items.map((i) => {
+          const v = variants.get(i.variantId);
+          return {
+            qty: i.qty,
+            grams: v?.weightGrams ?? null,
+            lengthMm: v?.lengthMm ?? null,
+            widthMm: v?.widthMm ?? null,
+            heightMm: v?.heightMm ?? null,
+            cold: group === 'COLD',
+            rootCategoryId: v?.rootCategoryId ?? null,
+          };
+        }),
+        rates.settings,
+      );
+      const { grams } = group === 'COLD' ? billable.cold : billable.normal;
+      return cheapestShipment(rates, warehouseId, lane.km, grams, group)?.costPaise ?? null;
+    };
+    // D-57b W3.12: routing rules reorder the PIN's warehouses. D-80 P5: without an admin choice the
+    // cheapest plan wins once rates are published (coverage order before that).
+    const snapshot = published ?? {
+      rules: [],
+      throttles: [],
+      fallback: { strategy: 'LOWEST_COST' as const, nodeIds: [], centralWarehouseId: null },
+    };
+    const byCost = snapshot.fallback.strategy === 'LOWEST_COST' && rates !== null;
     let candidates = coverage;
     let decision: RoutingDecision | undefined;
-    if (snapshot !== null && snapshot.rules.length > 0) {
+    if (snapshot.rules.length > 0 || byCost) {
       const facts = lines.map((l) => variants.get(l.variantId));
       decision = evaluateRouting(
         snapshot.rules,
@@ -737,6 +786,7 @@ export class ReservationsService {
           stockUnits: lines.reduce((n, l) => n + at(c.warehouseId, l.variantId), 0),
           equipment: [],
           dispatchWithinHours: null,
+          costPaise: this.wholeOrderCost(c.warehouseId, lines, isCold, cost),
         })),
       );
       const rank = new Map(decision.ordered.map((id, i) => [id, i]));
@@ -745,18 +795,62 @@ export class ReservationsService {
           (rank.get(a.warehouseId) ?? 1_000 + coverage.indexOf(a)) -
           (rank.get(b.warehouseId) ?? 1_000 + coverage.indexOf(b)),
       );
+      // Sourcing by cost never uses a paused or over-cap warehouse, not even as the last resort.
+      if (decision.cheapestOf.length > 0 || (decision.fallbackUsed && byCost))
+        candidates = candidates.filter((c) => rank.has(c.warehouseId));
     }
-    const plan = planAllocation(
-      lines.map((l) => ({
-        variantId: l.variantId,
-        qty: l.qty,
-        coldChain: variants.get(l.variantId)?.coldChain ?? false,
-      })),
-      candidates,
-      at,
-      allowSplit,
+    const wanted = lines.map((l) => ({
+      variantId: l.variantId,
+      qty: l.qty,
+      coldChain: isCold(l.variantId),
+    }));
+    const pool = new Set(decision?.cheapestOf);
+    const cheapest =
+      rates === null || pool.size === 0
+        ? null
+        : planLowestCost(
+            wanted,
+            coverage.flatMap((c) => {
+              const lane = laneOf.get(c.warehouseId);
+              return lane === undefined || !pool.has(c.warehouseId)
+                ? []
+                : [{ warehouseId: c.warehouseId, hasColdChain: c.hasColdChain, ...lane }];
+            }),
+            at,
+            cost,
+            {
+              handlingPaise: rates.settings.handlingPaise,
+              latePenaltyPaise: rates.settings.latePenaltyPaise,
+              maxWarehouses: allowSplit ? MAX_SPLIT : 1,
+            },
+          );
+    const plan: AllocationPlan =
+      cheapest === null
+        ? planAllocation(wanted, candidates, at, allowSplit)
+        : {
+            ok: true,
+            allocations: cheapest,
+            split: new Set(cheapest.map((a) => a.warehouseId)).size > 1,
+          };
+    return {
+      ...plan,
+      shipments: plan.ok ? shipmentsOf(plan.allocations, isCold, (w) => laneOf.get(w), cost) : [],
+      ...(decision === undefined ? {} : { routing: decision }),
+    };
+  }
+
+  /** FarmX's cost of sending the whole order from one warehouse (routing rank); null = unknown. */
+  private wholeOrderCost(
+    warehouseId: string,
+    lines: readonly ReserveLineInput[],
+    isCold: (variantId: string) => boolean,
+    cost: ShipmentCostFn,
+  ): number | null {
+    const whole = lines.map((l) => ({ warehouseId, variantId: l.variantId, qty: l.qty }));
+    return shipmentsOf(whole, isCold, () => undefined, cost).reduce<number | null>(
+      (sum, s) => (sum === null || s.costPaise === null ? null : sum + s.costPaise),
+      0,
     );
-    return decision === undefined ? plan : { ...plan, routing: decision };
   }
 
   /** The reservation an order event refers to (by id, else the newest for that order), locked. */

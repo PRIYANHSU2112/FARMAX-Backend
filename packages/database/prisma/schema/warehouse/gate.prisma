@@ -532,44 +532,44 @@ model WmsGateEvent {
 
 /// Vendor advance shipping notice (W5.12). One ASN may become several shipments (one per truck).
 model WmsAsn {
-  id                String       @id @default(uuid(7)) @db.Uuid
-  vendorAsnRef      String       @db.VarChar(40)
-  warehouseId       String       @db.Uuid
-  vendorId          String       @db.Uuid
-  vendorName        String?      @db.VarChar(120)
-  restockRequestId  String?      @db.Uuid
-  restockRequestNo  String?      @db.VarChar(20)
-  vehicleRegNo      String?      @db.VarChar(16)
-  etaAt             DateTime
-  expectedUnits     Int          @default(0)
-  declaredNetKg     Decimal?     @db.Decimal(12, 2)
-  dockBookingId     String?      @db.Uuid
+  id                    String       @id @default(uuid(7)) @db.Uuid
+  vendorAsnRef          String       @db.VarChar(40)
+  warehouseId           String       @db.Uuid
+  vendorId              String       @db.Uuid
+  vendorName            String?      @db.VarChar(120)
+  restockRequestId      String?      @db.Uuid
+  restockRequestNo      String?      @db.VarChar(20)
+  vehicleRegNo          String?      @db.VarChar(16)
+  etaAt                 DateTime
+  expectedUnits         Int          @default(0)
+  declaredNetKg         Decimal?     @db.Decimal(12, 2)
+  dockBookingId         String?      @db.Uuid
   /// D-74 W5.02 transport header.
-  transportType     String?      @db.VarChar(20)
-  carrierName       String?      @db.VarChar(120)
-  is3pl             Boolean      @default(false)
-  driverName        String?      @db.VarChar(120)
-  driverMobile      String?      @db.VarChar(16)
-  sourceLocation    String?      @db.VarChar(160)
-  awaitingDocuments Boolean      @default(false)
+  transportType         String?      @db.VarChar(20)
+  carrierName           String?      @db.VarChar(120)
+  is3pl                 Boolean      @default(false)
+  driverName            String?      @db.VarChar(120)
+  driverMobile          String?      @db.VarChar(16)
+  sourceLocation        String?      @db.VarChar(160)
+  awaitingDocuments     Boolean      @default(false)
   /// D-78: hold before arrival, vendor reminders, correction asked from the vendor.
-  holdReason            String?   @db.VarChar(30)
-  holdNote              String?   @db.VarChar(500)
+  holdReason            String?      @db.VarChar(30)
+  holdNote              String?      @db.VarChar(500)
   holdAt                DateTime?
-  holdBy                String?   @db.Uuid
+  holdBy                String?      @db.Uuid
   lastReminderAt        DateTime?
-  reminderCount         Int       @default(0)
+  reminderCount         Int          @default(0)
   correctionRequestedAt DateTime?
-  correctionNote        String?   @db.VarChar(500)
-  status            WmsAsnStatus @default(RECEIVED)
+  correctionNote        String?      @db.VarChar(500)
+  status                WmsAsnStatus @default(RECEIVED)
   /// [{code, message, variantId?}]
-  matchIssues       Json         @default("[]")
-  source            WmsAsnSource @default(STAFF)
-  notes             String?      @db.VarChar(500)
-  createdBy         String?      @db.Uuid
-  version           Int          @default(0)
-  createdAt         DateTime     @default(now())
-  updatedAt         DateTime     @updatedAt
+  matchIssues           Json         @default("[]")
+  source                WmsAsnSource @default(STAFF)
+  notes                 String?      @db.VarChar(500)
+  createdBy             String?      @db.Uuid
+  version               Int          @default(0)
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
 
   lines WmsAsnLine[]
 

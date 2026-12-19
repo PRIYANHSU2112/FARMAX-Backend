@@ -7,7 +7,9 @@ import { asValue } from 'awilix';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 
 import type { Grants } from '../../src/adapters/auth.js';
+import type { OrderFee } from '../../src/adapters/order-client.js';
 import type {
+  CostingUnit,
   Handover,
   Manifest,
   PingPoint,
@@ -59,6 +61,8 @@ export const warehouse = {
   completed: [] as string[],
   /** GPS km per trip (statements); default 0. */
   distances: new Map<string, { gpsKm: number; largestGapMin: number; points: number }>(),
+  /** D-80 P8: completed trips / courier parcels the costing feed returns. */
+  costing: { TRIP: [] as CostingUnit[], COURIER: [] as CostingUnit[] },
   /** Shippers / loggers per trip (end of shift: return scans, unreturned count). */
   assets: new Map<string, { assetId: string; tag: string; kind: string; status: string }[]>(),
   /** Stop fakes (code 123456 is right); `mode` = how deliver answers. */
@@ -74,6 +78,9 @@ export const warehouse = {
     }
   >(),
 };
+/** order-service stub: delivery fees by order id (D-80 P8). */
+export const orderFees = new Map<string, OrderFee>();
+
 const fakeStop = (shipmentId: string) => {
   const f = warehouse.stops.get(shipmentId);
   if (f === undefined) throw new NotFoundError('Stop');
@@ -220,7 +227,26 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
         });
       },
     } as never),
+    orderClient: asValue({
+      deliveryFees: (ids: string[]) =>
+        Promise.resolve(ids.flatMap((id) => orderFees.get(id) ?? [])),
+    } as never),
     warehouseClient: asValue({
+      costing: (q: {
+        kind: 'TRIP' | 'COURIER';
+        since: Date;
+        after: { at: string; id: string } | null;
+        limit: number;
+      }) => {
+        const key = (u: { completedAt: string; id: string }) => `${u.completedAt}|${u.id}`;
+        const from = q.after === null ? '' : `${q.after.at}|${q.after.id}`;
+        return Promise.resolve(
+          warehouse.costing[q.kind]
+            .filter((u) => u.completedAt >= q.since.toISOString() && key(u) > from)
+            .sort((a, b) => (key(a) < key(b) ? -1 : 1))
+            .slice(0, q.limit),
+        );
+      },
       drivers: (ids: string[]) =>
         Promise.resolve(
           new Map(

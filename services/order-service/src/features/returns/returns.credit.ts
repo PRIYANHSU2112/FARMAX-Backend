@@ -6,6 +6,7 @@ import type { Cradle } from '@fastify/awilix';
 import { uuidv7 } from '../../adapters/uuid.js';
 import type { Actor } from '../audit/index.js';
 import type { ShipmentStates } from '../orders/index.js';
+import { failedDeliveryCharge } from './returns.charge.js';
 import type { CnrRow } from './returns.repository.js';
 import { conflict, estimatePaise, toCnrView, versionCheck } from './returns.service.js';
 import type { CnrCreateInput, CnrListQuery, CnrStatus, LineQty } from './returns.types.js';
@@ -38,6 +39,8 @@ const LEFT_WAREHOUSE = new Set([
  * person, invoices.approve) issues the GST credit note (`cn:cnr:<id>`) and, for REFUND, the refund
  * decision (`cnr:<id>`, capped at what is still refundable) in ONE transaction under the order
  * lock: the credit note decides the amount, so books and money always agree to the paisa.
+ * D-80 P8: a failed-delivery charge is billed with its own tax invoice (`fd:cnr:<id>`) and taken
+ * from the refund: credit note − charge invoice = money refunded.
  */
 export class CreditNoteRequestsService {
   constructor(private readonly deps: Deps) {}
@@ -67,13 +70,20 @@ export class CreditNoteRequestsService {
       if (order === null) throw new NotFoundError('Order');
       const ship = (order.shipmentStates as ShipmentStates | null)?.[input.shipmentId];
       if (ship === undefined || !LEFT_WAREHOUSE.has(ship.status))
-        throw conflict('Credit notes are raised on shipments that left the warehouse', 'NOT_INVOICED');
+        throw conflict(
+          'Credit notes are raised on shipments that left the warehouse',
+          'NOT_INVOICED',
+        );
       for (const l of input.lines) {
         const line = order.lines.find((x) => x.lineNo === l.orderLineNo);
         if (line === undefined || l.qty > line.qty - line.cancelledQty)
-          throw conflict(`Line ${String(l.orderLineNo)} cannot be credited ${String(l.qty)} units`, 'INVALID_LINES', {
-            orderLineNo: l.orderLineNo,
-          });
+          throw conflict(
+            `Line ${String(l.orderLineNo)} cannot be credited ${String(l.qty)} units`,
+            'INVALID_LINES',
+            {
+              orderLineNo: l.orderLineNo,
+            },
+          );
       }
       const newId = uuidv7();
       const requestNo = await repo.nextNo(tx, 'CNR');
@@ -91,7 +101,15 @@ export class CreditNoteRequestsService {
         makerId: actor.userId,
         idemKey: key,
       });
-      await this.audit(tx, actor, newId, 'credit_note_request.created', null, 'DRAFT', input.reason);
+      await this.audit(
+        tx,
+        actor,
+        newId,
+        'credit_note_request.created',
+        null,
+        'DRAFT',
+        input.reason,
+      );
       return newId;
     });
     return this.get(id);
@@ -104,7 +122,15 @@ export class CreditNoteRequestsService {
         status: 'PENDING_APPROVAL',
         submittedAt: new Date(),
       });
-      await this.audit(tx, actor, id, 'credit_note_request.submitted', c.status, 'PENDING_APPROVAL', null);
+      await this.audit(
+        tx,
+        actor,
+        id,
+        'credit_note_request.submitted',
+        c.status,
+        'PENDING_APPROVAL',
+        null,
+      );
     });
     return this.get(id);
   }
@@ -149,12 +175,20 @@ export class CreditNoteRequestsService {
           'ALERT credit note time-barred (CGST s.34): refund proceeds without a credit note',
         );
       const creditPaise =
-        credit.kind === 'ISSUED' ? Number(credit.document.grandTotalPaise) : Number(c.estimatePaise);
+        credit.kind === 'ISSUED'
+          ? Number(credit.document.grandTotalPaise)
+          : Number(c.estimatePaise);
       let refundPaise = 0;
+      let charge: { docNo: string; totalPaise: number } | null = null;
       if (c.mode === 'REFUND') {
         if (order.activePaymentId === null)
           throw conflict('The order has no captured payment', 'NOT_PAID');
-        refundPaise = Math.min(creditPaise, await this.deps.orderLifecycle.refundablePaise(tx, order));
+        refundPaise = Math.min(
+          creditPaise,
+          await this.deps.orderLifecycle.refundablePaise(tx, order),
+        );
+        if (credit.kind === 'ISSUED') charge = await this.charge(tx, actor, c, order, refundPaise);
+        refundPaise -= charge?.totalPaise ?? 0;
         await this.deps.orderLifecycle.requestRefundInTx(tx, order, {
           source: 'RETURN',
           sourceRef: `cnr:${c.id}`,
@@ -172,18 +206,56 @@ export class CreditNoteRequestsService {
         creditNoteNo: credit.kind === 'ISSUED' ? credit.document.docNo : null,
         creditNotePaise: credit.kind === 'ISSUED' ? BigInt(creditPaise) : null,
         refundPaise: BigInt(refundPaise),
+        chargePaise: BigInt(charge?.totalPaise ?? 0),
+        chargeDocNo: charge?.docNo ?? null,
         decidedBy: actor.userId,
         decidedAt: new Date(),
         decisionNote: input.note ?? null,
       });
       if (c.returnId !== null) await this.deps.returnsService.onCreditDecided(tx, c.returnId, true);
-      await this.audit(tx, actor, id, 'credit_note_request.approved', c.status, 'APPROVED', input.note ?? null, {
-        creditOutcome: credit.kind,
-        creditNoteNo: credit.kind === 'ISSUED' ? credit.document.docNo : null,
-        refundPaise,
-      });
+      await this.audit(
+        tx,
+        actor,
+        id,
+        'credit_note_request.approved',
+        c.status,
+        'APPROVED',
+        input.note ?? null,
+        {
+          creditOutcome: credit.kind,
+          creditNoteNo: credit.kind === 'ISSUED' ? credit.document.docNo : null,
+          refundPaise,
+          chargePaise: charge?.totalPaise ?? 0,
+          chargeDocNo: charge?.docNo ?? null,
+        },
+      );
     });
     return this.get(id);
+  }
+
+  /** The charge asked for at settlement, recomputed on the final refund (order lock held). */
+  private async charge(
+    tx: Tx,
+    actor: Actor,
+    c: CnrRow,
+    order: { id: string; freight: { toFixed(digits: number): string }; freightBreakdown: unknown },
+    refundPaise: number,
+  ): Promise<{ docNo: string; totalPaise: number } | null> {
+    if (
+      c.chargePaise <= 0n ||
+      (await this.deps.returnsRepository.chargedElsewhere(tx, order.id, c.id, ['APPROVED']))
+    )
+      return null;
+    const due = failedDeliveryCharge(order, refundPaise);
+    if (due === null) return null;
+    const doc = await this.deps.invoicesService.chargeFailedDelivery(tx, {
+      orderId: order.id,
+      shipmentId: c.shipmentId,
+      sourceRef: `cnr:${c.id}`,
+      ...due,
+      issuedBy: actor.userId,
+    });
+    return doc === null ? null : { docNo: doc.docNo, totalPaise: Number(doc.grandTotalPaise) };
   }
 
   /** PENDING_APPROVAL → REJECTED (approver ≠ maker), DRAFT / PENDING → CANCELLED (staff). */
@@ -210,7 +282,8 @@ export class CreditNoteRequestsService {
         decidedAt: new Date(),
         decisionNote: input.reason,
       });
-      if (c.returnId !== null) await this.deps.returnsService.onCreditDecided(tx, c.returnId, false);
+      if (c.returnId !== null)
+        await this.deps.returnsService.onCreditDecided(tx, c.returnId, false);
       await this.audit(
         tx,
         actor,

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
   DB_URL,
@@ -16,6 +16,7 @@ import {
   reason,
   startOrdersApp,
   variant,
+  wallet,
 } from './orders.harness.js';
 
 /**
@@ -254,6 +255,7 @@ describe.skipIf(DB_URL === undefined)('D-80 P2 cart stock at the PIN + place of 
       stateCode: '37',
       source: 'ADDRESS',
       stockCheck: 'OK',
+      deliveries: expect.any(Array) as unknown,
       message: null,
     });
     expect(inventory.lastAvailability).toEqual({ pinCode: '534211', sellerStateCode: '37' });
@@ -422,6 +424,7 @@ describe.skipIf(DB_URL === undefined)('D-80 P3 delivery fee engine (order-servic
     const b = await buyerWithCart(2);
     const cart = data<{
       cartVersion: number;
+      delivery: { deliveries: unknown[] };
       pricing: {
         bill: {
           deliveryFee: Record<string, unknown>;
@@ -435,6 +438,7 @@ describe.skipIf(DB_URL === undefined)('D-80 P3 delivery fee engine (order-servic
       vehicle: 'BIKE',
       fullFee: '200.00',
       payable: '200.00',
+      failedDelivery: { percent: 60, charge: '120.00' },
       rateVersion: V,
       distanceKm: 10,
       weightEstimated: true,
@@ -442,6 +446,13 @@ describe.skipIf(DB_URL === undefined)('D-80 P3 delivery fee engine (order-servic
     expect(cart.pricing.bill.invoice.freight).toBe('200.00');
     expect(cart.pricing.bill.invoice.finalPayable).toBe('436.00');
 
+    // P5: two deliveries (earliest first), one fee, no FarmX cost, km or warehouse.
+    const day = (n: number) =>
+      new Date(Date.now() + 5.5 * 3_600_000 + n * 86_400_000).toISOString().slice(0, 10);
+    expect(cart.delivery.deliveries).toEqual([
+      { no: 1, items: [{ variantId: variant, qty: 1 }], expectedBy: day(2) },
+      { no: 2, items: [{ variantId: variant, qty: 1 }], expectedBy: day(4) },
+    ]);
     const missing = await checkout({ ...b, cartVersion: cart.cartVersion });
     expect(missing.statusCode).toBe(422);
     const res = await call('POST', '/orders/checkout', {
@@ -460,16 +471,59 @@ describe.skipIf(DB_URL === undefined)('D-80 P3 delivery fee engine (order-servic
     const id = data<{ order: { id: string } }>(res).order.id;
     const row = await orderRow(id);
     expect(row.freightRateVersion).toBe(V);
+    // P8: logistics trip costing reads the fee before and after discounts (before GST).
+    expect(
+      await app.diContainer.resolve('ordersSearchRepository').deliveryFees([id, randomUUID()]),
+    ).toEqual([{ orderId: id, tierCode: null, fullFeePaise: 20_000, collectedPaise: 20_000 }]);
     const bd = row.freightBreakdown as {
       shipments: { costPaise: number | null }[];
       lines: unknown[];
     };
-    // (₹600 × max(1/20, 2/20)) + 10 km × ₹3 × 100 % = ₹60 + ₹30
-    expect(bd.shipments[0]?.costPaise).toBe(9_000);
+    // The reservation's plan, with the cost of each shipment.
+    expect(bd.shipments.map((s) => s.costPaise)).toEqual([9_000, 9_000]);
     expect(bd.lines).toHaveLength(1);
     const detail = await call('GET', `/orders/${id}`, { user: b.user });
     expect(data<{ deliveryFee: { fullFee: string } }>(detail).deliveryFee.fullFee).toBe('200.00');
     expect(detail.body).not.toMatch(/shipments|costPaise|driverPaise/);
+  });
+
+  it('P7: a nearer depot in the buyer state sets the fee and the tax split; without a GSTIN it does not', async () => {
+    const D = randomUUID();
+    others.push(D);
+    const depot = { warehouseId: D, type: 'DEPOT', stateCode: '36', servesAllPins: false };
+    await deliver('warehouse.upserted.v1', warehouse({ ...depot, gstin: null }));
+    await chunk(D, 1, 1, 1, [lane('534211', 4)]);
+    address.stateCode = 'TS';
+    try {
+      const b = await buyerWithCart(2);
+      const bill = async () =>
+        data<{
+          pricing: {
+            bill: {
+              billing: { sellerStateCode: string };
+              invoice: { interState: boolean; freight: string };
+            };
+          };
+        }>(await call('GET', `/cart?farmId=${b.farmId}&addressId=${b.addressId}`, { user: b.user }))
+          .pricing.bill;
+      // No GSTIN for Telangana: the AP warehouse (10 km) still decides, IGST.
+      expect(await bill()).toMatchObject({
+        billing: { sellerStateCode: '37' },
+        invoice: { interState: true, freight: '200.00' },
+      });
+      await deliver(
+        'warehouse.upserted.v1',
+        warehouse({ ...depot, version: 2, gstin: '36ABCDE1234F1Z7' }),
+      );
+      // Depot at 4 km: ₹40 + 4 × ₹10 + 2 kg × ₹30 = ₹140, CGST + SGST.
+      expect(await bill()).toMatchObject({
+        billing: { sellerStateCode: '36' },
+        invoice: { interState: false, freight: '140.00' },
+      });
+    } finally {
+      address.stateCode = '37';
+      await deliver('warehouse.upserted.v1', warehouse({ ...depot, version: 3, deleted: true }));
+    }
   });
 
   it("partial cancel reprices the fee with the order's own version; invoice facts bill the lower freight", async () => {
@@ -553,7 +607,7 @@ describe.skipIf(DB_URL === undefined)('D-80 P3 delivery fee engine (order-servic
   });
 });
 
-describe.skipIf(DB_URL === undefined)('D-80 P4 free-delivery controls (order-service)', () => {
+describe.skipIf(DB_URL === undefined)('D-80 P4 + P6 delivery benefits (order-service)', () => {
   const W = randomUUID();
   const promos: string[] = [];
   const admin = () => ({ userId: randomUUID(), ip: '127.0.0.1', requestId: 'it' });
@@ -587,10 +641,11 @@ describe.skipIf(DB_URL === undefined)('D-80 P4 free-delivery controls (order-ser
   const buy = (
     b: { user: string; farmId: string; addressId: string; cartVersion: number },
     expectedTotal: string,
+    idem = `chk-${randomUUID()}`,
   ) =>
     call('POST', '/orders/checkout', {
       user: b.user,
-      idem: `chk-${randomUUID()}`,
+      idem,
       payload: {
         farmId: b.farmId,
         addressId: b.addressId,
@@ -687,5 +742,94 @@ describe.skipIf(DB_URL === undefined)('D-80 P4 free-delivery controls (order-ser
     expect(await spent(p.id)).toBe('200.00');
     expect((await svc().get(p.id)).usage.usedCount).toBe(1);
     expect((await feeOf(next)).payable).toBe('0.00');
+  });
+
+  // ── P6: the member's counted free deliveries (wallet-service fake keeps the count) ──
+
+  /** ₹200 of goods, ₹200 delivery; `n` free deliveries left this month, then 50 % off. */
+  const member = async (n: number) => {
+    const b = await buyerWithCart(2);
+    wallet.freeDeliveries.set(b.user, n);
+    wallet.members.set(b.user, {
+      launched: true,
+      tierCode: 'PLUS',
+      rank: 1,
+      programVersion: 1,
+      benefits: [
+        {
+          type: 'FREE_FREIGHT',
+          label: 'Free deliveries',
+          percentBp: null,
+          minOrderPaise: null,
+          quantity: 4,
+          deliveryMode: 'FREE',
+          afterQuotaPercentBp: 5_000,
+        },
+      ],
+    });
+    return b;
+  };
+  const usesOf = (user: string) =>
+    [...wallet.uses].filter(([, u]) => u === user).map(([orderId]) => orderId);
+
+  it('last free delivery: 10 orders of one member race; one is free, the rest must see the new bill', async () => {
+    const b = await member(1);
+    const orders = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        call('POST', '/internal/orders/direct', {
+          internal: true,
+          payload: {
+            userId: b.user,
+            farmId: b.farmId,
+            addressId: b.addressId,
+            key: randomUUID(),
+            lines: [{ variantId: variant, qty: 2 }],
+            expectedTotal: '200.00',
+          },
+        }),
+      ),
+    );
+    const won = orders.filter((r) => r.statusCode < 300);
+    expect(won).toHaveLength(1);
+    for (const r of orders.filter((o) => o.statusCode >= 300)) {
+      expect(r.statusCode, r.body).toBe(409);
+      expect(reason(r)?.reason).toBe('TOTAL_CHANGED');
+    }
+    expect(usesOf(b.user)).toEqual([data<{ order: { id: string } }>(won[0]!).order.id]);
+    // The next one is half price and books nothing.
+    expect((await feeOf(b)).payable).toBe('100.00');
+    expect((await buy(b, '318.00')).statusCode).toBe(201);
+    expect(usesOf(b.user)).toHaveLength(1);
+  });
+
+  it('a checkout that fails gives the free delivery back at once', async () => {
+    const b = await member(1);
+    const repo = app.diContainer.resolve('ordersRepository');
+    const fail = vi.spyOn(repo, 'nextOrderNo').mockRejectedValueOnce(new Error('db down'));
+    expect((await buy(b, '200.00')).statusCode).toBe(500);
+    expect(fail).toHaveBeenCalled();
+    expect(usesOf(b.user)).toEqual([]);
+    expect((await feeOf(b)).payable).toBe('0.00');
+  });
+
+  it('crash after the delivery was counted: a retry with the same key keeps the price and counts once', async () => {
+    const b = await member(1);
+    const key = `chk-${randomUUID()}`;
+    const repo = app.diContainer.resolve('ordersRepository');
+    vi.spyOn(repo, 'nextOrderNo').mockRejectedValueOnce(new Error('db down'));
+    vi.spyOn(wallet, 'releaseDelivery').mockRejectedValueOnce(new Error('wallet down'));
+    expect((await buy(b, '200.00', key)).statusCode).toBe(500);
+    expect(usesOf(b.user)).toHaveLength(1); // still booked: the process died before releasing
+    const retry = await buy(b, '200.00', key);
+    expect(retry.statusCode, retry.body).toBe(201);
+    expect(usesOf(b.user)).toEqual([data<{ order: { id: string } }>(retry).order.id]);
+  });
+
+  it('a free-delivery offer covers the order: no member delivery is used', async () => {
+    await live();
+    const b = await member(1);
+    const r = await buy(b, '200.00');
+    expect(r.statusCode, r.body).toBe(201);
+    expect(usesOf(b.user)).toEqual([]);
   });
 });

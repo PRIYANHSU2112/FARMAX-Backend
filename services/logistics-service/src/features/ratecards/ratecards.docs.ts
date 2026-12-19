@@ -18,6 +18,8 @@ const card = {
   perFailedStopPaise: 1_500,
   perTransferDropPaise: 5_000,
   assetLossPaise: 150_000,
+  waitingFreeMin: 20,
+  waitingPerHourPaise: 12_000,
   effectiveFrom: '2027-01-01',
   effectiveUntil: null,
   status: 'ACTIVE',
@@ -49,7 +51,7 @@ export const rateCardsDocs: Record<'list' | 'detail' | 'create' | 'update', Rout
     tag: TAG,
     summary: 'Add a rate card',
     description:
-      'Integer paise. Scope = warehouse (null = global) × refrigerated vehicles only × driver type (null = all). Each trip is priced with the most specific card in force on its departure date (warehouse > refrigerated > driver type); none → the statement goes ON_HOLD `NO_RATE_CARD`. Two ACTIVE cards of one scope may not overlap in time (409 `RATE_CARD_OVERLAP`). Deadhead km is never paid: paid km = trip GPS km. Audited.',
+      'Integer paise. Scope = warehouse (null = global) × refrigerated vehicles only × driver type (null = all). Each trip is priced with the most specific card in force on its departure date (warehouse > refrigerated > driver type); none → the statement goes ON_HOLD `NO_RATE_CARD`. Two ACTIVE cards of one scope may not overlap in time (409 `RATE_CARD_OVERLAP`). Deadhead km is never paid: paid km = trip GPS km. Waiting (D-80): minutes at a stop (arrived → delivered / failed) over `waitingFreeMin` (default 20) are paid at `waitingPerHourPaise` (default 0 = not paid). Audited.',
     auth: AUTH_GLOBAL,
     rateLimit: '60 writes per user per minute',
     requestExample: {
@@ -63,6 +65,8 @@ export const rateCardsDocs: Record<'list' | 'detail' | 'create' | 'update', Rout
       perFailedStopPaise: 1_500,
       perTransferDropPaise: 5_000,
       assetLossPaise: 150_000,
+      waitingFreeMin: 20,
+      waitingPerHourPaise: 12_000,
       effectiveFrom: '2027-01-01',
     },
     success: { status: 201, description: 'Created', example: { success: true, data: card } },

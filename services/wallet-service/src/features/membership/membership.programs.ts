@@ -45,6 +45,11 @@ export const benefitView = (b: ProgramRow['tiers'][number]['benefits'][number]):
   period: b.period,
   minOrderPaise: num(b.minOrderPaise),
   hoursEarly: b.hoursEarly,
+  deliveryMode: b.deliveryMode,
+  maxWeightGrams: b.maxWeightGrams,
+  maxDistanceKm: b.maxDistanceKm,
+  coldPercentBp: b.coldPercentBp,
+  afterQuotaPercentBp: b.afterQuotaPercentBp,
   availability: LIVE_BENEFITS.has(b.type) ? 'LIVE' : 'COMING_SOON',
 });
 
@@ -94,6 +99,11 @@ const toTierInputs = (p: ProgramRow): TierInput[] =>
       period: b.period,
       minOrderPaise: num(b.minOrderPaise),
       hoursEarly: b.hoursEarly,
+      deliveryMode: b.deliveryMode,
+      maxWeightGrams: b.maxWeightGrams,
+      maxDistanceKm: b.maxDistanceKm,
+      coldPercentBp: b.coldPercentBp,
+      afterQuotaPercentBp: b.afterQuotaPercentBp,
     })),
   }));
 

@@ -8,7 +8,9 @@ const VERSIONED = `Body \`expectedVersion\` (409 VERSION_CONFLICT when stale); 4
 const rule = Joi.object({
   id: Joi.string().example('TRANSFER_VARIANCE:HIGH'),
   typeLabel: Joi.string().example('Transfer variance'),
-  configured: Joi.boolean().description('false = not saved yet: the fallback hours apply and saving creates it'),
+  configured: Joi.boolean().description(
+    'false = not saved yet: the fallback hours apply and saving creates it',
+  ),
   type: Joi.string().example('TRANSFER_VARIANCE'),
   severity: Joi.string().example('HIGH'),
   ownerPermission: Joi.string().example('fulfilment.manage'),
@@ -20,12 +22,18 @@ const rule = Joi.object({
   updatedAt: Joi.string(),
 }).meta({ className: 'ExceptionSlaRule' });
 const group = Joi.array().items(
-  Joi.object({ key: Joi.string().allow(null), label: Joi.string().allow(null), raised: Joi.number().integer(), costImpactPaise: Joi.number().integer() }),
+  Joi.object({
+    key: Joi.string().allow(null),
+    label: Joi.string().allow(null),
+    raised: Joi.number().integer(),
+    costImpactPaise: Joi.number().integer(),
+  }),
 );
 
 /** D-77 W15 exception workflow, SLA rules and analysis (both audiences). */
 export const exceptionFlowDocs = (aud: 'panel' | 'admin') => {
-  const d = (s: string, p: string, o: Parameters<typeof wmsDoc>[4] = {}) => wmsDoc(aud, EXCEPTIONS_AREA, s, p, o);
+  const d = (s: string, p: string, o: Parameters<typeof wmsDoc>[4] = {}) =>
+    wmsDoc(aud, EXCEPTIONS_AREA, s, p, o);
   return {
     assign: d('W15.04 Assign exception', 'fulfilment.manage', {
       data: any,
@@ -60,7 +68,14 @@ export const exceptionFlowDocs = (aud: 'panel' | 'admin') => {
     history: d('W15.06 Exception history', 'fulfilment.view', {
       data: Joi.object({
         items: Joi.array().items(
-          Joi.object({ id: Joi.string(), action: Joi.string().example('exception.approved'), actorUserId: Joi.string().allow(null), after: any.allow(null), reason: Joi.string().allow(null), at: Joi.string() }),
+          Joi.object({
+            id: Joi.string(),
+            action: Joi.string().example('exception.approved'),
+            actorUserId: Joi.string().allow(null),
+            after: any.allow(null),
+            reason: Joi.string().allow(null),
+            at: Joi.string(),
+          }),
         ),
         nextCursor: Joi.string().allow(null),
       }),
@@ -68,12 +83,14 @@ export const exceptionFlowDocs = (aud: 'panel' | 'admin') => {
     }),
     rules: d('W15.07 Exception SLA rules', 'fulfilment.view', {
       data: Joi.object({ items: Joi.array().items(rule) }),
-      description: 'Every type × severity (unsaved ones show the fallback, no `version`) → owner permission, SLA in WORKING minutes (warehouse W2.09 calendar; Mon–Sat 09:30–18:30 IST when none) and escalation permission. Without an active rule the `fulfilment.exceptionSlaHours` setting (24×7 hours) applies.',
+      description:
+        'Every type × severity (unsaved ones show the fallback, no `version`) → owner permission, SLA in WORKING minutes (warehouse W2.09 calendar; Mon–Sat 09:30–18:30 IST when none) and escalation permission. Without an active rule the `fulfilment.exceptionSlaHours` setting (24×7 hours) applies.',
     }),
     putRule: d('W15.07 Save exception SLA rule', 'warehouse.configure', {
       data: rule,
       errors: [404, 409, 422],
-      description: 'GLOBAL only. Omit `expectedVersion` to create (409 VERSION_CONFLICT if it exists); pass it to change. Permissions must be warehouse keys (422). A change applies to exceptions raised afterwards; open cases keep their due time.',
+      description:
+        'GLOBAL only. Omit `expectedVersion` to create (409 VERSION_CONFLICT if it exists); pass it to change. Permissions must be warehouse keys (422). A change applies to exceptions raised afterwards; open cases keep their due time.',
     }),
     analysis: d('W15.08 Root cause & cost analysis', 'fulfilment.view', {
       data: Joi.object({
@@ -92,7 +109,8 @@ export const exceptionFlowDocs = (aud: 'panel' | 'admin') => {
         byRootCause: group,
         byVendor: group,
       }),
-      description: 'Exceptions raised in `from`–`to` (IST days, both required, ≤ 92 days, 422 otherwise). Cost impact is the investigated figure in paise.',
+      description:
+        'Exceptions raised in `from`–`to` (IST days, both required, ≤ 92 days, 422 otherwise). Cost impact is the investigated figure in paise.',
     }),
     analysisCsv: d('W15.08 Analysis export (CSV)', 'fulfilment.view', {
       description: 'Type × root cause × vendor rows of the same range; rate-limited 5 / min.',

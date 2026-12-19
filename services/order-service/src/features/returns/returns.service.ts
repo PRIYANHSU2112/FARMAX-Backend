@@ -1,4 +1,9 @@
-import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@farmx/common/errors';
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from '@farmx/common/errors';
 import type { Paginated } from '@farmx/common/types';
 import type { Tx } from '@farmx/database';
 import { ORDER_EVENTS, type WarehouseReturnUpdatedV1 } from '@farmx/infra/events';
@@ -9,6 +14,7 @@ import { uuidv7 } from '../../adapters/uuid.js';
 import type { Actor } from '../audit/index.js';
 import { type OrderWithLines, type ShipmentStates, shareOf } from '../orders/index.js';
 import { fromPaise, toPaise } from '../pricing/index.js';
+import { failedDeliveryCharge } from './returns.charge.js';
 import type { CnrRow, ReturnRow } from './returns.repository.js';
 import {
   FROM_WAREHOUSE,
@@ -73,6 +79,7 @@ export const toReturnView = (r: ReturnRow) => ({
   reasonCode: r.reasonCode,
   remarks: r.remarks,
   biological: r.biological,
+  buyerFault: r.buyerFault,
   integrityNote: r.integrityNote,
   requestedBy: r.requestedBy,
   decidedBy: r.decidedBy,
@@ -113,6 +120,8 @@ export const toCnrView = (c: CnrRow) => ({
   creditNoteNo: c.creditNoteNo,
   creditNoteAmount: c.creditNotePaise === null ? null : fromPaise(Number(c.creditNotePaise)),
   refundAmount: c.refundPaise === null ? null : fromPaise(Number(c.refundPaise)),
+  chargeAmount: fromPaise(Number(c.chargePaise)),
+  chargeDocNo: c.chargeDocNo,
   makerId: c.makerId,
   submittedAt: c.submittedAt,
   decidedBy: c.decidedBy,
@@ -164,19 +173,15 @@ export class ReturnsService {
     );
     return {
       awaitingApproval: sum((r) => r.status === 'REQUESTED'),
-      withWarehouse: sum((r) =>
-        ['APPROVED', 'PICKUP_SCHEDULED', 'PICKED_UP'].includes(r.status),
-      ),
+      withWarehouse: sum((r) => ['APPROVED', 'PICKUP_SCHEDULED', 'PICKED_UP'].includes(r.status)),
       toSettle: sum(
-        (r) =>
-          r.status === 'INSPECTED' || (r.type === 'RTO' && r.status === 'RECEIVED'),
+        (r) => r.status === 'INSPECTED' || (r.type === 'RTO' && r.status === 'RECEIVED'),
       ),
       settlementPending: sum((r) => r.status === 'SETTLEMENT_PENDING'),
       rtoOpen: sum(
         (r) => r.type === 'RTO' && !['SETTLED', 'CLOSED', 'CANCELLED'].includes(r.status),
       ),
-      creditNotesPendingApproval:
-        requests.find((r) => r.status === 'PENDING_APPROVAL')?.count ?? 0,
+      creditNotesPendingApproval: requests.find((r) => r.status === 'PENDING_APPROVAL')?.count ?? 0,
       byStatus,
     };
   }
@@ -259,7 +264,9 @@ export class ReturnsService {
       const r = await this.locked(tx, id, input.expectedVersion, ['REQUESTED']);
       if (r.requestedBy === actor.userId) throw sod();
       if (r.biological) {
-        if (!(await this.deps.accessClient.hasPermission(actor.userId, 'returns.biological_approve')))
+        if (
+          !(await this.deps.accessClient.hasPermission(actor.userId, 'returns.biological_approve'))
+        )
           throw new ForbiddenError('Cold-chain returns need biological approval rights', {
             details: { reason: 'BIOLOGICAL_APPROVAL_REQUIRED' },
           });
@@ -287,7 +294,11 @@ export class ReturnsService {
           orderNo: r.orderNo,
           shipmentId: r.shipmentId,
           biological: r.biological,
-          lines: r.lines.map((l) => ({ orderLineNo: l.orderLineNo, variantId: l.variantId, qty: l.qty })),
+          lines: r.lines.map((l) => ({
+            orderLineNo: l.orderLineNo,
+            variantId: l.variantId,
+            qty: l.qty,
+          })),
           approvedAt: now.toISOString(),
         },
         actor.requestId,
@@ -328,7 +339,13 @@ export class ReturnsService {
   async settle(
     actor: Actor,
     id: string,
-    input: { expectedVersion: number; mode: 'REFUND' | 'CREDIT_ONLY'; lines: LineQty[]; reason: string },
+    input: {
+      expectedVersion: number;
+      mode: 'REFUND' | 'CREDIT_ONLY';
+      lines: LineQty[];
+      reason: string;
+      waiveCharge?: boolean;
+    },
   ) {
     const repo = this.deps.returnsRepository;
     await this.deps.runInTransaction(async (tx) => {
@@ -339,7 +356,8 @@ export class ReturnsService {
         });
       for (const l of input.lines) {
         const line = r.lines.find((x) => x.orderLineNo === l.orderLineNo);
-        const eligible = line === undefined ? 0 : r.type === 'RTO' ? line.receivedQty : line.acceptedQty;
+        const eligible =
+          line === undefined ? 0 : r.type === 'RTO' ? line.receivedQty : line.acceptedQty;
         if (l.qty > eligible)
           throw conflict(
             `Line ${String(l.orderLineNo)}: only ${String(eligible)} units are eligible for credit`,
@@ -348,6 +366,8 @@ export class ReturnsService {
           );
       }
       const order = await this.mustOrder(tx, r.orderId);
+      const estimate = estimatePaise(order, input.lines);
+      const chargePaise = await this.chargeFor(tx, r, order, input, estimate);
       const cnrId = uuidv7();
       const requestNo = await repo.nextNo(tx, 'CNR');
       const now = new Date();
@@ -363,29 +383,70 @@ export class ReturnsService {
         reasonCode: r.type === 'RTO' ? 'RTO' : 'RETURN',
         reason: input.reason,
         lines: input.lines.map((l) => ({ orderLineNo: l.orderLineNo, qty: l.qty })),
-        estimatePaise: BigInt(estimatePaise(order, input.lines)),
+        estimatePaise: BigInt(estimate),
+        chargePaise: BigInt(chargePaise),
         makerId: actor.userId,
         submittedAt: now,
       });
       await repo.updateReturn(tx, id, { status: 'SETTLEMENT_PENDING' });
-      await this.audit(tx, actor, r, 'return.settlement_requested', 'SETTLEMENT_PENDING', input.reason, {
-        requestNo,
-      });
+      await this.audit(
+        tx,
+        actor,
+        r,
+        'return.settlement_requested',
+        'SETTLEMENT_PENDING',
+        input.reason,
+        {
+          requestNo,
+          chargePaise,
+          ...(input.waiveCharge === true ? { chargeWaived: true } : {}),
+        },
+      );
       await this.deps.auditService.record(tx, actor, {
         action: 'credit_note_request.submitted',
         targetType: 'credit_note_request',
         targetId: cnrId,
-        after: { requestNo, returnNo: r.returnNo, mode: input.mode, lines: input.lines },
+        after: {
+          requestNo,
+          returnNo: r.returnNo,
+          mode: input.mode,
+          lines: input.lines,
+          chargePaise,
+        },
         reason: input.reason,
       });
     });
     return this.get(id);
   }
 
+  /**
+   * D-80 P8: an RTO the warehouse marked as the buyer's fault, refunded → the failed-delivery charge
+   * (a preview here; the approval computes the final one). One charge per order.
+   */
+  private async chargeFor(
+    tx: Tx,
+    r: ReturnRow,
+    order: OrderWithLines,
+    input: { mode: string; waiveCharge?: boolean },
+    estimate: number,
+  ): Promise<number> {
+    if (r.type !== 'RTO' || !r.buyerFault || input.mode !== 'REFUND' || input.waiveCharge === true)
+      return 0;
+    const taken = await this.deps.returnsRepository.chargedElsewhere(tx, order.id, null, [
+      'PENDING_APPROVAL',
+      'APPROVED',
+    ]);
+    return taken ? 0 : (failedDeliveryCharge(order, estimate)?.totalPaise ?? 0);
+  }
+
   /** SETTLED → CLOSED, or RECEIVED / INSPECTED → CLOSED when no credit is due (reason). */
   async finish(actor: Actor, id: string, input: { expectedVersion: number; reason?: string }) {
     await this.deps.runInTransaction(async (tx) => {
-      const r = await this.locked(tx, id, input.expectedVersion, ['SETTLED', 'RECEIVED', 'INSPECTED']);
+      const r = await this.locked(tx, id, input.expectedVersion, [
+        'SETTLED',
+        'RECEIVED',
+        'INSPECTED',
+      ]);
       if (r.status !== 'SETTLED' && input.reason === undefined)
         throw new ValidationError(
           [{ path: 'body.reason', message: 'required when closing without a settlement' }],
@@ -423,11 +484,13 @@ export class ReturnsService {
     if (r === null && d.orderReturnId !== null) r = await repo.lockReturn(tx, d.orderReturnId);
     if (r === null) {
       if (d.type === 'RTO') await this.createRto(tx, d);
-      else this.deps.logger.warn({ returnId: d.returnId }, 'warehouse return without an order return');
+      else
+        this.deps.logger.warn({ returnId: d.returnId }, 'warehouse return without an order return');
       return;
     }
     if (d.version <= r.whVersion) return;
-    for (const l of d.lines) await repo.setLineQty(tx, r.id, l.orderLineNo, l.receivedQty, l.acceptedQty);
+    for (const l of d.lines)
+      await repo.setLineQty(tx, r.id, l.orderLineNo, l.receivedQty, l.acceptedQty);
     const next = FROM_WAREHOUSE[d.status];
     const move =
       next !== undefined &&
@@ -445,7 +508,10 @@ export class ReturnsService {
   private async createRto(tx: Tx, d: WarehouseReturnUpdatedV1): Promise<void> {
     const order = await this.deps.ordersRepository.find(d.orderId, tx);
     if (order === null) {
-      this.deps.logger.error({ orderId: d.orderId, returnId: d.returnId }, 'RTO for an unknown order');
+      this.deps.logger.error(
+        { orderId: d.orderId, returnId: d.returnId },
+        'RTO for an unknown order',
+      );
       return;
     }
     const id = uuidv7();
@@ -470,6 +536,7 @@ export class ReturnsService {
         whStatus: d.status,
         reasonCode: 'DELIVERY_FAILED',
         biological: lines.some(({ line }) => COLD.has(line.temperatureClass)),
+        buyerFault: d.buyerFault ?? false,
       },
       lines.map(({ line, l }) => ({
         orderLineNo: line.lineNo,

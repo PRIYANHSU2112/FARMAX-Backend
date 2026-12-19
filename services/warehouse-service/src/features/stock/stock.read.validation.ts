@@ -16,16 +16,28 @@ export const batchListQuery = {
     zoneId: ID,
     q: Q,
     manufacturer: Q,
-    expiry: Joi.string().valid('EXPIRED', '30', '60', '90', '180').description('EXPIRED, or expiring within N days'),
+    expiry: Joi.string()
+      .valid('EXPIRED', '30', '60', '90', '180')
+      .description('EXPIRED, or expiring within N days'),
     coaStatus: Joi.string().valid('VALID', 'PENDING', 'EXPIRED', 'NONE', 'REJECTED'),
     ...NUMBERED,
   }),
 };
 export const rulesQuery = {
-  querystring: Joi.object({ warehouseId: ID, q: Q, state: Joi.string().valid('REFILL_NEEDED', 'WITHIN_LIMITS'), ...NUMBERED }),
+  querystring: Joi.object({
+    warehouseId: ID,
+    q: Q,
+    state: Joi.string().valid('REFILL_NEEDED', 'WITHIN_LIMITS'),
+    ...NUMBERED,
+  }),
 };
 export const mismatchQuery = {
-  querystring: Joi.object({ warehouseId: ID, status: Joi.string().valid('PENDING', 'RECOUNT_REQUESTED'), categoryId: ID, ...NUMBERED }),
+  querystring: Joi.object({
+    warehouseId: ID,
+    status: Joi.string().valid('PENDING', 'RECOUNT_REQUESTED'),
+    categoryId: ID,
+    ...NUMBERED,
+  }),
 };
 
 export const reconciliationQuery = {
@@ -203,7 +215,9 @@ export const movementsQuery = {
     binId: ID,
     zoneId: ID,
     actorId: ID,
-    direction: Joi.string().valid('in', 'out').description('in = units entered the warehouse, out = units left it'),
+    direction: Joi.string()
+      .valid('in', 'out')
+      .description('in = units entered the warehouse, out = units left it'),
     refNo: Joi.string().trim().max(40),
     from: DATE,
     to: DATE,
@@ -211,7 +225,9 @@ export const movementsQuery = {
   }),
 };
 export const movementKpisQuery = {
-  querystring: movementsQuery.querystring.fork(['from', 'to'], (s) => s.required()).fork(['cursor', 'page', 'limit'], (s) => s.forbidden()),
+  querystring: movementsQuery.querystring
+    .fork(['from', 'to'], (s) => s.required())
+    .fork(['cursor', 'page', 'limit'], (s) => s.forbidden()),
 };
 
 export const idParam = { params: Joi.object({ id: ID.required() }) };

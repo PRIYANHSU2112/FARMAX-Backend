@@ -117,6 +117,7 @@ describe('D-80 buildSnapshot', () => {
     maxKm: 30,
     coldCapable: false,
     isCourier: false,
+    minDrops: null,
     status: 'ACTIVE',
     warehouseIds: [],
     version: 0,

@@ -106,6 +106,22 @@ const delivery = Joi.object({
     .description(
       'Stock at the PIN from seller-state warehouses. UNKNOWN = inventory did not answer in 150 ms: never blocks (Place Order checks again).',
     ),
+  deliveries: Joi.array()
+    .items(
+      Joi.object({
+        no: Joi.number().integer().example(1),
+        items: Joi.array().items(
+          Joi.object({ variantId: uuid, qty: Joi.number().integer().example(2) }),
+        ),
+        expectedBy: Joi.string()
+          .allow(null)
+          .example('2026-12-21')
+          .description('Indian date; null = not known'),
+      }),
+    )
+    .description(
+      'How the order will arrive: one row per warehouse, cold-chain items apart (several rows = "2 deliveries"). One delivery fee for all of them. [] unless stockCheck is OK.',
+    ),
   message: Joi.string().allow(null).example('Only 3 available at your location.'),
 }).meta({ className: 'CartDelivery' });
 

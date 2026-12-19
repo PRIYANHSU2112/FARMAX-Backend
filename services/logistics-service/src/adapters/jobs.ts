@@ -31,6 +31,8 @@ export type OnDemandJob = 'projections-resync' | 'eligibility-recompute' | 'stat
  *   statement-settle       hourly      build missing DRAFT statements; settle due ones (→ AWAITING_APPROVAL)
  *   statement-payouts      every 15 min + after approvals: APPROVED statements → RazorpayX payouts
  *   bank-housekeeping      hourly      delete passbook photos once the account is decided (≤ 7 days)
+ *   delivery-costing       02:30 daily D-80: real cost of completed trips (margin report); from the
+ *                                      3rd of a month also last month's rate suggestions
  *   projections-resync     on demand   page warehouse fleet master → driver / vehicle / trip copies
  *   eligibility-recompute  on demand   after the eligibility rules change (every driver + vehicle)
  *   lanes-rebuild          delayed     D-80: one warehouse's delivery lanes, 30 s after a change
@@ -80,6 +82,14 @@ export class JobsRuntime {
       { every: 60 * 60_000 },
       { name: 'bank-housekeeping' },
     );
+    await this.queue.upsertJobScheduler(
+      'delivery-costing',
+      { pattern: '30 2 * * *', tz: 'Asia/Kolkata' },
+      {
+        name: 'delivery-costing',
+        opts: { attempts: 3, backoff: { type: 'exponential', delay: 10 * 60_000 } },
+      },
+    );
     this.worker = new Worker(
       JOBS_QUEUE,
       async (job) => {
@@ -99,6 +109,8 @@ export class JobsRuntime {
             return this.cradle.statementsService.payoutDue();
           case 'bank-housekeeping':
             return this.cradle.bankService.housekeeping();
+          case 'delivery-costing':
+            return this.cradle.deliveryCostsService.run();
           case 'projections-resync':
             return this.cradle.projectionsService.resync();
           case 'eligibility-recompute':
@@ -108,7 +120,7 @@ export class JobsRuntime {
             return this.cradle.deliveryRatesService.rebuildLanes(
               d.warehouseId,
               `lanes-${job.id ?? d.warehouseId}`,
-              new Date(d.stamp),
+              { stamp: new Date(d.stamp) },
             );
           }
           default:

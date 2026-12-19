@@ -43,6 +43,15 @@ export class LoyaltyClient {
     );
   }
 
+  /** D-80: order id → status (unknown ids are absent). At most 200 ids. */
+  async orderStatuses(ids: readonly string[]): Promise<Map<string, string>> {
+    const rows = await this.must<{ id: string; status: string }[]>(
+      this.deps.config.ORDER_SERVICE_URL,
+      `/internal/orders/status?ids=${ids.join(',')}`,
+    );
+    return new Map(rows.map((r) => [r.id, r.status]));
+  }
+
   orderHistory(
     userId: string,
   ): Promise<{ openOrPastOrders: number; firstPlacedAt: string | null }> {

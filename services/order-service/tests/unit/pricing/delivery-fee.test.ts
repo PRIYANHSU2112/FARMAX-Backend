@@ -6,7 +6,7 @@ import {
   type FreightBreakdown,
 } from '../../../src/features/orders/orders.freight.js';
 import { priceCart, type DeliveryContext } from '../../../src/features/pricing/index.js';
-import { buyer, config, line, promo } from './fixtures.js';
+import { buyer, config, line, memberDelivery, promo } from './fixtures.js';
 
 const W = '0193a5f2-7c1e-7b2a-9f00-0000000000w1';
 /** Bike: base ₹40, ₹10/km full route, ₹30 per kg (nothing included); minimum ₹49; no fuel price. */
@@ -69,6 +69,7 @@ const rates: DeliveryRates = {
 const ctx = (o: Partial<DeliveryContext> = {}): DeliveryContext => ({
   rates,
   warehouseId: W,
+  stateCode: '37',
   km: 10,
   outOfRoutePaise: 0,
   deliveryDays: 2,
@@ -138,7 +139,7 @@ describe('D-80 fee engine in the waterfall', () => {
       tierCode: 'GOLD',
       programVersion: 1,
       discountBp: 0,
-      freeFreight: { minOrder: 0 },
+      freeFreight: memberDelivery(),
     };
     const member = run({ membership });
     expect(member.invoice.delivery?.benefit?.source).toBe('MEMBERSHIP');
@@ -279,6 +280,131 @@ describe('D-80 fee engine in the waterfall', () => {
     expect(r.invoice.delivery?.benefit?.source).toBe('PROMOTION');
   });
 
+  // ── Phase 6: membership delivery benefit (PDF p.12–13) ──
+  const tier = (over: Parameters<typeof memberDelivery>[0]) => ({
+    tierCode: 'PLUS',
+    programVersion: 1,
+    discountBp: 0,
+    freeFreight: memberDelivery(over),
+  });
+  const saver = { mode: 'PERCENT', percentBp: 5_000, maxGrams: 50_000 } as const;
+  const plus = {
+    minOrder: 99_900,
+    maxGrams: 50_000,
+    coldBp: 2_500,
+    left: 4,
+    afterQuotaBp: 5_000,
+  } as const;
+
+  it('PDF split order bill: no plan 2,405.32 · 50 % tier 2,302.66 · free tier 2,200.00', () => {
+    const truck = ctx({
+      km: 25,
+      rates: {
+        ...rates,
+        vehicleTypes: [{ ...rates.vehicleTypes[0]!, maxGrams: 100_000, maxKm: 100 }],
+        cards: [
+          {
+            ...rates.cards[0]!,
+            basePaise: 10_000,
+            includedGrams: 10_000,
+            perKmPaise: 200,
+            perExtraKgPaise: 300,
+          },
+        ],
+      },
+    });
+    const bill = (over?: Parameters<typeof memberDelivery>[0]) =>
+      run({
+        lines: [goods(2_200, 17.91)],
+        delivery: truck,
+        ...(over === undefined ? {} : { membership: tier(over) }),
+      }).invoice;
+    expect(bill()).toMatchObject({ freight: 17_400, freightGst: 3_132, finalPayable: 240_532 });
+    expect(bill(saver)).toMatchObject({
+      freightDiscount: 8_700,
+      freightGst: 1_566,
+      finalPayable: 230_266,
+    });
+    expect(bill(plus)).toMatchObject({
+      freightDiscount: 17_400,
+      freightGst: 0,
+      finalPayable: 220_000,
+    });
+  });
+
+  it('4th and 5th delivery of the month: the last free one counts, the next is 50 % and does not', () => {
+    const order = (left: number) =>
+      run({
+        lines: [goods(1_000, 5)],
+        delivery: wide(),
+        membership: tier({ ...plus, left }),
+      }).invoice;
+    expect(order(1)).toMatchObject({ freightTaxable: 0, membership: { deliveriesLeft: 0 } });
+    expect(order(0)).toMatchObject({
+      freight: 29_000,
+      freightTaxable: 14_500,
+      membership: { deliveriesLeft: null },
+    });
+  });
+
+  it('the admin rule and a member delivery both free: no member delivery is used', () => {
+    const r = run({
+      lines: [goods(3_000, 5)],
+      delivery: wide(),
+      promotions: [free()],
+      membership: tier(plus),
+    }).invoice;
+    expect(r.freightTaxable).toBe(0);
+    expect(r.delivery?.benefit?.source).toBe('PROMOTION');
+    expect(r.membership).toBeNull();
+  });
+
+  it('limits: below the minimum order or over 50 kg the member pays in full', () => {
+    const paid = (rupees: number, kg: number) =>
+      run({ lines: [goods(rupees, kg)], delivery: wide(), membership: tier(plus) }).invoice
+        .freightTaxable;
+    expect(paid(999, 50)).toBe(0);
+    expect(paid(998, 50)).toBeGreaterThan(0);
+    expect(paid(999, 50.001)).toBeGreaterThan(0);
+  });
+
+  it('cold part: paid in full by default, 25 % off when the tier says so', () => {
+    const cold = goods(1_200, 0.3, { temperatureClass: 'CC_REF' });
+    const inv = (lines: ReturnType<typeof line>[], o: Parameters<typeof memberDelivery>[0]) =>
+      run({ lines, delivery: wide(), membership: tier(o) }).invoice;
+    // ₹290 normal + ₹495 cold.
+    expect(inv([goods(1_000, 5), cold], {}).freightTaxable).toBe(49_500);
+    expect(inv([goods(1_000, 5), cold], plus)).toMatchObject({
+      freightTaxable: 37_125,
+      membership: { deliveriesLeft: 3 },
+    });
+    // Cold only: nothing normal was given free, so no monthly delivery is used.
+    expect(inv([cold], plus)).toMatchObject({
+      freightTaxable: 37_125,
+      membership: { deliveriesLeft: null },
+    });
+  });
+
+  it('fixed member fee; 50 % of an ₹80 fee is charged at the ₹49 minimum', () => {
+    const member = (km: number, o: Parameters<typeof memberDelivery>[0]) =>
+      run({ lines: [goods(100, 1)], delivery: ctx({ km }), membership: tier(o) }).invoice
+        .freightTaxable;
+    expect(member(10, { mode: 'FIXED_FEE', feePaise: 6_000 })).toBe(6_000);
+    expect(member(1, saver)).toBe(4_900); // 40 + 10 + 30 = ₹80
+  });
+
+  it('freeDeliveryGap also offers the member minimum, whichever is closer', () => {
+    const gap = (rupees: number, left: number) =>
+      run({
+        lines: [goods(rupees, 5)],
+        delivery: wide(),
+        promotions: [free()],
+        membership: tier({ ...plus, left }),
+      }).freeDeliveryGap;
+    expect(gap(800, 4)).toBe(19_900);
+    expect(gap(2_500, 0)).toBe(49_900);
+  });
+
   it('too heavy for every vehicle → QUOTE_REQUIRED, fee 0 (checkout refuses it)', () => {
     const r = run({
       lines: [
@@ -298,6 +424,15 @@ describe('D-80 fee engine in the waterfall', () => {
     const r = run({ buyer: buyer({ stateCode: '37', deliveryStateCode: 'TS' }) });
     expect(r.invoice.interState).toBe(true);
     expect(r.invoice.freightGst).toBe(3_600); // IGST = 2 × round(t × r ÷ 2): same total as CGST + SGST
+  });
+
+  it('P7: a fee warehouse in the buyer state → CGST + SGST, same total as from another state', () => {
+    const to = { buyer: buyer({ stateCode: '37', deliveryStateCode: 'TS' }) };
+    const depot = run({ ...to, delivery: ctx({ stateCode: '36' }) });
+    const central = run({ ...to, delivery: ctx() });
+    expect(depot.invoice.interState).toBe(false);
+    expect(central.invoice.interState).toBe(true);
+    expect(depot.invoice.finalPayable).toBe(central.invoice.finalPayable);
   });
 });
 

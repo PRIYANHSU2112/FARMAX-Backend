@@ -314,6 +314,37 @@ export class DriverDispatch {
     );
   }
 
+  /**
+   * D-80 P8 (logistics `delivery-costing` job): completed delivery trips or handed-over courier
+   * consignments since a moment, oldest first, with what their cost depends on. `gpsKm` is 0 without
+   * GPS points (logistics then estimates it from the lanes).
+   */
+  async costing(q: {
+    kind: 'TRIP' | 'COURIER';
+    since: Date;
+    after?: { at: Date; id: string };
+    limit: number;
+  }) {
+    const repo = this.deps.dispatchRepository;
+    if (q.kind === 'COURIER') return repo.costingCourier(q.since, q.after ?? null, q.limit);
+    const trips = await repo.costingTrips(q.since, q.after ?? null, q.limit);
+    const out = [];
+    // One trip at a time: a background read must not take the pool.
+    for (const t of trips) {
+      const pings = await repo.pingsOf(t.id);
+      const { gpsKm } = tripDistance(
+        pings.map((r) => ({
+          at: r.at,
+          lat: Number(r.lat),
+          lng: Number(r.lng),
+          accuracyM: r.accuracyM,
+        })),
+      );
+      out.push({ ...t, gpsKm });
+    }
+    return out;
+  }
+
   async tripAssets(driverId: string, tripId: string) {
     await this.mine(driverId, tripId);
     return this.deps.assetsService.ofTrip(tripId);

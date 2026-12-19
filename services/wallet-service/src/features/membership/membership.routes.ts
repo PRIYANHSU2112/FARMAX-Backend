@@ -80,10 +80,10 @@ export const membershipInternalRoutes: FastifyPluginAsync = async (app) => {
   if (guard === null) return;
   const benefits = (req: FastifyRequest) => req.diScope.resolve('membershipBenefitsService');
 
-  app.get<{ Params: { userId: string } }>(
+  app.get<{ Params: { userId: string }; Querystring: { refId?: string } }>(
     '/benefits/:userId',
     { schema: { hide: true, ...memberBenefitsSchema }, onRequest: [guard] },
-    async (req) => ok(await benefits(req).forUser(req.params.userId)),
+    async (req) => ok(await benefits(req).forUser(req.params.userId, req.query.refId)),
   );
   app.post<{ Body: { userId: string; type: BenefitType; refId: string } }>(
     '/benefits/consume',

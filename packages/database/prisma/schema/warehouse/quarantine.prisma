@@ -270,7 +270,7 @@ model WmsDamageIncident {
   /// Media keys / ids copied from the source (evidence).
   evidence            String[]  @default([])
   /// AWAITING_ELECTION · RETURN_CHOSEN · DESTROY_CHOSEN · CLOSED · CANCELLED
-  status              String    @default("AWAITING_ELECTION") @db.VarChar(16)
+  status              String    @default("AWAITING_ELECTION") @db.VarChar(20)
   /// RETURN · DESTROY
   election            String?   @db.VarChar(8)
   electionNote        String?   @db.VarChar(500)

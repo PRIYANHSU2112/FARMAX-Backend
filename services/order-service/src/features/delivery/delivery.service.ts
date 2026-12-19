@@ -15,7 +15,7 @@ const DAY_MS = 86_400_000;
 const IST_MS = 5.5 * 3_600_000;
 
 /** Indian calendar day `days` after `now` (YYYY-MM-DD). */
-const istDayAfter = (now: Date, days: number) =>
+export const istDayAfter = (now: Date, days: number) =>
   new Date(now.getTime() + IST_MS + days * DAY_MS).toISOString().slice(0, 10);
 
 type Deps = Pick<
@@ -45,7 +45,7 @@ export class DeliveryService {
 
   /**
    * The engine's input for a PIN; null = engine off, nothing published yet or no lane from an
-   * ACTIVE seller-state warehouse (→ the FREIGHT_* env rule).
+   * ACTIVE warehouse (→ the FREIGHT_* env rule).
    */
   async context(pinCode: string | null, farmCategory: string): Promise<DeliveryContext | null> {
     if (!this.deps.config.DELIVERY_ENGINE_ENABLED || pinCode === null) return null;
@@ -116,7 +116,7 @@ export class DeliveryService {
     };
   }
 
-  /** One pack of the variant at the PIN (seller-state warehouses; 150 ms, UNKNOWN on timeout). */
+  /** One pack of the variant at the PIN (150 ms, UNKNOWN on timeout). */
   private async stockAt(pinCode: string, variantId: string) {
     try {
       const r = await this.deps.inventoryClient.availability(

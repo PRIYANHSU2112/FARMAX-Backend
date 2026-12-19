@@ -161,6 +161,7 @@ describe('OpenAPI spec (merged by the gateway)', () => {
       ['put', '/admin/logistics/delivery-rates/minimums/{warehouseId}'],
       ['get', '/admin/logistics/delivery-rates/fuel-prices'],
       ['post', '/admin/logistics/delivery-rates/fuel-prices'],
+      ['patch', '/admin/logistics/delivery-rates/fuel-prices/{id}'],
       ['get', '/admin/logistics/delivery-rates/pincodes/{pinCode}'],
       ['put', '/admin/logistics/delivery-rates/pincodes/{pinCode}'],
       ['get', '/admin/logistics/delivery-rates/lanes'],

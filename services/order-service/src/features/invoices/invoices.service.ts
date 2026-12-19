@@ -9,11 +9,19 @@ import type { Cradle } from '@fastify/awilix';
 import { uuidv7 } from '../../adapters/uuid.js';
 import { requestHash } from '../../middleware/http.js';
 import type { Actor } from '../audit/index.js';
-import { toPaise } from '../pricing/index.js';
-import { buildCreditNote, buildInvoice, creditNoteDeadline, linesHash } from './invoices.gst.js';
+import { gstFor, toPaise } from '../pricing/index.js';
+import {
+  buildCreditNote,
+  buildInvoice,
+  creditNoteDeadline,
+  hsnSummary,
+  linesHash,
+  totalsOf,
+} from './invoices.gst.js';
 import { renderCombinedPdf, renderInvoicePdf } from './invoices.pdf.js';
 import { type RenderJob, istDayStart } from './invoices.repository.js';
 import { STATE_NAMES, financialYear, formatDocNo } from './invoices.tax-ids.js';
+import { amountInWords } from './invoices.words.js';
 import type {
   ActiveInvoice,
   CreditDraft,
@@ -26,6 +34,7 @@ import type {
   InvoiceSnapshot,
   IssuedDocument,
   SellerInfo,
+  ShipFrom,
   ShipmentRequest,
   TaxDocumentSummary,
   TaxDocumentRegisterRow,
@@ -42,6 +51,11 @@ type Deps = Pick<
   Cradle,
   'invoicesRepository' | 'objectStore' | 'config' | 'logger' | 'auditService' | 'runInTransaction'
 >;
+
+/** A credit note, or the invoice of a failed-delivery charge, that follows a shipment's invoice. */
+type FollowDraft = Omit<CreditDraft, 'fullyCredited' | 'gstr1Section'> & {
+  gstr1Section: CreditDraft['gstr1Section'] | InvoiceDraft['gstr1Section'];
+};
 
 /** A RENDERING claim older than this belongs to a crashed renderer and is taken over. */
 const RENDER_STALE_MS = 5 * 60_000;
@@ -109,6 +123,7 @@ export class InvoicesService {
    *  - same lines as the active invoice → that invoice (replay, idempotent);
    *  - different lines (an amendment or short pack changed the shipment before dispatch) → the active
    *    invoice is VOIDED by a full credit note, then the replacement is issued, in this tx;
+   *  - the shipment now leaves from a warehouse with another GSTIN → voided and replaced the same way;
    *  - the shipment already left (`dispatched`) → 409 ALREADY_DISPATCHED (never re-invoiced).
    * Invalid data → 409 INVOICE_INVALID with every issue (dispatch is blocked).
    */
@@ -122,7 +137,12 @@ export class InvoicesService {
     const repo = this.deps.invoicesRepository;
     const hash = linesHash(shipment.lines);
     const active = await repo.activeInvoice(tx, facts.orderId, shipment.shipmentId);
-    if (active !== null && active.linesHash === hash)
+    const seller = this.seller(shipment.shipFrom);
+    if (
+      active !== null &&
+      active.linesHash === hash &&
+      (opts.dispatched || shipment.shipFrom === undefined || seller.gstin === active.sellerGstin)
+    )
       return { ...this.issued(active), replayed: true, linesHash: hash, voidedDocNo: null };
     if (opts.dispatched)
       throw new ConflictError('The shipment has left; its invoice cannot change', {
@@ -134,13 +154,14 @@ export class InvoicesService {
       await this.voidInTx(
         tx,
         active,
-        'Replaced: shipment quantities changed before dispatch',
+        active.linesHash === hash
+          ? 'Replaced: the shipment leaves from another GST registration'
+          : 'Replaced: shipment quantities changed before dispatch',
         issuedBy,
       );
       voidedDocNo = active.docNo;
     }
 
-    const seller = this.seller();
     const already = await repo.invoiced(tx, facts.orderId);
     const { draft, issues } = buildInvoice(facts, already, shipment, seller);
     if (draft === null)
@@ -257,6 +278,73 @@ export class InvoicesService {
   }
 
   /**
+   * D-80 P8: tax invoice for a delivery that failed because of the buyer: one service line under the
+   * freight SAC, with the parties, GSTIN and supply type of the shipment's own invoice. Idempotent by
+   * `fd:<sourceRef>`; null = the shipment has no invoice.
+   */
+  async chargeFailedDelivery(
+    tx: Tx,
+    input: {
+      orderId: string;
+      shipmentId: string;
+      sourceRef: string;
+      taxablePaise: number;
+      sac: string;
+      gstRateBp: number;
+      issuedBy: string | null;
+    },
+  ): Promise<IssuedDocument | null> {
+    const key = `fd:${input.sourceRef}`;
+    const existing = await this.deps.invoicesRepository.findByKey(tx, key);
+    if (existing !== null) return { ...existing, replayed: true };
+    const invoice = await this.deps.invoicesRepository.activeInvoice(
+      tx,
+      input.orderId,
+      input.shipmentId,
+    );
+    if (invoice === null) return null;
+    const tax = gstFor(input.taxablePaise, input.gstRateBp, invoice.supplyType === 'INTER');
+    const taxable = BigInt(input.taxablePaise);
+    const line: DraftLine = {
+      lineNo: 1,
+      kind: 'FREIGHT',
+      orderLineNo: null,
+      variantId: null,
+      sku: null,
+      description: 'Failed delivery charge',
+      hsnSac: input.sac,
+      qty: 1,
+      unitPricePaise: taxable,
+      grossPaise: taxable,
+      discountPaise: 0n,
+      taxablePaise: taxable,
+      gstRateBp: input.gstRateBp,
+      cgstPaise: BigInt(tax.cgst),
+      sgstPaise: BigInt(tax.sgst),
+      igstPaise: BigInt(tax.igst),
+      totalPaise: taxable + BigInt(tax.cgst + tax.sgst + tax.igst),
+    };
+    const totals = totalsOf([line]);
+    return this.issueAgainst(
+      tx,
+      invoice,
+      {
+        lines: [line],
+        hsnSummary: hsnSummary([line]),
+        totals,
+        amountInWords: amountInWords(totals.grandTotalPaise),
+        gstr1Section: invoice.buyerGstin === null ? 'B2CS' : 'B2B',
+      },
+      {
+        docType: 'TAX_INVOICE',
+        idempotencyKey: key,
+        reason: `Delivery failed because of the buyer (${invoice.docNo})`,
+        issuedBy: input.issuedBy,
+      },
+    );
+  }
+
+  /**
    * Voids the active invoices of shipments that were cancelled (goods never left, or came back
    * and the shipment was closed). Full credit note `cn:void:<docId>`; idempotent. An invoice that
    * already carries other credit notes is NOT auto-voided (logged for finance), so the exact
@@ -306,28 +394,63 @@ export class InvoicesService {
       throw new ConflictError('Credit note cannot be issued', {
         details: { reason: 'CREDIT_INVALID', issues },
       });
+    const document = await this.issueAgainst(tx, invoice, draft, {
+      docType: 'CREDIT_NOTE',
+      idempotencyKey,
+      reason,
+      issuedBy,
+    });
+    await repo.setStatus(tx, invoice.id, draft.fullyCredited ? 'CREDITED' : 'PARTIALLY_CREDITED');
+    return document;
+  }
+
+  /** Inserts a document that follows `invoice` (same parties, GSTIN, supply type). */
+  private async issueAgainst(
+    tx: Tx,
+    invoice: ActiveInvoice,
+    draft: FollowDraft,
+    doc: {
+      docType: 'CREDIT_NOTE' | 'TAX_INVOICE';
+      idempotencyKey: string;
+      reason: string;
+      issuedBy: string | null;
+    },
+  ): Promise<IssuedDocument> {
+    const { invoicesRepository: repo, config } = this.deps;
+    const credit = doc.docType === 'CREDIT_NOTE';
     const issuedAt = new Date();
     const fy = financialYear(issuedAt);
-    const series = this.deps.config.CREDIT_NOTE_SERIES;
+    const series = this.seriesOf(
+      credit ? config.CREDIT_NOTE_SERIES : config.INVOICE_SERIES,
+      invoice.sellerGstin,
+    );
     const docNo = formatDocNo(
       series,
       fy,
       await repo.nextNumber(tx, invoice.sellerGstin, series, fy),
     );
     const id = uuidv7();
-    const snapshot = this.creditSnapshot(invoice, draft, { id, docNo, fy, issuedAt });
+    const snapshot = this.followSnapshot(invoice, draft, {
+      id,
+      docType: doc.docType,
+      docNo,
+      fy,
+      issuedAt,
+    });
+    // Only goods documents belong to the shipment (`activeInvoice` reads the newest one).
+    const shipmentId = credit ? invoice.shipmentId : null;
     await repo.insert(
       tx,
       {
         id,
-        docType: 'CREDIT_NOTE',
+        docType: doc.docType,
         docNo,
         series,
         fy,
         orderId: invoice.orderId,
         orderNo: invoice.orderNo,
-        shipmentId: invoice.shipmentId,
-        originalDocId: invoice.id,
+        shipmentId,
+        originalDocId: credit ? invoice.id : null,
         userId: invoice.userId,
         farmId: invoice.farmId,
         sellerGstin: invoice.sellerGstin,
@@ -340,24 +463,23 @@ export class InvoicesService {
         amountInWords: draft.amountInWords,
         snapshot,
         snapshotSha256: requestHash(snapshot),
-        idempotencyKey,
-        reason: reason.slice(0, 300),
+        idempotencyKey: doc.idempotencyKey,
+        reason: doc.reason.slice(0, 300),
         issuedAt,
-        issuedBy,
+        issuedBy: doc.issuedBy,
       },
       draft.lines,
     );
-    await repo.setStatus(tx, invoice.id, draft.fullyCredited ? 'CREDITED' : 'PARTIALLY_CREDITED');
     this.deps.logger.info(
       { docNo, invoiceDocNo: invoice.docNo, grandTotalPaise: String(draft.totals.grandTotalPaise) },
-      'credit note issued',
+      credit ? 'credit note issued' : 'failed-delivery charge invoiced',
     );
     return {
       id,
-      docType: 'CREDIT_NOTE',
+      docType: doc.docType,
       docNo,
       orderId: invoice.orderId,
-      shipmentId: invoice.shipmentId,
+      shipmentId,
       grandTotalPaise: draft.totals.grandTotalPaise,
       issuedAt,
       replayed: false,
@@ -651,31 +773,55 @@ export class InvoicesService {
     };
   }
 
-  private seller(): SellerInfo {
+  /**
+   * D-80 phase 7: each GSTIN numbers its own documents without gaps (GST rule 46), and numbers stay
+   * unique over all of them: FX/… for SELLER_GSTIN, FX36/… for the registration of state 36.
+   * shortcut: one extra GSTIN per state (a second one of the same state is refused by
+   * `nextNumber`), add the 13th GSTIN character to the series if FarmX ever needs two.
+   */
+  private seriesOf(base: string, gstin: string): string {
+    return gstin === (this.deps.config.SELLER_GSTIN ?? gstin) ? base : base + gstin.slice(0, 2);
+  }
+
+  /**
+   * Seller of record: the company at the GSTIN and address of the warehouse the goods leave from.
+   * A warehouse without its own GSTIN ships on SELLER_GSTIN, which `buildInvoice` accepts for that
+   * GSTIN's state only.
+   */
+  private seller(from?: ShipFrom): SellerInfo {
     const c = this.deps.config;
+    const own = from?.gstin != null && from.gstin !== c.SELLER_GSTIN ? from : null;
+    const gstin = own?.gstin ?? c.SELLER_GSTIN ?? null;
     return {
-      gstin: c.SELLER_GSTIN ?? null,
+      gstin,
+      ...(c.SELLER_GSTIN === undefined ? {} : { companyPan: c.SELLER_GSTIN.slice(2, 12) }),
       legalName: c.SELLER_LEGAL_NAME ?? null,
-      address: c.SELLER_ADDRESS ?? null,
-      stateCode: c.SELLER_STATE_CODE,
-      invoiceSeries: c.INVOICE_SERIES,
+      address: own?.address ?? c.SELLER_ADDRESS ?? null,
+      stateCode: from?.stateCode ?? c.SELLER_STATE_CODE,
+      invoiceSeries: gstin === null ? c.INVOICE_SERIES : this.seriesOf(c.INVOICE_SERIES, gstin),
       creditNoteSeries: c.CREDIT_NOTE_SERIES,
       b2clThresholdPaise: BigInt(toPaise(c.B2CL_THRESHOLD)),
     };
   }
 
-  /** Credit note snapshot: seller, buyer and order exactly as on the original invoice. */
-  private creditSnapshot(
+  /** Snapshot of a following document: seller, buyer and order exactly as on the first invoice. */
+  private followSnapshot(
     invoice: ActiveInvoice,
-    draft: CreditDraft,
-    doc: { id: string; docNo: string; fy: string; issuedAt: Date },
+    draft: FollowDraft,
+    doc: {
+      id: string;
+      docType: 'CREDIT_NOTE' | 'TAX_INVOICE';
+      docNo: string;
+      fy: string;
+      issuedAt: Date;
+    },
   ): InvoiceSnapshot {
     const orig = invoice.snapshot;
     return {
       version: 1,
       document: {
         id: doc.id,
-        docType: 'CREDIT_NOTE',
+        docType: doc.docType,
         docNo: doc.docNo,
         fy: doc.fy,
         issuedAt: doc.issuedAt.toISOString(),
@@ -687,7 +833,9 @@ export class InvoicesService {
       seller: orig.seller,
       buyer: orig.buyer,
       order: orig.order,
-      original: { docNo: invoice.docNo, issuedAt: orig.document.issuedAt },
+      ...(doc.docType === 'CREDIT_NOTE'
+        ? { original: { docNo: invoice.docNo, issuedAt: orig.document.issuedAt } }
+        : {}),
       lines: draft.lines.map(snapLine),
       hsnSummary: draft.hsnSummary.map((h) => ({
         hsnSac: h.hsnSac,

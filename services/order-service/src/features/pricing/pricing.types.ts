@@ -56,6 +56,8 @@ export interface PricingLine {
 export interface DeliveryContext {
   rates: DeliveryRates;
   warehouseId: string;
+  /** GST state of the fee warehouse: CGST + SGST or IGST at checkout (each invoice re-checks). */
+  stateCode: string;
   km: number;
   outOfRoutePaise: number;
   deliveryDays: number;
@@ -84,6 +86,8 @@ export interface DeliveryFee {
   fullFeePaise: Paise;
   benefit: BenefitCandidate | null;
   payablePaise: Paise;
+  /** P8: share of `fullFeePaise` charged when the buyer causes a failed delivery; absent = none. */
+  failedDeliveryBp?: BasisPoints;
 }
 
 export interface PromoTarget {
@@ -172,16 +176,35 @@ export interface BuyerContext {
  * D-72: the buyer's membership benefits that change the price (from wallet-service). BL-02 order:
  * list → membership → offers. null = not a member, programme off, or wallet-service unreachable.
  */
+/** D-80 P6: the tier's delivery benefit (wallet FREE_FREIGHT). `null` limits = none. */
+export interface MemberDelivery {
+  mode: 'FREE' | 'PERCENT' | 'FIXED_FEE';
+  /** PERCENT: off the normal part. */
+  percentBp: BasisPoints;
+  /** FIXED_FEE: what the member pays for the normal part. */
+  feePaise: Paise;
+  /** Items after discounts must reach this (0 = always). */
+  minOrder: Paise;
+  maxGrams: number | null;
+  maxKm: number | null;
+  /** Off the cold-chain part; 0 = paid in full. */
+  coldBp: BasisPoints;
+  /** Full benefits left this period; null = not counted. */
+  left: number | null;
+  /** Off the normal part once none is left. */
+  afterQuotaBp: BasisPoints;
+}
+
 export interface MembershipPricing {
   tierCode: string;
   programVersion: number;
   /** PRICE_DISCOUNT_PCT on every line's list price (0 = none). */
   discountBp: BasisPoints;
-  /** FREE_FREIGHT: freight waived when the items after discounts reach `minOrder` (0 = always). */
-  freeFreight: { minOrder: Paise } | null;
+  freeFreight: MemberDelivery | null;
 }
 
 export interface PricingConfig {
+  /** Seller state while no fee warehouse is known (`DeliveryContext.stateCode` wins). */
   sellerStateCode: string;
   /** Freight charged when any line needs the cold chain (CC_REF / CC_FRZ). */
   coldChainFreight: Paise;
@@ -284,6 +307,8 @@ export interface Invoice {
     programVersion: number;
     priceDiscount: Paise;
     freightDiscount: Paise;
+    /** D-80: this order uses one of the period's counted deliveries: how many stay. null = no. */
+    deliveriesLeft: number | null;
   } | null;
   /** D-80: the engine's fee breakdown; absent = the env freight rule priced it. */
   delivery?: DeliveryFee;

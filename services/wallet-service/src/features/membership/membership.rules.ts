@@ -270,6 +270,9 @@ export type BenefitType =
   /** D-72: text-only, always LIVE (several per tier). */
   | 'CUSTOM';
 
+export type BenefitPeriod = 'NONE' | 'MONTH' | 'QUARTER' | 'TIER_YEAR';
+export type DeliveryMode = 'FREE' | 'PERCENT' | 'FIXED_FEE';
+
 export interface BenefitRule {
   type: BenefitType;
   label: string;
@@ -277,9 +280,15 @@ export interface BenefitRule {
   percentBp: number | null;
   amountPaise: bigint | null;
   quantity: number | null;
-  period: 'NONE' | 'QUARTER' | 'TIER_YEAR';
+  period: BenefitPeriod;
   minOrderPaise: bigint | null;
   hoursEarly: number | null;
+  /** D-80 FREE_FREIGHT: null = FREE. */
+  deliveryMode: DeliveryMode | null;
+  maxWeightGrams: number | null;
+  maxDistanceKm: number | null;
+  coldPercentBp: number | null;
+  afterQuotaPercentBp: number | null;
 }
 
 /**
@@ -297,10 +306,12 @@ export const LIVE_BENEFITS: ReadonlySet<BenefitType> = new Set<BenefitType>([
 /** Benefits counted per period in `membership_benefit_uses`. */
 export const QUANTITY_BENEFITS: ReadonlySet<BenefitType> = new Set<BenefitType>([
   'FREE_TELE_CONSULT',
+  // D-80: only when the tier sets a quantity (N deliveries per period).
+  'FREE_FREIGHT',
 ]);
 
 /**
- * Allowance bucket of a use at `at`: QUARTER = IST calendar quarter ("2027-Q1", resets on the 1st
+ * Allowance bucket of a use at `at`: MONTH = IST calendar month ("2027-01"); QUARTER = IST calendar quarter ("2027-Q1", resets on the 1st
  * of the next quarter); TIER_YEAR = the tier's current validUntil day (an upgrade / renewal moves
  * validUntil, so it starts a fresh allowance — accepted, D-72); NONE = one bucket for ever.
  */
@@ -309,6 +320,11 @@ export const periodOf = (
   at: Date,
   validUntil: Date | null,
 ): { key: string; resetsOn: string | null } => {
+  if (period === 'MONTH') {
+    const day = istDay(at);
+    const next = new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)), 1));
+    return { key: day.slice(0, 7), resetsOn: next.toISOString().slice(0, 10) };
+  }
   if (period === 'QUARTER') {
     const s = new Date(at.getTime() + IST_MS);
     const q = Math.floor(s.getUTCMonth() / 3);
@@ -325,8 +341,30 @@ export const periodOf = (
   return { key: 'all', resetsOn: null };
 };
 
-/** Consults per tier year (a QUARTER allowance counts four times). */
-const perYear = (b: BenefitRule): number => (b.quantity ?? 0) * (b.period === 'QUARTER' ? 4 : 1);
+const PERIODS_PER_YEAR = { NONE: 1, MONTH: 12, QUARTER: 4, TIER_YEAR: 1 } as const;
+/** Allowance per tier year (a QUARTER one counts four times, a MONTH one twelve). */
+const perYear = (b: BenefitRule): number => (b.quantity ?? 0) * PERIODS_PER_YEAR[b.period];
+
+/** A limit of `b` allows everything `a` allows (null = no limit). */
+const limitNotWorse = (a: number | null, b: number | null): boolean =>
+  b === null || (a !== null && b >= a);
+
+/** Share off the normal fee; a fixed fee is compared by its amount instead. */
+const deliveryBp = (b: BenefitRule): number =>
+  b.deliveryMode === 'PERCENT' ? (b.percentBp ?? 0) : b.deliveryMode === 'FIXED_FEE' ? 0 : 10_000;
+
+const deliveryNotWorse = (a: BenefitRule, b: BenefitRule): boolean =>
+  (b.minOrderPaise === null || (a.minOrderPaise !== null && b.minOrderPaise <= a.minOrderPaise)) &&
+  (a.deliveryMode === 'FIXED_FEE' && b.deliveryMode === 'FIXED_FEE'
+    ? (b.amountPaise ?? 0n) <= (a.amountPaise ?? 0n)
+    : deliveryBp(b) >= (a.deliveryMode === 'FIXED_FEE' ? 10_000 : deliveryBp(a))) &&
+  limitNotWorse(a.maxWeightGrams, b.maxWeightGrams) &&
+  limitNotWorse(a.maxDistanceKm, b.maxDistanceKm) &&
+  (b.coldPercentBp ?? 0) >= (a.coldPercentBp ?? 0) &&
+  (b.quantity === null ||
+    (a.quantity !== null &&
+      perYear(b) >= perYear(a) &&
+      (b.afterQuotaPercentBp ?? 0) >= (a.afterQuotaPercentBp ?? 0)));
 
 /** Is `b` (fallback tier) at least as good as `a` (current tier)? Same type only. */
 const notWorse = (a: BenefitRule, b: BenefitRule): boolean => {
@@ -334,9 +372,7 @@ const notWorse = (a: BenefitRule, b: BenefitRule): boolean => {
     case 'PRICE_DISCOUNT_PCT':
       return (b.percentBp ?? 0) >= (a.percentBp ?? 0);
     case 'FREE_FREIGHT':
-      return (
-        b.minOrderPaise === null || (a.minOrderPaise !== null && b.minOrderPaise <= a.minOrderPaise)
-      );
+      return deliveryNotWorse(a, b);
     case 'FREE_TELE_CONSULT':
       return perYear(b) >= perYear(a);
     case 'LAB_CREDIT':

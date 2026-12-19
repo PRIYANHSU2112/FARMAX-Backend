@@ -16,6 +16,7 @@ import { emitWarehouseEvent } from '../../adapters/events.js';
 import type { Caller } from '../../middleware/guards.js';
 import { type Paging, csvCell, offsetOf, toPageResult } from '../../middleware/paging.js';
 import { emitDriverChanged, emitVehicleChanged, tripSnapshot } from './dispatch.events.js';
+import { routeLoad } from './dispatch.rules.js';
 import type {
   CarrierRow,
   DriverRow,
@@ -59,6 +60,7 @@ interface VehicleFleetFields {
   make?: string | null;
   model?: string | null;
   fuelType?: VehicleRow['fuelType'];
+  vehicleTypeCode?: string | null;
 }
 const fixed = (n: number | null, digits: number) => (n === null ? null : n.toFixed(digits));
 const fleetData = (i: VehicleFleetFields) => ({
@@ -69,6 +71,7 @@ const fleetData = (i: VehicleFleetFields) => ({
   ...(i.make === undefined ? {} : { make: i.make }),
   ...(i.model === undefined ? {} : { model: i.model }),
   ...(i.fuelType === undefined ? {} : { fuelType: i.fuelType }),
+  ...(i.vehicleTypeCode === undefined ? {} : { vehicleTypeCode: i.vehicleTypeCode }),
 });
 const ACTIVE_TRIP: readonly TripRow['status'][] = ['PLANNED', 'LOADING', 'DEPARTED'];
 /** Shipments a trip takes (D-75: + DELIVERY_FAILED with a re-delivery slot = a new leg). */
@@ -126,6 +129,7 @@ export class DispatchService {
       | 'fulfilmentHandover'
       | 'gateEntries'
       | 'dispatchFleet'
+      | 'deliveryCostRepository'
     >,
   ) {}
 
@@ -225,13 +229,26 @@ export class DispatchService {
 
   // ── carriers / vehicles / drivers ──
 
-  async carriers(q: { type?: string; status?: string; q?: string; minOnTimePct?: number; vehicleClass?: string }) {
+  async carriers(q: {
+    type?: string;
+    status?: string;
+    q?: string;
+    minOnTimePct?: number;
+    vehicleClass?: string;
+  }) {
     const rows = await this.repo.carriers(q);
-    const stats = await this.repo.carrierStats(rows.map((r) => r.id), q.vehicleClass);
+    const stats = await this.repo.carrierStats(
+      rows.map((r) => r.id),
+      q.vehicleClass,
+    );
     return rows.flatMap((r) => {
       const s = stats.get(r.id);
       const onTimePct = s?.onTimePct ?? null;
-      if (s?.hasClass !== true || (q.minOnTimePct !== undefined && (onTimePct ?? -1) < q.minOnTimePct)) return [];
+      if (
+        s?.hasClass !== true ||
+        (q.minOnTimePct !== undefined && (onTimePct ?? -1) < q.minOnTimePct)
+      )
+        return [];
       // Future: no rate card or carrier rating is recorded yet.
       return [{ ...r, onTimePct, capacityKg: s.capacityKg, ratePerTonnePaise: null, rating: null }];
     });
@@ -344,6 +361,7 @@ export class DispatchService {
     if (input.warehouseId != null)
       caller.access.require('logistics.fleet_manage', input.warehouseId);
     else this.requireAnywhere(caller, 'logistics.fleet_manage');
+    await this.assertVehicleType(input.vehicleTypeCode);
     const regNo = input.regNo.replace(/\s+/g, '').toUpperCase();
     if (input.coldMinC != null && input.coldMaxC != null && input.coldMinC > input.coldMaxC)
       throw new ValidationError([{ path: 'body.coldMinC', message: 'is above coldMaxC' }]);
@@ -389,6 +407,7 @@ export class DispatchService {
     else this.requireAnywhere(caller, 'logistics.fleet_manage');
     if (cur.version !== input.expectedVersion)
       throw new ConflictError('The vehicle changed', { details: { reason: 'VERSION_CONFLICT' } });
+    await this.assertVehicleType(input.vehicleTypeCode);
     const { capacityKg, capacityM3, coldCapacityKg, coldMinC, coldMaxC, ...rest } =
       omitVersion(input);
     const minC = coldMinC === undefined ? num(cur.coldMinC) : coldMinC;
@@ -420,9 +439,25 @@ export class DispatchService {
     });
   }
 
+  /** D-80 P8: a vehicle type must exist in the published delivery rates. */
+  private async assertVehicleType(code: string | null | undefined): Promise<void> {
+    if (code == null) return;
+    const rates = await this.deps.deliveryCostRepository.latestRates();
+    if (rates?.vehicleTypes.some((t) => t.code === code) !== true)
+      throw new ValidationError([
+        { path: 'body.vehicleTypeCode', message: 'is not a vehicle type of the published rates' },
+      ]);
+  }
+
   async drivers(
     caller: Caller,
-    q: { warehouseId?: string; status?: string; carrierId?: string; q?: string; vehicleClass?: string },
+    q: {
+      warehouseId?: string;
+      status?: string;
+      carrierId?: string;
+      q?: string;
+      vehicleClass?: string;
+    },
   ) {
     const rows = await this.repo.drivers(this.scope(caller, q.warehouseId), q);
     const [busy, vehicles] = await Promise.all([
@@ -434,20 +469,24 @@ export class DispatchService {
         rows.flatMap((d) => (d.defaultVehicleId === null ? [] : [d.defaultVehicleId])),
       ),
     ]);
-    const ofClass = (id: string | null) => q.vehicleClass === undefined || vehicles.find((v) => v.id === id)?.vehicleClass === q.vehicleClass;
-    return rows.filter((d) => ofClass(d.defaultVehicleId)).map((d) => ({
-      ...this.driverView(d),
-      /** Future: licence validity and ID proof live in logistics-service KYC. */
-      licenceValidUntil: null,
-      idProofMasked: null,
-      busy: busy.has(d.id),
-      currentTripNo: busy.get(d.id) ?? null,
-      /** D-75 W18.03: ON_TRIP · AVAILABLE · OFF (not ACTIVE). */
-      availability: d.status !== 'ACTIVE' ? 'OFF' : busy.has(d.id) ? 'ON_TRIP' : 'AVAILABLE',
-      defaultVehicleRegNo: vehicles.find((v) => v.id === d.defaultVehicleId)?.regNo ?? null,
-      /** Future: no driver score source yet (W18.03 performance). */
-      performanceScore: null,
-    }));
+    const ofClass = (id: string | null) =>
+      q.vehicleClass === undefined ||
+      vehicles.find((v) => v.id === id)?.vehicleClass === q.vehicleClass;
+    return rows
+      .filter((d) => ofClass(d.defaultVehicleId))
+      .map((d) => ({
+        ...this.driverView(d),
+        /** Future: licence validity and ID proof live in logistics-service KYC. */
+        licenceValidUntil: null,
+        idProofMasked: null,
+        busy: busy.has(d.id),
+        currentTripNo: busy.get(d.id) ?? null,
+        /** D-75 W18.03: ON_TRIP · AVAILABLE · OFF (not ACTIVE). */
+        availability: d.status !== 'ACTIVE' ? 'OFF' : busy.has(d.id) ? 'ON_TRIP' : 'AVAILABLE',
+        defaultVehicleRegNo: vehicles.find((v) => v.id === d.defaultVehicleId)?.regNo ?? null,
+        /** Future: no driver score source yet (W18.03 performance). */
+        performanceScore: null,
+      }));
   }
 
   async createDriver(
@@ -861,14 +900,22 @@ export class DispatchService {
     const t = await this.visibleTrip(caller, id);
     // One facts read shared with the step evaluation.
     const facts = this.deps.fulfilmentQueries.shipmentFacts(t.shipments.map((s) => s.shipmentId));
-    const [[view], shipments, flow] = await Promise.all([
+    const [[view], shipments, flow, vehicle, rates] = await Promise.all([
       this.tripViews([t]),
       facts,
       this.deps.dispatchFlow.steps(t, facts),
+      t.vehicleId === null ? null : this.repo.vehicle(t.vehicleId),
+      this.deps.deliveryCostRepository.latestRates(),
     ]);
     return {
       ...view,
       ...flow,
+      /** D-80 P8: too few drops to cover the vehicle's day cost → hold, merge routes or use a courier. */
+      routeLoad: routeLoad(
+        rates,
+        vehicle?.vehicleTypeCode ?? null,
+        new Set(shipments.map((s) => s.orderId)).size,
+      ),
       routeStops: t.routeStops,
       note: t.note,
       shipments: t.shipments.map((ts) => ({
@@ -1954,7 +2001,11 @@ export class DispatchService {
     ]);
     // D-78 C45: progress = shipments delivered; position = the last GPS ping.
     const cargo = new Map(
-      (await this.deps.fulfilmentHandover.tripCargo(rows.flatMap((t) => t.shipments.map((s) => s.shipmentId)))).map((c) => [c.id, c]),
+      (
+        await this.deps.fulfilmentHandover.tripCargo(
+          rows.flatMap((t) => t.shipments.map((s) => s.shipmentId)),
+        )
+      ).map((c) => [c.id, c]),
     );
     return rows.map((t) => {
       const stops = t.routeStops as unknown as Stop[];
@@ -1991,7 +2042,10 @@ export class DispatchService {
         netKg: num(t.netKg),
         weightVerified: t.weightVerified,
         lastPingAt: t.lastPingAt,
-        position: t.lastLat === null || t.lastLng === null ? null : { lat: Number(t.lastLat), lng: Number(t.lastLng) },
+        position:
+          t.lastLat === null || t.lastLng === null
+            ? null
+            : { lat: Number(t.lastLat), lng: Number(t.lastLng) },
         stopsTotal: t.shipments.length,
         stopsDone: t.shipments.filter((s) => cargo.get(s.shipmentId)?.delivered === true).length,
         packages: t.shipments.reduce((n, s) => n + (cargo.get(s.shipmentId)?.packages ?? 0), 0),
@@ -2266,9 +2320,10 @@ export class DispatchService {
   }
 
   /** D-76 #44: running costs (fuel, toll, upkeep) of trips, per trip with its shipments. */
-  async costsByTrip(
-    range: { gte: Date; lt: Date },
-  ): Promise<Awaited<ReturnType<Cradle['dispatchRepository']['costsByTrip']>>> {
+  async costsByTrip(range: {
+    gte: Date;
+    lt: Date;
+  }): Promise<Awaited<ReturnType<Cradle['dispatchRepository']['costsByTrip']>>> {
     return this.deps.dispatchRepository.costsByTrip(range.gte, range.lt);
   }
 }

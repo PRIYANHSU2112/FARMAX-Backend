@@ -33,6 +33,8 @@ model WmsReturn {
   warehouseId      String          @db.Uuid
   /// A cold-chain (CC_REF / CC_FRZ) SKU is in it: restock needs Super Admin.
   biological       Boolean         @default(false)
+  /// D-80 P8, RTO: the warehouse checked that the buyer caused the failed delivery (null = not asked).
+  buyerFault       Boolean?
   /// [{ orderLineNo, variantId, qty, receivedQty, acceptedQty }]
   lines            Json
   /// Received units: [{ id, orderLineNo, variantId, batchId, positionId, qty, condition, grade,

@@ -1,3 +1,4 @@
+import { ConflictError } from '@farmx/common/errors';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, toPage, withPrismaErrors } from '@farmx/database';
 import type { Prisma } from '@farmx/database/client';
@@ -174,6 +175,7 @@ export class InvoicesRepository {
       FROM "tax_document_lines" l
       JOIN "tax_documents" d ON d."id" = l."documentId"
       WHERE l."orderId" = ${orderId}::uuid AND d."docType" IN ('TAX_INVOICE', 'BILL_OF_SUPPLY')
+        AND d."shipmentId" IS NOT NULL -- a failed-delivery charge is not the order's freight
         AND NOT EXISTS (
           SELECT 1 FROM "tax_documents" c
           WHERE c."originalDocId" = d."id" AND c."idempotencyKey" LIKE 'cn:void:%')
@@ -190,16 +192,23 @@ export class InvoicesRepository {
   /**
    * Next number of a (GSTIN, series, financial year): one atomic upsert that row-locks the
    * counter until the issuing transaction ends. A rollback returns the number → gapless.
+   * A series belongs to one GSTIN per year (document numbers are unique over all GSTINs) → else 409.
    */
   async nextNumber(tx: Tx, sellerGstin: string, series: string, fy: string): Promise<number> {
     const rows = await tx.$queryRaw<{ last: number }[]>`
       INSERT INTO "invoice_sequences" ("sellerGstin", "series", "fy", "last")
-      VALUES (${sellerGstin}, ${series}, ${fy}, 1)
+      SELECT ${sellerGstin}, ${series}, ${fy}, 1
+      WHERE NOT EXISTS (
+        SELECT 1 FROM "invoice_sequences"
+        WHERE "series" = ${series} AND "fy" = ${fy} AND "sellerGstin" <> ${sellerGstin})
       ON CONFLICT ("sellerGstin", "series", "fy")
       DO UPDATE SET "last" = "invoice_sequences"."last" + 1
       RETURNING "last"`;
     const next = rows[0]?.last;
-    if (next === undefined) throw new Error('invoice sequence returned no row');
+    if (next === undefined)
+      throw new ConflictError('Another GSTIN already uses this document series', {
+        details: { reason: 'SERIES_IN_USE', series, fy },
+      });
     return next;
   }
 
@@ -504,6 +513,7 @@ export class InvoicesRepository {
           reverseCharge: true,
           grandTotalPaise: true,
           originalDocId: true,
+          sellerGstin: true,
           snapshot: true,
         },
       }),

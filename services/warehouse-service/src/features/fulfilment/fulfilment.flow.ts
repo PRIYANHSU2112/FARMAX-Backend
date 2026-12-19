@@ -45,7 +45,12 @@ export class ShipmentFlow {
   private readonly repo: Cradle['fulfilmentRepository'];
   private readonly lazy: Pick<
     Cradle,
-    'stockEngine' | 'fulfilmentInvoices' | 'fulfilmentControl' | 'fulfilmentWaves' | 'fulfilmentHandover' | 'titleEvents'
+    | 'stockEngine'
+    | 'fulfilmentInvoices'
+    | 'fulfilmentControl'
+    | 'fulfilmentWaves'
+    | 'fulfilmentHandover'
+    | 'titleEvents'
   >;
 
   constructor(
@@ -244,7 +249,8 @@ export class ShipmentFlow {
       value?: string;
     } = {};
     if (to === 'RELEASED') inc.released = 1;
-    if (to === 'ALLOCATED' && s.status === 'RELEASED' && actor.type === 'SYSTEM') inc.autoAllocated = 1;
+    if (to === 'ALLOCATED' && s.status === 'RELEASED' && actor.type === 'SYSTEM')
+      inc.autoAllocated = 1;
     if (to === 'DISPATCHED') {
       inc.dispatched = 1;
       if (s.slaDueAt === null || now <= s.slaDueAt) inc.onTimeDispatch = 1;

@@ -22,29 +22,29 @@ model WmsTransferScan {
 /// W12.08 delivery challan (same GSTIN) or stock-transfer invoice (different GSTIN). Immutable once
 /// issued except the cancel columns (trigger); one ISSUED document per transfer (partial unique).
 model WmsTransferDoc {
-  id            String    @id @default(uuid(7)) @db.Uuid
-  transferId    String    @db.Uuid
+  id           String    @id @default(uuid(7)) @db.Uuid
+  transferId   String    @db.Uuid
   /// DC · STI
-  kind          String    @db.VarChar(3)
-  docNo         String    @unique @db.VarChar(20)
-  sourceGstin   String    @db.VarChar(15)
-  destGstin     String    @db.VarChar(15)
+  kind         String    @db.VarChar(3)
+  docNo        String    @unique @db.VarChar(20)
+  sourceGstin  String    @db.VarChar(15)
+  destGstin    String    @db.VarChar(15)
   /// SAME_GSTIN · INTER_GSTIN
-  treatment     String    @db.VarChar(12)
-  valuePaise    BigInt
-  taxPaise      BigInt    @default(0)
+  treatment    String    @db.VarChar(12)
+  valuePaise   BigInt
+  taxPaise     BigInt    @default(0)
   /// Line snapshot: variant, sku, hsn, batch, qty, unit cost, value, gst rate.
-  lines         Json
-  ewayRequired  Boolean
+  lines        Json
+  ewayRequired Boolean
   /// 12-digit NIC e-way bill number (entered from the portal; required when ewayRequired).
-  ewayNo        String?   @db.VarChar(12)
+  ewayNo       String?   @db.VarChar(12)
   /// ISSUED · CANCELLED
-  status        String    @default("ISSUED") @db.VarChar(10)
-  issuedBy      String    @db.Uuid
-  issuedAt      DateTime  @default(now())
-  cancelReason  String?   @db.VarChar(500)
-  cancelledBy   String?   @db.Uuid
-  cancelledAt   DateTime?
+  status       String    @default("ISSUED") @db.VarChar(10)
+  issuedBy     String    @db.Uuid
+  issuedAt     DateTime  @default(now())
+  cancelReason String?   @db.VarChar(500)
+  cancelledBy  String?   @db.Uuid
+  cancelledAt  DateTime?
 
   @@index([transferId, issuedAt])
   @@map("warehouse_transfer_docs")

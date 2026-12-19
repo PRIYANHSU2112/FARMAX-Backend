@@ -46,31 +46,44 @@ export class FulfilmentJobs {
       {
         types: ['DELAYED'],
         candidates: async () =>
-          (await read.delayedShipments(2_000)).map(
-            (s): AlertCandidate => ({
-              warehouseId: s.warehouseId,
-              type: 'DELAYED',
-              severity: s.slaDueAt !== null && s.slaDueAt.getTime() < Date.now() ? 'HIGH' : 'MEDIUM',
-              dedupeKey: `DELAYED:${s.id}`,
-              subject: { kind: 'SHIPMENT', id: s.id, label: s.shipmentNo },
-              detail: s.slaDueAt === null ? 'At risk of missing its SLA' : `SLA due ${s.slaDueAt.toISOString()}`,
-              action: { label: 'Raise priority', kind: 'TASK_PRIORITY', refId: s.id },
-            }),
-          ),
+          (await read.delayedShipments(2_000)).map((s): AlertCandidate => ({
+            warehouseId: s.warehouseId,
+            type: 'DELAYED',
+            severity: s.slaDueAt !== null && s.slaDueAt.getTime() < Date.now() ? 'HIGH' : 'MEDIUM',
+            dedupeKey: `DELAYED:${s.id}`,
+            subject: { kind: 'SHIPMENT', id: s.id, label: s.shipmentNo },
+            detail:
+              s.slaDueAt === null
+                ? 'At risk of missing its SLA'
+                : `SLA due ${s.slaDueAt.toISOString()}`,
+            action: { label: 'Raise priority', kind: 'TASK_PRIORITY', refId: s.id },
+          })),
       },
       {
         types: ['EXCEPTION', 'BIN', 'QUALITY'],
         candidates: async () =>
           (await read.openExceptions(2_000)).map((e): AlertCandidate => {
-            const type = e.type.startsWith('BIN_') ? 'BIN' : e.type === 'QUALITY' ? 'QUALITY' : 'EXCEPTION';
+            const type = e.type.startsWith('BIN_')
+              ? 'BIN'
+              : e.type === 'QUALITY'
+                ? 'QUALITY'
+                : 'EXCEPTION';
             return {
               warehouseId: e.warehouseId,
               type,
               severity: e.severity as AlertSeverity,
               dedupeKey: `${type}:${e.id}`,
-              subject: { kind: type === 'BIN' ? 'BIN' : 'EXCEPTION', id: type === 'BIN' ? e.binId : e.id, label: e.exNo },
+              subject: {
+                kind: type === 'BIN' ? 'BIN' : 'EXCEPTION',
+                id: type === 'BIN' ? e.binId : e.id,
+                label: e.exNo,
+              },
               detail: e.title,
-              action: { label: type === 'QUALITY' ? 'Resolve QA' : 'Resolve', kind: 'EXCEPTION', refId: e.id },
+              action: {
+                label: type === 'QUALITY' ? 'Resolve QA' : 'Resolve',
+                kind: 'EXCEPTION',
+                refId: e.id,
+              },
             };
           }),
       },
@@ -227,7 +240,14 @@ export class FulfilmentJobs {
   private async fix(m: Mismatch): Promise<string> {
     return this.deps.runInTransaction(async (tx) => {
       const shipments = await this.deps.fulfilmentRepository.lockOrderShipments(tx, m.orderId);
-      const s = shipments.find((x) => x.warehouseId === m.warehouseId && x.status !== 'CANCELLED');
+      const here = shipments.filter(
+        (x) => x.warehouseId === m.warehouseId && x.status !== 'CANCELLED',
+      );
+      const [group] = await this.deps.fulfilmentSync.temperatureGroups(tx, [m]);
+      // The shipment with this item, else the one of its temperature group.
+      const s =
+        here.find((x) => x.lines.some((l) => l.variantId === m.variantId)) ??
+        here.find((x) => x.coldRequired === group?.cold);
       const raise = (title: string) =>
         this.deps.fulfilmentExceptions.raise(tx, {
           type: 'ALLOCATION_MISMATCH',

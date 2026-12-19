@@ -54,9 +54,20 @@ export const inventory = {
       orderRef: input.orderId,
       status: 'ACTIVE',
       lines: input.lines.map((l) => ({ ...l, warehouseId: randomUUID() })),
+      plannedShipments: this.shipments(input.lines),
     });
   },
   byOrder: () => Promise.resolve([]),
+  /** D-80 P5: two warehouses — the slower one first, with FarmX's cost (never shown to buyers). */
+  shipments: (lines: { variantId: string; qty: number }[]) =>
+    [4, 2].map((deliveryDays) => ({
+      warehouseId: randomUUID(),
+      temperatureGroup: 'NORMAL',
+      roadKm: 10,
+      deliveryDays,
+      costPaise: 9_000,
+      lines: lines.map((l) => ({ variantId: l.variantId, qty: l.qty / 2 })),
+    })),
   /** D-80 cart stock at the PIN: ok · short (1 left of each) · unserviceable · slow (no answer). */
   atPin: 'ok' as 'ok' | 'short' | 'unserviceable' | 'slow',
   lastAvailability: null as null | { pinCode: string; sellerStateCode: string },
@@ -76,7 +87,8 @@ export const inventory = {
     const short = this.atPin === 'short';
     return Promise.resolve({
       fulfillable: !short,
-      split: false,
+      split: !short,
+      shipments: short ? [] : this.shipments(input.lines),
       shortfall: short
         ? input.lines.map((l) => ({ variantId: l.variantId, requested: l.qty, available: 1 }))
         : [],
@@ -121,10 +133,35 @@ export const wallet = {
   /** D-72: membership per user (default: not launched); `down` = wallet-service unreachable. */
   members: new Map<string, MemberBenefits>(),
   down: false,
-  membership(userId: string): Promise<MemberBenefits> {
+  /** D-80 P6: free deliveries a month per user + the uses booked (order id → user). */
+  freeDeliveries: new Map<string, number>(),
+  uses: new Map<string, string>(),
+  left(userId: string, exceptRef?: string) {
+    const used = [...this.uses].filter(([ref, u]) => u === userId && ref !== exceptRef).length;
+    return (this.freeDeliveries.get(userId) ?? 0) - used;
+  },
+  consumeDelivery(userId: string, orderId: string) {
+    const granted = this.left(userId, orderId) > 0;
+    if (granted) this.uses.set(orderId, userId);
+    return Promise.resolve({ granted });
+  },
+  releaseDelivery(orderId: string) {
+    return Promise.resolve({ released: this.uses.delete(orderId) });
+  },
+  membership(
+    userId: string,
+    _fast?: { timeoutMs: number },
+    refId?: string,
+  ): Promise<MemberBenefits> {
     if (this.down) return Promise.reject(new Error('wallet-service down'));
+    const member = this.members.get(userId);
+    if (member !== undefined && this.freeDeliveries.has(userId))
+      return Promise.resolve({
+        ...member,
+        usage: [{ type: 'FREE_FREIGHT', remaining: Math.max(0, this.left(userId, refId)) }],
+      });
     return Promise.resolve(
-      this.members.get(userId) ?? {
+      member ?? {
         launched: false,
         tierCode: null,
         rank: 0,

@@ -317,6 +317,16 @@ export class DeliveryRatesRepository {
     return withPrismaErrors(() => tx.lgxFuelPrice.create({ data }));
   }
 
+  /** The row locked for an edit, so the audit keeps the price it really replaced. */
+  async lockFuelPrice(tx: Tx, id: string) {
+    await tx.$queryRaw`SELECT "id" FROM "logistics_fuel_prices" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    return tx.lgxFuelPrice.findUnique({ where: { id } });
+  }
+
+  setFuelPrice(tx: Tx, id: string, pricePaise: number) {
+    return tx.lgxFuelPrice.update({ where: { id }, data: { pricePaise } });
+  }
+
   /** Diesel per litre in force on `day` (latest on or before it), national. */
   async fuelOn(day: Date, tx?: Tx): Promise<number | null> {
     const row = await (tx ?? this.db).lgxFuelPrice.findFirst({
@@ -342,6 +352,14 @@ export class DeliveryRatesRepository {
   publish(id: string, tx?: Tx): Promise<PublishRow | null> {
     return (tx ?? this.db).lgxDeliveryRatePublish.findUnique({
       where: { id },
+    }) as Promise<PublishRow | null>;
+  }
+
+  /** The live (highest) published version with its snapshot. */
+  livePublish(tx: Tx): Promise<PublishRow | null> {
+    return tx.lgxDeliveryRatePublish.findFirst({
+      where: { status: 'PUBLISHED' },
+      orderBy: { version: 'desc' },
     }) as Promise<PublishRow | null>;
   }
 

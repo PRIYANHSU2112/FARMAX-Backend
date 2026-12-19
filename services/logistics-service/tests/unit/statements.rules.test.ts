@@ -5,6 +5,7 @@ import {
   fyRange,
   priceTrips,
   statementNo,
+  stopMinutes,
   tdsDue,
   totals,
 } from '../../src/features/statements/statements.rules.js';
@@ -17,6 +18,8 @@ const rates = {
   perFailedStopPaise: 1_500,
   perTransferDropPaise: 5_000,
   assetLossPaise: 150_000,
+  waitingFreeMin: 20,
+  waitingPerHourPaise: 12_000,
 };
 const trip = (o: Partial<Parameters<typeof priceTrips>[0][number]> = {}) => ({
   tripId: 't1',
@@ -28,6 +31,7 @@ const trip = (o: Partial<Parameters<typeof priceTrips>[0][number]> = {}) => ({
   failed: 1,
   drops: 0,
   lostAssets: 0,
+  stopMinutes: [],
   rates,
   ...o,
 });
@@ -73,6 +77,27 @@ describe('priceTrips', () => {
     expect(p.kmReviewReasons).toEqual(['KM_BELOW_PLAN', 'GPS_GAP']);
     expect(p.deductionsPaise).toBe(-300_000);
     expect(p.missingCard).toEqual(['TRP-2']);
+  });
+});
+
+describe('D-80 P8 waiting pay', () => {
+  it('pays the minutes over the free ones, per stop, by the hour', () => {
+    // 10 and 20 min are free; 45 → 25 min, 27 → 7 min = 32 min × ₹120 ÷ 60 = ₹64.
+    const p = priceTrips([trip({ stopMinutes: [10, 20, 45, 27] })], 60, review);
+    expect(p.lines.at(-1)).toMatchObject({ type: 'WAITING', qty: 32, amountPaise: 6_400 });
+    expect(p.grossPaise).toBe(106_860 + 6_400);
+    const off = { ...rates, waitingPerHourPaise: 0 };
+    const none = priceTrips([trip({ stopMinutes: [90], rates: off })], 60, review);
+    expect(none.lines.some((l) => l.type === 'WAITING')).toBe(false);
+  });
+
+  it('counts from arrival to the handover (the device time) or the failure', () => {
+    const at = (m: number) => new Date(Date.UTC(2026, 11, 1, 10, m));
+    const v = { status: 'DELIVERED', arrivedAt: at(0), occurredAt: at(34), failedAt: null };
+    expect(stopMinutes(v)).toBe(34);
+    expect(stopMinutes({ ...v, status: 'FAILED', occurredAt: null, failedAt: at(25) })).toBe(25);
+    expect(stopMinutes({ ...v, arrivedAt: null })).toBeNull();
+    expect(stopMinutes({ ...v, status: 'SKIPPED' })).toBeNull();
   });
 });
 

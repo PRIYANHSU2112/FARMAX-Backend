@@ -986,6 +986,69 @@ off, with nothing published, or with no lane to the PIN, the old env freight rul
   `db:seed` (3 permission keys) → backfills 1–2 → `pincode-geo:import` → `lanes:rebuild -- --all` → enter and
   publish rates → flag on.
 
+**Phase 4 (2026-12-19, built): free-delivery controls.** A SHIPPING offer can be free, ₹ off or % off
+with a cap, and is limited by kg, road km, cold items and a monthly ₹ budget.
+
+- An unknown weight or distance never passes a limit (fee engine off, no lane).
+- The budget is spent in the order transaction (conditional UPDATE) and given back when the order is
+  rejected, cancelled or failed. Used up → the offer stops and the buyer sees the new total (409).
+- A second admin activates a SHIPPING offer (PDF p.18); a live one is paused before its limits change.
+
+**Phase 5 (2026-12-19, built): cheapest warehouses.** Inventory plans the cheapest set of at most three
+warehouses: FarmX cost of each shipment + handling per extra shipment + a penalty per later day.
+
+- Paused and over-cap warehouses are never used. An admin routing rule still wins; LOWEST_COST is a rule
+  option and the default fallback. A snapshot published with another fallback keeps it until republished.
+- One shipment per warehouse and temperature group. The existing `coldRequired` column is the group, so no
+  new column: the unique index is `(orderId, warehouseId, coldRequired)` on open shipments.
+- The plan with its cost is stored on the reservation (`plannedShipments`), copied to
+  `orders.freightBreakdown.shipments` and to the shipment. Buyer views never carry the cost.
+
+**Phase 6 (2026-12-19, built): membership delivery benefit.** FREE_FREIGHT is free, % off or a fixed fee on
+the normal part of the fee; the cold part is paid in full unless the tier sets `coldPercentBp`.
+
+- With a `quantity` per period it is counted (new period MONTH = IST calendar month), then
+  `afterQuotaPercentBp` applies. A cold-only order uses none.
+- **Only the largest saving applies**, and a tie goes to the admin offer, so no member delivery is used.
+  This replaced "member first" for the env rule too.
+- **Counted before the order exists**, under the order id derived from the Idempotency-Key. A retry after a
+  crash replays the same use and is priced as the first try (`benefits/:userId?refId=`).
+- **Given back** in the checkout's error path at once; by `order.rejected|cancelled|failed.v1` (FULL) after
+  commit; and by a wallet job every 15 min for uses older than 30 min whose order does not exist or is
+  closed. Order-service never calls wallet inside a transaction.
+- Nothing changes for buyers until membership is launched (M6, separate approval).
+- Migrations `20261231550000` … `20261231570100` (D-80 P4–P6): local 5434 only. After the deploy run
+  `lanes:rebuild -- --resend` once.
+
+**Phase 7 (2026-12-19, built): depots in other states.** A warehouse in another state is used for the fee
+and for sourcing once it has its own GSTIN; without one it stays out.
+
+- **Tax per shipment:** each invoice uses the GSTIN, state and address of the warehouse the goods leave
+  from. CGST + SGST or IGST = that state against the delivery address. The total is the same either way.
+- **Own number series per GSTIN** (`FX/…` company, `FX36/…` state 36), without gaps per registration.
+  One GSTIN per extra state. A GSTIN with another PAN or of another state blocks the invoice.
+- The delivery fee is billed on the order's first invoice. If a shipment moves to a warehouse with another
+  GSTIN, its invoice is voided and replaced.
+- Stock transfers between states need their own tax invoice, outside FarmX (CA).
+- How to open a depot: `docs/logistics/delivery-fee.md`.
+
+**Phase 8 (2026-12-19, built): real cost feedback.**
+
+- **Vehicle type on vehicles** is `vehicleTypeCode` (the code in the published rates), not an id, so
+  warehouse-service needs no call to logistics. Trips show a minimum-route-load hint, never a block.
+- **Trip costing** runs daily in logistics (pull from warehouse, last 14 days again each night). Tolls and
+  other expenses replace the day's standard tolls. Fuel and repair entries are left out: the cost per km
+  covers them, and one fill lasts several trips.
+- **Margin report** by month, warehouse, vehicle, PIN or tier. Monthly suggestions (route share, base fee,
+  minimum drops) only fill the draft rates; publishing still needs a second admin.
+- **Failed delivery caused by the buyer:** the warehouse's second person says so on the return. The charge
+  is 60 % of the fee before discounts, at the rate frozen on the order, once per order, never above the
+  refund, with its own tax invoice; it can be waived when the return is settled. The cart and the order show it up front
+  (`deliveryFee.failedDelivery`). A pay-link for a second attempt is Future.
+- **Waiting time** on driver statements: minutes at a stop beyond the free minutes × the card's hourly rate.
+  The default is ₹0 (off).
+- Migrations `20261231580000`, `…580100`, `…580200`: local 5434 only.
+
 ### D-79 · Vendor platform: every vendor-portal API on a real backend, linked to admin and warehouse (P0–P11, 2026-12-15)
 
 - **Scope:** API list rows #1–204, the vendor portal and its admin + warehouse sides. Logistics #273–300 and the Android field app UI are out. Not built: #47 inbound email, #190 telephony webhook, #272. The portal now has no pending ui op (registry gate), and its demo mode keeps only the sign-in.
@@ -1015,7 +1078,7 @@ off, with nothing published, or with no lane to the PIN, the old env freight rul
   - A replenishment accept creates a draft quotation.
 - **Reports:** XLSX / PDF built by jobs, kept 24 h, downloaded through an authenticated stream (never a bare storage URL).
 - **Dashboard:** permission-filtered sections, 800 ms each, Redis 60 s, `null` + `unavailable` instead of an error.
-- **Migrations** `20261231520000`…`20261231520901` are written, not applied. The owner applies them at the End step (local stack DB + 5434), and Neon only with the owner's OK.
+- **Migrations** `20261231520000`…`20261231520901` (+ fix `20261231590000`: damage incident status length) are written, not applied. The owner applies them at the End step (local stack DB + 5434), and Neon only with the owner's OK.
 - **Open:**
   - lawyer check (OTP acceptance, KYC retention, lapsed-licence stock);
   - Spaces bucket privacy before real KYC;

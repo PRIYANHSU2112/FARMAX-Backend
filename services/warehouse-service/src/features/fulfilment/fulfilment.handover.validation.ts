@@ -30,7 +30,9 @@ export const addDocument = {
       then: Joi.required(),
       otherwise: Joi.allow(null),
     }),
-    receipt: RECEIPT.allow(null).description('Upload first: `POST /v1/upload?purpose=wms_document`.'),
+    receipt: RECEIPT.allow(null).description(
+      'Upload first: `POST /v1/upload?purpose=wms_document`.',
+    ),
     note: Joi.string().trim().max(300).allow(null, ''),
   }),
 };

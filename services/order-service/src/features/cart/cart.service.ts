@@ -4,7 +4,8 @@ import type { Tx } from '@farmx/database';
 import { orderKeys } from '@farmx/infra/redis';
 import type { Cradle } from '@fastify/awilix';
 
-import { UpstreamRefusal } from '../../adapters/internal-clients.js';
+import { type PlannedShipment, UpstreamRefusal } from '../../adapters/internal-clients.js';
+import { istDayAfter } from '../delivery/index.js';
 import type { DeliveryTo } from '../offers/index.js';
 import { type SellableVariant, type VariantFacts, isSellable } from '../projections/index.js';
 import type {
@@ -47,7 +48,25 @@ interface StockAtPin {
   available: Map<string, number>;
   notices: CartNotice[];
   message: string | null;
+  /** D-80 P5: one per warehouse × cold / normal items; [] unless the check is OK. */
+  deliveries: CartDelivery[];
 }
+
+interface CartDelivery {
+  no: number;
+  items: { variantId: string; qty: number }[];
+  expectedBy: string | null;
+}
+
+/** Earliest first. FarmX's cost, km and warehouse of a shipment never leave the server. */
+const deliveriesOf = (shipments: readonly PlannedShipment[], now = new Date()): CartDelivery[] =>
+  [...shipments]
+    .sort((a, b) => (a.deliveryDays ?? 99) - (b.deliveryDays ?? 99))
+    .map((s, i) => ({
+      no: i + 1,
+      items: s.lines,
+      expectedBy: s.deliveryDays === null ? null : istDayAfter(now, s.deliveryDays),
+    }));
 
 const lowStock = (variantId: string, available: number): CartNotice => ({
   code: 'LOW_STOCK_AT_PIN',
@@ -144,6 +163,7 @@ export class CartService {
               stateCode: to.dest?.stateCode ?? null,
               source: to.source,
               stockCheck: stock.check,
+              deliveries: stock.deliveries,
               message:
                 to.message ??
                 stock.message ??
@@ -223,7 +243,12 @@ export class CartService {
     lines: { variantId: string; qty: number }[],
     itemSubtotal: string,
   ): Promise<StockAtPin> {
-    const none = { available: new Map<string, number>(), notices: [], message: null };
+    const none = {
+      available: new Map<string, number>(),
+      notices: [],
+      message: null,
+      deliveries: [],
+    };
     if (dest === null || lines.length === 0) return { check: 'SKIPPED', ...none };
     try {
       const r = await this.deps.inventoryClient.availability(
@@ -241,10 +266,11 @@ export class CartService {
         },
         CART_TIMEOUT_MS,
       );
-      if (r.fulfillable) return { check: 'OK', ...none };
+      if (r.fulfillable) return { check: 'OK', ...none, deliveries: deliveriesOf(r.shipments) };
       // Without split every line is listed; only the truly short ones get a notice.
       const short = r.shortfall.filter((s) => s.available < s.requested);
       return {
+        ...none,
         check: 'SHORT',
         available: new Map(short.map((s) => [s.variantId, s.available])),
         notices: short.map((s) => lowStock(s.variantId, s.available)),
@@ -259,6 +285,7 @@ export class CartService {
         (err.reason === 'NOT_SERVICEABLE' || err.reason === 'SELLER_STATE_CHANGED')
       )
         return {
+          ...none,
           check: 'NOT_SERVICEABLE',
           available: new Map(lines.map((l) => [l.variantId, 0])),
           notices: lines.map((l) => lowStock(l.variantId, 0)),
