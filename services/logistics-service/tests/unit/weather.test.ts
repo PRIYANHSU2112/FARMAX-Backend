@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { toWeather } from '../../src/adapters/weather-client.js';
+import { WeatherClient, toWeather } from '../../src/adapters/weather-client.js';
 
 describe('toWeather (home card)', () => {
   it('maps Open-Meteo and warns when rain is likely in the next 6 h', () => {
@@ -37,5 +37,21 @@ describe('toWeather (home card)', () => {
         },
       })?.warning,
     ).toBeNull();
+  });
+});
+
+describe('WeatherClient.at', () => {
+  it('builds a valid redis key for a cell and returns the cached card', async () => {
+    const weather = { tempC: 24 };
+    const get = vi.fn((_key: string) =>
+      Promise.resolve(JSON.stringify({ at: Date.now(), weather })),
+    );
+    const client = new WeatherClient({
+      config: { WEATHER_ENABLED: true } as never,
+      logger: { warn: vi.fn() } as never,
+      redis: () => ({ get }) as never,
+    });
+    await expect(client.at({ lat: 23.2599, lng: 77.4126 })).resolves.toEqual(weather);
+    expect(get).toHaveBeenCalledWith(expect.stringMatching(/:weather:23\.3_77\.4$/));
   });
 });

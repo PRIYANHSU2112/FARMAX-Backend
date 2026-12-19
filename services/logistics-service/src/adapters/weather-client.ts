@@ -83,7 +83,8 @@ export class WeatherClient {
 
   async at(p: { lat: number; lng: number }): Promise<Weather | null> {
     if (!this.deps.config.WEATHER_ENABLED) return null;
-    const cell = `${p.lat.toFixed(1)},${p.lng.toFixed(1)}`;
+    // "_" and not ",": redis key parts refuse commas (the throw turned the whole Home screen into a 500).
+    const cell = `${p.lat.toFixed(1)}_${p.lng.toFixed(1)}`;
     const key = logisticsKeys.weather(cell);
     let cached: { at: number; weather: Weather | null } | null;
     try {
@@ -101,7 +102,7 @@ export class WeatherClient {
     const redis = this.deps.redis();
     try {
       if ((await redis.set(`${key}:lock`, '1', 'EX', 60, 'NX')) === null) return;
-      const [lat, lng] = cell.split(',');
+      const [lat, lng] = cell.split('_');
       const url = `${this.deps.config.WEATHER_API_URL}?latitude=${lat ?? ''}&longitude=${lng ?? ''}&current=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,weather_code&hourly=precipitation_probability&forecast_hours=6&timezone=Asia%2FKolkata`;
       const res = await fetch(url, { signal: AbortSignal.timeout(5_000) });
       if (!res.ok) throw new Error(`weather ${String(res.status)}`);

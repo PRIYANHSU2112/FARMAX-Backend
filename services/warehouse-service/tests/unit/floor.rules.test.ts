@@ -6,8 +6,10 @@ import {
   binState,
   fillPct,
   rankBins,
+  readStrategy,
   stepOf,
   strategyIssues,
+  strategyView,
 } from '../../src/features/floor/floor.rules.js';
 
 /** D-74 W8 floor rules: strategy validation, bin ranking, step chips, fill %, bin state. */
@@ -25,6 +27,21 @@ const bin = (code: string, o: Partial<RankBin> = {}): RankBin => ({
   ...o,
 });
 const item = { variantId: 'V', batchId: 'B', temperatureClass: 'AMB', categoryPath: ['C1', 'C2'] };
+
+describe('readStrategy', () => {
+  it('keeps a valid saved strategy as it is', () => {
+    expect(readStrategy([...DEFAULT_STRATEGY].reverse())).toEqual(DEFAULT_STRATEGY);
+  });
+
+  it('never fails on a row written by another version', () => {
+    for (const raw of [undefined, null, {}, 'x', [], [null], [{ type: 'OLD_RULE', priority: 1 }]])
+      expect(strategyView(readStrategy(raw))).toHaveLength(DEFAULT_STRATEGY.length);
+    const kept = readStrategy([{ type: 'OLD_RULE', priority: 1 }, { type: 'NEAREST_EMPTY', priority: 2, enabled: true }]);
+    expect(kept[0]).toMatchObject({ type: 'NEAREST_EMPTY', priority: 1, enabled: true });
+    expect(kept.slice(1).every((r) => !r.enabled)).toBe(true);
+    expect(strategyIssues(kept)).toEqual([]);
+  });
+});
 
 describe('strategyIssues', () => {
   it('accepts the default set', () => {

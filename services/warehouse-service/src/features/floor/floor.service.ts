@@ -5,11 +5,11 @@ import type { Caller } from '../../middleware/guards.js';
 import { istToday } from '../../middleware/range.js';
 import {
   DEFAULT_STALE_MINUTES,
-  DEFAULT_STRATEGY,
   STRATEGY_TYPES,
   type StrategyRule,
   stepOf,
   strategyIssues,
+  readStrategy,
   strategyView,
 } from './floor.rules.js';
 
@@ -57,7 +57,7 @@ export class FloorService {
 
   async strategyRules(warehouseId: string): Promise<StrategyRule[]> {
     const row = await this.repo.strategy(warehouseId);
-    return row === null ? [...DEFAULT_STRATEGY] : (row.rules as unknown as StrategyRule[]);
+    return readStrategy(row?.rules);
   }
 
   async strategy(caller: Caller, warehouseId: string, key = 'inventory.view') {
@@ -70,9 +70,7 @@ export class FloorService {
       updatedBy: row?.updatedBy ?? null,
       updatedAt: row?.updatedAt.toISOString() ?? null,
       isDefault: row === null,
-      rules: strategyView(
-        row === null ? DEFAULT_STRATEGY : (row.rules as unknown as StrategyRule[]),
-      ),
+      rules: strategyView(readStrategy(row?.rules)),
       catalogue: STRATEGY_TYPES,
       note: 'Compatibility (temperature, category, secure / food-grade / hazard zones, storage rules, capacity) is always checked first; the strategy only orders compatible bins.',
     };

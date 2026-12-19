@@ -107,6 +107,25 @@ const LABEL: Record<StrategyType, { name: string; condition: string }> = {
   },
 };
 
+/**
+ * The stored strategy as the code may use it. A saved row can hold rule types this version does not
+ * know, miss newer ones, or not be a list at all; such a row used to crash the read (500). Known rules
+ * keep their saved order, missing ones follow disabled, and priorities are 1..n again.
+ */
+export function readStrategy(raw: unknown): StrategyRule[] {
+  if (!Array.isArray(raw)) return DEFAULT_STRATEGY.map((r) => ({ ...r }));
+  const saved = (raw as (Partial<StrategyRule> | null)[])
+    .filter((r): r is StrategyRule => STRATEGY_TYPES.includes(r?.type as StrategyType))
+    .filter((r, i, all) => all.findIndex((x) => x.type === r.type) === i)
+    .sort((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity) || 0);
+  if (saved.length === 0) return DEFAULT_STRATEGY.map((r) => ({ ...r }));
+  const missing = STRATEGY_TYPES.filter((type) => !saved.some((r) => r.type === type));
+  return [
+    ...saved.map((r) => ({ ...r, enabled: r.enabled !== false })),
+    ...missing.map((type) => ({ type, enabled: false, priority: 0 })),
+  ].map((r, i) => ({ ...r, priority: i + 1 }));
+}
+
 export const strategyView = (rules: readonly StrategyRule[]) =>
   [...rules]
     .sort((a, b) => a.priority - b.priority)

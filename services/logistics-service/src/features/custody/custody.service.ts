@@ -108,10 +108,11 @@ interface Stop {
   boxes: Box[];
 }
 
-/** A scanned code → box: shipper tag, box label `<shipmentNo>-<n>` or `<shipmentNo>/<n>`. */
+/** A scanned code → box: shipper tag, box label `<shipmentNo>-<n>` or `<shipmentNo>/<n>`. Printed labels pad the box number (`-01`). */
 export const matchBox = (boxes: readonly Box[], raw: string): Box | undefined => {
   const code = raw.trim().toUpperCase().replace('/', '-');
-  return boxes.find((b) => b.shipperTag === code || b.label === code);
+  const label = code.replace(/-0+(\d+)$/, '-$1');
+  return boxes.find((b) => b.shipperTag === code || b.label === code || b.label === label);
 };
 
 /** A box that needs a logger reading at pickup (it has a logger and a range). */
