@@ -6,6 +6,7 @@ import { uuidv7 } from '../../adapters/uuid.js';
 import type { Actor as AuditActor } from '../audit/index.js';
 import { fromPaise, toPaise } from '../pricing/index.js';
 import { type CancelPlan, planCancellation, refundFor } from './orders.cancellation.js';
+import { type FreightBreakdown, freightAfterCancel } from './orders.freight.js';
 import type { Ctx } from './orders.lifecycle.js';
 import {
   type Actor,
@@ -17,7 +18,13 @@ import {
 
 type Deps = Pick<
   Cradle,
-  'ordersRepository' | 'orderLifecycle' | 'runInTransaction' | 'settingsService' | 'auditService'
+  | 'ordersRepository'
+  | 'orderLifecycle'
+  | 'runInTransaction'
+  | 'settingsService'
+  | 'auditService'
+  | 'deliveryService'
+  | 'invoicesService'
 >;
 
 /** Orders that can still be cancelled (F1 adds "until the first shipment is picked"). */
@@ -76,7 +83,8 @@ export class OrderCancelService {
         reason: 'An unpaid order can only be cancelled as a whole',
         ...empty,
       };
-    const refund = this.money(order, plan, settings, actor, await this.decidedPaise(order));
+    const cut = await this.freightCut(order, plan);
+    const refund = this.money(order, plan, settings, actor, await this.decidedPaise(order), cut);
     return {
       eligible: true,
       reason: null,
@@ -134,9 +142,24 @@ export class OrderCancelService {
           [{ path: 'body.lines', message: 'an unpaid order can only be cancelled as a whole' }],
           'Cancel the whole order while it is unpaid',
         );
-      const refund = this.money(order, plan, settings, actor, await this.decidedPaise(order, tx));
+      const cut = await this.freightCut(order, plan, tx);
+      const refund = this.money(
+        order,
+        plan,
+        settings,
+        actor,
+        await this.decidedPaise(order, tx),
+        cut,
+      );
       const cancellationId = uuidv7();
       await repo.cancelLines(tx, order.id, plan.items);
+      if (cut !== null)
+        // D-80: the order now owes the fee on the kept units; invoices bill `billed`, not the trace.
+        await repo.update(tx, order.id, {
+          freight: fromPaise(cut.fullFeePaise),
+          freightDiscount: fromPaise(cut.fullFeePaise - cut.billed.taxablePaise),
+          freightBreakdown: { ...(order.freightBreakdown as object), billed: cut.billed },
+        });
       await repo.createCancellation(tx, {
         id: cancellationId,
         orderId: order.id,
@@ -215,17 +238,41 @@ export class OrderCancelService {
     return Math.max(0, toPaise(order.paidAmount.toFixed(2)) - decided);
   }
 
+  /**
+   * D-80 partial cancel: the delivery fee repriced on the kept units with the order's own rate
+   * version (null = flat-rule order, freight already invoiced, or nothing cheaper).
+   */
+  private async freightCut(
+    order: OrderWithLines,
+    plan: Extract<CancelPlan, { ok: true }>,
+    tx?: Tx,
+  ) {
+    const b = order.freightBreakdown as FreightBreakdown | null;
+    if (plan.full || b === null || order.freightRateVersion === null) return null;
+    // Freight is billed on the first invoice; once it is (goods on their way) the fee stands.
+    if (await this.deps.invoicesService.freightInvoiced(order.id, tx)) return null;
+    const rates = await this.deps.deliveryService.ratesAt(order.freightRateVersion);
+    if (rates === null) return null;
+    const now = new Map(plan.items.map((i) => [i.lineNo, i.qty]));
+    const kept = new Map(
+      order.lines.map((l) => [l.lineNo, l.qty - l.cancelledQty - (now.get(l.lineNo) ?? 0)]),
+    );
+    const cut = freightAfterCancel(rates, b, kept);
+    return cut === null || cut.refundPaise === 0 ? null : cut;
+  }
+
   private money(
     order: OrderRow,
     plan: Extract<CancelPlan, { ok: true }>,
     settings: { freeCancelMinutes: number; cancellationFeePercent: number },
     actor: Actor,
     refundablePaise: number,
+    cut: { refundPaise: number } | null = null,
   ) {
     const afterWindow = Date.now() > order.placedAt.getTime() + settings.freeCancelMinutes * 60_000;
     return refundFor({
       full: plan.full,
-      itemsRefundPaise: plan.itemsRefundPaise,
+      itemsRefundPaise: plan.itemsRefundPaise + (cut?.refundPaise ?? 0),
       refundablePaise: this.paid(order) ? refundablePaise : 0,
       feePercent: settings.cancellationFeePercent,
       chargeFee: actor.type === 'CUSTOMER' && afterWindow,

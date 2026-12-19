@@ -28,6 +28,14 @@ model Warehouse {
   longitude       Decimal?      @db.Decimal(9, 6)
   /// Lower = preferred when two warehouses cover a PIN with the same coverage priority.
   priority        Int           @default(100)
+  /// D-80: serves every PIN (the central warehouse) at `allPinsPriority`, beside its coverage list.
+  servesAllPins   Boolean       @default(false)
+  /// Coverage priority used for PINs not in its list (high = tried last; a backup).
+  allPinsPriority Int           @default(900)
+  /// D-80: GSTIN of the warehouse (phase 7 invoices per ship-from state).
+  gstin           String?       @db.VarChar(15)
+  /// D-80 P5: newest lane set received in full.
+  completeLaneVersion Int       @default(0)
   statusReason    String?       @db.VarChar(500)
   /// warehouse-service master-data version last applied.
   version         Int           @default(0)

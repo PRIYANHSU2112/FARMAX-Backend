@@ -47,11 +47,13 @@ class InternalHttp {
   async call<T>(
     method: Method,
     path: string,
-    o: { body?: object; idempotencyKey?: string; timeoutMs?: number } = {},
+    /** `once`: no retry (cart reads with a short timeout, D-80). */
+    o: { body?: object; idempotencyKey?: string; timeoutMs?: number; once?: boolean } = {},
   ): Promise<T> {
     const token = this.deps.config.INTERNAL_SERVICE_TOKEN;
     if (token === undefined)
       throw new ServiceUnavailableError(`${this.name} is not configured (INTERNAL_SERVICE_TOKEN)`);
+    const tries = o.once === true ? 1 : 2;
     for (let attempt = 1; ; attempt += 1) {
       let res: Response;
       try {
@@ -66,7 +68,7 @@ class InternalHttp {
           signal: AbortSignal.timeout(o.timeoutMs ?? 4_000),
         });
       } catch (err) {
-        if (attempt < 2) continue;
+        if (attempt < tries) continue;
         this.deps.logger.warn({ err, service: this.name, path }, 'internal call failed');
         throw new ServiceUnavailableError(`${this.name} is unavailable; try again`, { cause: err });
       }
@@ -76,7 +78,7 @@ class InternalHttp {
       };
       if (res.ok) return body.data as T;
       if (res.status >= 500 || res.status === 429) {
-        if (attempt < 2 && res.status !== 429) continue;
+        if (attempt < tries && res.status !== 429) continue;
         throw new ServiceUnavailableError(`${this.name} is unavailable; try again`);
       }
       throw new UpstreamRefusal(
@@ -104,6 +106,13 @@ export interface Reservation {
   split?: boolean;
 }
 
+/** inventory-service `POST /internal/inventory/availability` (D-80 cart stock at the PIN). */
+export interface Availability {
+  fulfillable: boolean;
+  split: boolean;
+  shortfall: { variantId: string; requested: number; available: number }[];
+}
+
 export class InventoryClient {
   private readonly http: InternalHttp;
 
@@ -123,6 +132,8 @@ export class InventoryClient {
       lat?: number;
       lng?: number;
     };
+    /** D-80: only warehouses in this GST state may ship. */
+    sellerStateCode?: string;
   }): Promise<Reservation> {
     return this.http.call('POST', '/internal/inventory/reservations', {
       idempotencyKey: `order-${input.orderId}`,
@@ -132,7 +143,35 @@ export class InventoryClient {
         lines: input.lines,
         ttlSeconds: input.ttlSeconds,
         ...(input.routing === undefined ? {} : { routing: input.routing }),
+        ...(input.sellerStateCode === undefined ? {} : { sellerStateCode: input.sellerStateCode }),
       },
+    });
+  }
+
+  /**
+   * D-80 cart: can the delivery PIN get these lines from warehouses of the seller state? Read-only
+   * (no hold). `shortfall[].available` = units deliverable there. 409 NOT_SERVICEABLE /
+   * SELLER_STATE_CHANGED = no warehouse. One try with the caller's timeout.
+   */
+  availability(
+    input: {
+      pinCode: string;
+      lines: { variantId: string; qty: number }[];
+      sellerStateCode: string;
+      routing?: {
+        orderValue?: number;
+        district?: string;
+        stateCode?: string;
+        lat?: number;
+        lng?: number;
+      };
+    },
+    timeoutMs: number,
+  ): Promise<Availability> {
+    return this.http.call('POST', '/internal/inventory/availability', {
+      body: input,
+      timeoutMs,
+      once: true,
     });
   }
 
@@ -252,8 +291,11 @@ export class WalletClient {
   }
 
   /** D-72: the buyer's LIVE membership benefits (checkout pricing + priority). */
-  membership(userId: string): Promise<MemberBenefits> {
-    return this.http.call('GET', `/internal/membership/benefits/${userId}`, { timeoutMs: 3_000 });
+  membership(userId: string, fast?: { timeoutMs: number }): Promise<MemberBenefits> {
+    return this.http.call('GET', `/internal/membership/benefits/${userId}`, {
+      timeoutMs: fast?.timeoutMs ?? 3_000,
+      once: fast !== undefined,
+    });
   }
 }
 
@@ -301,7 +343,13 @@ export class AddressClient {
     this.http = new InternalHttp(deps.config.USER_SERVICE_URL, 'user-service', deps);
   }
 
-  snapshot(userId: string, addressId: string): Promise<AddressSnapshot> {
-    return this.http.call('GET', `/internal/users/${userId}/addresses/${addressId}`);
+  snapshot(
+    userId: string,
+    addressId: string,
+    fast?: { timeoutMs: number },
+  ): Promise<AddressSnapshot> {
+    return this.http.call('GET', `/internal/users/${userId}/addresses/${addressId}`, {
+      ...(fast === undefined ? {} : { timeoutMs: fast.timeoutMs, once: true }),
+    });
   }
 }

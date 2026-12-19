@@ -7,7 +7,7 @@ const QTY = Joi.number().integer().max(HARD_MAX_QTY);
 const VERSION = Joi.number().integer().min(0);
 const variantParams = Joi.object({ variantId: ID.required() });
 
-export const getCartSchema = { querystring: Joi.object({ farmId: ID }) };
+export const getCartSchema = { querystring: Joi.object({ farmId: ID, addressId: ID }) };
 export const addItemSchema = {
   body: Joi.object({ variantId: ID.required(), qty: QTY.min(1).required() }),
 };

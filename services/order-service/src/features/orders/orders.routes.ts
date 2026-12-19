@@ -197,7 +197,12 @@ export const ordersInternalRoutes: FastifyPluginAsync = async (app) => {
   );
   // D-79 P9 call-service assisted order: the checkout price (list → membership → offers) of explicit lines.
   app.post<{
-    Body: { userId: string; farmId: string; lines: { variantId: string; qty: number }[] };
+    Body: {
+      userId: string;
+      farmId: string;
+      addressId?: string;
+      lines: { variantId: string; qty: number }[];
+    };
   }>('/quote', { schema: { hide: true, ...directQuoteSchema }, onRequest: [guard] }, async (req) =>
     ok(await svc(req).quoteDirect(req.body)),
   );

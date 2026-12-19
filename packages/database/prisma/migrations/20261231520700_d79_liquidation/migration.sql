@@ -118,4 +118,5 @@ CREATE INDEX "vendor_liq_programmes_state_createdAt_idx" ON "vendor_liq_programm
 CREATE INDEX "vendor_day180_decisions_status_createdAt_idx" ON "vendor_day180_decisions"("status", "createdAt");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "vendor_day180_decisions_vendorId_lotKey_key" ON "vendor_day180
+CREATE UNIQUE INDEX "vendor_day180_decisions_vendorId_lotKey_key" ON "vendor_day180_decisions"("vendorId", "lotKey");
+

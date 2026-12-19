@@ -10,6 +10,7 @@ import {
   invoicesModule,
 } from '../features/invoices/index.js';
 import { CART_TAG, cartInternalModule, cartModule } from '../features/cart/index.js';
+import { DELIVERY_TAG, deliveryModule } from '../features/delivery/index.js';
 import { OFFERS_TAG, offersModule } from '../features/offers/index.js';
 import {
   ADMIN_ORDERS_TAG,
@@ -47,6 +48,7 @@ import { transactionsModule } from '../features/transactions/index.js';
 export const features: readonly ServiceModule[] = [
   auditModule,
   projectionsModule,
+  deliveryModule,
   promotionsModule,
   promotionsInternalModule,
   offersModule,
@@ -72,6 +74,11 @@ export const createDocsOptions = (config: OrderConfig): DocsOptions => ({
     'Cart (guest + customer, login merge, revalidated prices), the offers / coupons / promotions engine with the GST invoice preview, and orders: resumable idempotent checkout (prepaid, admin-confirmed), my orders with timeline, pay again, cancellation with exact refunds, the manager console (review queue, confirm / reject, recovery), and the immutable order money ledger (every capture and partial refund in paise, reconciled with payment-service).',
   tags: [
     { name: 'Health', description: 'Public liveness and readiness probes.' },
+    {
+      name: DELIVERY_TAG,
+      description:
+        'D-80 public delivery check by PIN: deliverable, expected date, starting fee, stock at the PIN.',
+    },
     {
       name: CART_TAG,
       description:

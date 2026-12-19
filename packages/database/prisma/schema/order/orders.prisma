@@ -95,6 +95,11 @@ model Order {
   igst             Decimal            @db.Decimal(14, 2)
   freight          Decimal            @db.Decimal(14, 2)
   freightDiscount  Decimal            @db.Decimal(14, 2)
+  /// D-80 P3 fee quote frozen at checkout: buyer parts, km, billable grams, fee warehouse and
+  /// internal shipment cost (buyer views strip it). null = env rule (engine off or nothing published).
+  freightBreakdown Json?
+  /// logistics.delivery_rates_published.v1 version that priced the fee (partial-cancel refunds reuse it).
+  freightRateVersion Int?
   grandTotal       Decimal            @db.Decimal(14, 2)
   paidAmount       Decimal            @default(0) @db.Decimal(14, 2)
   refundedAmount   Decimal            @default(0) @db.Decimal(14, 2)

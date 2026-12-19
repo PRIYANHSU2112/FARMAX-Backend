@@ -1,5 +1,11 @@
+import { istMonth } from '@farmx/common/metrics';
 import { sumCounts, toCounts } from '@farmx/common/stats';
-import { ConflictError, NotFoundError, ValidationError } from '@farmx/common/errors';
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from '@farmx/common/errors';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, advisoryXactLock, isUniqueViolation } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
@@ -43,6 +49,10 @@ const DEFAULTS: Omit<PromotionFields, 'title' | 'kind' | 'benefitType' | 'startA
   comboGetPercent: null,
   bundlePrice: null,
   freeShipping: false,
+  shipMaxWeightGrams: null,
+  shipMaxDistanceKm: null,
+  shipIncludeCold: false,
+  monthlyDeliveryBudget: null,
   scope: 'PLATFORM_WIDE',
   minOrderAmount: 0,
   isAutoApply: false,
@@ -79,6 +89,10 @@ const fieldsOf = (r: Rec): PromotionFields => ({
   comboGetPercent: num(r.comboGetPercent),
   bundlePrice: num(r.bundlePrice),
   freeShipping: r.freeShipping,
+  shipMaxWeightGrams: r.shipMaxWeightGrams,
+  shipMaxDistanceKm: r.shipMaxDistanceKm,
+  shipIncludeCold: r.shipIncludeCold,
+  monthlyDeliveryBudget: num(r.monthlyDeliveryBudget),
   scope: r.scope,
   minOrderAmount: Number(r.minOrderAmount),
   startAt: r.startAt,
@@ -115,6 +129,10 @@ export const toView = (r: Rec, now: Date = new Date()): PromotionView => ({
   comboGetPercent: r.comboGetPercent,
   bundlePrice: r.bundlePrice,
   freeShipping: r.freeShipping,
+  shipMaxWeightGrams: r.shipMaxWeightGrams,
+  shipMaxDistanceKm: r.shipMaxDistanceKm,
+  shipIncludeCold: r.shipIncludeCold,
+  monthlyDeliveryBudget: r.monthlyDeliveryBudget,
   scope: r.scope,
   targets: r.targets,
   rules: r.rules,
@@ -148,6 +166,16 @@ export const toView = (r: Rec, now: Date = new Date()): PromotionView => ({
   usage: {
     usedCount: r.usedCount,
     remaining: r.totalUsageLimit === null ? null : Math.max(0, r.totalUsageLimit - r.usedCount),
+    deliveryBudget:
+      r.kind === 'SHIPPING'
+        ? {
+            spent: r.budgetSpent,
+            left:
+              r.monthlyDeliveryBudget === null
+                ? null
+                : Math.max(0, Number(r.monthlyDeliveryBudget) - Number(r.budgetSpent)).toFixed(2),
+          }
+        : null,
   },
   version: r.version,
   createdByUserId: r.createdByUserId,
@@ -176,6 +204,13 @@ export const toPromoDef = (r: Rec): PromoDef => {
     comboGetPercent: bp(r.comboGetPercent),
     bundlePrice: p(r.bundlePrice),
     freeShipping: r.freeShipping,
+    shipMaxWeightGrams: r.shipMaxWeightGrams,
+    shipMaxDistanceKm: r.shipMaxDistanceKm,
+    shipIncludeCold: r.shipIncludeCold,
+    deliveryBudgetLeft:
+      r.monthlyDeliveryBudget === null
+        ? null
+        : Math.max(0, toPaise(r.monthlyDeliveryBudget) - toPaise(r.budgetSpent)),
     scope: r.scope,
     targets: r.targets,
     rules: r.rules,
@@ -212,6 +247,11 @@ const stateInvalid = (from: PromoStatus, to?: PromoStatus) =>
       details: { reason: 'PROMO_STATE_INVALID', from, ...(to === undefined ? {} : { to }) },
     },
   );
+
+const soldOut = (promotionId: string) =>
+  new ConflictError('An offer in your cart has just run out. Review the price and try again.', {
+    details: { reason: 'PROMO_LIMIT_REACHED', promotionId },
+  });
 
 /** Admin rules for promotions + the read API the offers feature uses. */
 export class PromotionsService {
@@ -298,6 +338,11 @@ export class PromotionsService {
       if (current.status === input.to || !canTransition(current.status, input.to))
         throw stateInvalid(current.status, input.to);
       if (input.to === 'ACTIVE') {
+        // D-80: free delivery goes live (or resumes after a change) only by a second person.
+        if (current.kind === 'SHIPPING' && current.updatedByUserId === actor.userId)
+          throw new ForbiddenError('Another admin must activate a delivery offer you edited', {
+            details: { reason: 'SEGREGATION_OF_DUTIES' },
+          });
         const now = new Date();
         const issues = promotionIssues(fieldsOf(current), now);
         if (issues.length > 0) throw invalid(issues);
@@ -370,7 +415,7 @@ export class PromotionsService {
     }
     const current = await this.get(id);
     if (activate && current.status === 'DRAFT')
-      return this.changeStatus(actor, id, { to: 'ACTIVE', reason: `Approved: ${sourceRef}` });
+      return this.moveTo(actor, id, { to: 'ACTIVE', reason: `Approved: ${sourceRef}` });
     return current;
   }
 
@@ -383,7 +428,19 @@ export class PromotionsService {
     const id = await this.deps.promotionsRepository.idBySource(sourceRef);
     if (id === null) throw new NotFoundError('Promotion');
     const current = await this.get(id);
-    return current.status === input.to ? current : this.changeStatus(actor, id, input);
+    return current.status === input.to ? current : this.moveTo(actor, id, input);
+  }
+
+  /** A change that a concurrent retry of the same request already made is a success. */
+  private async moveTo(actor: Actor, id: string, input: StatusInput): Promise<PromotionView> {
+    try {
+      return await this.changeStatus(actor, id, input);
+    } catch (error) {
+      if (!(error instanceof ConflictError)) throw error;
+      const now = await this.get(id);
+      if (now.status !== input.to) throw error;
+      return now;
+    }
   }
 
   async usageBySource(sourceRefs: readonly string[]) {
@@ -476,24 +533,35 @@ export class PromotionsService {
         (l.totalUsageLimit !== null && l.usedCount >= l.totalUsageLimit) ||
         (l.perFarmLimit !== null && used.farm >= l.perFarmLimit) ||
         (l.perUserLimit !== null && used.user >= l.perUserLimit);
-      if (exhausted)
-        throw new ConflictError(
-          'An offer in your cart has just run out. Review the price and try again.',
-          {
-            details: { reason: 'PROMO_LIMIT_REACHED', promotionId: l.id },
-          },
-        );
+      if (exhausted) throw soldOut(l.id);
     }
-    for (const r of o.redemptions)
+    const month = istMonth();
+    const limitOf = new Map(limits.map((l) => [l.id, l]));
+    for (const r of o.redemptions) {
+      const promo = limitOf.get(r.promotionId);
+      const delivery = promo?.kind === 'SHIPPING';
+      if (
+        delivery &&
+        !(await repo.spendBudget(
+          tx,
+          r.promotionId,
+          month,
+          r.discountAmount,
+          promo.monthlyDeliveryBudget,
+        ))
+      )
+        throw soldOut(r.promotionId);
       await repo.insertRedemption(tx, {
         ...r,
+        budgetMonth: delivery ? month : null,
         orderId: o.orderId,
         farmId: o.farmId,
         userId: o.userId,
       });
+    }
   }
 
-  /** Gives an order's offers back (usedCount −1 each). */
+  /** Gives an order's offers back (usedCount −1 each, and the month's delivery budget). */
   reverseInTx(tx: Tx, orderId: string): Promise<number> {
     return this.deps.promotionsRepository.reverseForOrder(tx, orderId);
   }

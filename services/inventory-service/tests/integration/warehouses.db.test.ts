@@ -94,6 +94,31 @@ describe.skipIf(DB_URL === undefined)('warehouse projection + settings against P
     expect(await candidates(pin)).toHaveLength(0);
   });
 
+  it('D-80: a serves-all warehouse is a candidate for every PIN; its own coverage row wins', async () => {
+    const pin = randomPin();
+    const local = await project();
+    await cover(local.warehouseId, 1, [{ pinCode: pin, priority: 5 }]);
+    const central = await project({ servesAllPins: true, allPinsPriority: 900, priority: 1 });
+    try {
+      expect((await candidates(pin)).map((c) => c.warehouseId)).toEqual([
+        local.warehouseId,
+        central.warehouseId,
+      ]);
+      expect((await candidates(randomPin())).map((c) => c.warehouseId)).toEqual([
+        central.warehouseId,
+      ]);
+      // An explicit PIN row replaces the all-PINs priority for that PIN (no duplicate candidate).
+      await cover(central.warehouseId, 1, [{ pinCode: pin, priority: 1 }]);
+      expect((await candidates(pin)).map((c) => c.warehouseId)).toEqual([
+        central.warehouseId,
+        local.warehouseId,
+      ]);
+    } finally {
+      await deliver(app, 'warehouse.upserted.v1', { ...central, version: 2, servesAllPins: false });
+    }
+    expect(await candidates(randomPin())).toHaveLength(0);
+  });
+
   it('coverage for a warehouse not projected yet fails so the consumer retries it', async () => {
     await expect(
       cover('0193a5f2-7c1e-7b2a-9f00-00000000dead', 1, [{ pinCode: randomPin(), priority: 1 }]),

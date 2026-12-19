@@ -49,6 +49,22 @@ const promotionSchema = Joi.object({
   comboGetPercent: Joi.string().allow(null).example('100.00').description('100 = free'),
   bundlePrice: MONEY_NULL.description('BUNDLE_PAIR: price of one full set'),
   freeShipping: Joi.boolean().description('The coupon / bonus also waives freight'),
+  shipMaxWeightGrams: Joi.number()
+    .integer()
+    .allow(null)
+    .example(25000)
+    .description('Free-delivery limit: billable weight of the order (null = any)'),
+  shipMaxDistanceKm: Joi.number()
+    .integer()
+    .allow(null)
+    .example(50)
+    .description('Free-delivery limit: road km from the warehouse (null = any)'),
+  shipIncludeCold: Joi.boolean().description(
+    'false = the delivery benefit does not apply to an order with a cold-chain item',
+  ),
+  monthlyDeliveryBudget: MONEY_NULL.description(
+    'SHIPPING: rupees of delivery fee given away per IST month (null = no cap)',
+  ),
   scope: Joi.string().valid(...SCOPES),
   targets: Joi.array().items(
     Joi.object({
@@ -99,6 +115,9 @@ const promotionSchema = Joi.object({
   usage: Joi.object({
     usedCount: Joi.number().integer().example(0),
     remaining: Joi.number().integer().allow(null),
+    deliveryBudget: Joi.object({ spent: MONEY, left: MONEY_NULL })
+      .allow(null)
+      .description('SHIPPING only: this IST month; a cancelled / failed order gives it back'),
   }).description('Actual redemptions — written by checkout (Step 2), so 0 until orders exist'),
   version: Joi.number().integer(),
   createdByUserId: Joi.string().guid(),
@@ -134,6 +153,10 @@ const shed500 = {
   comboGetPercent: null,
   bundlePrice: null,
   freeShipping: true,
+  shipMaxWeightGrams: 25000,
+  shipMaxDistanceKm: 50,
+  shipIncludeCold: false,
+  monthlyDeliveryBudget: null,
   scope: 'CATEGORY',
   targets: [{ targetType: 'CATEGORY', targetId: IDS.categoryBiosecurity, bundleQty: null }],
   rules: [
@@ -156,7 +179,7 @@ const shed500 = {
   isMemberOnly: false,
   isPublic: true,
   limits: { totalUsageLimit: 5000, perFarmLimit: 1, perUserLimit: null },
-  usage: { usedCount: 0, remaining: 5000 },
+  usage: { usedCount: 0, remaining: 5000, deliveryBudget: null },
   version: 1,
   createdByUserId: IDS.admin,
   updatedByUserId: IDS.admin,
@@ -189,11 +212,18 @@ const createExample = {
 };
 
 const VALIDATION_RULES = `**Validation (422 \`Promotion is not valid\`, every issue listed):**
-- \`kind\` → allowed \`benefitType\`: LINE_OFFER = FLAT / PERCENTAGE / COMBO / BUNDLE_PAIR; ORDER_COUPON and AUTO_BONUS = FLAT / PERCENTAGE / FREE_SHIPPING; SHIPPING = FREE_SHIPPING / FLAT.
+- \`kind\` → allowed \`benefitType\`: LINE_OFFER = FLAT / PERCENTAGE / COMBO / BUNDLE_PAIR; ORDER_COUPON and AUTO_BONUS = FLAT / PERCENTAGE / FREE_SHIPPING; SHIPPING = FREE_SHIPPING / FLAT / PERCENTAGE (a part off the delivery fee).
 - FLAT needs \`flatAmount\` (an ORDER_COUPON with a minimum needs \`flatAmount < minOrderAmount\`); PERCENTAGE needs \`percentage\` **and** \`maxDiscountAmount\`; COMBO needs buy / get qty and \`comboGetPercent\`; BUNDLE_PAIR needs \`bundlePrice\`, ≥ 2 targets each with \`bundleQty\`, and is never stackable.
 - PLATFORM_WIDE has no targets; any other scope needs ≥ 1 target of that type.
 - ORDER_COUPON needs a \`code\` and is not auto-applied; AUTO_BONUS has \`isAutoApply: true\`; other kinds have no code.
+- \`shipMaxWeightGrams\` / \`shipMaxDistanceKm\` only on an offer that waives delivery (SHIPPING or \`freeShipping\`); \`monthlyDeliveryBudget\` only on SHIPPING.
 - \`endAt > startAt\`.`;
+
+const needsSecondAdmin = {
+  summary: 'SEGREGATION_OF_DUTIES',
+  message: 'Another admin must activate a delivery offer you edited',
+  details: { reason: 'SEGREGATION_OF_DUTIES' },
+};
 
 const codeTaken = {
   summary: 'PROMO_CODE_TAKEN',
@@ -289,7 +319,7 @@ export const PROMOTION_DOCS = {
   update: {
     tag: ADMIN_PROMOTIONS_TAG,
     summary: 'Edit a promotion',
-    description: `\`version\` from the last read is required (stale → 409 \`VERSION_CONFLICT\`). DRAFT: any field. **ACTIVE / PAUSED:** only title, subtitle, termsText, badgeText, \`endAt\` (extend only) and the limits (raise only); anything else → clone it as a new DRAFT. ARCHIVED: no edits. \`targets\` / \`rules\` replace the whole list.\n\n${VALIDATION_RULES}`,
+    description: `\`version\` from the last read is required (stale → 409 \`VERSION_CONFLICT\`). DRAFT: any field. **ACTIVE / PAUSED:** only title, subtitle, termsText, badgeText, \`endAt\` (extend only) and the limits (raise only); anything else → clone it as a new DRAFT. A **PAUSED** SHIPPING offer also takes a new \`minOrderAmount\`, weight / distance / cold limits, amount and \`monthlyDeliveryBudget\`; a second admin then activates it again. ARCHIVED: no edits. \`targets\` / \`rules\` replace the whole list.\n\n${VALIDATION_RULES}`,
     auth: AUTH_ADMIN,
     permission: 'pricing.manage',
     requestExample: {
@@ -311,7 +341,7 @@ export const PROMOTION_DOCS = {
     tag: ADMIN_PROMOTIONS_TAG,
     summary: 'Change status (activate, pause, archive)',
     description:
-      'State machine: DRAFT → ACTIVE | ARCHIVED; ACTIVE ↔ PAUSED; ACTIVE | PAUSED → ARCHIVED; ARCHIVED is final. `reason` (10–500 chars) is audited.\n\n**Activation** re-runs every validation rule plus `endAt` in the future, then the overlap check: a LINE_OFFER may not share a target (or be platform-wide) with another ACTIVE/PAUSED line offer in an overlapping window; an AUTO_BONUS may not overlap another ACTIVE auto bonus whose audience (accountType / farmHistory) overlaps. ORDER_COUPONs may overlap (the buyer picks one).',
+      'State machine: DRAFT → ACTIVE | ARCHIVED; ACTIVE ↔ PAUSED; ACTIVE | PAUSED → ARCHIVED; ARCHIVED is final. `reason` (10–500 chars) is audited.\n\n**Activation** re-runs every validation rule plus `endAt` in the future, then the overlap check: a LINE_OFFER may not share a target (or be platform-wide) with another ACTIVE/PAUSED line offer in an overlapping window; an AUTO_BONUS may not overlap another ACTIVE auto bonus whose audience (accountType / farmHistory) overlaps. ORDER_COUPONs may overlap (the buyer picks one).\n\n**SHIPPING offers need a second admin:** the admin who last edited the offer cannot activate it (403 `SEGREGATION_OF_DUTIES`). Carts follow the new status at once.',
     auth: AUTH_ADMIN,
     permission: 'pricing.manage',
     requestExample: { to: 'ACTIVE', reason: 'Monsoon campaign approved by category manager' },
@@ -321,8 +351,12 @@ export const PROMOTION_DOCS = {
       data: promotionSchema,
       example: ok(shed500),
     },
-    errors: [404, 409, 422],
-    errorExamples: { 409: [overlap, stateInvalid, versionConflict], 422: invalidPromo },
+    errors: [403, 404, 409, 422],
+    errorExamples: {
+      403: needsSecondAdmin,
+      409: [overlap, stateInvalid, versionConflict],
+      422: invalidPromo,
+    },
   },
   redemptions: {
     tag: ADMIN_PROMOTIONS_TAG,

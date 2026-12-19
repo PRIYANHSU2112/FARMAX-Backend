@@ -1,5 +1,6 @@
 import type { InvoiceOrderFacts } from '../invoices/index.js';
 import { toBasisPoints, toPaise } from '../pricing/index.js';
+import type { FreightBreakdown } from './orders.freight.js';
 import type { OrderWithLines } from './orders.types.js';
 
 const paise = (value: { toString(): string }): bigint => BigInt(toPaise(value.toString()));
@@ -19,7 +20,8 @@ interface PriceTrace {
  *
  * Freight: its taxable value and SAC / rate come from the checkout price trace (the GST group
  * whose taxable exceeds the item lines of the same code + rate by exactly the freight); its tax is
- * the order header tax minus the sum of the line taxes.
+ * the order header tax minus the sum of the line taxes. D-80: after a partial cancel lowered the
+ * fee, `freightBreakdown.billed` (the fee on the kept units, with its tax) is billed instead.
  */
 export function toInvoiceFacts(
   order: OrderWithLines,
@@ -49,10 +51,24 @@ export function toInvoiceFacts(
   const sum = (pick: (l: (typeof lines)[number]) => bigint) =>
     lines.reduce((acc, l) => acc + pick(l), 0n);
 
+  const billed = (order.freightBreakdown as FreightBreakdown | null)?.billed;
   const trace = (order.priceTrace ?? {}) as PriceTrace;
   const freightTaxable = BigInt(trace.invoice?.freightTaxable ?? 0);
   let freight: InvoiceOrderFacts['freight'] = null;
-  if (freightTaxable > 0n) {
+  if (billed !== undefined) {
+    const b = order.freightBreakdown as FreightBreakdown;
+    freight =
+      billed.taxablePaise > 0
+        ? {
+            sac: b.sac,
+            gstRateBp: b.gstRateBp,
+            taxablePaise: BigInt(billed.taxablePaise),
+            cgstPaise: BigInt(billed.cgstPaise),
+            sgstPaise: BigInt(billed.sgstPaise),
+            igstPaise: BigInt(billed.igstPaise),
+          }
+        : null;
+  } else if (freightTaxable > 0n) {
     const group = (trace.invoice?.gstByHsn ?? []).find((g) => {
       const itemTaxable = lines
         .filter((l) => l.hsnCode === g.hsnCode && l.gstRateBp === g.rate)

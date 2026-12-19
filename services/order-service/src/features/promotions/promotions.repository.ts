@@ -1,3 +1,4 @@
+import { istMonth } from '@farmx/common/metrics';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, toPage, withPrismaErrors } from '@farmx/database';
 import type { Prisma } from '@farmx/database/client';
@@ -30,6 +31,10 @@ const SELECT = {
   comboGetPercent: true,
   bundlePrice: true,
   freeShipping: true,
+  shipMaxWeightGrams: true,
+  shipMaxDistanceKm: true,
+  shipIncludeCold: true,
+  monthlyDeliveryBudget: true,
   scope: true,
   minOrderAmount: true,
   startAt: true,
@@ -67,7 +72,8 @@ type Row = Prisma.PromotionGetPayload<{ select: typeof SELECT }>;
 const dec = (v: { toFixed(n: number): string } | null): string | null =>
   v === null ? null : v.toFixed(2);
 
-const toRecord = (r: Row): PromotionRecord & { rules: RuleInput[] } => ({
+type Rec = PromotionRecord & { rules: RuleInput[] };
+const toRecord = (r: Row): Rec => ({
   ...r,
   flatAmount: dec(r.flatAmount),
   percentage: dec(r.percentage),
@@ -75,6 +81,8 @@ const toRecord = (r: Row): PromotionRecord & { rules: RuleInput[] } => ({
   comboGetPercent: dec(r.comboGetPercent),
   bundlePrice: dec(r.bundlePrice),
   minOrderAmount: r.minOrderAmount.toFixed(2),
+  monthlyDeliveryBudget: dec(r.monthlyDeliveryBudget),
+  budgetSpent: '0.00',
 });
 
 /** Prisma data of the scalar fields present in `f` (money stays exact as a 2-dp string). */
@@ -91,6 +99,7 @@ function scalarData(f: Partial<PromotionFields>) {
     maxDiscountAmount,
     comboGetPercent,
     bundlePrice,
+    monthlyDeliveryBudget,
     ...rest
   } = f;
   /* eslint-enable @typescript-eslint/no-unused-vars */
@@ -102,6 +111,7 @@ function scalarData(f: Partial<PromotionFields>) {
     maxDiscountAmount: money(maxDiscountAmount),
     comboGetPercent: money(comboGetPercent),
     bundlePrice: money(bundlePrice),
+    monthlyDeliveryBudget: money(monthlyDeliveryBudget),
   };
 }
 
@@ -122,6 +132,8 @@ export class PromotionsRepository {
   ): Promise<
     {
       id: string;
+      kind: PromoKind;
+      monthlyDeliveryBudget: string | null;
       usedCount: number;
       totalUsageLimit: number | null;
       perFarmLimit: number | null;
@@ -129,7 +141,8 @@ export class PromotionsRepository {
     }[]
   > {
     return tx.$queryRaw`
-      SELECT "id", "usedCount", "totalUsageLimit", "perFarmLimit", "perUserLimit"
+      SELECT "id", "kind"::text AS "kind", "monthlyDeliveryBudget"::text AS "monthlyDeliveryBudget",
+             "usedCount", "totalUsageLimit", "perFarmLimit", "perUserLimit"
       FROM "promotions" WHERE "id" = ANY(${[...ids]}::uuid[]) ORDER BY "id" FOR UPDATE`;
   }
 
@@ -150,6 +163,27 @@ export class PromotionsRepository {
     return new Map(rows.map((r) => [r.promotionId, { farm: r.farm, user: r.user }]));
   }
 
+  /**
+   * D-80: adds a delivery discount to the promotion's month, only while it fits the budget (the
+   * caller holds the promotion lock). false = the budget is used up.
+   */
+  async spendBudget(
+    tx: Tx,
+    promotionId: string,
+    month: string,
+    amount: string,
+    budget: string | null,
+  ): Promise<boolean> {
+    await tx.$executeRaw`
+      INSERT INTO "promotion_budget_spend" ("promotionId", "month", "spent", "updatedAt")
+      VALUES (${promotionId}::uuid, ${month}, 0, now()) ON CONFLICT DO NOTHING`;
+    const n = await tx.$executeRaw`
+      UPDATE "promotion_budget_spend" SET "spent" = "spent" + ${amount}::numeric, "updatedAt" = now()
+      WHERE "promotionId" = ${promotionId}::uuid AND "month" = ${month}
+        AND (${budget}::numeric IS NULL OR "spent" + ${amount}::numeric <= ${budget}::numeric)`;
+    return n === 1;
+  }
+
   async insertRedemption(
     tx: Tx,
     r: {
@@ -158,6 +192,7 @@ export class PromotionsRepository {
       userId: string;
       orderId: string;
       discountAmount: string;
+      budgetMonth: string | null;
       items: { orderItemId: string; quantity: number; discountAmount: string }[];
     },
   ): Promise<void> {
@@ -168,6 +203,7 @@ export class PromotionsRepository {
         userId: r.userId,
         orderId: r.orderId,
         discountAmount: r.discountAmount,
+        budgetMonth: r.budgetMonth,
         items: { createMany: { data: r.items } },
       },
     });
@@ -177,26 +213,54 @@ export class PromotionsRepository {
     });
   }
 
-  /** Reverses every live redemption of an order (failed / rejected / cancelled). */
+  /**
+   * Reverses every live redemption of an order (failed / rejected / cancelled): usedCount −1 and
+   * the delivery budget back to the month it came from. The promotions are locked first, in the
+   * checkout's order; the UPDATE … RETURNING makes a second reversal a no-op.
+   */
   async reverseForOrder(tx: Tx, orderId: string): Promise<number> {
-    const live = await tx.promoRedemption.findMany({
+    const used = await tx.promoRedemption.findMany({
       where: { orderId, status: { not: 'REVERSED' } },
-      select: { id: true, promotionId: true },
+      select: { promotionId: true },
     });
+    if (used.length === 0) return 0;
+    await this.lockLimits(
+      tx,
+      used.map((r) => r.promotionId),
+    );
+    const live = await tx.$queryRaw<{ id: string; promotionId: string }[]>`
+      UPDATE "promo_redemptions" SET "status" = 'REVERSED', "updatedAt" = now()
+      WHERE "orderId" = ${orderId}::uuid AND "status" <> 'REVERSED'
+      RETURNING "id", "promotionId"`;
     if (live.length === 0) return 0;
     const ids = live.map((r) => r.id);
     await tx.promoRedemptionItem.updateMany({
       where: { redemptionId: { in: ids } },
       data: { status: 'REVERSED' },
     });
-    await tx.promoRedemption.updateMany({
-      where: { id: { in: ids } },
-      data: { status: 'REVERSED' },
-    });
     await tx.$executeRaw`
       UPDATE "promotions" SET "usedCount" = GREATEST(0, "usedCount" - 1)
       WHERE "id" = ANY(${live.map((r) => r.promotionId)}::uuid[])`;
+    await tx.$executeRaw`
+      UPDATE "promotion_budget_spend" s
+      SET "spent" = GREATEST(0, s."spent" - r."discountAmount"), "updatedAt" = now()
+      FROM "promo_redemptions" r
+      WHERE r."id" = ANY(${ids}::uuid[]) AND s."promotionId" = r."promotionId" AND s."month" = r."budgetMonth"`;
     return live.length;
+  }
+
+  /** Fills `budgetSpent` (this month) on SHIPPING rows; no query when there is none. */
+  private async withSpent(rows: Rec[]): Promise<Rec[]> {
+    const ids = rows.filter((r) => r.kind === 'SHIPPING').map((r) => r.id);
+    if (ids.length === 0) return rows;
+    const spent = await withPrismaErrors(() =>
+      this.db.promotionBudgetSpend.findMany({
+        where: { promotionId: { in: ids }, month: istMonth() },
+        select: { promotionId: true, spent: true },
+      }),
+    );
+    const of = new Map(spent.map((s) => [s.promotionId, s.spent.toFixed(2)]));
+    return rows.map((r) => ({ ...r, budgetSpent: of.get(r.id) ?? r.budgetSpent }));
   }
 
   async create(
@@ -280,7 +344,6 @@ export class PromotionsRepository {
         statusReason: reason,
         statusChangedAt: new Date(),
         statusChangedByUserId: userId,
-        updatedByUserId: userId,
         version: { increment: 1 },
       },
     });
@@ -313,7 +376,7 @@ export class PromotionsRepository {
     const row = await withPrismaErrors(() =>
       client.promotion.findFirst({ where: { id, deletedAt: null }, select: SELECT }),
     );
-    return row === null ? null : toRecord(row);
+    return row === null ? null : ((await this.withSpent([toRecord(row)]))[0] ?? null);
   }
 
   async list(
@@ -335,7 +398,7 @@ export class PromotionsRepository {
       }),
     );
     const page = toPage(rows, query.limit);
-    return { ...page, items: page.items.map(toRecord) };
+    return { ...page, items: await this.withSpent(page.items.map(toRecord)) };
   }
 
   async stats(): Promise<{ status: PromoStatus; kind: PromoKind; count: number }[]> {
@@ -366,7 +429,7 @@ export class PromotionsRepository {
         select: SELECT,
       }),
     );
-    return rows.map(toRecord);
+    return this.withSpent(rows.map(toRecord));
   }
 
   /** Non-reversed redemptions per promotion, for this farm and this user [R7]. */

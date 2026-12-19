@@ -111,9 +111,7 @@ describe.skipIf(DB_URL === undefined)('invoice core (issue at dispatch, F1 hook)
   });
 
   it('inter-state order → IGST only', async () => {
-    const original = address.snapshot;
-    address.snapshot = (userId: string, addressId: string) =>
-      original(userId, addressId).then((a) => ({ ...a, stateCode: '29' }));
+    address.stateCode = '29';
     try {
       const order = await confirmedOrder([{ variantId: taxed, qty: 2 }], '29');
       await issue(order.id, [{ lineNo: 1, qty: 2 }]);
@@ -127,7 +125,7 @@ describe.skipIf(DB_URL === undefined)('invoice core (issue at dispatch, F1 hook)
       expect(doc?.igstPaise).toBeGreaterThan(0n);
       expect(doc?.grandTotalPaise).toBe(BigInt(order.totalPaise));
     } finally {
-      address.snapshot = original;
+      address.stateCode = '37';
     }
   });
 

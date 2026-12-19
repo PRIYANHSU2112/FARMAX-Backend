@@ -1,3 +1,5 @@
+import { deliveryFeeView } from '../offers/index.js';
+import type { DeliveryFee } from '../pricing/index.js';
 import {
   type OrderWithLines,
   type RefundRequestRow,
@@ -30,6 +32,8 @@ export interface OrderDetailView extends OrderSummaryView {
   confirmedAt: Date | null;
   failedAt: Date | null;
   totals: Record<string, string>;
+  /** D-80: the delivery fee breakdown as charged (buyer parts only; null = flat rule). */
+  deliveryFee: ReturnType<typeof deliveryFeeView>;
   billing: unknown;
   deliveryAddress: unknown;
   deliveryPromise: string | null;
@@ -132,6 +136,8 @@ export const toDetail = (
     paidAmount: money(o.paidAmount),
     refundedAmount: money(o.refundedAmount),
   },
+  // Only the buyer fields are copied: FarmX's shipment cost never leaves the server (D-80 #14).
+  deliveryFee: deliveryFeeView((o.freightBreakdown as DeliveryFee | null) ?? undefined),
   billing: o.billing,
   deliveryAddress: o.deliveryAddress,
   deliveryPromise: o.deliveryPromise,

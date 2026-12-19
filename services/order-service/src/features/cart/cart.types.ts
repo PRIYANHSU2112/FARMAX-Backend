@@ -63,6 +63,8 @@ export interface SetItemInput {
 export interface CartQuery {
   /** Farm to price for (offers, GST, freight). Customers only; omitted → list prices only. */
   farmId?: string;
+  /** D-80: delivery address (stock at its PIN, place of supply); omitted → the farm PIN. */
+  addressId?: string;
 }
 
 export type NoticeCode =
@@ -72,7 +74,9 @@ export type NoticeCode =
   | 'INSUFFICIENT_STOCK'
   | 'ABOVE_MAX_QTY'
   | 'BELOW_MIN_QTY'
-  | 'PRESCRIPTION_REQUIRED';
+  | 'PRESCRIPTION_REQUIRED'
+  /** D-80: the delivery PIN can get only `limit` units (0 = not delivered there). Blocking. */
+  | 'LOW_STOCK_AT_PIN';
 
 export interface CartNotice {
   code: NoticeCode;

@@ -29,5 +29,11 @@ const base = {
 export const offersSchema = { body: Joi.object(base) };
 
 export const previewSchema = {
-  body: Joi.object({ ...base, billToGst: Joi.boolean().default(true) }),
+  body: Joi.object({
+    ...base,
+    billToGst: Joi.boolean().default(true),
+    addressId: ID.description(
+      'D-80: delivery address; its state is the place of supply (CGST + SGST or IGST). Omitted → the farm state.',
+    ),
+  }),
 };

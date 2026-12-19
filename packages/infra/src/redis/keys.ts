@@ -265,6 +265,9 @@ export const orderKeys = {
     orderKeyspace.key('rl', action, dimension, value),
   /** Public offers page, per category filter ('all' = none). TTL 60 s. */
   publicOffers: (categoryId: string) => orderKeyspace.key('public-offers', categoryId),
+  /** D-80 cart: delivery PIN + state of one saved address of a user. TTL 300 s. */
+  deliveryAddress: (userId: string, addressId: string) =>
+    orderKeyspace.key('delivery-address', userId, addressId),
   /** Admin order dashboard counters. TTL 30 s. */
   adminStats: () => orderKeyspace.key('admin-stats'),
   /** Sales report of two India days. TTL 60 s. */
@@ -284,7 +287,8 @@ export const inventoryKeys = {
     inventoryKeyspace.key('rl', action, dimension, value),
   /** Allocation candidates for one PIN code (coverage + warehouse flags) at a coverage version. TTL 60 s. */
   coverage: (version: string, pinCode: string) =>
-    inventoryKeyspace.key('coverage', version, pinCode),
+    // 'coverage-v2' (D-80): entries now carry stateCode; older cached shapes are never read.
+    inventoryKeyspace.key('coverage-v2', version, pinCode),
   /** INCR on every warehouse / coverage write, so every cached coverage key is skipped at once. */
   coverageVersion: () => inventoryKeyspace.key('coverage-version'),
   /** D-76 admin metrics answer, e.g. ('matching', from, to). TTL 1 h. */

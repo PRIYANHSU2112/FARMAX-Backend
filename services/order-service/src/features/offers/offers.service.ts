@@ -1,4 +1,10 @@
-import { AppError, ErrorCode, NotFoundError, type ValidationIssue } from '@farmx/common/errors';
+import {
+  AppError,
+  ErrorCode,
+  NotFoundError,
+  ValidationError,
+  type ValidationIssue,
+} from '@farmx/common/errors';
 import type { AuthUser } from '@farmx/common/types';
 import { orderKeys } from '@farmx/infra/redis';
 import type { Cradle } from '@fastify/awilix';
@@ -15,13 +21,24 @@ import {
   toPaise,
 } from '../pricing/index.js';
 import { type FarmFacts, type VariantFacts, isSellable } from '../projections/index.js';
-import type { OffersInput, PreviewInput } from './offers.types.js';
+import { UpstreamRefusal } from '../../adapters/internal-clients.js';
+import type { DeliveryTo, OffersInput, PreviewInput } from './offers.types.js';
 import { offersView, previewView } from './offers.views.js';
 
 type Deps = Pick<
   Cradle,
-  'projectionsService' | 'promotionsService' | 'walletClient' | 'config' | 'redis' | 'logger'
+  | 'projectionsService'
+  | 'promotionsService'
+  | 'deliveryService'
+  | 'walletClient'
+  | 'addressClient'
+  | 'config'
+  | 'redis'
+  | 'logger'
 >;
+
+/** D-80 cart reads: membership answers within 150 ms or the cart is priced without it. */
+const CART_TIMEOUT_MS = 150;
 
 /** D-72: the buyer's membership as pricing and checkout see it. */
 export interface MemberContext {
@@ -81,39 +98,68 @@ export class OffersService {
    * Cart screen: offers + full bill for the cart lines in one pass. The cart already read the
    * variants (passed in, no second read) and sends only sellable lines.
    */
-  async forCart(user: AuthUser, input: OffersInput, variants: readonly VariantFacts[]) {
-    const { pricing, farm, member } = await this.load(user, input, variants);
+  async forCart(
+    user: AuthUser,
+    input: OffersInput,
+    variants: readonly VariantFacts[],
+    delivery?: DeliveryTo,
+  ) {
+    const { pricing, farm, member } = await this.load(user, input, variants, delivery, true);
     const result = evaluateOffers(pricing);
     return {
       offers: offersView(result),
-      bill: previewView(result.pricing, farm, false, this.deps.config.SELLER_STATE_CODE, member),
+      bill: previewView(
+        result.pricing,
+        farm,
+        false,
+        this.deps.config.SELLER_STATE_CODE,
+        member,
+        delivery?.stateCode,
+      ),
     };
   }
 
   async preview(user: AuthUser, input: PreviewInput) {
-    const { pricing, farm, member } = await this.load(user, input);
+    const delivery =
+      input.addressId === undefined ? undefined : await this.deliveryOf(user.id, input.addressId);
+    const { pricing, farm, member } = await this.load(user, input, undefined, delivery);
     return previewView(
       priceCart(pricing),
       farm,
       input.billToGst,
       this.deps.config.SELLER_STATE_CODE,
       member,
+      delivery?.stateCode,
     );
   }
 
   /** Checkout: the same server-side pricing as the preview, returned raw (result + facts). */
-  async priceForCheckout(user: AuthUser, input: PreviewInput) {
-    const { pricing, farm, variants, member } = await this.load(user, input);
+  async priceForCheckout(user: AuthUser, input: PreviewInput, delivery?: DeliveryTo) {
+    const { pricing, farm, variants, member } = await this.load(user, input, undefined, delivery);
     return { result: priceCart(pricing), farm, variants, member };
+  }
+
+  /** D-80 preview: the saved address's PIN and state (normal timeout; unknown → 422). */
+  private async deliveryOf(userId: string, addressId: string): Promise<DeliveryTo> {
+    try {
+      const a = await this.deps.addressClient.snapshot(userId, addressId);
+      if (!a.deleted) return { stateCode: a.stateCode, pinCode: a.pinCode };
+    } catch (err) {
+      if (!(err instanceof UpstreamRefusal && err.status === 404)) throw err;
+    }
+    throw new ValidationError([{ path: 'body.addressId', message: 'unknown address' }]);
   }
 
   /**
    * D-72 membership benefits from wallet-service. Unreachable → priced at the list price, so a
    * wallet outage never blocks a checkout; checkout's `expectedTotal` shows a member the change.
    */
-  private async member(userId: string): Promise<MemberContext> {
+  private async member(userId: string, fast = false): Promise<MemberContext> {
     try {
-      const m = await this.deps.walletClient.membership(userId);
+      const m = await this.deps.walletClient.membership(
+        userId,
+        fast ? { timeoutMs: CART_TIMEOUT_MS } : undefined,
+      );
       if (!m.launched || m.tierCode === null || m.programVersion === null)
         return { status: 'NONE', ...NO_MEMBER };
       const pct = m.benefits.find((b) => b.type === 'PRICE_DISCOUNT_PCT');
@@ -140,6 +186,8 @@ export class OffersService {
     user: AuthUser,
     input: OffersInput,
     preloaded?: readonly VariantFacts[],
+    delivery?: DeliveryTo,
+    fast = false,
   ): Promise<{
     pricing: WaterfallInput;
     farm: FarmFacts;
@@ -152,11 +200,13 @@ export class OffersService {
     const farm = await projectionsService.farm(input.farmId);
     if (farm?.ownerUserId !== user.id || farm.status !== 'ACTIVE') throw new NotFoundError('Farm');
 
-    const [variants, promotions, farmOrderCount, member] = await Promise.all([
+    const [variants, promotions, farmOrderCount, member, deliveryContext] = await Promise.all([
       preloaded ?? projectionsService.variants(input.lines.map((l) => l.variantId)),
       promotionsService.activeForPricing(now),
       promotionsService.farmOrderCount(farm.farmId),
-      this.member(user.id),
+      this.member(user.id, fast),
+      // D-80: the delivery address PIN, else the farm PIN (local read models, no HTTP).
+      this.deps.deliveryService.context(delivery?.pinCode ?? farm.pinCode, farm.category),
     ]);
     const byId = new Map(variants.map((v) => [v.variantId, v]));
     const issues: ValidationIssue[] = [];
@@ -185,6 +235,12 @@ export class OffersService {
         hsnCode: v.hsnCode,
         gstRate: toBasisPoints(v.gstRate),
         temperatureClass: v.temperatureClass,
+        shipping: {
+          grams: v.weightGrams,
+          lengthMm: v.lengthMm,
+          widthMm: v.widthMm,
+          heightMm: v.heightMm,
+        },
       });
     });
     if (issues.length > 0)
@@ -206,6 +262,7 @@ export class OffersService {
       stateCode: farm.stateCode,
       territoryCode: farm.territoryCode,
       pinCode: farm.pinCode,
+      deliveryStateCode: delivery?.stateCode ?? null,
       farmOrderCount,
       // D-72: a paying tier (rank > 0) unlocks member-only offers.
       isMember: member.isMember,
@@ -234,6 +291,7 @@ export class OffersService {
         config: pricingConfig,
         couponCode: normalizeCode(input.couponCode),
         applyBundleIds: input.applyBundleIds ?? [],
+        delivery: deliveryContext,
       },
     };
   }

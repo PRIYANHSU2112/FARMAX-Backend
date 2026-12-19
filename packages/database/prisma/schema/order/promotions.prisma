@@ -105,6 +105,13 @@ model Promotion {
   /// The coupon also waives freight.
   freeShipping          Boolean            @default(false)
   scope                 PromoScope         @default(PLATFORM_WIDE)
+  /// D-80 free-delivery limits (SHIPPING, or a coupon / bonus with freeShipping). null = no limit.
+  shipMaxWeightGrams    Int?
+  shipMaxDistanceKm     Int?
+  /// false = not given when the cart has a cold item.
+  shipIncludeCold       Boolean            @default(false)
+  /// D-80 SHIPPING only: delivery discount per calendar month (IST), then the offer stops.
+  monthlyDeliveryBudget Decimal?           @db.Decimal(14, 2)
   /// Checked against the eligible base (in-scope, stackable lines after Phase A).
   minOrderAmount        Decimal            @default(0) @db.Decimal(14, 2)
   startAt               DateTime
@@ -183,6 +190,8 @@ model PromoRedemption {
   orderId        String           @db.Uuid
   discountAmount Decimal          @db.Decimal(14, 2)
   status         RedemptionStatus @default(APPLIED)
+  /// D-80: the month (YYYY-MM, IST) whose delivery budget this used; given back on a reversal.
+  budgetMonth    String?          @db.VarChar(7)
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
 
@@ -193,6 +202,18 @@ model PromoRedemption {
   @@index([promotionId, userId, status])
   @@index([orderId])
   @@map("promo_redemptions")
+}
+
+/// D-80: delivery discount a SHIPPING promotion gave in one month (spent under the promotion lock).
+model PromotionBudgetSpend {
+  promotionId String   @db.Uuid
+  /// YYYY-MM (IST).
+  month       String   @db.VarChar(7)
+  spent       Decimal  @default(0) @db.Decimal(14, 2)
+  updatedAt   DateTime @updatedAt
+
+  @@id([promotionId, month])
+  @@map("promotion_budget_spend")
 }
 
 model PromoRedemptionItem {

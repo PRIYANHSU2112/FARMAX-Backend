@@ -33,6 +33,9 @@ export type OnDemandJob = 'projections-resync' | 'eligibility-recompute' | 'stat
  *   bank-housekeeping      hourly      delete passbook photos once the account is decided (≤ 7 days)
  *   projections-resync     on demand   page warehouse fleet master → driver / vehicle / trip copies
  *   eligibility-recompute  on demand   after the eligibility rules change (every driver + vehicle)
+ *   lanes-rebuild          delayed     D-80: one warehouse's delivery lanes, 30 s after a change
+ *                                      (jobId per change stamp; an older stamp skips); at start
+ *                                      every warehouse still dirty is re-queued
  */
 export class JobsRuntime {
   private queue: Queue | undefined;
@@ -100,6 +103,14 @@ export class JobsRuntime {
             return this.cradle.projectionsService.resync();
           case 'eligibility-recompute':
             return this.cradle.documentsService.recomputeAll();
+          case 'lanes-rebuild': {
+            const d = job.data as { warehouseId: string; stamp: string };
+            return this.cradle.deliveryRatesService.rebuildLanes(
+              d.warehouseId,
+              `lanes-${job.id ?? d.warehouseId}`,
+              new Date(d.stamp),
+            );
+          }
           default:
             logger.warn({ job: job.name }, 'unknown logistics job');
             return undefined;
@@ -110,6 +121,29 @@ export class JobsRuntime {
     this.worker.on('failed', (job, err) => {
       logger.error({ err, job: job?.name }, 'logistics job failed');
     });
+    await this.cradle.deliveryRatesService.requeueDirtyLanes().catch((err: unknown) => {
+      logger.error({ err }, 'lanes requeue failed');
+    });
+  }
+
+  /**
+   * D-80: queues one warehouse's lane rebuild for the change stamped `stamp` (a repeat of the same
+   * stamp is the same jobId, so it dedupes). No-op when jobs are off (tests, scripts).
+   */
+  async enqueueLanes(warehouseId: string, stamp: Date, delayMs: number): Promise<void> {
+    if (this.queue === undefined) return;
+    await this.queue.add(
+      'lanes-rebuild',
+      { warehouseId, stamp: stamp.toISOString() },
+      {
+        jobId: `lanes-${warehouseId}-${stamp.getTime()}`,
+        delay: delayMs,
+        attempts: 5,
+        backoff: { type: 'exponential', delay: 30_000 },
+        removeOnComplete: true,
+        removeOnFail: 100,
+      },
+    );
   }
 
   /** Queues an on-demand job (503 when jobs are off in this process, e.g. tests). */

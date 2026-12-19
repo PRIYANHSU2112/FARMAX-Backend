@@ -16,6 +16,8 @@ const VIEW = {
   isAllocatable: true,
   hasColdChain: true,
   priority: true,
+  servesAllPins: true,
+  allPinsPriority: true,
   statusReason: true,
   version: true,
   coverageVersion: true,
@@ -65,6 +67,9 @@ export class WarehousesRepository {
       priority: w.priority,
       latitude: w.latitude,
       longitude: w.longitude,
+      servesAllPins: w.servesAllPins,
+      allPinsPriority: w.allPinsPriority,
+      gstin: w.gstin,
       version: w.version,
     };
     await withPrismaErrors(() =>
@@ -76,7 +81,9 @@ export class WarehousesRepository {
       before?.isActive !== w.isActive ||
       before.isAllocatable !== w.isAllocatable ||
       before.hasColdChain !== w.hasColdChain ||
-      before.priority !== w.priority;
+      before.priority !== w.priority ||
+      before.servesAllPins !== w.servesAllPins ||
+      before.allPinsPriority !== w.allPinsPriority;
     return { changed: true, allocationChanged };
   }
 
@@ -123,17 +130,27 @@ export class WarehousesRepository {
     return rows.map((r) => r.id);
   }
 
-  /** Active, allocatable warehouses serving a PIN, best first (deterministic tie-break on code). */
+  /**
+   * Active, allocatable warehouses serving a PIN, best first (deterministic tie-break on code).
+   * D-80: a `servesAllPins` warehouse serves every PIN outside its list at `allPinsPriority`.
+   */
   candidates(pinCode: string): Promise<AllocationCandidate[]> {
     return withPrismaErrors(
       () =>
         this.db.$queryRaw<AllocationCandidate[]>`
         SELECT w."id" AS "warehouseId", w."code", c."priority" AS "coveragePriority",
                w."priority" AS "warehousePriority", w."hasColdChain", w."type"::text AS "type",
-               w."latitude"::float8 AS "lat", w."longitude"::float8 AS "lng"
-        FROM "inventory_warehouse_coverage" c
+               w."latitude"::float8 AS "lat", w."longitude"::float8 AS "lng", w."stateCode"
+        FROM (
+          SELECT "warehouseId", "priority" FROM "inventory_warehouse_coverage" WHERE "pinCode" = ${pinCode}
+          UNION ALL
+          SELECT a."id", a."allPinsPriority" FROM "inventory_warehouses" a
+          WHERE a."servesAllPins" AND NOT EXISTS (
+            SELECT 1 FROM "inventory_warehouse_coverage" x
+            WHERE x."warehouseId" = a."id" AND x."pinCode" = ${pinCode})
+        ) c
         JOIN "inventory_warehouses" w ON w."id" = c."warehouseId"
-        WHERE c."pinCode" = ${pinCode} AND w."isActive" AND w."isAllocatable"
+        WHERE w."isActive" AND w."isAllocatable"
         ORDER BY c."priority", w."priority", w."code"`,
     );
   }

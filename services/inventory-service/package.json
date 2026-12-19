@@ -9,7 +9,8 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "backfill:variant-shipping": "node --import tsx --env-file-if-exists=../../.env scripts/variant-shipping-backfill.ts"
   },
   "dependencies": {
     "@farmx/common": "workspace:*",

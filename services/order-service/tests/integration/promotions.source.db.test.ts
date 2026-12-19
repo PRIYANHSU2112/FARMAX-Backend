@@ -99,14 +99,16 @@ describe.skipIf(DB_URL === undefined)('promotions by source (D-79 P8)', () => {
     expect(await to('ARCHIVED')).toBe('ARCHIVED');
   });
 
-  it('usage is empty without redemptions; unknown refs 404; no token 401', async () => {
+  it('usage is zero without redemptions; unknown refs 404; no token 401', async () => {
     const usage = await app.inject({
       method: 'POST',
       url: '/internal/promotions/usage',
       headers,
       payload: { sourceRefs: [ref] },
     });
-    expect(usage.json<{ data: unknown[] }>().data).toEqual([]);
+    expect(usage.json<{ data: unknown[] }>().data).toMatchObject([
+      { sourceRef: ref, units: 0, discount: '0.00' },
+    ]);
     const missing = await app.inject({
       method: 'POST',
       url: `/internal/promotions/by-source/liq:${randomUUID()}/status`,

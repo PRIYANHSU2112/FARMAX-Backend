@@ -151,6 +151,14 @@ export const DETAIL_SELECT = {
 } satisfies Prisma.ProductSelect;
 
 export type ProductRecord = Prisma.ProductGetPayload<{ select: typeof DETAIL_SELECT }>;
+/** D-80: a variant the delivery fee cannot weigh or size (category defaults are used). */
+const NO_SHIPPING: Prisma.ProductVariantWhereInput[] = [
+  { weightGrams: null },
+  { lengthMm: null },
+  { widthMm: null },
+  { heightMm: null },
+];
+
 export type VariantRecord = Prisma.ProductVariantGetPayload<{ select: typeof VARIANT_SELECT }>;
 
 const CARD_SELECT = {
@@ -687,6 +695,11 @@ export class ProductsRepository {
       ...(query.brandId === undefined ? {} : { brandId: query.brandId }),
       ...(query.isActive === undefined ? {} : { isActive: query.isActive }),
       ...(query.isFeatured === undefined ? {} : { isFeatured: query.isFeatured }),
+      ...(query.missingShipping === undefined
+        ? {}
+        : {
+            variants: { [query.missingShipping ? 'some' : 'none']: { ...LIVE, OR: NO_SHIPPING } },
+          }),
       ...(q === undefined || q === ''
         ? {}
         : {

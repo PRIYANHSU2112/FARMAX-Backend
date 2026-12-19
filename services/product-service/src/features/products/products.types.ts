@@ -416,6 +416,8 @@ export interface AdminListQuery {
   brandId?: string;
   isActive?: boolean;
   isFeatured?: boolean;
+  /** D-80: true = a live variant lacks weight or a pack dimension; false = none does. */
+  missingShipping?: boolean;
   cursor?: string;
   limit: number;
 }

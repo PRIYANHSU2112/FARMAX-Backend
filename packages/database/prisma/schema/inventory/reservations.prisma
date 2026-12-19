@@ -36,6 +36,8 @@ model StockReservation {
   releaseReason       String?                @db.VarChar(500)
   /// Admin who force-released it (null = caller service).
   releasedByUserId    String?                @db.Uuid
+  /// D-80 P5: planned shipments (warehouse × temperature group, km, FarmX cost). Internal.
+  plannedShipments    Json?
   version             Int                    @default(0)
   createdAt           DateTime               @default(now())
   updatedAt           DateTime               @default(now()) @updatedAt

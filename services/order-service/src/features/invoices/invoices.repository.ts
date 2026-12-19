@@ -146,6 +146,11 @@ const issuedSelect = {
 export class InvoicesRepository {
   private readonly db: Cradle['db'];
 
+  /** Reads outside a transaction (`invoiced` without a tx). */
+  get reader(): Cradle['db'] {
+    return this.db;
+  }
+
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
   }
@@ -163,7 +168,7 @@ export class InvoicesRepository {
    * came back) no longer counts: its units can be billed again by the replacement invoice.
    * Units credited for a shortage stay counted (they were refunded, never billed again).
    */
-  async invoiced(tx: Tx, orderId: string): Promise<AlreadyInvoiced> {
+  async invoiced(tx: Tx | Cradle['db'], orderId: string): Promise<AlreadyInvoiced> {
     const rows = await tx.$queryRaw<{ orderLineNo: number | null; kind: string; qty: bigint }[]>`
       SELECT l."orderLineNo", l."kind", sum(l."qty")::bigint AS "qty"
       FROM "tax_document_lines" l
@@ -533,13 +538,20 @@ export class InvoicesRepository {
 
   // ── D-77 W20.02 e-invoices ──
 
-  async einvoices(q: { status?: EInvoiceRow['status']; q?: string; cursor?: string; limit: number }) {
+  async einvoices(q: {
+    status?: EInvoiceRow['status'];
+    q?: string;
+    cursor?: string;
+    limit: number;
+  }) {
     const take = Math.min(Math.max(q.limit, 1), 100);
     const rows = await withPrismaErrors(() =>
       this.db.eInvoice.findMany({
         where: {
           ...(q.status === undefined ? {} : { status: q.status }),
-          ...(q.q === undefined ? {} : { OR: [{ docNo: q.q.toUpperCase() }, { buyerGstin: q.q.toUpperCase() }] }),
+          ...(q.q === undefined
+            ? {}
+            : { OR: [{ docNo: q.q.toUpperCase() }, { buyerGstin: q.q.toUpperCase() }] }),
         },
         orderBy: [{ issuedAt: 'desc' }, { taxDocumentId: 'desc' }],
         take: take + 1,
@@ -547,7 +559,11 @@ export class InvoicesRepository {
       }),
     );
     const items = rows.slice(0, take);
-    return { items, nextCursor: rows.length > take ? (items.at(-1)?.taxDocumentId ?? null) : null, limit: take };
+    return {
+      items,
+      nextCursor: rows.length > take ? (items.at(-1)?.taxDocumentId ?? null) : null,
+      limit: take,
+    };
   }
 
   einvoice(id: string) {
@@ -567,14 +583,22 @@ export class InvoicesRepository {
     data: Prisma.EInvoiceUncheckedUpdateInput,
   ): Promise<number> {
     const r = await (tx ?? this.db).eInvoice.updateMany({
-      where: { taxDocumentId: id, status: from.status, ...(from.attempts === undefined ? {} : { attempts: from.attempts }) },
+      where: {
+        taxDocumentId: id,
+        status: from.status,
+        ...(from.attempts === undefined ? {} : { attempts: from.attempts }),
+      },
       data: { ...data, version: { increment: 1 } },
     });
     return r.count;
   }
 
   /** IRN, ack and signed QR land on the document (mutable columns of its immutability trigger). */
-  async setIrn(tx: Tx, id: string, irn: { irn: string; ackNo: string; ackDate: Date; signedQr: string }) {
+  async setIrn(
+    tx: Tx,
+    id: string,
+    irn: { irn: string; ackNo: string; ackDate: Date; signedQr: string },
+  ) {
     await tx.taxDocument.update({ where: { id }, data: irn, select: { id: true } });
   }
 
@@ -582,13 +606,24 @@ export class InvoicesRepository {
     return withPrismaErrors(() =>
       this.db.taxDocument.findUnique({
         where: { id },
-        select: { irn: true, ackNo: true, ackDate: true, signedQr: true, sellerGstin: true, fy: true, docType: true, docNo: true },
+        select: {
+          irn: true,
+          ackNo: true,
+          ackDate: true,
+          signedQr: true,
+          sellerGstin: true,
+          fy: true,
+          docType: true,
+          docNo: true,
+        },
       }),
     );
   }
 
   async einvoiceCounts(): Promise<Record<string, number>> {
-    const rows = await withPrismaErrors(() => this.db.eInvoice.groupBy({ by: ['status'], _count: { _all: true } }));
+    const rows = await withPrismaErrors(() =>
+      this.db.eInvoice.groupBy({ by: ['status'], _count: { _all: true } }),
+    );
     return Object.fromEntries(rows.map((r) => [r.status, r._count._all]));
   }
 

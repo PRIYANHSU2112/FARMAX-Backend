@@ -36,12 +36,16 @@ const CAPACITY = Joi.object({
   unit: Joi.string().valid('KG', 'TONNES').default('KG'),
 }).description('Storage capacity; stored in kg');
 
-const RECEIPT = Joi.string().max(4000).description('media-service upload receipt (purpose wms_document)');
+const RECEIPT = Joi.string()
+  .max(4000)
+  .description('media-service upload receipt (purpose wms_document)');
 
 const DOCUMENTS = Joi.array()
   .items(
     Joi.object({
-      docType: Joi.string().valid(...WAREHOUSE_DOC_TYPES).required(),
+      docType: Joi.string()
+        .valid(...WAREHOUSE_DOC_TYPES)
+        .required(),
       receipt: RECEIPT.required(),
     }),
   )
@@ -51,11 +55,20 @@ const DOCUMENTS = Joi.array()
 
 const BANK = {
   holderName: Joi.string().trim().min(2).max(120).required(),
-  accountNumber: Joi.string().trim().pattern(/^\d{9,18}$/).required()
+  accountNumber: Joi.string()
+    .trim()
+    .pattern(/^\d{9,18}$/)
+    .required()
     .messages({ 'string.pattern.base': 'must be 9–18 digits' }),
-  ifsc: Joi.string().trim().uppercase().pattern(/^[A-Z]{4}0[A-Z0-9]{6}$/).required()
+  ifsc: Joi.string()
+    .trim()
+    .uppercase()
+    .pattern(/^[A-Z]{4}0[A-Z0-9]{6}$/)
+    .required()
     .messages({ 'string.pattern.base': 'must be a valid IFSC (e.g. SBIN0001234)' }),
-  proofReceipt: RECEIPT.allow(null).description('Cancelled cheque / passbook; omitted keeps the stored file'),
+  proofReceipt: RECEIPT.allow(null).description(
+    'Cancelled cheque / passbook; omitted keeps the stored file',
+  ),
 };
 
 const fields = {
@@ -71,7 +84,12 @@ const fields = {
   landmark: Joi.string().trim().max(120).allow(null, ''),
   city: Joi.string().trim().min(2).max(80),
   stateCode: STATE_CODE,
-  gstin: Joi.string().trim().uppercase().length(15).allow(null).description('D-77: GSTIN of this warehouse (state code must match)'),
+  gstin: Joi.string()
+    .trim()
+    .uppercase()
+    .length(15)
+    .allow(null)
+    .description('D-77: GSTIN of this warehouse (state code must match)'),
   pinCode: PIN_CODE,
   latitude: Joi.number().min(-90).max(90).precision(6).allow(null),
   longitude: Joi.number().min(-180).max(180).precision(6).allow(null),
@@ -84,6 +102,14 @@ const fields = {
     .unique(),
   isAllocatable: Joi.boolean(),
   priority: Joi.number().integer().min(1).max(10_000),
+  servesAllPins: Joi.boolean().description(
+    'D-80: also serve every PIN outside the coverage list (central backup)',
+  ),
+  allPinsPriority: Joi.number()
+    .integer()
+    .min(1)
+    .max(10_000)
+    .description('D-80: coverage priority of the all-PINs backup (higher = tried later)'),
 };
 
 const listFilters = {
@@ -149,7 +175,11 @@ export const bankAccountPutSchema = {
   ...idParams,
   body: Joi.object({
     ...BANK,
-    expectedVersion: Joi.number().integer().min(0).required().description('0 when there is no account yet'),
+    expectedVersion: Joi.number()
+      .integer()
+      .min(0)
+      .required()
+      .description('0 when there is no account yet'),
     reason: REASON.required(),
   }),
 };

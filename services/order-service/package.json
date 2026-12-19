@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run --passWithNoTests",
-    "bench:invoices": "vitest run --config vitest.perf.config.ts"
+    "bench:invoices": "vitest run --config vitest.perf.config.ts",
+    "backfill:variant-shipping": "node --import tsx --env-file-if-exists=../../.env scripts/variant-shipping-backfill.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "catalog:",

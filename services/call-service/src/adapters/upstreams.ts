@@ -1,9 +1,4 @@
-import {
-  AppError,
-  ErrorCode,
-  NotFoundError,
-  ServiceUnavailableError,
-} from '@farmx/common/errors';
+import { AppError, ErrorCode, NotFoundError, ServiceUnavailableError } from '@farmx/common/errors';
 import type { Logger } from '@farmx/common/logger';
 import { INTERNAL_TOKEN_HEADER } from '@farmx/common/middleware';
 import { type Cache, callKeys } from '@farmx/infra/redis';
@@ -27,7 +22,12 @@ class InternalHttp {
   }
 
   /** 404 → null; 409 / 422 / 403 pass through with the upstream reason (D-79 P9 order / OTP refusals). */
-  async call<T>(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown, timeoutMs = 2_000): Promise<T | null> {
+  async call<T>(
+    method: 'GET' | 'POST' | 'PUT',
+    path: string,
+    body?: unknown,
+    timeoutMs = 2_000,
+  ): Promise<T | null> {
     const token = this.deps.config.INTERNAL_SERVICE_TOKEN;
     if (token === undefined)
       throw new ServiceUnavailableError(`${this.name} is not configured (INTERNAL_SERVICE_TOKEN)`);
@@ -36,7 +36,10 @@ class InternalHttp {
       try {
         res = await fetch(`${this.baseUrl}${path}`, {
           method,
-          headers: { [INTERNAL_TOKEN_HEADER]: token, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+          headers: {
+            [INTERNAL_TOKEN_HEADER]: token,
+            ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+          },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
           signal: AbortSignal.timeout(timeoutMs),
         });
@@ -57,10 +60,14 @@ class InternalHttp {
         throw new ServiceUnavailableError(`${this.name} is unavailable; try again`);
       const passThrough = res.status === 409 || res.status === 422 || res.status === 403;
       throw new AppError(
-        passThrough ? ((json.error?.code as ErrorCode | undefined) ?? ErrorCode.CONFLICT) : ErrorCode.BAD_REQUEST,
+        passThrough
+          ? ((json.error?.code as ErrorCode | undefined) ?? ErrorCode.CONFLICT)
+          : ErrorCode.BAD_REQUEST,
         json.error?.message ?? `${this.name} refused the request`,
         passThrough ? res.status : 400,
-        passThrough && json.error?.details !== undefined ? { details: json.error.details } : undefined,
+        passThrough && json.error?.details !== undefined
+          ? { details: json.error.details }
+          : undefined,
       );
     }
   }
@@ -85,7 +92,9 @@ export interface ProductCard {
 export class ProductClient {
   private readonly http: InternalHttp;
 
-  constructor(private readonly deps: { config: Readonly<CallConfig>; logger: Logger; cache: Cache }) {
+  constructor(
+    private readonly deps: { config: Readonly<CallConfig>; logger: Logger; cache: Cache },
+  ) {
     this.http = new InternalHttp(deps.config.PRODUCT_SERVICE_URL, 'product-service', deps);
   }
 
@@ -110,7 +119,9 @@ export class ProductClient {
 export class CatalogClient {
   private readonly http: InternalHttp;
 
-  constructor(private readonly deps: { config: Readonly<CallConfig>; logger: Logger; cache: Cache }) {
+  constructor(
+    private readonly deps: { config: Readonly<CallConfig>; logger: Logger; cache: Cache },
+  ) {
     this.http = new InternalHttp(deps.config.CATALOG_SERVICE_URL, 'catalog-service', deps);
   }
 
@@ -120,13 +131,10 @@ export class CatalogClient {
    */
   async pathIds(categoryId: string): Promise<string[]> {
     try {
-      const context = await this.deps.cache.getOrSet(
-        callKeys.categoryPath(categoryId),
-        600,
-        () =>
-          this.http.get<{ pathIds: string[] }>(
-            `/internal/catalog/categories/${encodeURIComponent(categoryId)}/context`,
-          ),
+      const context = await this.deps.cache.getOrSet(callKeys.categoryPath(categoryId), 600, () =>
+        this.http.get<{ pathIds: string[] }>(
+          `/internal/catalog/categories/${encodeURIComponent(categoryId)}/context`,
+        ),
       );
       return context?.pathIds.length ? context.pathIds : [categoryId];
     } catch (err) {
@@ -148,13 +156,19 @@ export interface FarmView {
   productionTypes: string[];
   totalBirdCapacity: number | null;
   owner: { userId: string; fullName: string };
-  location: { territoryCode: string | null; districtName: string | null; village: string | null } | null;
+  location: {
+    territoryCode: string | null;
+    districtName: string | null;
+    village: string | null;
+  } | null;
 }
 
 export class FarmClient {
   private readonly http: InternalHttp;
 
-  constructor(private readonly deps: { config: Readonly<CallConfig>; logger: Logger; cache: Cache }) {
+  constructor(
+    private readonly deps: { config: Readonly<CallConfig>; logger: Logger; cache: Cache },
+  ) {
     this.http = new InternalHttp(deps.config.FARM_SERVICE_URL, 'farm-service', deps);
   }
 
@@ -186,7 +200,10 @@ export class AuthDirectory {
 
   /** True when the auth user exists (expert onboarding). */
   async userExists(userId: string): Promise<boolean> {
-    return (await this.http.get<object>(`/internal/users/${encodeURIComponent(userId)}/contact`)) !== null;
+    return (
+      (await this.http.get<object>(`/internal/users/${encodeURIComponent(userId)}/contact`)) !==
+      null
+    );
   }
 
   /** D-79 P9: name + phone of one user (the farmer's number is revealed only to the assigned rep, audited). */
@@ -198,7 +215,12 @@ export class AuthDirectory {
   async names(ids: readonly string[]): Promise<Map<string, string>> {
     if (ids.length === 0) return new Map();
     try {
-      const res = await this.http.call<{ contacts: UserContact[] }>('POST', '/internal/users/contacts', { ids: [...new Set(ids)].slice(0, 100) }, 800);
+      const res = await this.http.call<{ contacts: UserContact[] }>(
+        'POST',
+        '/internal/users/contacts',
+        { ids: [...new Set(ids)].slice(0, 100) },
+        800,
+      );
       return new Map((res?.contacts ?? []).map((c) => [c.id, c.fullName]));
     } catch {
       return new Map();
@@ -206,14 +228,25 @@ export class AuthDirectory {
   }
 
   /** D-79 P9 assisted order: OTP to the farmer's own mobile with the order context in the SMS. */
-  async sendOrderOtp(userId: string, context: { rep: string; product: string; qty: number; amount: string }): Promise<{ sentTo: string; resendInSeconds?: number }> {
-    const res = await this.http.call<{ sentTo: string; resendInSeconds?: number }>('POST', '/internal/access/user-otp/send', { userId, purpose: 'assisted_order', context });
+  async sendOrderOtp(
+    userId: string,
+    context: { rep: string; product: string; qty: number; amount: string },
+  ): Promise<{ sentTo: string; resendInSeconds?: number }> {
+    const res = await this.http.call<{ sentTo: string; resendInSeconds?: number }>(
+      'POST',
+      '/internal/access/user-otp/send',
+      { userId, purpose: 'assisted_order', context },
+    );
     if (res === null) throw new NotFoundError('Farmer');
     return res;
   }
 
   async verifyOrderOtp(userId: string, code: string): Promise<string> {
-    const res = await this.http.call<{ result: string }>('POST', '/internal/access/user-otp/verify', { userId, purpose: 'assisted_order', code });
+    const res = await this.http.call<{ result: string }>(
+      'POST',
+      '/internal/access/user-otp/verify',
+      { userId, purpose: 'assisted_order', code },
+    );
     return res?.result ?? 'invalid';
   }
 }
@@ -240,22 +273,36 @@ export interface VendorItem {
 export class VendorSupplyClient {
   private readonly http: InternalHttp;
 
-  constructor(private readonly deps: { config: Readonly<CallConfig>; logger: Logger; cache: Cache }) {
+  constructor(
+    private readonly deps: { config: Readonly<CallConfig>; logger: Logger; cache: Cache },
+  ) {
     this.http = new InternalHttp(deps.config.PRODUCT_SERVICE_URL, 'product-service', deps);
   }
 
   /** The vendor's first supplied pack of a product (cached 60 s); null when it supplies none. */
   async packOf(vendorId: string, productId: string): Promise<string | null> {
-    const items = await this.deps.cache.getOrSet(callKeys.keyspace.key('vendor-items', vendorId), 60, async () =>
-      ((await this.http.get<{ variantId: string; productId: string }[]>(`/internal/products/vendor-supply/${vendorId}/items`)) ?? []).map((i) => ({ variantId: i.variantId, productId: i.productId })),
+    const items = await this.deps.cache.getOrSet(
+      callKeys.keyspace.key('vendor-items', vendorId),
+      60,
+      async () =>
+        (
+          (await this.http.get<{ variantId: string; productId: string }[]>(
+            `/internal/products/vendor-supply/${vendorId}/items`,
+          )) ?? []
+        ).map((i) => ({ variantId: i.variantId, productId: i.productId })),
     );
     return items.find((i) => i.productId === productId)?.variantId ?? null;
   }
 
   /** One supplied pack: name, pack text and published price tiers (cached 60 s); null = not supplied. */
   item(vendorId: string, variantId: string): Promise<VendorItem | null> {
-    return this.deps.cache.getOrSet(callKeys.keyspace.key('vendor-item', vendorId, variantId), 60, () =>
-      this.http.get<VendorItem>(`/internal/products/vendor-supply/${vendorId}/items/${variantId}`),
+    return this.deps.cache.getOrSet(
+      callKeys.keyspace.key('vendor-item', vendorId, variantId),
+      60,
+      () =>
+        this.http.get<VendorItem>(
+          `/internal/products/vendor-supply/${vendorId}/items/${variantId}`,
+        ),
     );
   }
 }
@@ -278,15 +325,39 @@ export class OrderClient {
     this.http = new InternalHttp(deps.config.ORDER_SERVICE_URL, 'order-service', deps);
   }
 
-  /** The farmer's own checkout price for these lines (list → membership → offers); nothing is held. */
-  async quote(userId: string, farmId: string, variantId: string, qty: number): Promise<OrderQuote> {
-    const q = await this.http.call<OrderQuote>('POST', '/internal/orders/quote', { userId, farmId, lines: [{ variantId, qty }] });
+  /**
+   * The farmer's own checkout price for these lines (list → membership → offers → delivery fee to
+   * `addressId`, else the farm PIN); nothing is held.
+   */
+  async quote(
+    userId: string,
+    farmId: string,
+    variantId: string,
+    qty: number,
+    addressId?: string,
+  ): Promise<OrderQuote> {
+    const q = await this.http.call<OrderQuote>('POST', '/internal/orders/quote', {
+      userId,
+      farmId,
+      lines: [{ variantId, qty }],
+      ...(addressId === undefined ? {} : { addressId }),
+    });
     if (q === null) throw new ServiceUnavailableError('Pricing is unavailable; try again');
     return q;
   }
 
-  /** The order itself (prepaid, admin-confirmed like any checkout); idempotent on `key`. */
-  async place(input: { userId: string; farmId: string; addressId: string; key: string; lines: { variantId: string; qty: number }[] }): Promise<DirectOrder> {
+  /**
+   * The order itself (prepaid, admin-confirmed like any checkout); idempotent on `key`.
+   * `expectedTotal` = the total the farmer confirmed (D-80: a different total → 409 TOTAL_CHANGED).
+   */
+  async place(input: {
+    userId: string;
+    farmId: string;
+    addressId: string;
+    key: string;
+    lines: { variantId: string; qty: number }[];
+    expectedTotal: string;
+  }): Promise<DirectOrder> {
     const r = await this.http.call<DirectOrder>('POST', '/internal/orders/direct', input, 8_000);
     if (r === null) throw new ServiceUnavailableError('Orders are unavailable; try again');
     return r;
@@ -311,7 +382,12 @@ export class VendorDirectory {
   }
 
   private scope(vendorId: string) {
-    return this.http.call<{ status: string; tradeName: string }>('GET', `/internal/vendor-profiles/${vendorId}/scope`, undefined, 800);
+    return this.http.call<{ status: string; tradeName: string }>(
+      'GET',
+      `/internal/vendor-profiles/${vendorId}/scope`,
+      undefined,
+      800,
+    );
   }
 }
 

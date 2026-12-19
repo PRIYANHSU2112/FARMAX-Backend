@@ -218,12 +218,20 @@ export class RepeatsService {
       throw invalid('body.addressId', 'choose the delivery address of this cycle');
     const items = await this.deps.prescriptionsService.itemsOfRx([plan.rxId]);
     const lines = await Promise.all(items.map((i) => this.cycleLine(i)));
+    // D-80: price first (delivery fee to this address), then place at exactly that total.
+    const quote = await this.deps.orderClient.quoteDirect({
+      userId: plan.farmerUserId,
+      farmId: plan.farmId,
+      addressId: address,
+      lines: lines.map((l) => ({ variantId: l.variantId, qty: l.qty })),
+    });
     const result = await this.deps.orderClient.placeDirect({
       userId: plan.farmerUserId,
       farmId: plan.farmId,
       addressId: address,
       key: cycleKey(c.id),
       lines,
+      expectedTotal: quote.invoice.finalPayable,
     });
     // The plan may have been stopped (or the cycle skipped) while the order was placed: the plan row
     // is locked first, then the cycle; a cycle that moved on means the fresh order is cancelled again.

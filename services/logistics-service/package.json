@@ -9,7 +9,9 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "pincode-geo:import": "node --import tsx --env-file-if-exists=../../.env scripts/pincode-geo-import.ts",
+    "lanes:rebuild": "node --import tsx --env-file-if-exists=../../.env scripts/lanes-rebuild.ts"
   },
   "dependencies": {
     "@farmx/common": "workspace:*",

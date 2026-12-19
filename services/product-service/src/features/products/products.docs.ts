@@ -59,7 +59,11 @@ const variant = Joi.object({
   minOrderQty: Joi.number().integer(),
   maxOrderQty: Joi.number().integer().allow(null),
   isB2cEligible: Joi.boolean().description('Retail pack B2C buyers may purchase'),
-  listingHold: Joi.string().allow(null).description('D-79: LICENCE_UNCOVERED (no licensed supplier and no stock) or STAFF; null = listed'),
+  listingHold: Joi.string()
+    .allow(null)
+    .description(
+      'D-79: LICENCE_UNCOVERED (no licensed supplier and no stock) or STAFF; null = listed',
+    ),
   weightGrams: Joi.number().integer().allow(null),
   lengthMm: Joi.number().integer().allow(null),
   widthMm: Joi.number().integer().allow(null),
@@ -957,11 +961,26 @@ export const PRODUCT_DOCS = {
     success: {
       status: 200,
       description: 'Report',
-      data: Joi.object({ ok: Joi.boolean(), issues: Joi.array().items(complianceIssue) }),
+      data: Joi.object({
+        ok: Joi.boolean(),
+        issues: Joi.array().items(complianceIssue),
+        warnings: Joi.array()
+          .items(complianceIssue)
+          .description(
+            'D-80: never block publishing. SHIPPING = an active variant without weight or pack size (the delivery fee uses the category default).',
+          ),
+      }),
       example: ok({
         ok: false,
         issues: [
           { rule: 'R1', path: 'drugLicenseNo', message: 'Drug licence is required for Schedule H' },
+        ],
+        warnings: [
+          {
+            rule: 'SHIPPING',
+            path: 'variants[0].weightGrams',
+            message: 'VAC-ND-1000: no weight; the delivery fee uses the category default',
+          },
         ],
       }),
     },

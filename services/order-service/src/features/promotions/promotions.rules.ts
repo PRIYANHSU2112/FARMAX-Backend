@@ -30,7 +30,7 @@ const BENEFITS_OF_KIND: Record<string, readonly string[]> = {
   LINE_OFFER: ['FLAT', 'PERCENTAGE', 'COMBO', 'BUNDLE_PAIR'],
   ORDER_COUPON: ['FLAT', 'PERCENTAGE', 'FREE_SHIPPING'],
   AUTO_BONUS: ['FLAT', 'PERCENTAGE', 'FREE_SHIPPING'],
-  SHIPPING: ['FREE_SHIPPING', 'FLAT'],
+  SHIPPING: ['FREE_SHIPPING', 'FLAT', 'PERCENTAGE'],
 };
 
 /**
@@ -79,6 +79,12 @@ export function promotionIssues(p: PromotionFields, now?: Date): ValidationIssue
     case 'FREE_SHIPPING':
       break;
   }
+  // D-80 free-delivery limits belong to an offer that gives delivery away.
+  if (p.kind !== 'SHIPPING' && !p.freeShipping)
+    for (const key of ['shipMaxWeightGrams', 'shipMaxDistanceKm'] as const)
+      if (p[key] !== null) add(key, 'is only for SHIPPING or a coupon / bonus with freeShipping');
+  if (p.kind !== 'SHIPPING' && p.monthlyDeliveryBudget !== null)
+    add('monthlyDeliveryBudget', 'is only for SHIPPING');
   if (p.benefitType !== 'BUNDLE_PAIR' && p.targets.some((t) => t.bundleQty != null))
     add('targets', 'bundleQty is only for BUNDLE_PAIR');
 
@@ -111,6 +117,21 @@ export const EDITABLE_WHEN_LIVE = new Set([
   'perUserLimit',
 ]);
 
+/**
+ * D-80 free-delivery controls: changed on a PAUSED SHIPPING offer; a second admin resumes it, and
+ * new carts follow at once (placed orders keep their price).
+ */
+export const DELIVERY_CONTROLS = new Set([
+  'minOrderAmount',
+  'percentage',
+  'flatAmount',
+  'maxDiscountAmount',
+  'shipMaxWeightGrams',
+  'shipMaxDistanceKm',
+  'shipIncludeCold',
+  'monthlyDeliveryBudget',
+]);
+
 /** Live edits: endAt may only be extended, limits only raised (null = unlimited). */
 export function liveEditIssues(
   current: PromotionRecord,
@@ -118,11 +139,14 @@ export function liveEditIssues(
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   for (const key of Object.keys(patch)) {
-    if (!EDITABLE_WHEN_LIVE.has(key))
-      issues.push({
-        path: `body.${key}`,
-        message: `cannot change once the promotion is ${current.status}; clone it as a new DRAFT`,
-      });
+    const control = current.kind === 'SHIPPING' && DELIVERY_CONTROLS.has(key);
+    if (EDITABLE_WHEN_LIVE.has(key) || (control && current.status === 'PAUSED')) continue;
+    issues.push({
+      path: `body.${key}`,
+      message: control
+        ? 'pause the offer first; another admin resumes it after your change'
+        : `cannot change once the promotion is ${current.status}; clone it as a new DRAFT`,
+    });
   }
   if (patch.endAt !== undefined && patch.endAt.getTime() < current.endAt.getTime())
     issues.push({ path: 'body.endAt', message: 'can only be extended while live' });

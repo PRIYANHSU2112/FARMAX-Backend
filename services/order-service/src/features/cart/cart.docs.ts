@@ -59,6 +59,7 @@ const notice = Joi.object({
     'ABOVE_MAX_QTY',
     'BELOW_MIN_QTY',
     'PRESCRIPTION_REQUIRED',
+    'LOW_STOCK_AT_PIN',
   ),
   variantId: uuid,
   message: Joi.string().example('Price increased from ₹7,500.00 to ₹7,896.00 since you added it.'),
@@ -86,8 +87,27 @@ const line = Joi.object({
   availableQty: Joi.number()
     .integer()
     .allow(null)
-    .description('null = stock unknown (never blocks)'),
+    .description('Network stock; null = unknown (never blocks)'),
+  availableAtPin: Joi.number()
+    .integer()
+    .allow(null)
+    .description(
+      'D-80: units the delivery PIN can get, only when short (0 = not delivered there); null = enough or not checked',
+    ),
 }).meta({ className: 'CartLine' });
+
+const delivery = Joi.object({
+  addressId: uuid.allow(null).description('The address used; null = the farm PIN was used'),
+  pinCode: Joi.string().allow(null).example('534211'),
+  stateCode: Joi.string().allow(null).example('AP').description('Place of supply (address state)'),
+  source: Joi.string().valid('ADDRESS', 'FARM').allow(null),
+  stockCheck: Joi.string()
+    .valid('OK', 'SHORT', 'NOT_SERVICEABLE', 'UNKNOWN', 'SKIPPED')
+    .description(
+      'Stock at the PIN from seller-state warehouses. UNKNOWN = inventory did not answer in 150 ms: never blocks (Place Order checks again).',
+    ),
+  message: Joi.string().allow(null).example('Only 3 available at your location.'),
+}).meta({ className: 'CartDelivery' });
 
 const cartSchema = Joi.object({
   cartId: uuid.allow(null).description('null = no cart yet'),
@@ -111,9 +131,12 @@ const cartSchema = Joi.object({
       'Sellable lines at current prices, before offers and GST',
     ),
     checkoutBlocked: Joi.boolean().description(
-      'A blocking notice exists (not sellable, stock, min/max)',
+      'A blocking notice exists (not sellable, stock, min/max), or the delivery PIN cannot get the items (stockCheck SHORT / NOT_SERVICEABLE). Never set by a timeout.',
     ),
   }),
+  delivery: delivery
+    .allow(null)
+    .description('Customers with `farmId` only (D-80): where the cart is checked and taxed'),
   pricing: Joi.object({
     offers: offersSchema,
     bill: previewSchema,
@@ -146,6 +169,7 @@ const cartExample = ok({
       minOrderQty: 1,
       maxOrderQty: 500,
       availableQty: null,
+      availableAtPin: null,
     },
   ],
   notices: [
@@ -159,6 +183,7 @@ const cartExample = ok({
   ],
   consignments: { coldChainLines: 1, ambientLines: 0, separateDeliveries: false },
   summary: { itemSubtotal: '189504.00', checkoutBlocked: false },
+  delivery: null,
   pricing: null,
 });
 
@@ -213,7 +238,7 @@ export const CART_DOCS = {
   get: {
     tag: CART_TAG,
     summary: 'Get the cart (revalidated)',
-    description: `Screens C-07c Cart / Cart Review. Every line is re-checked on read: current price vs the price when added (\`PRICE_CHANGED\`), sellable, stock (soft: unknown never blocks), min/max order qty, prescription and cold-chain flags. Totals are list prices; pass \`farmId\` (customer's own ACTIVE farm) to also get \`pricing\`: auto-applied offers (COMBO / BOGO-style pair / % / flat), the cart coupon, freight and the full GST bill — the same engine as \`POST /v1/orders/preview\`. Prices are always read on the server.\n\n${AUTH}`,
+    description: `Screens C-07c Cart / Cart Review. Every line is re-checked on read: current price vs the price when added (\`PRICE_CHANGED\`), sellable, stock (soft: unknown never blocks), min/max order qty, prescription and cold-chain flags. Totals are list prices; pass \`farmId\` (customer's own ACTIVE farm), and optionally \`addressId\` (D-80: stock is checked at that address's PIN from warehouses of the seller state within 150 ms, and its state is the place of supply; without it the farm PIN), to also get \`delivery\` and \`pricing\`: auto-applied offers (COMBO / BOGO-style pair / % / flat), the cart coupon, freight and the full GST bill — the same engine as \`POST /v1/orders/preview\`. Prices are always read on the server.\n\n${AUTH}`,
     auth: 'Guest (`X-Cart-Token`) or CUSTOMER',
     rateLimit: '240 reads per user (guests: per IP) per minute',
     headers: CART_TOKEN,

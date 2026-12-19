@@ -57,6 +57,31 @@ export const inventory = {
     });
   },
   byOrder: () => Promise.resolve([]),
+  /** D-80 cart stock at the PIN: ok · short (1 left of each) · unserviceable · slow (no answer). */
+  atPin: 'ok' as 'ok' | 'short' | 'unserviceable' | 'slow',
+  lastAvailability: null as null | { pinCode: string; sellerStateCode: string },
+  availability(input: {
+    pinCode: string;
+    sellerStateCode: string;
+    lines: { variantId: string; qty: number }[];
+  }) {
+    this.lastAvailability = { pinCode: input.pinCode, sellerStateCode: input.sellerStateCode };
+    if (this.atPin === 'slow') return Promise.reject(new ServiceUnavailableError('timeout'));
+    if (this.atPin === 'unserviceable')
+      return Promise.reject(
+        new UpstreamRefusal(409, 'CONFLICT', 'No warehouse serves this PIN code', {
+          reason: 'NOT_SERVICEABLE',
+        }),
+      );
+    const short = this.atPin === 'short';
+    return Promise.resolve({
+      fulfillable: !short,
+      split: false,
+      shortfall: short
+        ? input.lines.map((l) => ({ variantId: l.variantId, requested: l.qty, available: 1 }))
+        : [],
+    });
+  },
 };
 export const payments = new Map<string, string>();
 export const payment = {
@@ -110,8 +135,12 @@ export const wallet = {
   },
 };
 export const address = {
-  snapshot: (userId: string, addressId: string) =>
-    Promise.resolve({
+  /** D-80: the address state (place of supply); `down` = user-service unreachable. */
+  stateCode: '37',
+  down: false,
+  snapshot(userId: string, addressId: string) {
+    if (this.down) return Promise.reject(new ServiceUnavailableError('user-service down'));
+    return Promise.resolve({
       addressId,
       userId,
       version: 1,
@@ -125,11 +154,12 @@ export const address = {
       village: null,
       mandal: null,
       district: 'West Godavari',
-      stateCode: '37',
+      stateCode: this.stateCode,
       pinCode: '534211',
       latitude: null,
       longitude: null,
-    }),
+    });
+  },
 };
 
 // ── Helpers ──
@@ -160,6 +190,7 @@ export const deliver = async (type: string, payload: object) => {
     ...app.diContainer.resolve('projectionEventHandlers'),
     ...app.diContainer.resolve('orderEventHandlers'),
     ...app.diContainer.resolve('returnEventHandlers'),
+    ...app.diContainer.resolve('deliveryEventHandlers'),
   };
   const handler = handlers[type];
   if (handler === undefined) throw new Error(`no handler for ${type}`);

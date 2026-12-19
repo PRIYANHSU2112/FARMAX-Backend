@@ -22,7 +22,9 @@ export const checkoutSchema = {
     /** D-72: `finalPayable` of the bill the buyer reviewed; send it always (stale → 409 TOTAL_CHANGED). */
     expectedTotal: Joi.string()
       .pattern(/^\d{1,12}(\.\d{1,2})?$/)
-      .description('D-72: the bill total the buyer saw; a different total → 409 TOTAL_CHANGED'),
+      .description(
+        'D-72: the bill total the buyer saw; a different total → 409 TOTAL_CHANGED. D-80: required while the delivery fee engine is on (missing → 422).',
+      ),
   }),
 };
 
@@ -336,6 +338,7 @@ export const directQuoteSchema = {
   body: Joi.object({
     userId: Joi.string().guid().required(),
     farmId: Joi.string().guid().required(),
+    addressId: Joi.string().guid(),
     lines: Joi.array()
       .items(
         Joi.object({
@@ -358,6 +361,7 @@ export const directOrderSchema = {
       .pattern(/^[A-Za-z0-9_.:-]{8,64}$/)
       .required(),
     billToGst: Joi.boolean().default(false),
+    expectedTotal: Joi.string().pattern(/^\d{1,12}(\.\d{1,2})?$/),
     lines: Joi.array()
       .items(
         Joi.object({

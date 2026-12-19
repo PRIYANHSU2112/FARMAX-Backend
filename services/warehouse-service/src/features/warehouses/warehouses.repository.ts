@@ -31,6 +31,8 @@ const SELECT = {
   temperatureClasses: true,
   isAllocatable: true,
   priority: true,
+  servesAllPins: true,
+  allPinsPriority: true,
   timezone: true,
   statusReason: true,
   statusChangedAt: true,
@@ -160,6 +162,19 @@ export class WarehousesRepository {
       (tx ?? this.db).wmsWarehouse.findFirst({ where: { id, deletedAt: null }, select: SELECT }),
     );
     return row === null ? null : toRecord(row);
+  }
+
+  /** D-80 backfill: every live (not deleted) warehouse, locked FOR SHARE so a writer waits. */
+  async allLive(tx: Tx): Promise<WarehouseRecord[]> {
+    await tx.$queryRaw`SELECT 1 FROM "warehouse_warehouses" WHERE "deletedAt" IS NULL FOR SHARE`;
+    const rows = await withPrismaErrors(() =>
+      tx.wmsWarehouse.findMany({
+        where: { deletedAt: null },
+        select: SELECT,
+        orderBy: { code: 'asc' },
+      }),
+    );
+    return rows.map(toRecord);
   }
 
   async findMany(ids: readonly string[]): Promise<WarehouseRecord[]> {
@@ -295,7 +310,15 @@ export class WarehousesRepository {
    */
   health(gte: Date, lt: Date, now: Date) {
     return this.db.$queryRaw<
-      { warehouseId: string; code: string; name: string; status: string; reason: string | null; since: Date | null; limitedDays: number }[]
+      {
+        warehouseId: string;
+        code: string;
+        name: string;
+        status: string;
+        reason: string | null;
+        since: Date | null;
+        limitedDays: number;
+      }[]
     >`
       WITH ev AS (
         SELECT e."warehouseId", e."toStatus", e."reason", e."createdAt",
@@ -322,7 +345,14 @@ export class WarehousesRepository {
     return withPrismaErrors(() =>
       this.db.wmsWarehouseDocument.findMany({
         where: { warehouseId },
-        select: { docType: true, mediaKey: true, mime: true, sizeBytes: true, fileName: true, uploadedAt: true },
+        select: {
+          docType: true,
+          mediaKey: true,
+          mime: true,
+          sizeBytes: true,
+          fileName: true,
+          uploadedAt: true,
+        },
         orderBy: { docType: 'asc' },
       }),
     );
@@ -332,10 +362,23 @@ export class WarehousesRepository {
   async upsertDoc(
     tx: Tx,
     warehouseId: string,
-    d: { docType: string; mediaKey: string; mime: string; sizeBytes: number; fileName: string | null },
+    d: {
+      docType: string;
+      mediaKey: string;
+      mime: string;
+      sizeBytes: number;
+      fileName: string | null;
+    },
     userId: string,
   ): Promise<void> {
-    const file = { mediaKey: d.mediaKey, mime: d.mime, sizeBytes: d.sizeBytes, fileName: d.fileName, uploadedBy: userId, uploadedAt: new Date() };
+    const file = {
+      mediaKey: d.mediaKey,
+      mime: d.mime,
+      sizeBytes: d.sizeBytes,
+      fileName: d.fileName,
+      uploadedBy: userId,
+      uploadedAt: new Date(),
+    };
     await withPrismaErrors(() =>
       tx.wmsWarehouseDocument.upsert({
         where: { warehouseId_docType: { warehouseId, docType: d.docType } },
@@ -350,8 +393,15 @@ export class WarehousesRepository {
       (tx ?? this.db).wmsBankAccount.findUnique({
         where: { warehouseId },
         select: {
-          holderName: true, ifsc: true, last4: true, accountCipher: true, accountKid: true,
-          proofKey: true, proofMime: true, version: true, updatedAt: true,
+          holderName: true,
+          ifsc: true,
+          last4: true,
+          accountCipher: true,
+          accountKid: true,
+          proofKey: true,
+          proofMime: true,
+          version: true,
+          updatedAt: true,
         },
       }),
     );
@@ -368,7 +418,12 @@ export class WarehousesRepository {
     return n === 1;
   }
 
-  async updateBankAccount(tx: Tx, warehouseId: string, expectedVersion: number, data: BankAccountWrite): Promise<boolean> {
+  async updateBankAccount(
+    tx: Tx,
+    warehouseId: string,
+    expectedVersion: number,
+    data: BankAccountWrite,
+  ): Promise<boolean> {
     const r = await withPrismaErrors(() =>
       tx.wmsBankAccount.updateMany({
         where: { warehouseId, version: expectedVersion },

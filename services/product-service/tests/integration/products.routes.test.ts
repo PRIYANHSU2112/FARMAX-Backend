@@ -231,6 +231,23 @@ describe('admin product routes', () => {
     ).toBe(403);
   });
 
+  it('D-80: missingShipping filter reaches the service as a boolean; junk → 422', async () => {
+    const { a, products } = await build(staff, ['catalogue.manage']);
+    const res = await a.inject({
+      method: 'GET',
+      url: '/admin/catalog/products?missingShipping=true',
+      headers: auth,
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(products.list).toHaveBeenCalledWith(expect.objectContaining({ missingShipping: true }));
+    const bad = await a.inject({
+      method: 'GET',
+      url: '/admin/catalog/products?missingShipping=maybe',
+      headers: auth,
+    });
+    expect(bad.statusCode).toBe(422);
+  });
+
   it('422 with issues for an invalid body (no variants, bad HSN, bad GTIN)', async () => {
     const { a } = await build(staff, ['catalogue.manage']);
     const res = await a.inject({

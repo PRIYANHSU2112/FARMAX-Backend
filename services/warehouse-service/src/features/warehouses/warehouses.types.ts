@@ -46,6 +46,9 @@ export interface WarehouseRecord {
   temperatureClasses: TempClass[];
   isAllocatable: boolean;
   priority: number;
+  /** D-80: serves every PIN beyond its coverage list, at `allPinsPriority`. */
+  servesAllPins: boolean;
+  allPinsPriority: number;
   timezone: string;
   statusReason: string | null;
   statusChangedAt: Date | null;
@@ -201,6 +204,8 @@ export interface CreateWarehouseInput {
   temperatureClasses: TempClass[];
   isAllocatable?: boolean;
   priority?: number;
+  servesAllPins?: boolean;
+  allPinsPriority?: number;
   /** D-78 C52: one file per type; a type sent again replaces its file. */
   documents?: WarehouseDocumentInput[];
   /** D-78 D11: needs GLOBAL warehouse.bank_manage. */

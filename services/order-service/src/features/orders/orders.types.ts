@@ -82,6 +82,9 @@ export interface OrderRow {
   igst: Money;
   freight: Money;
   freightDiscount: Money;
+  /** D-80 fee quote frozen at checkout (FreightBreakdown; internal cost inside: never send raw). */
+  freightBreakdown: unknown;
+  freightRateVersion: number | null;
   grandTotal: Money;
   paidAmount: Money;
   refundedAmount: Money;
@@ -290,6 +293,8 @@ export interface DirectOrderInput {
   key: string;
   billToGst?: boolean;
   lines: CheckoutLine[];
+  /** D-80: required while the delivery fee engine is on (quote first). */
+  expectedTotal?: string;
 }
 
 export type OrderTab = 'active' | 'completed' | 'cancelled';

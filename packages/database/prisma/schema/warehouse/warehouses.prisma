@@ -62,6 +62,13 @@ model WmsWarehouse {
   isAllocatable      Boolean            @default(true)
   /// Lower = preferred when two warehouses cover a PIN at the same coverage priority.
   priority           Int                @default(100)
+  /// D-80: serves every PIN (beyond the 5,000-PIN coverage list) at `allPinsPriority` — the
+  /// central warehouse as the automatic backup. Its coverage list still wins at its own priority.
+  servesAllPins      Boolean            @default(false)
+  /// Coverage priority of the "all PINs" fallback (higher = tried later).
+  allPinsPriority    Int                @default(900)
+  /// D-80 P5: newest lane set received in full.
+  completeLaneVersion Int               @default(0)
   timezone           String             @default("Asia/Kolkata") @db.VarChar(40)
   statusReason       String?            @db.VarChar(500)
   statusChangedAt    DateTime?

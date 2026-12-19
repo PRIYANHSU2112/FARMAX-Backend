@@ -21,6 +21,9 @@ export const LOGISTICS_BINDINGS = [
   'dispatch.trip_changed.v1',
   // Asset returns confirmed by the warehouse (lost shippers → statement deductions).
   'dispatch.trip_assets_reconciled.v1',
+  // D-80 delivery lanes: warehouse master + PIN coverage (warehouse-service).
+  'warehouse.upserted.v1',
+  'warehouse.coverage_replaced.v1',
   // payment-service: penny-drop results and payout status (D-67 Phase 6).
   'payout.fund_account_status_changed.v1',
   'payout.status_changed.v1',
@@ -95,6 +98,7 @@ export class EventsRuntime {
         this.cradle.custodyEventHandlers,
         this.cradle.bankEventHandlers,
         this.cradle.statementsEventHandlers,
+        this.cradle.deliveryRatesEventHandlers,
       ),
     });
   }

@@ -20,6 +20,9 @@ const LINES = Joi.array()
   .required();
 
 /** D-57b routing facts (optional; rules on value, district, distance). */
+/** D-80: GST state code of the quoted seller (only warehouses in it may ship). */
+const SELLER_STATE = Joi.string().pattern(/^\d{2}$/);
+
 const ROUTING = Joi.object({
   orderValue: Joi.number().min(0).allow(null),
   district: Joi.string().trim().max(80).allow(null),
@@ -35,11 +38,17 @@ export const reserveSchema = {
     lines: LINES,
     ttlSeconds: Joi.number().integer().min(60).max(3_600),
     routing: ROUTING,
+    sellerStateCode: SELLER_STATE,
   }),
 };
 
 export const availabilitySchema = {
-  body: Joi.object({ pinCode: PIN_CODE.required(), lines: LINES, routing: ROUTING }),
+  body: Joi.object({
+    pinCode: PIN_CODE.required(),
+    lines: LINES,
+    routing: ROUTING,
+    sellerStateCode: SELLER_STATE,
+  }),
 };
 
 export const getReservationSchema = idParams;

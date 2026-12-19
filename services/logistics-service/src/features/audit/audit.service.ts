@@ -26,6 +26,7 @@ export interface AuditEntry {
     | 'exception'
     | 'custody'
     | 'rate_card'
+    | 'delivery_rates'
     | 'statement'
     | 'bank_account';
   targetId: string;

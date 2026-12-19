@@ -121,6 +121,13 @@ export function conditionsOf(promo: PromoDef): string[] {
   if (types.length > 0) out.push(capitalise(`${listText(types)} farms`));
   if (promo.minOrderAmount > 0)
     out.push(`Min. eligible order ${formatRupees(promo.minOrderAmount)}`);
+  if (promo.kind === 'SHIPPING' || promo.freeShipping) {
+    if (promo.shipMaxWeightGrams !== null)
+      out.push(`Free delivery up to ${String(promo.shipMaxWeightGrams / 1000)} kg`);
+    if (promo.shipMaxDistanceKm !== null)
+      out.push(`Delivery within ${String(promo.shipMaxDistanceKm)} km`);
+    if (!promo.shipIncludeCold) out.push('Not with cold-chain items');
+  }
   if (promo.paymentMethod !== 'ANY') out.push(`${paymentText(promo.paymentMethod)} only`);
   if (promo.accountType === 'B2B_GST') out.push('GST-registered farms');
   if (promo.accountType === 'RETAIL') out.push('Retail accounts');

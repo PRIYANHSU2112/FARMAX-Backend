@@ -41,6 +41,10 @@ export interface PromotionFields {
   comboGetPercent: number | null;
   bundlePrice: number | null;
   freeShipping: boolean;
+  shipMaxWeightGrams: number | null;
+  shipMaxDistanceKm: number | null;
+  shipIncludeCold: boolean;
+  monthlyDeliveryBudget: number | null;
   scope: PromoScope;
   minOrderAmount: number;
   startAt: Date;
@@ -88,6 +92,7 @@ export interface PromotionRecord extends Omit<
   | 'comboGetPercent'
   | 'bundlePrice'
   | 'minOrderAmount'
+  | 'monthlyDeliveryBudget'
   | 'targets'
 > {
   id: string;
@@ -97,6 +102,9 @@ export interface PromotionRecord extends Omit<
   comboGetPercent: string | null;
   bundlePrice: string | null;
   minOrderAmount: string;
+  monthlyDeliveryBudget: string | null;
+  /** This month's delivery discount so far (SHIPPING). */
+  budgetSpent: string;
   targets: { targetType: PromoTargetType; targetId: string; bundleQty: number | null }[];
   status: PromoStatus;
   statusChangedAt: Date;
@@ -128,6 +136,11 @@ export interface PromotionView {
   comboGetPercent: string | null;
   bundlePrice: string | null;
   freeShipping: boolean;
+  /** D-80 free-delivery limits. */
+  shipMaxWeightGrams: number | null;
+  shipMaxDistanceKm: number | null;
+  shipIncludeCold: boolean;
+  monthlyDeliveryBudget: string | null;
   scope: PromoScope;
   targets: { targetType: PromoTargetType; targetId: string; bundleQty: number | null }[];
   rules: RuleInput[];
@@ -154,7 +167,12 @@ export interface PromotionView {
     perUserLimit: number | null;
   };
   /** … vs actual redemptions (written by checkout, Step 2). */
-  usage: { usedCount: number; remaining: number | null };
+  usage: {
+    usedCount: number;
+    remaining: number | null;
+    /** SHIPPING: delivery discount given this month (IST) and what is left of the budget. */
+    deliveryBudget: { spent: string; left: string | null } | null;
+  };
   version: number;
   createdByUserId: string;
   updatedByUserId: string;

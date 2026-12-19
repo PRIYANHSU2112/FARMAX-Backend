@@ -1,6 +1,6 @@
 import { inScope } from './eligibility.js';
 import type { LineAfterA } from './line-offers.js';
-import { type Paise, sum } from './money.js';
+import { type Paise, percentOf, sum } from './money.js';
 import type { PricingConfig, PromoDef } from './pricing.types.js';
 
 const COLD_CHAIN = new Set(['CC_REF', 'CC_FRZ']);
@@ -22,35 +22,94 @@ export interface FreightBenefit {
   promotionId: string | null;
 }
 
+/** What an offer's delivery limits are checked against; null = not known (fee engine off, no lane). */
+export interface DeliveryFacts {
+  cold: boolean;
+  grams: number | null;
+  km: number | null;
+}
+
+type ShipLimits = Pick<PromoDef, 'shipIncludeCold' | 'shipMaxWeightGrams' | 'shipMaxDistanceKm'>;
+
+/** D-80: why this cart is outside the offer's delivery limits; an unknown value never passes one. */
+export function outsideDeliveryLimits(promo: ShipLimits, f: DeliveryFacts): string | null {
+  if (f.cold && !promo.shipIncludeCold) return 'Not valid with cold-chain items.';
+  if (promo.shipMaxWeightGrams !== null && (f.grams ?? Infinity) > promo.shipMaxWeightGrams)
+    return `Valid for orders up to ${kgText(promo.shipMaxWeightGrams)}.`;
+  if (promo.shipMaxDistanceKm !== null && (f.km ?? Infinity) > promo.shipMaxDistanceKm)
+    return `Valid up to ${String(promo.shipMaxDistanceKm)} km from our warehouse.`;
+  return null;
+}
+
+export const kgText = (grams: number) => `${String(grams / 1000)} kg`;
+
+/** Freight a coupon / bonus with `freeShipping` waives on this cart. */
+export const waivedBy = (promo: PromoDef, freight: Paise, facts: DeliveryFacts): Paise =>
+  promo.freeShipping && outsideDeliveryLimits(promo, facts) === null ? freight : 0;
+
+const eligibleBase = (promo: PromoDef, lines: readonly LineAfterA[]): Paise =>
+  sum(lines.map((l) => (inScope(promo, l.line) ? l.pairedAfterA + l.restAfterA : 0)));
+
+/** A SHIPPING promo's saving on this freight; 0 outside its limits or this month's budget. */
+function shippingSaving(promo: PromoDef, freight: Paise, facts: DeliveryFacts): Paise {
+  if (outsideDeliveryLimits(promo, facts) !== null) return 0;
+  const saving =
+    promo.benefitType === 'FREE_SHIPPING'
+      ? freight
+      : promo.benefitType === 'FLAT'
+        ? Math.min(freight, promo.flatAmount ?? 0)
+        : promo.benefitType === 'PERCENTAGE'
+          ? Math.min(percentOf(freight, promo.percentage ?? 0), promo.maxDiscountAmount ?? freight)
+          : 0;
+  return promo.deliveryBudgetLeft !== null && saving > promo.deliveryBudgetLeft ? 0 : saving;
+}
+
 /**
  * Phase C — at most ONE freight benefit, the largest: a coupon / bonus carrying `freeShipping`,
- * or an eligible SHIPPING promo (FREE_SHIPPING = whole freight, FLAT = up to the freight).
- * Never touches item taxable values.
+ * or an eligible SHIPPING promo (FREE_SHIPPING = whole freight, FLAT = up to the freight,
+ * PERCENTAGE up to its cap), each inside its D-80 limits. Never touches item taxable values.
  */
 export function bestFreightBenefit(
   freight: Paise,
   lines: readonly LineAfterA[],
   shippingPromos: readonly PromoDef[],
   carriers: readonly PromoDef[],
+  facts: DeliveryFacts,
 ): FreightBenefit {
   let best: FreightBenefit = { discount: 0, promotionId: null };
   if (freight === 0) return best;
   for (const promo of carriers) {
-    if (promo.freeShipping && freight > best.discount)
-      best = { discount: freight, promotionId: promo.id };
+    const discount = waivedBy(promo, freight, facts);
+    if (discount > best.discount) best = { discount, promotionId: promo.id };
   }
   for (const promo of shippingPromos) {
-    const base = sum(
-      lines.map((l) => (inScope(promo, l.line) ? l.pairedAfterA + l.restAfterA : 0)),
-    );
+    const base = eligibleBase(promo, lines);
     if (base === 0 || base < promo.minOrderAmount) continue;
-    const discount =
-      promo.benefitType === 'FREE_SHIPPING'
-        ? freight
-        : promo.benefitType === 'FLAT'
-          ? Math.min(freight, promo.flatAmount ?? 0)
-          : 0;
+    const discount = shippingSaving(promo, freight, facts);
     if (discount > best.discount) best = { discount, promotionId: promo.id };
   }
   return best;
+}
+
+/**
+ * D-80 "Add ₹799 more for free delivery": the smallest amount that unlocks a FREE_SHIPPING offer.
+ * Hidden when the extra goods, at this cart's own kg per rupee, would break the offer's weight limit.
+ */
+export function freeDeliveryGap(
+  freight: Paise,
+  lines: readonly LineAfterA[],
+  shippingPromos: readonly PromoDef[],
+  facts: DeliveryFacts,
+): Paise | null {
+  if (freight === 0) return null;
+  const gaps = shippingPromos
+    .filter((p) => p.benefitType === 'FREE_SHIPPING' && shippingSaving(p, freight, facts) > 0)
+    .flatMap((p) => {
+      const base = eligibleBase(p, lines);
+      const gap = p.minOrderAmount - base;
+      if (base === 0 || gap <= 0) return [];
+      const heavier = ((facts.grams ?? 0) * p.minOrderAmount) / base;
+      return p.shipMaxWeightGrams !== null && heavier > p.shipMaxWeightGrams ? [] : [gap];
+    });
+  return gaps.length === 0 ? null : Math.min(...gaps);
 }

@@ -109,6 +109,14 @@ export interface WarehouseUpsertedV1 {
   isAllocatable: boolean;
   /** Lower = preferred when two warehouses cover a PIN at the same coverage priority. */
   priority: number;
+  /**
+   * D-80: also serves every PIN outside its coverage list (≤ 5,000 entries) at `allPinsPriority`
+   * (higher = tried later): the central warehouse as the automatic backup. Absent on older events.
+   */
+  servesAllPins?: boolean;
+  allPinsPriority?: number;
+  /** D-80: GSTIN of the warehouse (phase 7: ship-from state per invoice). Absent on older events. */
+  gstin?: string | null;
   /** Soft-deleted draft: consumers drop it. */
   deleted: boolean;
 }

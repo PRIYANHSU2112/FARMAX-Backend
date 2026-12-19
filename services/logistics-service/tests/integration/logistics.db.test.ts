@@ -314,12 +314,14 @@ describe.skipIf(DB_URL === undefined)('logistics-service against Postgres (D-67 
         JOIN pg_class i ON i.oid = ix.indexrelid
         JOIN pg_class t ON t.oid = ix.indrelid
         JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(ix.indkey)
-       WHERE ix.indisunique AND NOT a.attnotnull
+       WHERE ix.indisunique AND NOT a.attnotnull AND NOT ix.indnullsnotdistinct
          AND (t.relname LIKE 'logistics\\_%' OR t.relname = 'warehouse_dispatch_drivers')`;
     // Intended multi-NULL uniques: drivers without an app login; PAN only once set; bank accounts
-    // of manual payouts have no RazorpayX fund account.
+    // of manual payouts have no RazorpayX fund account; a D-80 rate publish gets its version only
+    // when approved. NULLS NOT DISTINCT keys (D-80 "all warehouses" rows) treat NULL as a value.
     expect(rows.map((r) => r.index).sort()).toEqual([
       'logistics_bank_accounts_fundAccountId_key',
+      'logistics_delivery_rate_publishes_version_key',
       'logistics_driver_profiles_live_pan_key',
       'logistics_driver_profiles_userId_key',
       'warehouse_dispatch_drivers_appUserId_key',

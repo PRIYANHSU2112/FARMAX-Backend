@@ -1,5 +1,8 @@
+import { toGstStateCode } from '@farmx/common/gst';
+
 import {
   type CouponStatus,
+  type DeliveryFee,
   type OffersResult,
   type WaterfallResult,
   fromBasisPoints,
@@ -66,6 +69,8 @@ export function previewView(
   billToGst: boolean,
   sellerStateCode: string,
   member?: { status: 'ACTIVE' | 'NONE' | 'UNAVAILABLE'; tierCode: string | null },
+  /** D-80: delivery address state (any spelling); null / omitted → the farm state. */
+  deliveryStateCode?: string | null,
 ) {
   const inv = r.invoice;
   const gstBilled = billToGst && farm.gstin !== null;
@@ -83,7 +88,7 @@ export function previewView(
       name: farm.name,
       gstin: gstBilled ? farm.gstin : null,
       itcEligible: gstBilled,
-      placeOfSupply: farm.stateCode,
+      placeOfSupply: toGstStateCode(deliveryStateCode ?? farm.stateCode) ?? farm.stateCode,
       sellerStateCode,
     },
     lines: r.lines.map((l) => ({
@@ -135,6 +140,7 @@ export function previewView(
       finalPayable: fromPaise(inv.finalPayable),
       saved: fromPaise(inv.totalSavings),
     },
+    deliveryFee: deliveryFeeView(inv.delivery, r.freeDeliveryGap),
     appliedPromotions: r.applied.map((a) => ({ ...a, discount: fromPaise(a.discount) })),
     couponStatus: r.couponStatus,
     bundles: r.bundles.map((b) => ({
@@ -145,5 +151,52 @@ export function previewView(
       sets: b.sets,
       applied: b.applied,
     })),
+  };
+}
+
+/**
+ * D-80 buyer view of the delivery fee (PDF p.17): the parts, minimum, benefit and what is payable
+ * (₹, before GST). null = priced by the flat rule (engine off / nothing published / no lane).
+ * Never carries FarmX's shipment cost.
+ */
+export function deliveryFeeView(d: DeliveryFee | undefined, freeDeliveryGap: number | null = null) {
+  if (d === undefined) return null;
+  const kg = (g: number) => (g / 1000).toFixed(3);
+  return {
+    status: d.status,
+    message: d.status === 'QUOTE_REQUIRED' ? 'Contact us for a quote for this order.' : null,
+    rateVersion: d.rateVersion,
+    vehicle: d.vehicleCode,
+    coldVehicle: d.coldVehicleCode,
+    distanceKm: d.km,
+    distanceEstimated: d.estimated,
+    deliveryDays: d.deliveryDays,
+    billableKg: { normal: kg(d.billableGrams.normal), cold: kg(d.billableGrams.cold) },
+    weightEstimated: d.billableGrams.estimated,
+    parts: {
+      baseDrop: fromPaise(d.parts.baseDrop),
+      distance: fromPaise(d.parts.distance),
+      extraWeight: fromPaise(d.parts.extraWeight),
+      fuelAdjustment: fromPaise(d.parts.fuelAdjustment),
+      courier: fromPaise(d.parts.courier),
+      bulk: fromPaise(d.parts.bulk),
+      cold: fromPaise(d.parts.cold),
+      outOfRoute: fromPaise(d.parts.outOfRoute),
+    },
+    calculated: fromPaise(d.calculatedPaise),
+    minimum: fromPaise(d.minimumPaise),
+    minimumApplied: d.minimumApplied,
+    fullFee: fromPaise(d.fullFeePaise),
+    benefit:
+      d.benefit === null
+        ? null
+        : {
+            source: d.benefit.source,
+            ref: d.benefit.ref,
+            saving: fromPaise(d.benefit.savingPaise),
+          },
+    payable: fromPaise(d.payablePaise),
+    /** "Add ₹799 more for free delivery" (cart / preview only). */
+    freeDeliveryGap: freeDeliveryGap === null ? null : fromPaise(freeDeliveryGap),
   };
 }

@@ -1,7 +1,12 @@
 import { type Tx, withPrismaErrors } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
-import type { FarmFacts, VariantFacts } from './projections.types.js';
+import type {
+  FarmFacts,
+  VariantFacts,
+  VariantShipping,
+  WarehouseFacts,
+} from './projections.types.js';
 
 /**
  * Only place that touches order_variant_projections / order_farm_projections.
@@ -28,6 +33,10 @@ export class ProjectionsRepository {
       hsnCode: string | null;
       gstRate: string | null;
       temperatureClass: string;
+      weightGrams: number | null;
+      lengthMm: number | null;
+      widthMm: number | null;
+      heightMm: number | null;
       isActive: boolean;
       minOrderQty: number;
       maxOrderQty: number | null;
@@ -40,11 +49,13 @@ export class ProjectionsRepository {
       INSERT INTO "order_variant_projections"
         ("variantId", "productId", "sku", "name", "categoryId", "categoryPath", "brandId", "hsnCode",
          "gstRate", "temperatureClass", "isActive", "minOrderQty", "maxOrderQty",
-         "isPrescriptionRequired", "factsVersion", "factsAt", "listedAt", "updatedAt")
+         "isPrescriptionRequired", "weightGrams", "lengthMm", "widthMm", "heightMm",
+         "factsVersion", "factsAt", "listedAt", "updatedAt")
       VALUES (${f.variantId}::uuid, ${f.productId}::uuid, ${f.sku}, ${f.name}, ${f.categoryId}::uuid,
          ${f.categoryPath}::uuid[], ${f.brandId}::uuid, ${f.hsnCode}, ${f.gstRate}::numeric,
          ${f.temperatureClass}, ${f.isActive}, ${f.minOrderQty}, ${f.maxOrderQty},
-         ${f.isPrescriptionRequired}, ${version}, ${at}, ${f.isActive ? at : null}, now())
+         ${f.isPrescriptionRequired}, ${f.weightGrams}::int, ${f.lengthMm}::int, ${f.widthMm}::int,
+         ${f.heightMm}::int, ${version}, ${at}, ${f.isActive ? at : null}, now())
       ON CONFLICT ("variantId") DO UPDATE SET
         "productId" = EXCLUDED."productId", "sku" = EXCLUDED."sku", "name" = EXCLUDED."name",
         "categoryId" = EXCLUDED."categoryId", "categoryPath" = EXCLUDED."categoryPath",
@@ -52,6 +63,8 @@ export class ProjectionsRepository {
         "temperatureClass" = EXCLUDED."temperatureClass", "isActive" = EXCLUDED."isActive",
         "minOrderQty" = EXCLUDED."minOrderQty", "maxOrderQty" = EXCLUDED."maxOrderQty",
         "isPrescriptionRequired" = EXCLUDED."isPrescriptionRequired",
+        "weightGrams" = EXCLUDED."weightGrams", "lengthMm" = EXCLUDED."lengthMm",
+        "widthMm" = EXCLUDED."widthMm", "heightMm" = EXCLUDED."heightMm",
         "factsVersion" = EXCLUDED."factsVersion", "factsAt" = EXCLUDED."factsAt",
         -- D-76 #14: the first active event sets the listing time; later ones never move it.
         "listedAt" = COALESCE("order_variant_projections"."listedAt", EXCLUDED."listedAt"), "updatedAt" = now()
@@ -146,6 +159,10 @@ export class ProjectionsRepository {
       gstRate: r.gstRate === null ? null : r.gstRate.toFixed(2),
       sellingPrice: r.sellingPrice === null ? null : r.sellingPrice.toFixed(2),
       temperatureClass: r.temperatureClass,
+      weightGrams: r.weightGrams,
+      lengthMm: r.lengthMm,
+      widthMm: r.widthMm,
+      heightMm: r.heightMm,
       isActive: r.isActive,
       minOrderQty: r.minOrderQty,
       maxOrderQty: r.maxOrderQty,
@@ -217,5 +234,83 @@ export class ProjectionsRepository {
           status: r.status,
           sourceVersion: Number(r.sourceVersion),
         };
+  }
+
+  /** D-80: warehouse.upserted.v1, applied only when newer. */
+  async upsertWarehouse(tx: Tx, w: WarehouseFacts, version: number): Promise<boolean> {
+    const n = await tx.$executeRaw`
+      INSERT INTO "order_warehouses"
+        ("warehouseId", "code", "name", "type", "status", "stateCode", "gstin", "pinCode",
+         "latitude", "longitude", "hasColdChain", "servesAllPins", "allPinsPriority", "priority",
+         "sourceVersion", "updatedAt")
+      VALUES (${w.warehouseId}::uuid, ${w.code}, ${w.name}, ${w.type}, ${w.status}, ${w.stateCode},
+         ${w.gstin}, ${w.pinCode}, ${w.lat}::numeric, ${w.lng}::numeric, ${w.hasColdChain},
+         ${w.servesAllPins}, ${w.allPinsPriority}, ${w.priority}, ${version}, now())
+      ON CONFLICT ("warehouseId") DO UPDATE SET
+        "code" = EXCLUDED."code", "name" = EXCLUDED."name", "type" = EXCLUDED."type",
+        "status" = EXCLUDED."status", "stateCode" = EXCLUDED."stateCode", "gstin" = EXCLUDED."gstin",
+        "pinCode" = EXCLUDED."pinCode", "latitude" = EXCLUDED."latitude", "longitude" = EXCLUDED."longitude",
+        "hasColdChain" = EXCLUDED."hasColdChain", "servesAllPins" = EXCLUDED."servesAllPins",
+        "allPinsPriority" = EXCLUDED."allPinsPriority", "priority" = EXCLUDED."priority",
+        "sourceVersion" = EXCLUDED."sourceVersion", "updatedAt" = now()
+      WHERE "order_warehouses"."sourceVersion" < EXCLUDED."sourceVersion"`;
+    return n > 0;
+  }
+
+  /** A discarded draft: removed unless a newer snapshot is stored. */
+  async deleteWarehouse(tx: Tx, warehouseId: string, version: number): Promise<boolean> {
+    const n = await tx.$executeRaw`
+      DELETE FROM "order_warehouses"
+      WHERE "warehouseId" = ${warehouseId}::uuid AND "sourceVersion" < ${version}`;
+    return n > 0;
+  }
+
+  async warehouses(): Promise<WarehouseFacts[]> {
+    const rows = await withPrismaErrors(() => this.db.orderWarehouse.findMany());
+    return rows.map((r) => ({
+      warehouseId: r.warehouseId,
+      code: r.code,
+      name: r.name,
+      type: r.type,
+      status: r.status,
+      stateCode: r.stateCode,
+      gstin: r.gstin,
+      pinCode: r.pinCode,
+      lat: r.latitude === null ? null : r.latitude.toNumber(),
+      lng: r.longitude === null ? null : r.longitude.toNumber(),
+      hasColdChain: r.hasColdChain,
+      servesAllPins: r.servesAllPins,
+      allPinsPriority: r.allPinsPriority,
+      priority: r.priority,
+    }));
+  }
+
+  /** D-80 backfill 1: projected variant ids after `after` (keyset), `limit` at a time. */
+  async variantIdsAfter(after: string | null, limit: number): Promise<string[]> {
+    const rows = await withPrismaErrors(
+      () =>
+        this.db.$queryRaw<{ variantId: string }[]>`
+        SELECT "variantId" FROM "order_variant_projections"
+        WHERE ${after}::uuid IS NULL OR "variantId" > ${after}::uuid
+        ORDER BY "variantId" LIMIT ${limit}`,
+    );
+    return rows.map((r) => r.variantId);
+  }
+
+  /**
+   * D-80 backfill 1: weight + pack dims from product-service facts. Skips a row whose stored facts
+   * are newer (a live event already landed), so it is safe beside the consumer and to repeat.
+   */
+  async setShipping(rows: readonly VariantShipping[]): Promise<number> {
+    if (rows.length === 0) return 0;
+    return withPrismaErrors(
+      () =>
+        this.db.$executeRaw`
+        UPDATE "order_variant_projections" p SET "weightGrams" = r."weightGrams", "lengthMm" = r."lengthMm",
+          "widthMm" = r."widthMm", "heightMm" = r."heightMm", "updatedAt" = now()
+        FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS r(
+          "variantId" uuid, "weightGrams" int, "lengthMm" int, "widthMm" int, "heightMm" int, "version" int)
+        WHERE p."variantId" = r."variantId" AND COALESCE(p."factsVersion", 0) <= r."version"`,
+    );
   }
 }

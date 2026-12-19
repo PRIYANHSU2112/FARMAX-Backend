@@ -318,6 +318,27 @@ describe.skipIf(DB_URL === undefined)('reservations against Postgres', () => {
     expect((await levelOf(app, a, v)).reserved).toBe(0);
   });
 
+  it('D-80: only warehouses of the quoted seller state may ship', async () => {
+    const check = (sellerStateCode: string) =>
+      call(app, 'POST', '/internal/inventory/availability', {
+        internal: true,
+        payload: { pinCode: pin, lines: [{ variantId: v, qty: 1 }], sellerStateCode },
+      });
+    expect(data(await check('37'))).toMatchObject({ fulfillable: true });
+    const other = await check('36');
+    expect(other.statusCode).toBe(409);
+    expect(errorOf(other).details?.reason).toBe('SELLER_STATE_CHANGED');
+    expect((await check('AP')).statusCode).toBe(422);
+    const held = await reserve({
+      orderRef: randomUUID(),
+      pinCode: pin,
+      lines: [{ variantId: v, qty: 1 }],
+      sellerStateCode: '36',
+    });
+    expect(held.statusCode).toBe(409);
+    expect(errorOf(held).details?.reason).toBe('SELLER_STATE_CHANGED');
+  });
+
   it('D-57b: reallocates held lines between warehouses (idempotent) and lists open lines', async () => {
     const r = data<Reservation>(
       await reserve({ orderRef: randomUUID(), pinCode: pin, lines: [{ variantId: v, qty: 3 }] }),

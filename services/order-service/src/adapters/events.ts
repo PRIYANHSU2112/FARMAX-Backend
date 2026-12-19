@@ -22,6 +22,10 @@ export const ORDER_BINDINGS = [
   'pricing.price_changed.v1',
   'farm.facts_changed.v1',
   'inventory.availability_changed.v1',
+  // D-80 delivery fee: the warehouse read model, published rates and lanes
+  'warehouse.upserted.v1',
+  'logistics.delivery_rates_published.v1',
+  'logistics.delivery_lanes_changed.v1',
   // order lifecycle (docs/oms)
   'payment.captured.v1',
   'payment.failed.v1',
@@ -96,6 +100,7 @@ export class EventsRuntime {
         ...this.cradle.projectionEventHandlers,
         ...this.cradle.orderEventHandlers,
         ...this.cradle.returnEventHandlers,
+        ...this.cradle.deliveryEventHandlers,
       },
     });
     this.consumer = new RabbitConsumer({

@@ -7,6 +7,7 @@ import {
   toBasisPoints,
   toPaise,
 } from '../../../src/features/pricing/money.js';
+import { gstFor } from '../../../src/features/pricing/gst.js';
 import { evaluateOffers, formatRupees, priceCart } from '../../../src/features/pricing/index.js';
 import { CAT, buyer, config, figma, line, promo } from './fixtures.js';
 
@@ -533,6 +534,28 @@ describe('GST and freight [R3]', () => {
     expect(r.invoice.interState).toBe(true);
   });
 
+  it('D-80: IGST = 2 × round(taxable × rate ÷ 2), so odd paise tax the same either way', () => {
+    // ₹33.33 at 5 %: half = round(83.325) = 83 → CGST 83 + SGST 83 = 166; IGST was round(166.65) = 167.
+    expect(gstFor(3_333, 500, false)).toEqual({ cgst: 83, sgst: 83, igst: 0 });
+    expect(gstFor(3_333, 500, true)).toEqual({ cgst: 0, sgst: 0, igst: 166 });
+  });
+
+  it('D-80: the delivery address state decides the supply type, in any spelling', () => {
+    const interState = (over: Parameters<typeof buyer>[0]) =>
+      priceCart({
+        lines: [line({ unitPrice: 100_000, qty: 1, gstRate: 1_800 })],
+        promotions: [],
+        buyer: buyer(over),
+        config,
+        couponCode: null,
+        applyBundleIds: [],
+      }).invoice.interState;
+    expect(interState({ stateCode: '37', deliveryStateCode: 'TS' })).toBe(true);
+    expect(interState({ stateCode: '36', deliveryStateCode: 'AP' })).toBe(false);
+    expect(interState({ stateCode: 'AP' })).toBe(false);
+    expect(interState({ stateCode: '37', deliveryStateCode: null })).toBe(false);
+  });
+
   it('GST rounds half-up per line and the HSN totals are the sum of the lines', () => {
     const lines = [1, 2, 3].map(() =>
       line({ unitPrice: 3_333, qty: 1, hsnCode: '3002', gstRate: 500 }),
@@ -673,7 +696,9 @@ describe('eligibility', () => {
 });
 
 describe('D-72 membership pricing', () => {
-  const gold = (over: Partial<{ discountBp: number; freeFreight: { minOrder: number } | null }> = {}) => ({
+  const gold = (
+    over: Partial<{ discountBp: number; freeFreight: { minOrder: number } | null }> = {},
+  ) => ({
     tierCode: 'GOLD',
     programVersion: 1,
     discountBp: 200,
@@ -698,7 +723,10 @@ describe('D-72 membership pricing', () => {
     });
 
   it('member unit price rounds half up per unit, then × qty', () => {
-    const r = run([line({ unitPrice: 33_333, qty: 3 }), line({ unitPrice: 2_525, qty: 1 })], gold());
+    const r = run(
+      [line({ unitPrice: 33_333, qty: 3 }), line({ unitPrice: 2_525, qty: 1 })],
+      gold(),
+    );
     expect(r.lines[0]).toMatchObject({
       unitPrice: 32_666,
       listUnitPrice: 33_333,
@@ -706,19 +734,32 @@ describe('D-72 membership pricing', () => {
       memberDiscount: 2_001,
     });
     expect(r.lines[1]).toMatchObject({ unitPrice: 2_474, memberDiscount: 51 });
-    expect(r.invoice.membership).toMatchObject({ tierCode: 'GOLD', priceDiscount: 2_052, freightDiscount: 0 });
+    expect(r.invoice.membership).toMatchObject({
+      tierCode: 'GOLD',
+      priceDiscount: 2_052,
+      freightDiscount: 0,
+    });
     expect(r.invoice.totalSavings).toBe(2_052);
   });
 
   it('no membership → list price and no membership block', () => {
     const r = run([line({ unitPrice: 100_000, qty: 1 })], null);
-    expect(r.lines[0]).toMatchObject({ unitPrice: 100_000, priceSource: 'LIST', memberDiscount: 0 });
+    expect(r.lines[0]).toMatchObject({
+      unitPrice: 100_000,
+      priceSource: 'LIST',
+      memberDiscount: 0,
+    });
     expect(r.invoice.membership).toBeNull();
   });
 
   it('line offers stack on the member price (list → member → offer)', () => {
     const l = line({ unitPrice: 100_000, qty: 1 });
-    const off = promo({ kind: 'LINE_OFFER', benefitType: 'PERCENTAGE', percentage: 1_000, isAutoApply: true });
+    const off = promo({
+      kind: 'LINE_OFFER',
+      benefitType: 'PERCENTAGE',
+      percentage: 1_000,
+      isAutoApply: true,
+    });
     const r = run([l], gold(), [off]);
     expect(r.lines[0]?.memberDiscount).toBe(2_000);
     expect(r.invoice.lineOfferDiscount).toBe(9_800);
@@ -726,7 +767,13 @@ describe('D-72 membership pricing', () => {
   });
 
   it('coupon minimum sees the member price', () => {
-    const c = promo({ kind: 'ORDER_COUPON', benefitType: 'FLAT', code: 'MIN1K', flatAmount: 5_000, minOrderAmount: 100_000 });
+    const c = promo({
+      kind: 'ORDER_COUPON',
+      benefitType: 'FLAT',
+      code: 'MIN1K',
+      flatAmount: 5_000,
+      minOrderAmount: 100_000,
+    });
     const listBuyer = run([line({ unitPrice: 100_000, qty: 1 })], null, [c], 'MIN1K');
     const member = run([line({ unitPrice: 100_000, qty: 1 })], gold(), [c], 'MIN1K');
     expect(listBuyer.invoice.couponDiscount).toBe(5_000);
@@ -734,7 +781,13 @@ describe('D-72 membership pricing', () => {
   });
 
   it('members-only coupon applies when isMember', () => {
-    const c = promo({ kind: 'ORDER_COUPON', benefitType: 'FLAT', code: 'X', flatAmount: 100, isMemberOnly: true });
+    const c = promo({
+      kind: 'ORDER_COUPON',
+      benefitType: 'FLAT',
+      code: 'X',
+      flatAmount: 100,
+      isMemberOnly: true,
+    });
     const r = run([line({ unitPrice: 100_000, qty: 1 })], gold({ discountBp: 0 }), [c], 'X');
     expect(r.invoice.couponDiscount).toBe(100);
     expect(r.invoice.membership).toBeNull();
@@ -749,7 +802,11 @@ describe('D-72 membership pricing', () => {
 
     const ship = promo({ kind: 'SHIPPING', benefitType: 'FREE_SHIPPING', title: 'Free freight' });
     const above = run(cc(110_000), plat, [ship]);
-    expect(above.invoice).toMatchObject({ freight: 49_500, freightDiscount: 49_500, freightGst: 0 });
+    expect(above.invoice).toMatchObject({
+      freight: 49_500,
+      freightDiscount: 49_500,
+      freightGst: 0,
+    });
     expect(above.invoice.membership?.freightDiscount).toBe(49_500);
     expect(above.invoice.totalSavings).toBe(2_200 + 49_500);
   });

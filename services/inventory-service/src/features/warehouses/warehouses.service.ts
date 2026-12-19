@@ -56,6 +56,10 @@ export class WarehousesService {
       priority: d.priority,
       latitude: d.latitude,
       longitude: d.longitude,
+      // Older events lack the D-80 fields: a plain coverage warehouse.
+      servesAllPins: d.servesAllPins ?? false,
+      allPinsPriority: d.allPinsPriority ?? 900,
+      gstin: d.gstin ?? null,
     });
     if (changed) await this.afterChange(tx, d.warehouseId, allocationChanged);
   }

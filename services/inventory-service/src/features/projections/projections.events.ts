@@ -25,6 +25,9 @@ export const createProjectionEventHandlers = ({
           (d as Partial<VariantFactsV1>).categoryId ??
           null,
         weightGrams: d.weightGrams ?? null,
+        lengthMm: d.lengthMm ?? null,
+        widthMm: d.widthMm ?? null,
+        heightMm: d.heightMm ?? null,
       },
       d.version,
       new Date(event.occurredAt),

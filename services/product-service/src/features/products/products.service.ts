@@ -90,6 +90,35 @@ const lastVariant = () =>
     details: { reason: 'LAST_VARIANT' },
   });
 
+/** D-80: active variants without weight / pack size. Never blocks publishing (category defaults). */
+const shippingWarnings = (
+  variants: readonly {
+    sku: string;
+    isActive: boolean;
+    weightGrams: number | null;
+    lengthMm: number | null;
+    widthMm: number | null;
+    heightMm: number | null;
+  }[],
+): ComplianceIssue[] =>
+  variants.flatMap((v, i) => {
+    if (!v.isActive) return [];
+    const out: ComplianceIssue[] = [];
+    if (v.weightGrams === null)
+      out.push({
+        rule: 'SHIPPING',
+        path: `variants[${i}].weightGrams`,
+        message: `${v.sku}: no weight; the delivery fee uses the category default`,
+      });
+    if (v.lengthMm === null || v.widthMm === null || v.heightMm === null)
+      out.push({
+        rule: 'SHIPPING',
+        path: `variants[${i}].lengthMm`,
+        message: `${v.sku}: pack size (L × W × H mm) missing; the delivery fee uses the category default`,
+      });
+    return out;
+  });
+
 const complianceFailed = (issues: ComplianceIssue[]) =>
   new ValidationError(
     issues.map((i) => ({ path: i.path, message: `[${i.rule}] ${i.message}` })),
@@ -212,11 +241,13 @@ export class ProductsService {
   }
 
   /** Dry-run of the publish rules (for the admin form). */
-  async complianceReport(id: string): Promise<{ ok: boolean; issues: ComplianceIssue[] }> {
+  async complianceReport(
+    id: string,
+  ): Promise<{ ok: boolean; issues: ComplianceIssue[]; warnings: ComplianceIssue[] }> {
     const record = await this.repo.findDetail(id);
     if (record === null) throw new NotFoundError('Product');
     const issues = await this.evaluate(record);
-    return { ok: issues.length === 0, issues };
+    return { ok: issues.length === 0, issues, warnings: shippingWarnings(record.variants) };
   }
 
   // ── Create / update ──

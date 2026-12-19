@@ -32,6 +32,8 @@ const ready: WarehouseRecord = {
   temperatureClasses: ['AMB'],
   isAllocatable: true,
   priority: 100,
+  servesAllPins: false,
+  allPinsPriority: 900,
   timezone: 'Asia/Kolkata',
   statusReason: null,
   statusChangedAt: null,

@@ -1,0 +1,252 @@
+// logistics-service feature: delivery (D-80). Delivery fee rate data owned by logistics: warehouse
+// + coverage read models (warehouse events), All-India PIN centroids, and (phase 3) vehicle types,
+// costs, rate cards, settings, lanes and maker-checker publishes. Money is integer PAISE.
+
+/// Read model of warehouse.upserted.v1 (lanes are built from its location and status).
+model LgxWarehouse {
+  warehouseId     String   @id @db.Uuid
+  code            String   @db.VarChar(20)
+  name            String   @db.VarChar(120)
+  type            String   @db.VarChar(10)
+  status          String   @db.VarChar(10)
+  stateCode       String   @db.Char(2)
+  district        String?  @db.VarChar(80)
+  pinCode         String   @db.Char(6)
+  latitude        Decimal? @db.Decimal(9, 6)
+  longitude       Decimal? @db.Decimal(9, 6)
+  hasColdChain    Boolean  @default(false)
+  servesAllPins   Boolean  @default(false)
+  allPinsPriority Int      @default(900)
+  sourceVersion   Int
+  /// warehouse.coverage_replaced.v1 version last applied.
+  coverageVersion Int      @default(0)
+  /// D-80 P3: own counter of this warehouse's lanes (raised on every rebuild that changes them).
+  laneVersion     Int      @default(0)
+  /// Set (clock time, only moves up) by every change that needs a lane rebuild; the delayed job
+  /// clears it when it rebuilt that state. Not null = rebuild pending.
+  lanesDirtyAt    DateTime?
+  updatedAt       DateTime @updatedAt
+
+  @@map("logistics_warehouses")
+}
+
+/// One PIN in a warehouse's coverage list (warehouse.coverage_replaced.v1, ≤ 5,000 per warehouse).
+model LgxWarehouseCoverage {
+  warehouseId String @db.Uuid
+  pinCode     String @db.Char(6)
+  priority    Int
+
+  @@id([warehouseId, pinCode])
+  @@index([pinCode])
+  @@map("logistics_warehouse_coverage")
+}
+
+/// All-India PIN centroid (India Post directory import) or an admin correction.
+model LgxPincodeGeo {
+  pinCode     String   @id @db.Char(6)
+  latitude    Decimal? @db.Decimal(9, 6)
+  longitude   Decimal? @db.Decimal(9, 6)
+  district    String?  @db.VarChar(80)
+  /// 2-digit GST state code; null when the import has no state match.
+  stateCode   String?  @db.Char(2)
+  /// IMPORT · ADMIN (an admin correction is never overwritten by a re-import).
+  source      String   @default("IMPORT") @db.VarChar(10)
+  updatedBy   String?  @db.Uuid
+  updatedAt   DateTime @updatedAt
+
+  @@index([district])
+  @@map("logistics_pincode_geo")
+}
+
+/// D-80 P3 vehicle type for buyer delivery fees (bike, small truck, truck, courier, cold van…).
+model LgxVehicleType {
+  id           String   @id @db.Uuid
+  code         String   @unique @db.VarChar(30)
+  name         String   @db.VarChar(80)
+  maxGrams     Int
+  /// null = any distance.
+  maxKm        Int?
+  coldCapable  Boolean  @default(false)
+  /// Priced by the courier zones instead of a rate card.
+  isCourier    Boolean  @default(false)
+  /// ACTIVE · PAUSED (a paused type is left out of the next published snapshot).
+  status       String   @default("ACTIVE") @db.VarChar(10)
+  /// Warehouses that have it; empty = every warehouse.
+  warehouseIds String[] @default([]) @db.Uuid
+  version      Int      @default(0)
+  updatedBy    String   @db.Uuid
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("logistics_vehicle_types")
+}
+
+/// Running cost and daily pay of a vehicle type (FarmX cost, never shown to buyers). One row per
+/// type for all warehouses (warehouseId null) plus optional per-warehouse rows.
+model LgxVehicleTypeCost {
+  id            String   @id @db.Uuid
+  vehicleTypeId String   @db.Uuid
+  warehouseId   String?  @db.Uuid
+  perKmPaise    Int
+  driverPaise   Int
+  helperPaise   Int
+  tollsPaise    Int
+  routeKm       Int
+  drops         Int
+  version       Int      @default(0)
+  updatedBy     String   @db.Uuid
+  updatedAt     DateTime @updatedAt
+
+  @@index([vehicleTypeId])
+  @@map("logistics_vehicle_type_costs")
+}
+
+/// Buyer rate card of a vehicle type (NORMAL or COLD), for all warehouses or one.
+model LgxDeliveryRateCard {
+  id              String   @id @db.Uuid
+  vehicleTypeId   String   @db.Uuid
+  warehouseId     String?  @db.Uuid
+  /// NORMAL · COLD
+  kind            String   @db.VarChar(6)
+  basePaise       Int
+  includedGrams   Int
+  perKmPaise      Int
+  routeShareBp    Int
+  perExtraKgPaise Int
+  /// COLD distance extras: [{ overKm, addPaise }] ascending.
+  distanceBands   Json     @default("[]")
+  version         Int      @default(0)
+  updatedBy       String   @db.Uuid
+  updatedAt       DateTime @updatedAt
+
+  @@index([vehicleTypeId])
+  @@map("logistics_delivery_rate_cards")
+}
+
+/// Courier zone: weight bands up to a distance (null = beyond the last zone).
+model LgxCourierZone {
+  id               String   @id @db.Uuid
+  upToKm           Int?
+  /// [{ upToGrams, chargePaise, costPaise }] ascending.
+  bands            Json
+  extraChargePaise Int
+  extraCostPaise   Int
+  updatedBy        String   @db.Uuid
+  updatedAt        DateTime @updatedAt
+
+  @@map("logistics_courier_zones")
+}
+
+/// Per-tonne card for feed-mill and bulk loads (all warehouses or one; up to a distance).
+model LgxBulkRate {
+  id            String   @id @db.Uuid
+  warehouseId   String?  @db.Uuid
+  upToKm        Int?
+  perTonnePaise Int
+  minPaise      Int
+  updatedBy     String   @db.Uuid
+  updatedAt     DateTime @updatedAt
+
+  @@map("logistics_bulk_rates")
+}
+
+/// Delivery settings: one row (id = 1).
+model LgxDeliverySettings {
+  id                     Int      @id @default(1) @db.SmallInt
+  minFeePaise            Int      @default(4900)
+  volumetricDivisor      Int      @default(5000000)
+  bulkKg                 Int      @default(5000)
+  defaultGrams           Int      @default(1000)
+  /// { rootCategoryId: grams }
+  defaultGramsByCategory Json     @default("{}")
+  fuelBasePaise          Int      @default(9000)
+  fuelStepPaise          Int      @default(300)
+  fuelStepBp             Int      @default(200)
+  failedDeliveryBp       Int      @default(6000)
+  handlingPaise          Int      @default(3000)
+  latePenaltyPaise       Int      @default(10000)
+  roadFactorBp           Int      @default(13000)
+  baseDeliveryDays       Int      @default(2)
+  kmPerExtraDay          Int      @default(100)
+  version                Int      @default(0)
+  updatedBy              String?  @db.Uuid
+  updatedAt              DateTime @updatedAt
+
+  @@map("logistics_delivery_settings")
+}
+
+/// A warehouse's own minimum delivery fee (replaces the general one).
+model LgxWarehouseDeliveryMinimum {
+  warehouseId String   @id @db.Uuid
+  minFeePaise Int
+  updatedBy   String   @db.Uuid
+  updatedAt   DateTime @updatedAt
+
+  @@map("logistics_warehouse_delivery_minimums")
+}
+
+/// Diesel price per litre (national, 'ALL'); the latest on or before publish sets the fuel factor.
+model LgxFuelPrice {
+  id          String   @id @db.Uuid
+  area        String   @default("ALL") @db.VarChar(10)
+  effectiveOn DateTime @db.Date
+  pricePaise  Int
+  createdBy   String   @db.Uuid
+  createdAt   DateTime @default(now())
+
+  @@unique([area, effectiveOn])
+  @@map("logistics_fuel_prices")
+}
+
+/// Built lane: road km and days from a warehouse to a PIN (rebuilt; admin overrides applied).
+model LgxDeliveryLane {
+  warehouseId     String   @db.Uuid
+  pinCode         String   @db.Char(6)
+  roadKm          Decimal  @db.Decimal(7, 1)
+  deliveryDays    Int
+  outOfRoutePaise Int      @default(0)
+  /// km is a district (or warehouse) average, not this PIN's own centroid.
+  estimated       Boolean  @default(false)
+  /// AUTO · ADMIN (an override was applied)
+  source          String   @default("AUTO") @db.VarChar(6)
+  laneVersion     Int
+
+  @@id([warehouseId, pinCode])
+  @@index([pinCode])
+  @@map("logistics_delivery_lanes")
+}
+
+/// Admin correction of one lane; survives every rebuild.
+model LgxLaneOverride {
+  warehouseId     String   @db.Uuid
+  pinCode         String   @db.Char(6)
+  roadKm          Decimal? @db.Decimal(7, 1)
+  deliveryDays    Int?
+  outOfRoutePaise Int?
+  reason          String   @db.VarChar(500)
+  updatedBy       String   @db.Uuid
+  updatedAt       DateTime @updatedAt
+
+  @@id([warehouseId, pinCode])
+  @@map("logistics_lane_overrides")
+}
+
+/// Maker-checker publish of the delivery rates: the snapshot is frozen when requested; a second
+/// admin approves it (PUBLISHED, next version) or rejects it. One PENDING at a time.
+model LgxDeliveryRatePublish {
+  id             String    @id @db.Uuid
+  /// Set when PUBLISHED (1, 2, …).
+  version        Int?      @unique
+  /// PENDING · PUBLISHED · REJECTED · CANCELLED
+  status         String    @db.VarChar(10)
+  snapshot       Json
+  reason         String    @db.VarChar(500)
+  requestedBy    String    @db.Uuid
+  requestedAt    DateTime  @default(now())
+  decidedBy      String?   @db.Uuid
+  decidedAt      DateTime?
+  decisionReason String?   @db.VarChar(500)
+
+  @@index([status, requestedAt])
+  @@map("logistics_delivery_rate_publishes")
+}

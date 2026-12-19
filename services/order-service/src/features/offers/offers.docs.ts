@@ -130,6 +130,63 @@ const gstGroup = Joi.object({
   igst: MONEY,
 });
 
+/** D-80 buyer view of the delivery fee (PDF p.17). Never carries FarmX's own shipment cost. */
+const deliveryFeeSchema = Joi.object({
+  status: Joi.string().valid('OK', 'BULK', 'QUOTE_REQUIRED'),
+  message: Joi.string()
+    .allow(null)
+    .example(null)
+    .description('Set for QUOTE_REQUIRED: checkout is blocked'),
+  rateVersion: Joi.number().integer().example(3),
+  vehicle: Joi.string().allow(null).example('BIKE'),
+  coldVehicle: Joi.string().allow(null).example(null),
+  distanceKm: Joi.number()
+    .example(10)
+    .description('Road km from the nearest active warehouse serving the PIN'),
+  distanceEstimated: Joi.boolean().description(
+    'true = district / warehouse average (no PIN centroid yet)',
+  ),
+  deliveryDays: Joi.number().integer().example(2),
+  billableKg: Joi.object({
+    normal: Joi.string().example('2.000'),
+    cold: Joi.string().example('0.000'),
+  }).description('max(real, volumetric) per temperature group'),
+  weightEstimated: Joi.boolean().description('A pack had no weight / size: a default was used'),
+  parts: Joi.object({
+    baseDrop: MONEY.example('40.00'),
+    distance: MONEY.example('100.00'),
+    extraWeight: MONEY.example('60.00'),
+    fuelAdjustment: MONEY.example('0.00'),
+    courier: MONEY,
+    bulk: MONEY,
+    cold: MONEY,
+    outOfRoute: MONEY,
+  }),
+  calculated: MONEY.example('200.00'),
+  minimum: MONEY.example('49.00'),
+  minimumApplied: Joi.boolean(),
+  fullFee: MONEY.example('200.00').description('Before any benefit, before GST'),
+  benefit: Joi.object({
+    source: Joi.string().valid('PROMOTION', 'MEMBERSHIP'),
+    ref: Joi.string().allow(null),
+    saving: MONEY,
+  })
+    .allow(null)
+    .description('The one largest delivery benefit (tie → the promotion)'),
+  payable: MONEY.example('200.00').description(
+    '= invoice.freight − invoice.freightDiscount; GST on top',
+  ),
+  freeDeliveryGap: MONEY.allow(null)
+    .example('799.00')
+    .description(
+      'Goods to add for free delivery; null = already free, no such offer, or the weight limit would break',
+    ),
+})
+  .allow(null)
+  .description(
+    'D-80 fee engine; null = flat freight rule (engine off / no published rates / no lane)',
+  );
+
 export const previewSchema = Joi.object({
   membership: Joi.object({
     status: Joi.string()
@@ -148,7 +205,12 @@ export const previewSchema = Joi.object({
       .example('37ABCDE1234F1Z5')
       .description('Only when billToGst and the farm has a verified GSTIN'),
     itcEligible: Joi.boolean(),
-    placeOfSupply: Joi.string().allow(null).example('37'),
+    placeOfSupply: Joi.string()
+      .allow(null)
+      .example('37')
+      .description(
+        'D-80: GST code of the delivery address state (the farm state when no address is given)',
+      ),
     sellerStateCode: Joi.string().example('37'),
   }),
   lines: Joi.array().items(
@@ -201,6 +263,7 @@ export const previewSchema = Joi.object({
     finalPayable: MONEY.example('27821.00').description('Includes all direct & indirect taxes'),
     saved: MONEY,
   }),
+  deliveryFee: deliveryFeeSchema,
   appliedPromotions: Joi.array().items(
     Joi.object({
       promotionId: Joi.string().guid(),

@@ -23,10 +23,10 @@ x-mon: &mon
   restart: unless-stopped
 
 # Shared by every app container: Docker hostnames override the localhost values in .env.
-# Uses DATABASE_URL from .env (e.g. Neon) when set; falls back to the in-stack postgres container.
+# Uses the configured Neon DATABASE_URL directly across all services.
 x-env: &env
   HOST: 0.0.0.0
-  DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-farmx}:${POSTGRES_PASSWORD:-farmx}@postgres:5432/${POSTGRES_DB:-farmx}}
+  DATABASE_URL: postgresql://neondb_owner:npg_WQA5kUFl2Rim@ep-spring-bonus-bi0oi25g-pooler.c-5.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require
   REDIS_CACHE_URL: redis://redis-cache:6379
   REDIS_QUEUE_URL: redis://redis-queue:6379
   RABBITMQ_URL: amqp://${RABBITMQ_USER:-farmx}:${RABBITMQ_PASSWORD:-farmx}@rabbitmq:5672
@@ -139,7 +139,7 @@ services:
     command: ['pnpm', '--filter', '@farmx/database', 'run', 'db:deploy']
     env_file: .env
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-farmx}:${POSTGRES_PASSWORD:-farmx}@postgres:5432/${POSTGRES_DB:-farmx}}
+      DATABASE_URL: postgresql://neondb_owner:npg_WQA5kUFl2Rim@ep-spring-bonus-bi0oi25g-pooler.c-5.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require
     depends_on:
       postgres:
         condition: service_healthy
@@ -148,7 +148,12 @@ services:
   auth-service:
     <<: *app
     build: { context: ., dockerfile: Dockerfile, args: { SERVICE_NAME: auth-service } }
-    environment: { <<: *env, PORT: 3001, AUTH_SERVICE_PORT: 3001 }
+    environment:
+      <<: *env
+      PORT: 3001
+      AUTH_SERVICE_PORT: 3001
+      # Allows both live vendor portal and local Vite dev server without breaking single-URL VENDOR_PORTAL_ORIGIN in vendor-service.
+      VENDOR_PORTAL_ORIGIN: ${AUTH_VENDOR_PORTAL_ORIGIN:-https://vender.farmx.medimarg.in,http://localhost:5175}
     depends_on: *deps
 
   media-service:

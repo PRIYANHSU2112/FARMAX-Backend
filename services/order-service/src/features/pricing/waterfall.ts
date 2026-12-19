@@ -1,3 +1,11 @@
+import { toGstStateCode } from '@farmx/common/gst';
+import {
+  type DeliveryQuote,
+  applyDeliveryBenefit,
+  billableGrams,
+  quoteDelivery,
+} from '@farmx/infra/delivery';
+
 import { baseWeights, priceOrderPromo } from './coupon.js';
 import { checkMinOrder, checkStatic, formatRupees } from './eligibility.js';
 import { gstFor, groupByHsn } from './gst.js';
@@ -6,6 +14,7 @@ import { type Paise, percentOf, sum } from './money.js';
 import type {
   AppliedPromotion,
   BuyerContext,
+  DeliveryContext,
   Invoice,
   MembershipPricing,
   PricedLine,
@@ -14,7 +23,15 @@ import type {
   PromoDef,
   ReasonCode,
 } from './pricing.types.js';
-import { bestFreightBenefit, freightFor } from './shipping.js';
+import {
+  type DeliveryFacts,
+  bestFreightBenefit,
+  freeDeliveryGap,
+  freightFor,
+  isColdChain,
+  outsideDeliveryLimits,
+  waivedBy,
+} from './shipping.js';
 import { type Priced, bestBonus, resolveStack } from './stacking.js';
 
 /**
@@ -34,6 +51,8 @@ export interface WaterfallInput {
   /** Normalised (trim + UPPERCASE) or null. */
   couponCode: string | null;
   applyBundleIds: readonly string[];
+  /** D-80 fee engine input; absent / null = the FREIGHT_* env rule. */
+  delivery?: DeliveryContext | null;
 }
 
 export interface CouponStatus {
@@ -50,6 +69,8 @@ export interface WaterfallResult {
   applied: AppliedPromotion[];
   bundles: BundleInfo[];
   couponStatus: CouponStatus | null;
+  /** D-80: items to add for free delivery; null = already free, or no offer can be reached. */
+  freeDeliveryGap: Paise | null;
 }
 
 /** Member unit price: list − round-half-up(list × bp / 10 000), per unit (lineGross = unit × qty). */
@@ -73,13 +94,22 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
   // ── A ──
   const phaseA = applyLineOffers(baseLines, ofKind('LINE_OFFER'), input.applyBundleIds);
   const linesA = phaseA.lines;
-  const freight = freightFor(linesA, config);
+  const delivery = input.delivery ?? null;
+  const quote = delivery === null ? null : quoteFor(linesA, delivery);
+  const freight = quote === null ? freightFor(linesA, config) : quote.fullFeePaise;
+
+  const facts: DeliveryFacts = {
+    cold: linesA.some((l) => isColdChain(l.line.temperatureClass)),
+    grams: quote === null ? null : quote.billable.normal.grams + quote.billable.cold.grams,
+    km: delivery?.km ?? null,
+  };
+  const waived = (p: PromoDef) => waivedBy(p, freight, facts);
 
   // ── B: the manual coupon ──
   let couponStatus: CouponStatus | null = null;
   let coupon: Priced | null = null;
   if (input.couponCode !== null) {
-    const result = resolveCoupon(input.couponCode, input.promotions, buyer, linesA);
+    const result = resolveCoupon(input.couponCode, input.promotions, buyer, linesA, facts);
     couponStatus = result.status;
     coupon = result.priced;
   }
@@ -88,9 +118,9 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
   const bonus = bestBonus(
     ofKind('AUTO_BONUS').filter((p) => p.isAutoApply),
     linesA,
-    freight,
+    waived,
   );
-  const stack = resolveStack(coupon, bonus, linesA, freight);
+  const stack = resolveStack(coupon, bonus, linesA, waived);
   if (stack.displaced !== null && couponStatus !== null && stack.coupon === null) {
     couponStatus = {
       ...couponStatus,
@@ -106,10 +136,12 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
   const carriers = [stack.coupon?.promo, stack.bonus?.promo].filter(
     (p): p is PromoDef => p !== undefined,
   );
-  let freightBenefit = bestFreightBenefit(freight, linesA, ofKind('SHIPPING'), carriers);
+  let freightBenefit = bestFreightBenefit(freight, linesA, ofKind('SHIPPING'), carriers, facts);
 
   // ── D: GST ──
-  const interState = buyer.stateCode !== null && buyer.stateCode !== config.sellerStateCode;
+  // D-80: place of supply = delivery address state (the farm state when unknown), GST-coded.
+  const supply = toGstStateCode(buyer.deliveryStateCode ?? buyer.stateCode);
+  const interState = supply !== null && supply !== config.sellerStateCode;
   const lines: PricedLine[] = linesA.map((l, i) => {
     const lineOfferDiscount = l.bundleDiscount + l.offerDiscount;
     const couponDiscount = couponShares[i] ?? 0;
@@ -153,13 +185,37 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
   });
   // C (member): FREE_FREIGHT waives the whole freight once the items after discounts reach the
   // tier's minimum; promo freight benefits then have nothing left to give.
-  const memberFreight =
+  const memberEligible =
     membership?.freeFreight != null &&
     freight > 0 &&
-    sum(lines.map((l) => l.taxableValue)) >= membership.freeFreight.minOrder
-      ? freight
-      : 0;
-  if (memberFreight > 0) freightBenefit = { discount: 0, promotionId: null };
+    sum(lines.map((l) => l.taxableValue)) >= membership.freeFreight.minOrder;
+  let memberFreight = memberEligible ? freight : 0;
+  let feeBenefit: ReturnType<typeof applyDeliveryBenefit> | null = null;
+  if (quote !== null) {
+    // D-80 engine: the single largest saving (a tie goes to the admin promotion), and a fee left
+    // between ₹0 and the minimum is raised to the minimum.
+    const promo = freightBenefit;
+    feeBenefit = applyDeliveryBenefit(
+      freight,
+      [
+        ...(promo.promotionId === null
+          ? []
+          : [
+              { source: 'PROMOTION' as const, ref: promo.promotionId, savingPaise: promo.discount },
+            ]),
+        ...(memberEligible
+          ? [{ source: 'MEMBERSHIP' as const, ref: membership.tierCode, savingPaise: freight }]
+          : []),
+      ],
+      quote.minimumPaise,
+    );
+    const won = feeBenefit.benefit;
+    memberFreight = won?.source === 'MEMBERSHIP' ? won.savingPaise : 0;
+    freightBenefit =
+      won?.source === 'PROMOTION'
+        ? { discount: won.savingPaise, promotionId: won.ref }
+        : { discount: 0, promotionId: null };
+  } else if (memberFreight > 0) freightBenefit = { discount: 0, promotionId: null };
   const freightDiscount = freightBenefit.discount + memberFreight;
   const freightTaxable = freight - freightDiscount;
   const freightTax = gstFor(freightTaxable, config.freightGstRate, interState);
@@ -221,6 +277,32 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
             priceDiscount: memberPrice,
             freightDiscount: memberFreight,
           },
+    ...(quote === null || delivery === null || feeBenefit === null
+      ? {}
+      : {
+          delivery: {
+            rateVersion: delivery.rates.version,
+            status: quote.status,
+            warehouseId: delivery.warehouseId,
+            km: delivery.km,
+            estimated: delivery.estimated,
+            deliveryDays: delivery.deliveryDays,
+            billableGrams: {
+              normal: quote.billable.normal.grams,
+              cold: quote.billable.cold.grams,
+              estimated: quote.billable.normal.estimated || quote.billable.cold.estimated,
+            },
+            vehicleCode: quote.vehicleCode,
+            coldVehicleCode: quote.coldVehicleCode,
+            parts: quote.parts,
+            calculatedPaise: quote.calculatedPaise,
+            minimumPaise: quote.minimumPaise,
+            minimumApplied: quote.minimumApplied,
+            fullFeePaise: quote.fullFeePaise,
+            benefit: feeBenefit.benefit,
+            payablePaise: feeBenefit.payablePaise,
+          },
+        }),
   };
 
   const applied: AppliedPromotion[] = [
@@ -234,7 +316,39 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
     if (owner !== undefined) owner.discount += freightBenefit.discount;
     else if (promo !== undefined) applied.push(toApplied(promo, freightBenefit.discount));
   }
-  return { lines, invoice, applied, bundles: phaseA.bundles, couponStatus };
+  return {
+    lines,
+    invoice,
+    applied,
+    bundles: phaseA.bundles,
+    couponStatus,
+    freeDeliveryGap:
+      freightTaxable === 0 ? null : freeDeliveryGap(freight, linesA, ofKind('SHIPPING'), facts),
+  };
+}
+
+/** D-80: billable weight per temperature group of the cart → the full fee from the fee warehouse. */
+function quoteFor(lines: readonly { line: PricingLine }[], d: DeliveryContext): DeliveryQuote {
+  const billable = billableGrams(
+    lines.map(({ line }) => ({
+      qty: line.qty,
+      grams: line.shipping?.grams ?? null,
+      lengthMm: line.shipping?.lengthMm ?? null,
+      widthMm: line.shipping?.widthMm ?? null,
+      heightMm: line.shipping?.heightMm ?? null,
+      cold: isColdChain(line.temperatureClass),
+      rootCategoryId: line.categoryPath[0] ?? line.categoryId,
+    })),
+    d.rates.settings,
+  );
+  return quoteDelivery(d.rates, {
+    warehouseId: d.warehouseId,
+    km: d.km,
+    normal: billable.normal,
+    cold: billable.cold,
+    outOfRoutePaise: d.outOfRoutePaise,
+    bulkBuyer: d.bulkBuyer,
+  });
 }
 
 function resolveCoupon(
@@ -242,6 +356,7 @@ function resolveCoupon(
   promotions: readonly PromoDef[],
   buyer: BuyerContext,
   lines: Parameters<typeof baseWeights>[1],
+  facts: DeliveryFacts,
 ): { status: CouponStatus; priced: Priced | null } {
   const promo = promotions.find((p) => p.kind === 'ORDER_COUPON' && p.code === code);
   const status = (s: Partial<CouponStatus>): CouponStatus => ({
@@ -273,11 +388,12 @@ function resolveCoupon(
   if (!min.ok)
     return { status: status({ reasonCode: min.reasonCode, message: min.message }), priced: null };
   const priced = { promo, ...priceOrderPromo(promo, weights) };
-  if (priced.discount === 0 && !promo.freeShipping)
+  const limit = promo.freeShipping ? outsideDeliveryLimits(promo, facts) : null;
+  if (priced.discount === 0 && (!promo.freeShipping || limit !== null))
     return {
       status: status({
         reasonCode: 'NOT_APPLICABLE',
-        message: 'This code gives no saving on this cart.',
+        message: limit ?? 'This code gives no saving on this cart.',
       }),
       priced: null,
     };

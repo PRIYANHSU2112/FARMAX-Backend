@@ -115,6 +115,7 @@ export class ReservationsService {
         input.lines,
         settings.allowSplitAllocation,
         input.routing,
+        input.sellerStateCode,
       );
       if (!plan.ok) throw insufficient(plan);
       try {
@@ -152,7 +153,13 @@ export class ReservationsService {
   /** Dry-run allocation for checkout screens: nothing is held. */
   async checkAvailability(input: AvailabilityCheckInput) {
     const { allowSplitAllocation } = await this.deps.settingsService.current();
-    const plan = await this.plan(input.pinCode, input.lines, allowSplitAllocation, input.routing);
+    const plan = await this.plan(
+      input.pinCode,
+      input.lines,
+      allowSplitAllocation,
+      input.routing,
+      input.sellerStateCode,
+    );
     const trace =
       plan.routing === undefined
         ? null
@@ -663,8 +670,9 @@ export class ReservationsService {
     lines: readonly ReserveLineInput[],
     allowSplit: boolean,
     routing?: ReserveInput['routing'],
+    sellerStateCode?: string,
   ): Promise<AllocationPlan & { routing?: RoutingDecision }> {
-    const [variants, coverage, snapshot] = await Promise.all([
+    const [variants, serving, snapshot] = await Promise.all([
       this.deps.projectionsService.requireActive(
         lines.map((l) => l.variantId),
         (i) => `body.lines[${String(i)}].variantId`,
@@ -672,9 +680,18 @@ export class ReservationsService {
       this.deps.warehousesService.candidatesForPin(pinCode),
       this.deps.settingsService.routingSnapshot(),
     ]);
-    if (coverage.length === 0)
+    if (serving.length === 0)
       throw new ConflictError('No warehouse serves this PIN code', {
         details: { reason: 'NOT_SERVICEABLE', pinCode },
+      });
+    // D-80: GST was quoted for one seller state; only its warehouses may ship (until phase 7).
+    const coverage =
+      sellerStateCode === undefined
+        ? serving
+        : serving.filter((c) => c.stateCode === sellerStateCode);
+    if (coverage.length === 0)
+      throw new ConflictError('No warehouse in the quoted seller state serves this PIN code', {
+        details: { reason: 'SELLER_STATE_CHANGED', pinCode, sellerStateCode },
       });
     const sellable = await this.deps.stockService.sellableMap(
       coverage.map((c) => c.warehouseId),

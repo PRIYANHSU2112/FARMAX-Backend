@@ -249,7 +249,12 @@ model WmsShipment {
   isBulk               Boolean             @default(false)
   holdActive           Boolean             @default(false)
   atRisk               Boolean             @default(false)
+  /// Temperature group (D-80 P5): an order's cold-chain and normal items ship apart, so one open
+  /// shipment per (order, warehouse, coldRequired).
   coldRequired         Boolean             @default(false)
+  /// D-80 P5: FarmX's delivery cost and road km when the shipment was planned (null = no rates / lane).
+  estimatedCostPaise   Int?
+  roadKm               Decimal?            @db.Decimal(7, 1)
   slaDueAt             DateTime?
   releasedAt           DateTime?
   allocatedAt          DateTime?

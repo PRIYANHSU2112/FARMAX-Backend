@@ -13,6 +13,10 @@ model InventoryVariantProjection {
   rootCategoryId   String?   @db.Uuid
   /// Gross grams of one sellable pack; null/0 = unknown (excluded from capacity kg, reported).
   weightGrams      Int?
+  /// D-80: pack size in mm (volumetric weight for delivery cost); null = unknown.
+  lengthMm         Int?
+  widthMm          Int?
+  heightMm         Int?
   /// product-service variant version + event time; an older snapshot never overwrites a newer one.
   factsVersion     BigInt    @default(-1)
   factsAt          DateTime?
@@ -20,4 +24,42 @@ model InventoryVariantProjection {
 
   @@index([productId])
   @@map("inventory_variant_projections")
+}
+
+/// D-80 P5: published delivery rates (logistics.delivery_rates_published.v1), every version.
+model InventoryDeliveryRates {
+  version     Int      @id
+  snapshot    Json
+  publishedAt DateTime
+  receivedAt  DateTime @default(now())
+
+  @@map("inventory_delivery_rates")
+}
+
+/// D-80 P5: lane warehouse → PIN (logistics.delivery_lanes_changed.v1): road km + days for the
+/// delivery cost of a shipment.
+model InventoryDeliveryLane {
+  warehouseId     String  @db.Uuid
+  pinCode         String  @db.Char(6)
+  roadKm          Decimal @db.Decimal(7, 1)
+  deliveryDays    Int
+  outOfRoutePaise Int     @default(0)
+  estimated       Boolean @default(false)
+  laneVersion     Int
+
+  @@id([warehouseId, pinCode])
+  @@index([pinCode])
+  @@map("inventory_delivery_lanes")
+}
+
+/// D-80 P5: lane chunks received; a version completes when its distinct chunks = of.
+model InventoryDeliveryLaneChunk {
+  warehouseId String   @db.Uuid
+  laneVersion Int
+  chunk       Int
+  of          Int
+  receivedAt  DateTime @default(now())
+
+  @@id([warehouseId, laneVersion, chunk])
+  @@map("inventory_delivery_lane_chunks")
 }

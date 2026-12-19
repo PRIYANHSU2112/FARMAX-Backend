@@ -88,14 +88,21 @@ export const createRouteMap = (config: ServiceUrls): ProxyRoute[] => [
     rewritePrefix: '/health',
   },
   // order-service: cart (guests + customers), offers / price preview (customers), promotions
-  // admin, orders admin, invoice register (D-61).
-  ...(['/cart', '/orders', '/admin/promotions', '/admin/orders', '/admin/invoices'] as const).map(
-    (path) => ({
-      prefix: '/v1' + path,
-      upstream: config.ORDER_SERVICE_URL,
-      rewritePrefix: path,
-    }),
-  ),
+  // admin, orders admin, invoice register (D-61), public delivery check (D-80).
+  ...(
+    [
+      '/cart',
+      '/orders',
+      '/delivery',
+      '/admin/promotions',
+      '/admin/orders',
+      '/admin/invoices',
+    ] as const
+  ).map((path) => ({
+    prefix: '/v1' + path,
+    upstream: config.ORDER_SERVICE_URL,
+    rewritePrefix: path,
+  })),
   {
     prefix: '/v1/order-service/health',
     upstream: config.ORDER_SERVICE_URL,

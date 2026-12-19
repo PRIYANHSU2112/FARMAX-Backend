@@ -14,6 +14,8 @@ export interface WarehouseView {
   isAllocatable: boolean;
   hasColdChain: boolean;
   priority: number;
+  servesAllPins: boolean;
+  allPinsPriority: number;
   statusReason: string | null;
   version: number;
   coverageVersion: number;
@@ -32,6 +34,8 @@ export interface AllocationCandidate {
   type: string;
   lat: number | null;
   lng: number | null;
+  /** D-80: GST state code (seller state of a shipment from here). */
+  stateCode: string;
 }
 
 /** What the projection stores from warehouse.upserted.v1. */
@@ -51,4 +55,8 @@ export interface ProjectedWarehouse {
   priority: number;
   latitude: string | null;
   longitude: string | null;
+  /** D-80: also serves every PIN outside its coverage list, at `allPinsPriority`. */
+  servesAllPins: boolean;
+  allPinsPriority: number;
+  gstin: string | null;
 }

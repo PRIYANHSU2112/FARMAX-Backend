@@ -35,12 +35,15 @@ const BLOCKING = new Set<CartNotice['code']>([
   'INSUFFICIENT_STOCK',
   'ABOVE_MAX_QTY',
   'BELOW_MIN_QTY',
+  'LOW_STOCK_AT_PIN',
 ]);
 
 /**
  * Revalidates every line against the projections (FR-SHP-05: price and availability at load, with
  * a notice for anything that changed since the item was added). Pure: no I/O.
  */
+export const isBlocking = (n: CartNotice) => BLOCKING.has(n.code);
+
 export function buildCartLines(cart: CartRow | null, byId: ReadonlyMap<string, VariantFacts>) {
   const lines: CartLineView[] = [];
   const notices: CartNotice[] = [];

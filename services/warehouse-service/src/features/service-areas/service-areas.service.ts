@@ -477,4 +477,32 @@ export class ServiceAreasService {
       );
     });
   }
+
+  /**
+   * D-80 backfill: re-emits the COMPLETE coverage (same coverageVersion) of each warehouse, so a
+   * new consumer fills its copy; consumers holding that version skip it. Safe to repeat.
+   */
+  async republishCoverage(
+    warehouses: readonly { id: string; coverageVersion: number }[],
+    correlationId: string,
+  ): Promise<number> {
+    let n = 0;
+    for (const w of warehouses) {
+      if (w.coverageVersion === 0) continue;
+      await this.runInTransaction(async (tx) => {
+        await emitWarehouseEvent(
+          tx,
+          WAREHOUSE_EVENTS.coverageReplaced,
+          {
+            warehouseId: w.id,
+            coverageVersion: w.coverageVersion,
+            entries: await this.repo.entries(tx, w.id),
+          },
+          correlationId,
+        );
+      });
+      n += 1;
+    }
+    return n;
+  }
 }

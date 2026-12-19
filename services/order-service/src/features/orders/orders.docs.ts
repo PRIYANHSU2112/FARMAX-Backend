@@ -51,6 +51,8 @@ export const ORDER_DOCS = {
 
 **Wallet (D-54):** \`paymentMethod: "WALLET"\` pays the whole order from the FarmX wallet (never split with the gateway). The balance is checked first — **409 INSUFFICIENT_WALLET_BALANCE** (details \`balancePaise\`, \`requiredPaise\`, \`shortPaise\`) or **409 WALLET_FROZEN**, and nothing is created. After the stock hold the wallet is debited at once: \`payment.status\` is CAPTURED (no gateway step), or FAILED with \`INSUFFICIENT_WALLET_BALANCE\` if the balance changed meanwhile (top up, then \`POST /v1/orders/{id}/pay\`). Refunds of a wallet-paid order go back to the wallet.
 
+**Delivery fee (D-80):** while the fee engine is on (\`DELIVERY_ENGINE_ENABLED\`), \`expectedTotal\` (the \`finalPayable\` the buyer saw) is **required** (422 without it) and a different total returns 409 TOTAL_CHANGED. The fee and its parts are frozen on the order (\`deliveryFee\` in the order detail). An order the fee table cannot price (very heavy or far) returns **422 DELIVERY_QUOTE_REQUIRED**: ask the buyer to contact FarmX.
+
 **Idempotent:** a retry with the same \`Idempotency-Key\` continues the same order (never a second one). A **503** means the outcome is not known yet — retry with the same key. **409 INSUFFICIENT_STOCK / NOT_SERVICEABLE**: the order is FAILED (details carry \`orderId\` and the shortfall) and nothing can be paid.
 
 ${STATUS_TEXT}`,
@@ -92,6 +94,11 @@ ${STATUS_TEXT}`,
     },
     errors: [400, 404, 409, 422, 503],
     errorExamples: {
+      422: {
+        summary: 'Delivery needs a quote (D-80)',
+        message: 'Contact us for a delivery quote for this order.',
+        details: { reason: 'DELIVERY_QUOTE_REQUIRED' },
+      },
       409: [
         {
           summary: 'Cart changed',
@@ -142,7 +149,7 @@ ${STATUS_TEXT}`,
   get: {
     tag: ORDERS_TAG,
     summary: 'Order detail',
-    description: `Lines, totals, billing, delivery address, the full **timeline** (every status change), refunds (requested vs completed) and the \`actions\` the buyer may take now.\n\n${STATUS_TEXT}`,
+    description: `Lines, totals, billing, delivery address, the full **timeline** (every status change), refunds (requested vs completed), the frozen **\`deliveryFee\`** (D-80: parts, minimum, benefit, payable; null for orders priced by the flat rule) and the \`actions\` the buyer may take now.\n\n${STATUS_TEXT}`,
     auth: AUTH_BUYER,
     success: { status: 200, description: 'Order' },
     errors: [404, 422],
@@ -171,7 +178,7 @@ ${STATUS_TEXT}`,
     tag: ORDERS_TAG,
     summary: 'Cancellation preview',
     description:
-      'What cancelling the whole order (no `lines`) or some items would refund now, the fee (only after the free window, as a % of the refund) and when the free window ends. Nothing changes. An unpaid order can only be cancelled as a whole.',
+      "What cancelling the whole order (no `lines`) or some items would refund now (D-80: a partial cancel also refunds the part of the delivery fee the kept items no longer need, repriced with the order's own rate version, distance and weights; free delivery stays free), the fee (only after the free window, as a % of the refund) and when the free window ends. Nothing changes. An unpaid order can only be cancelled as a whole.",
     auth: AUTH_BUYER,
     rateLimit: '30 per user per minute',
     requestExample: { lines: [{ variantId: IDS.variant, qty: 1 }] },

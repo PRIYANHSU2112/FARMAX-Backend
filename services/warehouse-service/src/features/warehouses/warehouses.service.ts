@@ -328,7 +328,9 @@ export class WarehousesService {
       throw new ForbiddenError('Saving a bank account needs warehouse.bank_manage');
     const docs = this.firm.verifyDocs(caller, input.documents);
     const bank =
-      input.bankAccount === undefined ? null : this.firm.sealBank(caller, input.bankAccount, 'body.bankAccount');
+      input.bankAccount === undefined
+        ? null
+        : this.firm.sealBank(caller, input.bankAccount, 'body.bankAccount');
     try {
       const created = await this.runInTransaction(async (tx) => {
         const parentWarehouseId = await this.parentFor(tx, input.type, input.parentWarehouseId);
@@ -356,6 +358,8 @@ export class WarehousesService {
           temperatureClasses: [...new Set(input.temperatureClasses)],
           isAllocatable: input.isAllocatable ?? true,
           priority: input.priority ?? 100,
+          servesAllPins: input.servesAllPins ?? false,
+          allPinsPriority: input.allPinsPriority ?? 900,
           searchText: searchTextOf({ code, name: input.name, city: input.city }),
           statusChangedAt: new Date(),
           statusChangedBy: caller.userId,
@@ -554,12 +558,18 @@ export class WarehousesService {
   }
 
   /** D-78 D11: add (expectedVersion 0) or replace the bank account; answers the masked view. */
-  async setBankAccount(caller: Caller, id: string, input: SetBankAccountInput): Promise<BankAccountMasked> {
+  async setBankAccount(
+    caller: Caller,
+    id: string,
+    input: SetBankAccountInput,
+  ): Promise<BankAccountMasked> {
     if (!caller.access.isGlobal('warehouse.bank_manage')) throw new ForbiddenError();
     await this.requireVisible(caller, id, 'warehouse.view');
     const { expectedVersion, reason, ...account } = input;
     const data = this.firm.sealBank(caller, account, 'body');
-    await this.runInTransaction((tx) => this.firm.saveBank(tx, caller, id, data, expectedVersion, reason));
+    await this.runInTransaction((tx) =>
+      this.firm.saveBank(tx, caller, id, data, expectedVersion, reason),
+    );
     const { bankAccount } = await this.firm.views(id);
     if (bankAccount === null) throw new NotFoundError('Bank account');
     return bankAccount;
@@ -703,7 +713,9 @@ export class WarehousesService {
 
   private assertGstin(gstin: string, stateCode: string): void {
     if (!isValidGstin(gstin) || gstin.slice(0, 2) !== stateCode)
-      throw new ValidationError([{ path: 'body.gstin', message: 'is not a valid GSTIN of this state' }]);
+      throw new ValidationError([
+        { path: 'body.gstin', message: 'is not a valid GSTIN of this state' },
+      ]);
   }
 
   private assertState(stateCode: string): void {
@@ -735,15 +747,32 @@ export class WarehousesService {
       temperatureClasses: w.temperatureClasses,
       isAllocatable: w.isAllocatable,
       priority: w.priority,
+      servesAllPins: w.servesAllPins,
+      allPinsPriority: w.allPinsPriority,
+      gstin: w.gstin,
       deleted,
     };
     return emitWarehouseEvent(tx, WAREHOUSE_EVENTS.upserted, data, correlationId);
   }
 
+  /**
+   * D-80 backfill: re-emits warehouse.upserted.v1 (same version) for every live warehouse, so a new
+   * consumer (order-service, logistics-service) fills its copy. Consumers that already hold that
+   * version skip it (version guard), so it is safe to repeat. Returns the warehouses emitted.
+   */
+  async republishAll(correlationId: string): Promise<{ id: string; coverageVersion: number }[]> {
+    return this.runInTransaction(async (tx) => {
+      const all = await this.repo.allLive(tx);
+      for (const w of all) await this.emitUpserted(tx, w, correlationId);
+      return all.map((w) => ({ id: w.id, coverageVersion: w.coverageVersion }));
+    });
+  }
+
   /** D-76 #45 node health: status, reason, days LIMITED in the range. */
-  async health(
-    range: { gte: Date; lt: Date },
-  ): Promise<Awaited<ReturnType<Cradle['warehousesRepository']['health']>>> {
+  async health(range: {
+    gte: Date;
+    lt: Date;
+  }): Promise<Awaited<ReturnType<Cradle['warehousesRepository']['health']>>> {
     return this.repo.health(range.gte, range.lt, new Date());
   }
 }

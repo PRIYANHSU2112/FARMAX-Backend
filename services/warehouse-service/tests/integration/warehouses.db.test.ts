@@ -116,6 +116,33 @@ describe.skipIf(DB_URL === undefined)('warehouse-service against Postgres', () =
     expect(d.parentWarehouseId).toBe(mother.id);
   });
 
+  it('D-80: serves-all fields ride on the event; the backfill re-emits both events at their versions', async () => {
+    const w = await create({ servesAllPins: true, allPinsPriority: 800 });
+    const first = (await outbox(app, 'warehouse.upserted.v1', w.id))[0];
+    expect(first).toMatchObject({ servesAllPins: true, allPinsPriority: 800 });
+    expect(first).toHaveProperty('gstin');
+    const add = await call(app, 'POST', `/admin/warehouses/${w.id}/service-areas`, admin, {
+      expectedVersion: 0,
+      stateCode: '37',
+      district: 'Eluru',
+      priority: 'LOW',
+      pins: [String(randomPinBase() + 1)],
+    });
+    expect(add.statusCode, add.body).toBe(201);
+
+    const all = await app.diContainer.resolve('warehousesService').republishAll('it-d80');
+    expect(all).toContainEqual({ id: w.id, coverageVersion: 1 });
+    const mine = all.filter((x) => x.id === w.id);
+    expect(
+      await app.diContainer.resolve('serviceAreasService').republishCoverage(mine, 'it-d80'),
+    ).toBe(1);
+    const ups = await outbox(app, 'warehouse.upserted.v1', w.id);
+    expect(ups.at(-1)).toMatchObject({ version: ups.at(-2)?.version, servesAllPins: true });
+    const cov = await outbox(app, 'warehouse.coverage_replaced.v1', w.id);
+    expect(cov.map((c) => c.coverageVersion)).toEqual([1, 1]);
+    expect(cov[1]?.entries).toEqual(cov[0]?.entries);
+  });
+
   it('service areas: ranges, version check, one area per PIN, full coverage event', async () => {
     const w = await create();
     const base = randomPinBase();

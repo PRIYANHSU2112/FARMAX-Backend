@@ -3,16 +3,16 @@ import type { GstGroup } from './pricing.types.js';
 
 /**
  * Phase D — GST per line on the post-discount taxable value, rounded half-up to the paisa [R3].
- * Intra-state: CGST = SGST = round(taxable × rate/2). Inter-state: IGST = round(taxable × rate).
+ * Intra-state: CGST = SGST = round(taxable × rate/2). Inter-state: IGST = 2 × that same half
+ * (D-80), so the tax never depends on the supply type (a 1-paisa gap otherwise on odd amounts).
  */
 export function gstFor(
   taxable: Paise,
   rate: BasisPoints,
   interState: boolean,
 ): { cgst: Paise; sgst: Paise; igst: Paise } {
-  if (interState) return { cgst: 0, sgst: 0, igst: divRoundHalfUp(taxable * rate, 10_000) };
   const half = divRoundHalfUp(taxable * rate, 20_000);
-  return { cgst: half, sgst: half, igst: 0 };
+  return interState ? { cgst: 0, sgst: 0, igst: 2 * half } : { cgst: half, sgst: half, igst: 0 };
 }
 
 /** Groups by HSN + rate as the SUM of already-rounded line amounts (no re-rounding) [R3]. */

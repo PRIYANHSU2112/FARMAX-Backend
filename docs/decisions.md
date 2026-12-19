@@ -929,6 +929,63 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
 - **Deviations from the plan (phases 4–8):** cycle orders are created at Pay, not 3 days ahead by a job; one pack size per Rx line; a post-confirm return is seen only as `order.cancelled` (there is no return event yet); PDFs are rendered on request from immutable snapshots instead of stored; OTP-style masked call and video stay as planned (VOICE mock in dev, off in prod; VIDEO Future). Future / null until a source exists: vet reply time, consignment number, product images in the order context, shed history, follow-up reminders, cycle delivery notes, WhatsApp.
 - **Deviations from the plan text:** no VET role is seeded (auth seeds only `super_admin`; roles are made in the admin panel, and doctors get `vet.consult` there); permissions, settings, the realtime outbox and the doc-number counters arrive with the phases that first use them (no placeholder code). Migration `20261226100000_vet_service_flocks` is applied to the local DB (5433) only, not Neon.
 
+### D-80 · Delivery fee engine + multi-warehouse sourcing (PDF 18 Dec 2026, plan rev 3, 2026-12-18)
+
+**Decision (user, 2026-12-18):** replace the flat env freight (₹495 if cold, else ₹0) with a
+distance / weight / vehicle fee and lowest-cost warehouse sourcing, in 8 phases, with stops after
+phases 3 and 6. All PDF defaults are accepted: minimum ₹49 before GST, cost-recovery pricing, free
+delivery from ₹2,999 up to 25 kg and 50 km with no cold items, 60% failed-delivery fee after a
+warehouse check, partial fee refund when FarmX cancels part of an order, and GST 18% / SAC 996511
+behind a setting until the CA rules. There is **no paid subscription**: the delivery benefit is a
+membership-tier rule (wallet-service FREE_FREIGHT gains a mode, kg/km limits and a monthly quantity).
+
+- **Pure calculator** `@farmx/infra/delivery` (no I/O, paise). Same pattern as `@farmx/infra/routing`.
+- **logistics-service owns the rates**: draft → publish → a second admin approves. Full snapshot
+  event + chunked lane events (≤1,000 lanes; `laneVersion` per warehouse; unique chunk receipts).
+  Consumers keep version-guarded read models, so a fee never needs an HTTP call.
+- **Fee warehouse** = the nearest ACTIVE warehouse that serves the PIN, from order-service's own
+  `order_warehouses` copy, in the seller state until phase 7. Pause and daily caps affect sourcing
+  only, so the fee does not move during the day.
+- **Coverage beyond 5,000 PINs**: a warehouse may serve all PINs (`servesAllPins` +
+  `allPinsPriority`, default 900); its own PIN rows still win. `candidatesForPin` = coverage ∪ serves-all.
+- **GST**: `interState` = delivery address state ≠ seller state (farm state stays for offer rules);
+  IGST = 2 × round(t × r ÷ 2) so the total never depends on the supply type.
+- **State codes** are 2-digit GST codes everywhere (`37` = AP), including `logistics_pincode_geo`.
+- **Backfills** (one-time, idempotent): (1) `backfill:variant-shipping` in order- and
+  inventory-service reads product-service `/internal/products/variants` (100 ids, keyset; a row
+  with newer facts is skipped); (2) `backfill:warehouses` in warehouse-service re-emits
+  `warehouse.upserted.v1` + `warehouse.coverage_replaced.v1` at their current versions through the
+  outbox (new consumers fill, old ones skip); (3) `pincode-geo:import -- <csv>` in logistics loads
+  India Post centroids (averaged per PIN, India bounding box, ADMIN corrections kept), then lanes are
+  rebuilt (phase 3).
+
+**Phase 1 (2026-12-18, built):** weight + pack dims in the order and inventory variant
+projections; warehouse `servesAllPins` / `allPinsPriority` (+ `gstin`) on the warehouse and in
+`WarehouseUpsertedV1`; inventory candidates UNION; order-service `warehouse.upserted.v1` binding +
+`order_warehouses`; logistics warehouse / coverage copies + `logistics_pincode_geo`; the three
+backfill scripts; product admin filter `missingShipping` and compliance `warnings[]` (rule
+SHIPPING, never blocks publishing). Migration `20261231530000_d80_p1_delivery_data`: local 5434 only.
+
+**Phase 3 (2026-12-19, built):** the fee engine, behind `DELIVERY_ENGINE_ENABLED` (default off). With it
+off, with nothing published, or with no lane to the PIN, the old env freight rule still prices the order.
+
+- **Rates are drafts until a second admin approves.** One PENDING publish at a time; the snapshot is
+  frozen when it is asked for; a published version can never change or be deleted (DB triggers).
+  Whole-list saves (courier, bulk) carry the list version, so a second saver gets 409.
+- **Lane rules are the exception:** road factor and delivery-day settings are not part of a publish;
+  changing them rebuilds the lanes at once (a lane is measured data, not a price).
+- **Orders keep their price:** `freightBreakdown` (parts, km, weights, FarmX shipment cost) and
+  `freightRateVersion` are stored on the order. Buyer views never carry FarmX's cost.
+- **Partial cancel (buyer or staff):** the fee is repriced on the kept units with the order's own rate
+  version and km; the difference + GST is refunded; free delivery stays free. The invoice then bills
+  the lower fee. Freight already on a live invoice is not refunded: cancelling is refused once goods
+  leave the warehouse, so a freight credit note is Future.
+- **Do not turn the engine on in production before phase 4:** normal delivery is ₹0 today, and the kg / km
+  limits on free delivery arrive with phase 4.
+- Migration `20261231540000_d80_p3_delivery_rates`: local 5434 only. Go-live order: migrations →
+  `db:seed` (3 permission keys) → backfills 1–2 → `pincode-geo:import` → `lanes:rebuild -- --all` → enter and
+  publish rates → flag on.
+
 ### D-79 · Vendor platform: every vendor-portal API on a real backend, linked to admin and warehouse (P0–P11, 2026-12-15)
 
 - **Scope:** API list rows #1–204, the vendor portal and its admin + warehouse sides. Logistics #273–300 and the Android field app UI are out. Not built: #47 inbound email, #190 telephony webhook, #272. The portal now has no pending ui op (registry gate), and its demo mode keeps only the sign-in.

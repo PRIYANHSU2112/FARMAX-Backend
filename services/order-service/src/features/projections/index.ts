@@ -5,5 +5,6 @@ export {
   type FarmFacts,
   type SellableVariant,
   type VariantFacts,
+  type WarehouseFacts,
   isSellable,
 } from './projections.types.js';

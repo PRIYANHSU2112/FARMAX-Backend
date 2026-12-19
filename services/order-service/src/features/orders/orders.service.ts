@@ -1,5 +1,7 @@
 import {
+  AppError,
   ConflictError,
+  ErrorCode,
   NotFoundError,
   ServiceUnavailableError,
   ValidationError,
@@ -19,10 +21,20 @@ import {
 } from '../../adapters/internal-clients.js';
 import { CHECKOUT_NS, uuidv5, uuidv7 } from '../../adapters/uuid.js';
 import { requestHash } from '../../middleware/http.js';
-import { fromBasisPoints, fromPaise, toPaise } from '../pricing/index.js';
+import {
+  type Invoice,
+  type PricedLine,
+  fromBasisPoints,
+  fromPaise,
+  isColdChain,
+  toBasisPoints,
+  toPaise,
+} from '../pricing/index.js';
+import type { VariantFacts } from '../projections/index.js';
 import type { IssuedDocument, ShipmentRequest } from '../invoices/index.js';
 import type { OrderLedgerView } from '../transactions/index.js';
 import { shareOf } from './orders.cancellation.js';
+import { type FreightBreakdown, shipmentsOf } from './orders.freight.js';
 import { toInvoiceFacts } from './orders.invoice-facts.js';
 import type { Ctx } from './orders.lifecycle.js';
 import {
@@ -63,7 +75,9 @@ type Deps = Pick<
   | 'transactionsService'
   | 'invoicesService'
   | 'addressClient'
+  | 'deliveryService'
   | 'logger'
+  | 'config'
 >;
 
 export interface CheckoutResult {
@@ -111,6 +125,12 @@ export class OrdersService {
     const hash = requestHash(direct === undefined ? input : { ...input, lines: direct.lines });
     const earlier = await this.deps.ordersRepository.findByKey(key);
     if (earlier !== null) return this.replay(user, earlier, hash, ctx);
+    // D-80: with the fee engine on, a buyer is never charged a delivery fee they did not see.
+    if (this.deps.config.DELIVERY_ENGINE_ENABLED && input.expectedTotal === undefined)
+      throw new ValidationError(
+        [{ path: 'body.expectedTotal', message: 'is required: show the buyer the total first' }],
+        'Send the total the buyer saw (expectedTotal)',
+      );
 
     const settings = await this.deps.settingsService.current();
     // A direct order (D-63 repeat cycle) brings its own lines and never touches the cart.
@@ -144,15 +164,18 @@ export class OrdersService {
         },
       ]);
 
-    const [priced, address] = await Promise.all([
-      this.deps.offersService.priceForCheckout(user, {
+    // D-80: address first: its state is the place of supply (CGST + SGST vs IGST).
+    const address = await this.address(user.id, input.addressId);
+    const priced = await this.deps.offersService.priceForCheckout(
+      user,
+      {
         farmId: input.farmId,
         lines: cart.lines,
         billToGst: input.billToGst,
         ...(cart.couponCode === null ? {} : { couponCode: cart.couponCode }),
-      }),
-      this.address(user.id, input.addressId),
-    ]);
+      },
+      { stateCode: address.stateCode, pinCode: address.pinCode },
+    );
     const { result, farm, variants, member } = priced;
     this.checkSellable(cart.lines, variants, input.billToGst, farm.gstin);
     // D-72: never charge a total the buyer did not see (tier change, promotion end, membership
@@ -166,6 +189,13 @@ export class OrdersService {
         total: fromPaise(result.invoice.finalPayable),
         membership: member.status,
       });
+    if (result.invoice.delivery?.status === 'QUOTE_REQUIRED')
+      throw new AppError(
+        ErrorCode.VALIDATION_ERROR,
+        'This order needs a delivery quote; please contact us',
+        422,
+        { details: { reason: 'DELIVERY_QUOTE_REQUIRED' } },
+      );
     if (result.couponStatus !== null && !result.couponStatus.applied)
       throw new ValidationError(
         [{ path: 'cart.couponCode', message: result.couponStatus.message ?? 'not applicable' }],
@@ -191,6 +221,7 @@ export class OrdersService {
     const now = new Date();
     const paymentDueAt = new Date(now.getTime() + settings.paymentWindowMinutes * 60_000);
     const gstBilled = input.billToGst && farm.gstin !== null;
+    const freight = await this.freightBreakdown(inv, result.lines, factsById, farm.category);
 
     try {
       await this.deps.runInTransaction(async (tx) => {
@@ -222,6 +253,9 @@ export class OrdersService {
             igst: fromPaise(inv.igst),
             freight: fromPaise(inv.freight),
             freightDiscount: fromPaise(inv.freightDiscount),
+            ...(freight === null
+              ? {}
+              : { freightBreakdown: freight as object, freightRateVersion: freight.rateVersion }),
             grandTotal: fromPaise(inv.finalPayable),
             // The full waterfall incl. invoice.membership (tier, savings) + priority (D-72).
             priceTrace: JSON.parse(
@@ -360,6 +394,8 @@ export class OrdersService {
       key: string;
       lines: CheckoutLine[];
       billToGst?: boolean;
+      /** D-80: the total from the quote (required while the fee engine is on). */
+      expectedTotal?: string;
     },
     ctx: Ctx,
   ): Promise<CheckoutResult> {
@@ -381,6 +417,7 @@ export class OrdersService {
         cartVersion: 0,
         billToGst: input.billToGst ?? false,
         paymentMethod: 'ONLINE',
+        ...(input.expectedTotal === undefined ? {} : { expectedTotal: input.expectedTotal }),
       },
       ctx,
       { lines: input.lines },
@@ -392,6 +429,8 @@ export class OrdersService {
     userId: string;
     farmId: string;
     lines: { variantId: string; qty: number }[];
+    /** D-80: price delivery to this address (as placeDirect will); else the farm PIN. */
+    addressId?: string;
   }) {
     const user = {
       id: input.userId,
@@ -406,7 +445,42 @@ export class OrdersService {
       farmId: input.farmId,
       lines: input.lines,
       billToGst: false,
+      ...(input.addressId === undefined ? {} : { addressId: input.addressId }),
     });
+  }
+
+  /** D-80: the fee as quoted + what a partial-cancel refund needs + FarmX's cost (internal). */
+  private async freightBreakdown(
+    inv: Invoice,
+    lines: readonly PricedLine[],
+    facts: ReadonlyMap<string, VariantFacts>,
+    farmCategory: string,
+  ): Promise<FreightBreakdown | null> {
+    const d = inv.delivery;
+    if (d === undefined) return null;
+    const rates = await this.deps.deliveryService.ratesAt(d.rateVersion);
+    return {
+      ...d,
+      sac: this.deps.config.FREIGHT_SAC_CODE,
+      gstRateBp: toBasisPoints(this.deps.config.FREIGHT_GST_RATE),
+      interState: inv.interState,
+      bulkBuyer: farmCategory === 'FEED_MILL',
+      lines: lines.map((l, i) => {
+        const v = facts.get(l.variantId);
+        return {
+          lineNo: i + 1,
+          variantId: l.variantId,
+          qty: l.qty,
+          grams: v?.weightGrams ?? null,
+          lengthMm: v?.lengthMm ?? null,
+          widthMm: v?.widthMm ?? null,
+          heightMm: v?.heightMm ?? null,
+          cold: isColdChain(v?.temperatureClass ?? 'AMB'),
+          rootCategoryId: v?.categoryPath[0] ?? v?.categoryId ?? null,
+        };
+      }),
+      shipments: rates === null ? [] : shipmentsOf(rates, d),
+    };
   }
 
   private async reserveRx(
@@ -1054,6 +1128,8 @@ export class OrdersService {
           ...(address.latitude == null ? {} : { lat: address.latitude }),
           ...(address.longitude == null ? {} : { lng: address.longitude }),
         },
+        // D-80: GST was priced for the seller state; only its warehouses may ship (until phase 7).
+        sellerStateCode: this.deps.config.SELLER_STATE_CODE,
       });
     } catch (err) {
       // A live reservation for this order already exists (earlier attempt succeeded): adopt it.

@@ -18,6 +18,9 @@ export interface Priced {
   shares: Paise[];
 }
 
+/** Freight a promo waives on this cart (its delivery limits checked, D-80). */
+type Waived = (promo: PromoDef) => Paise;
+
 export interface StackResult {
   coupon: Priced | null;
   bonus: Priced | null;
@@ -28,14 +31,14 @@ export interface StackResult {
 export function bestBonus(
   bonuses: readonly PromoDef[],
   lines: readonly LineAfterA[],
-  freight: Paise,
+  waived: Waived,
 ): Priced | null {
   let best: { p: Priced; saving: Paise } | null = null;
   for (const promo of bonuses) {
     const weights = baseWeights(promo, lines);
     if (sum(weights) === 0 || !checkMinOrder(promo, sum(weights)).ok) continue;
     const p = { promo, ...priceOrderPromo(promo, weights) };
-    const saving = savingOf(p, freight);
+    const saving = savingOf(p, waived);
     if (
       best === null ||
       saving > best.saving ||
@@ -52,7 +55,7 @@ export function resolveStack(
   coupon: Priced | null,
   bonus: Priced | null,
   lines: readonly LineAfterA[],
-  freight: Paise,
+  waived: Waived,
 ): StackResult {
   if (coupon === null || bonus === null) return { coupon, bonus, displaced: null };
   if (coupon.promo.isStackable && bonus.promo.isStackable) {
@@ -63,8 +66,8 @@ export function resolveStack(
       displaced: null,
     };
   }
-  const couponSaving = savingOf(coupon, freight);
-  const bonusSaving = savingOf(bonus, freight);
+  const couponSaving = savingOf(coupon, waived);
+  const bonusSaving = savingOf(bonus, waived);
   return couponSaving >= bonusSaving
     ? {
         coupon,
@@ -78,5 +81,4 @@ export function resolveStack(
       };
 }
 
-const savingOf = (p: Priced, freight: Paise): Paise =>
-  p.discount + (p.promo.freeShipping ? freight : 0);
+const savingOf = (p: Priced, waived: Waived): Paise => p.discount + waived(p.promo);

@@ -15,6 +15,7 @@ import {
   driverCustodyModule,
 } from '../features/custody/index.js';
 import { DELIVERIES_AREA, deliveriesModule } from '../features/deliveries/index.js';
+import { DELIVERY_RATES_AREA, deliveryRatesModule } from '../features/deliveryrates/index.js';
 import {
   DOCUMENTS_AREA,
   documentsAdminModule,
@@ -99,6 +100,7 @@ export const features: readonly ServiceModule[] = [
   statementsAdminModule,
   projectionsModule,
   metricsModule,
+  deliveryRatesModule,
 ];
 
 const DRIVER_AREAS: [string, string][] = [
@@ -148,7 +150,8 @@ export const createDocsOptions = (config: LogisticsConfig): DocsOptions => ({
     { name: 'Health', description: 'Public liveness and readiness probes.' },
     {
       name: METRICS_TAG,
-      description: 'D-76 admin metrics (farmX-matrix.pdf): cold chain and driver pay. Aggregates only.',
+      description:
+        'D-76 admin metrics (farmX-matrix.pdf): cold chain and driver pay. Aggregates only.',
     },
     ...DRIVER_AREAS.map(([area, description]) => ({
       name: DRIVER_TAG(area),
@@ -175,6 +178,11 @@ export const createDocsOptions = (config: LogisticsConfig): DocsOptions => ({
     {
       name: tagOf('admin', RATE_CARDS_AREA),
       description: 'Admin panel: driver rate cards (per trip, km, stop, node drop, lost asset).',
+    },
+    {
+      name: tagOf('admin', DELIVERY_RATES_AREA),
+      description:
+        'D-80 buyer delivery fee rates: vehicle types, running costs, rate cards, courier, bulk, settings, diesel, PIN locations, lanes, maker-checker publish and the simulator (`delivery_rates.*`, GLOBAL).',
     },
     {
       name: tagOf('admin', BANK_AREA),

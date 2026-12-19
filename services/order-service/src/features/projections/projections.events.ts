@@ -6,6 +6,7 @@ import type {
   PriceChangedV1,
   VariantDeactivatedV1,
   VariantFactsV1,
+  WarehouseUpsertedV1,
 } from '@farmx/infra/events';
 import type { Cradle } from '@fastify/awilix';
 
@@ -50,6 +51,10 @@ export const createProjectionEventHandlers = ({
         hsnCode: d.hsnCode ?? null,
         gstRate: d.gstRate ?? null,
         temperatureClass: d.temperatureClass,
+        weightGrams: d.weightGrams ?? null,
+        lengthMm: d.lengthMm ?? null,
+        widthMm: d.widthMm ?? null,
+        heightMm: d.heightMm ?? null,
         isActive: d.isActive,
         minOrderQty: d.minOrderQty ?? 1,
         maxOrderQty: d.maxOrderQty ?? null,
@@ -77,6 +82,35 @@ export const createProjectionEventHandlers = ({
     'inventory.availability_changed.v1': async (event, tx) => {
       const d = event.data as AvailabilityChangedV1;
       await repo.upsertAvailability(tx, d.variantId, d.availableQty, d.sequence);
+    },
+
+    // D-80: the delivery-fee warehouse (nearest ACTIVE one serving the PIN).
+    'warehouse.upserted.v1': async (event, tx) => {
+      const d = event.data as WarehouseUpsertedV1;
+      if (d.deleted) {
+        await repo.deleteWarehouse(tx, d.warehouseId, d.version);
+        return;
+      }
+      await repo.upsertWarehouse(
+        tx,
+        {
+          warehouseId: d.warehouseId,
+          code: d.code,
+          name: d.name,
+          type: d.type,
+          status: d.status,
+          stateCode: d.stateCode,
+          gstin: d.gstin ?? null,
+          pinCode: d.pinCode,
+          lat: d.latitude === null ? null : Number(d.latitude),
+          lng: d.longitude === null ? null : Number(d.longitude),
+          hasColdChain: d.temperatureClasses.some((c) => c === 'CC_REF' || c === 'CC_FRZ'),
+          servesAllPins: d.servesAllPins ?? false,
+          allPinsPriority: d.allPinsPriority ?? 900,
+          priority: d.priority,
+        },
+        d.version,
+      );
     },
 
     'farm.facts_changed.v1': async (event, tx) => {

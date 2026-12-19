@@ -947,6 +947,30 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
     ],
   },
   {
+    module: 'delivery_rates',
+    label: 'Delivery fee rates (D-80)',
+    permissions: [
+      {
+        key: 'delivery_rates.view',
+        description: 'View delivery fee rates, lanes, publishes and the simulator',
+        scopes: G,
+      },
+      {
+        key: 'delivery_rates.manage',
+        description:
+          'Edit draft delivery rates, fuel price, PIN locations and lanes; request a publish',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'delivery_rates.approve',
+        description: 'Approve or reject a delivery rate publish (never your own request)',
+        sensitive: true,
+        scopes: G,
+      },
+    ],
+  },
+  {
     module: 'drivers',
     label: 'Driver app & fleet',
     permissions: [

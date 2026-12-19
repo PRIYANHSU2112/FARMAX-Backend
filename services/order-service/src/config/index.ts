@@ -76,6 +76,12 @@ export interface OrderConfig extends BaseConfig {
   /** GST rate (%) and SAC code on freight. */
   FREIGHT_GST_RATE: string;
   FREIGHT_SAC_CODE: string;
+  /**
+   * D-80 delivery fee engine: price delivery from the published logistics rates + lanes. Off, or
+   * nothing published / no lane for the PIN → the FREIGHT_* rule above. On also makes checkout's
+   * `expectedTotal` required.
+   */
+  DELIVERY_ENGINE_ENABLED: boolean;
   /** Max distinct lines in one cart. */
   CART_MAX_LINES: number;
   /** Guest carts expire this many days after their last change. */
@@ -178,7 +184,9 @@ const schema = Joi.object<OrderConfig>({
     .default('off')
     .when('APP_ENV', {
       is: 'prod',
-      then: Joi.valid(Joi.override, 'off').messages({ 'any.only': 'EINVOICE_PROVIDER=mock is not allowed when APP_ENV=prod' }),
+      then: Joi.valid(Joi.override, 'off').messages({
+        'any.only': 'EINVOICE_PROVIDER=mock is not allowed when APP_ENV=prod',
+      }),
     }),
   FREIGHT_COLD_CHAIN: RUPEES.default('495.00'),
   FREIGHT_STANDARD: RUPEES.default('0.00'),
@@ -188,6 +196,7 @@ const schema = Joi.object<OrderConfig>({
   FREIGHT_SAC_CODE: Joi.string()
     .pattern(/^\d{4,8}$/)
     .default('996511'),
+  DELIVERY_ENGINE_ENABLED: Joi.boolean().truthy('1').falsy('0').default(false),
   CART_MAX_LINES: Joi.number().integer().min(1).max(200).default(50),
   CART_GUEST_TTL_DAYS: Joi.number().integer().min(1).max(90).default(30),
 });

@@ -11,6 +11,11 @@ export interface VariantFacts {
   gstRate: string | null;
   sellingPrice: string | null;
   temperatureClass: string;
+  /** D-80: gross grams + pack size in mm (billable weight); null = unknown. */
+  weightGrams: number | null;
+  lengthMm: number | null;
+  widthMm: number | null;
+  heightMm: number | null;
   isActive: boolean;
   minOrderQty: number;
   /** null = no per-line limit. */
@@ -55,3 +60,33 @@ export const isSellable = (v: VariantFacts | undefined): v is SellableVariant =>
   v.sellingPrice !== null &&
   v.hsnCode !== null &&
   v.gstRate !== null;
+
+/** D-80: read model of one warehouse-service warehouse (warehouse.upserted.v1). */
+export interface WarehouseFacts {
+  warehouseId: string;
+  code: string;
+  name: string;
+  type: string;
+  /** SETUP · ACTIVE · LIMITED · INACTIVE (the fee uses ACTIVE only). */
+  status: string;
+  /** 2-digit GST state code. */
+  stateCode: string;
+  gstin: string | null;
+  pinCode: string;
+  lat: number | null;
+  lng: number | null;
+  hasColdChain: boolean;
+  servesAllPins: boolean;
+  allPinsPriority: number;
+  priority: number;
+}
+
+/** D-80 backfill 1: weight + pack dims of a variant at product-service facts `version`. */
+export interface VariantShipping {
+  variantId: string;
+  weightGrams: number | null;
+  lengthMm: number | null;
+  widthMm: number | null;
+  heightMm: number | null;
+  version: number;
+}

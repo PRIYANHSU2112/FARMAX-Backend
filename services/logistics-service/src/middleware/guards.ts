@@ -26,6 +26,10 @@ export const LOGISTICS_PERMISSIONS = new Set([
   'logistics.exceptions_manage',
   'logistics.delivery_override',
   'logistics.fare_rate_manage',
+  // D-80 delivery fee rates (admin)
+  'delivery_rates.view',
+  'delivery_rates.manage',
+  'delivery_rates.approve',
   'logistics.statements_view',
   'logistics.statements_approve',
   'logistics.bank_change_approve',

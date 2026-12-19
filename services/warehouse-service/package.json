@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run --passWithNoTests",
-    "load": "node --import tsx scripts/load.ts"
+    "load": "node --import tsx scripts/load.ts",
+    "backfill:warehouses": "node --import tsx --env-file-if-exists=../../.env scripts/warehouses-republish.ts"
   },
   "dependencies": {
     "@farmx/common": "workspace:*",

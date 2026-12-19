@@ -100,6 +100,7 @@ describe('route map', () => {
       { prefix: '/v1/user-service/health', upstream: 'http://user:3006', rewritePrefix: '/health' },
       { prefix: '/v1/cart', upstream: 'http://order:3007', rewritePrefix: '/cart' },
       { prefix: '/v1/orders', upstream: 'http://order:3007', rewritePrefix: '/orders' },
+      { prefix: '/v1/delivery', upstream: 'http://order:3007', rewritePrefix: '/delivery' },
       {
         prefix: '/v1/admin/promotions',
         upstream: 'http://order:3007',

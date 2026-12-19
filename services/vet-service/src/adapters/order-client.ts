@@ -35,13 +35,31 @@ export class OrderClient {
     );
   }
 
-  /** An auto-repeat cycle order (explicit lines; idempotent per key = the cycle). */
+  /** D-80: what the cycle order will charge (price + delivery fee to the address); nothing is held. */
+  quoteDirect(input: {
+    userId: string;
+    farmId: string;
+    addressId: string;
+    lines: { variantId: string; qty: number }[];
+  }) {
+    return this.call<{ invoice: { finalPayable: string } }>(
+      'POST',
+      '/internal/orders/quote',
+      input,
+    );
+  }
+
+  /**
+   * An auto-repeat cycle order (explicit lines; idempotent per key = the cycle). `expectedTotal` =
+   * the quoted total (D-80: required while the delivery fee engine is on; changed → 409).
+   */
   placeDirect(input: {
     userId: string;
     farmId: string;
     addressId: string;
     key: string;
     lines: { variantId: string; qty: number; rxId: string; rxItemId: string }[];
+    expectedTotal?: string;
   }) {
     return this.call<{
       order: { id: string; orderNo: string; grandTotal: string; status: string };

@@ -207,6 +207,12 @@ export class InvoicesService {
     };
   }
 
+  /** D-80: freight is already on a live invoice of the order (a partial cancel keeps the fee). */
+  async freightInvoiced(orderId: string, tx?: Tx): Promise<boolean> {
+    const repo = this.deps.invoicesRepository;
+    return (await repo.invoiced(tx ?? repo.reader, orderId)).freightInvoiced;
+  }
+
   // ── Credit notes ──
 
   /**

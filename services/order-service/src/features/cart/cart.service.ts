@@ -1,11 +1,15 @@
 import { AppError, ConflictError, ErrorCode, NotFoundError } from '@farmx/common/errors';
 import type { AuthUser } from '@farmx/common/types';
 import type { Tx } from '@farmx/database';
+import { orderKeys } from '@farmx/infra/redis';
 import type { Cradle } from '@fastify/awilix';
 
+import { UpstreamRefusal } from '../../adapters/internal-clients.js';
+import type { DeliveryTo } from '../offers/index.js';
 import { type SellableVariant, type VariantFacts, isSellable } from '../projections/index.js';
 import type {
   AddItemInput,
+  CartNotice,
   CartOwner,
   CartRow,
   CartWriteView,
@@ -24,7 +28,36 @@ type Deps = Pick<
   | 'offersService'
   | 'runInTransaction'
   | 'config'
+  | 'addressClient'
+  | 'inventoryClient'
+  | 'redis'
+  | 'logger'
 >;
+
+/** D-80 cart reads: each upstream answers within 150 ms, else the cart says "unknown" (never blocks). */
+const CART_TIMEOUT_MS = 150;
+// shortcut: address PIN cached 5 min by id (no version event from user-service); checkout reads it fresh.
+const ADDRESS_TTL_S = 300;
+
+type Destination = DeliveryTo & { district: string | null; lat: number | null; lng: number | null };
+type StockCheck = 'OK' | 'SHORT' | 'NOT_SERVICEABLE' | 'UNKNOWN' | 'SKIPPED';
+interface StockAtPin {
+  check: StockCheck;
+  /** Units the PIN can get, per short line (0 = not delivered there). */
+  available: Map<string, number>;
+  notices: CartNotice[];
+  message: string | null;
+}
+
+const lowStock = (variantId: string, available: number): CartNotice => ({
+  code: 'LOW_STOCK_AT_PIN',
+  variantId,
+  limit: available,
+  message:
+    available === 0
+      ? 'Not available at your location.'
+      : `Only ${String(available)} available at your location. Reduce the quantity to continue.`,
+});
 
 const unprocessable = (reason: string, message: string, extra: Record<string, unknown> = {}) =>
   new AppError(ErrorCode.VALIDATION_ERROR, message, 422, { details: { reason, ...extra } });
@@ -60,44 +93,185 @@ export class CartService {
   // ── Reads ──
 
   /** Revalidated cart (FR-SHP-05). With a `farmId` (customers): offers, freight and the GST bill. */
-  async get(owner: CartOwner | null, user: AuthUser | null, farmId?: string) {
+  async get(owner: CartOwner | null, user: AuthUser | null, farmId?: string, addressId?: string) {
     const cart = owner === null ? null : await this.deps.cartRepository.find(owner);
     const variants = await this.deps.projectionsService.variants(
       cart?.lines.map((l) => l.variantId) ?? [],
     );
     const byId = new Map(variants.map((v) => [v.variantId, v]));
     const built = buildCartLines(cart, byId);
+    const sellable = (cart?.lines ?? [])
+      .filter((l) => isSellable(byId.get(l.variantId)))
+      .map((l) => ({ variantId: l.variantId, qty: l.qty }));
+    // D-80: address first (PIN + place of supply), then pricing ∥ stock at that PIN.
+    const to =
+      user === null || farmId === undefined
+        ? null
+        : await this.deliveryTo(user.id, farmId, addressId);
+    const [pricing, stock] = await Promise.all([
+      this.price(cart, sellable, variants, user, farmId, to?.dest ?? undefined),
+      this.stockAt(to?.dest ?? null, sellable, built.itemSubtotal),
+    ]);
+    // D-80: a cart the fee table cannot price (too heavy / too far) needs a quote: blocked.
+    const quoteRequired = pricing?.bill.deliveryFee?.status === 'QUOTE_REQUIRED';
     return {
       cartId: cart?.id ?? null,
       cartVersion: cart?.version ?? 0,
       couponCode: cart?.couponCode ?? null,
       itemCount: built.lines.length,
       totalQty: built.totalQty,
-      lines: built.lines,
-      notices: built.notices,
+      lines: built.lines.map((l) => ({
+        ...l,
+        availableAtPin: stock.available.get(l.variantId) ?? null,
+      })),
+      notices: [...built.notices, ...stock.notices],
       consignments: built.consignments,
-      summary: { itemSubtotal: built.itemSubtotal, checkoutBlocked: built.checkoutBlocked },
-      pricing: await this.price(cart, byId, variants, user, farmId),
+      summary: {
+        itemSubtotal: built.itemSubtotal,
+        // A timeout (UNKNOWN) never blocks: Place Order checks the stock again (reservation).
+        checkoutBlocked:
+          built.checkoutBlocked ||
+          stock.check === 'SHORT' ||
+          stock.check === 'NOT_SERVICEABLE' ||
+          quoteRequired,
+      },
+      delivery:
+        to === null
+          ? null
+          : {
+              addressId: to.addressId,
+              pinCode: to.dest?.pinCode ?? null,
+              stateCode: to.dest?.stateCode ?? null,
+              source: to.source,
+              stockCheck: stock.check,
+              message:
+                to.message ??
+                stock.message ??
+                (quoteRequired ? 'Contact us for a delivery quote for this order.' : null),
+            },
+      pricing,
     };
   }
 
   private async price(
     cart: CartRow | null,
-    byId: ReadonlyMap<string, VariantFacts>,
+    lines: { variantId: string; qty: number }[],
     variants: readonly VariantFacts[],
     user: AuthUser | null,
     farmId: string | undefined,
+    delivery: DeliveryTo | undefined,
   ) {
-    if (user === null || farmId === undefined || cart === null) return null;
-    const lines = cart.lines
-      .filter((l) => isSellable(byId.get(l.variantId)))
-      .map((l) => ({ variantId: l.variantId, qty: l.qty }));
-    if (lines.length === 0) return null;
+    if (user === null || farmId === undefined || cart === null || lines.length === 0) return null;
     return this.deps.offersService.forCart(
       user,
       { farmId, lines, ...(cart.couponCode === null ? {} : { couponCode: cart.couponCode }) },
       variants,
+      delivery,
     );
+  }
+
+  /** D-80: the saved address (cached), else the farm PIN with a message; null dest = unknown. */
+  private async deliveryTo(userId: string, farmId: string, addressId: string | undefined) {
+    if (addressId !== undefined) {
+      const dest = await this.address(userId, addressId);
+      if (dest !== null) return { dest, addressId, source: 'ADDRESS' as const, message: null };
+    }
+    const farm = await this.deps.projectionsService.farm(farmId);
+    const dest: Destination | null =
+      farm?.ownerUserId === userId && farm.pinCode !== null
+        ? { pinCode: farm.pinCode, stateCode: farm.stateCode, district: null, lat: null, lng: null }
+        : null;
+    return {
+      dest,
+      addressId: null,
+      source: dest === null ? null : ('FARM' as const),
+      message:
+        addressId === undefined ? null : 'Your address could not be read; showing your farm PIN.',
+    };
+  }
+
+  private async address(userId: string, addressId: string): Promise<Destination | null> {
+    const { redis, logger, addressClient } = this.deps;
+    const key = orderKeys.deliveryAddress(userId, addressId);
+    try {
+      const hit = await redis.get(key);
+      if (hit !== null) return JSON.parse(hit) as Destination;
+    } catch (err) {
+      logger.warn({ err }, 'cart: address cache unavailable');
+    }
+    try {
+      const a = await addressClient.snapshot(userId, addressId, { timeoutMs: CART_TIMEOUT_MS });
+      if (a.deleted) return null;
+      const dest: Destination = {
+        pinCode: a.pinCode,
+        stateCode: a.stateCode,
+        district: a.district,
+        lat: a.latitude,
+        lng: a.longitude,
+      };
+      await redis.set(key, JSON.stringify(dest), 'EX', ADDRESS_TTL_S).catch(() => undefined);
+      return dest;
+    } catch (err) {
+      logger.warn({ err }, 'cart: address lookup failed; farm PIN used');
+      return null;
+    }
+  }
+
+  /** D-80: can the PIN get the sellable lines from seller-state warehouses? Read-only, 150 ms. */
+  private async stockAt(
+    dest: Destination | null,
+    lines: { variantId: string; qty: number }[],
+    itemSubtotal: string,
+  ): Promise<StockAtPin> {
+    const none = { available: new Map<string, number>(), notices: [], message: null };
+    if (dest === null || lines.length === 0) return { check: 'SKIPPED', ...none };
+    try {
+      const r = await this.deps.inventoryClient.availability(
+        {
+          pinCode: dest.pinCode,
+          lines,
+          sellerStateCode: this.deps.config.SELLER_STATE_CODE,
+          routing: {
+            orderValue: Number(itemSubtotal),
+            ...(dest.district === null ? {} : { district: dest.district }),
+            ...(dest.stateCode === null ? {} : { stateCode: dest.stateCode }),
+            ...(dest.lat === null ? {} : { lat: dest.lat }),
+            ...(dest.lng === null ? {} : { lng: dest.lng }),
+          },
+        },
+        CART_TIMEOUT_MS,
+      );
+      if (r.fulfillable) return { check: 'OK', ...none };
+      // Without split every line is listed; only the truly short ones get a notice.
+      const short = r.shortfall.filter((s) => s.available < s.requested);
+      return {
+        check: 'SHORT',
+        available: new Map(short.map((s) => [s.variantId, s.available])),
+        notices: short.map((s) => lowStock(s.variantId, s.available)),
+        message:
+          short.length === 0
+            ? 'These items cannot ship together to your location; order them separately.'
+            : null,
+      };
+    } catch (err) {
+      if (
+        err instanceof UpstreamRefusal &&
+        (err.reason === 'NOT_SERVICEABLE' || err.reason === 'SELLER_STATE_CHANGED')
+      )
+        return {
+          check: 'NOT_SERVICEABLE',
+          available: new Map(lines.map((l) => [l.variantId, 0])),
+          notices: lines.map((l) => lowStock(l.variantId, 0)),
+          message: `We do not deliver to PIN ${dest.pinCode} yet.`,
+        };
+      this.deps.logger.warn({ err }, 'cart: stock at the PIN unknown (inventory slow or down)');
+      return {
+        check: 'UNKNOWN',
+        ...none,
+        message:
+          'Stock at your location could not be checked now; it is checked again when you place the order.',
+      };
+    }
   }
 
   /** The customer's cart as checkout reads it (lines, coupon, version); null = no cart. */

@@ -30,6 +30,10 @@ const fields = (over: Partial<PromotionFields> = {}): PromotionFields => ({
   comboGetPercent: null,
   bundlePrice: null,
   freeShipping: true,
+  shipMaxWeightGrams: null,
+  shipMaxDistanceKm: null,
+  shipIncludeCold: false,
+  monthlyDeliveryBudget: null,
   scope: 'PLATFORM_WIDE',
   minOrderAmount: 10_000,
   startAt: new Date('2026-11-01T00:00:00Z'),
@@ -173,6 +177,42 @@ describe('live edits [R6]', () => {
       'body.totalUsageLimit',
     ]);
     expect(liveEditIssues(record(), { totalUsageLimit: null })).toEqual([]);
+  });
+});
+
+describe('D-80 free-delivery controls', () => {
+  const ship = (over: Partial<PromotionFields> = {}) =>
+    fields({
+      kind: 'SHIPPING',
+      benefitType: 'FREE_SHIPPING',
+      code: null,
+      flatAmount: null,
+      ...over,
+    });
+
+  it('SHIPPING takes a percentage with a cap; limits and the budget only where they mean something', () => {
+    expect(
+      promotionIssues(ship({ shipMaxWeightGrams: 25_000, monthlyDeliveryBudget: 50_000 })),
+    ).toEqual([]);
+    expect(
+      promotionIssues(ship({ benefitType: 'PERCENTAGE', percentage: 50, maxDiscountAmount: 200 })),
+    ).toEqual([]);
+    expect(
+      promotionIssues(ship({ benefitType: 'PERCENTAGE', percentage: 50 })).map((i) => i.path),
+    ).toEqual(['body.maxDiscountAmount']);
+    expect(
+      promotionIssues(
+        fields({ freeShipping: false, shipMaxDistanceKm: 50, monthlyDeliveryBudget: 1 }),
+      ).map((i) => i.path),
+    ).toEqual(['body.shipMaxDistanceKm', 'body.monthlyDeliveryBudget']);
+  });
+
+  it('the minimum order changes on a PAUSED delivery offer, never on an ACTIVE one or a coupon', () => {
+    const live = (status: 'ACTIVE' | 'PAUSED', kind: 'SHIPPING' | 'ORDER_COUPON') =>
+      liveEditIssues(record({ status, kind }), { minOrderAmount: 3_500 }).length;
+    expect(live('PAUSED', 'SHIPPING')).toBe(0);
+    expect(live('ACTIVE', 'SHIPPING')).toBe(1);
+    expect(live('PAUSED', 'ORDER_COUPON')).toBe(1);
   });
 });
 

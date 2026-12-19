@@ -187,6 +187,7 @@ describe.skipIf(DB_URL === undefined)('order-service against Postgres', () => {
       benefitType: 'FLAT',
       flatAmount: 500,
       freeShipping: true,
+      shipIncludeCold: true,
       scope: 'CATEGORY',
       targets: [{ targetType: 'CATEGORY', targetId: catBio }],
       rules: [{ ruleType: 'PRODUCTION_TYPE', value: 'layer' }],

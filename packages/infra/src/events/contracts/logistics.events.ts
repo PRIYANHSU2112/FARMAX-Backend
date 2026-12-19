@@ -6,7 +6,9 @@
  *  - warehouse-service: `trip_response` (dispatch board: accepted / declined), `custody_changed`
  *    (ACCEPTED pickup custody → trip custody + assets ISSUED).
  *  - notification-service: `document_status_changed` (driver notices), `trip_response` (declines).
+ *  - order-service: `delivery_rates_published`, `delivery_lanes_changed` (D-80 delivery fee).
  */
+import type { DeliveryRates } from '../../delivery/index.js';
 import type { EventEnvelope } from '../envelope.js';
 
 export const LOGISTICS_EVENT_SOURCE = 'logistics-service';
@@ -20,6 +22,8 @@ export const LOGISTICS_EVENTS = {
   statementStatusChanged: 'logistics.statement_status_changed.v1',
   bankAccountStatusChanged: 'logistics.bank_account_status_changed.v1',
   tripAssigned: 'logistics.trip_assigned.v1',
+  deliveryRatesPublished: 'logistics.delivery_rates_published.v1',
+  deliveryLanesChanged: 'logistics.delivery_lanes_changed.v1',
 } as const;
 
 export type LogisticsEventType = (typeof LOGISTICS_EVENTS)[keyof typeof LOGISTICS_EVENTS];
@@ -137,6 +141,40 @@ export interface LogisticsBankAccountStatusChangedV1 {
   at: string;
 }
 
+/**
+ * D-80: a delivery rate version was approved (maker-checker). The full snapshot; versions only go
+ * up and a published version never changes, so consumers keep every version (an order is repriced
+ * with its own version on a partial cancel).
+ */
+export interface LogisticsDeliveryRatesPublishedV1 {
+  version: number;
+  publishedAt: string;
+  rates: DeliveryRates;
+}
+
+/** One lane: road km + days from a warehouse to a PIN (`estimated` = district average km). */
+export interface DeliveryLaneV1 {
+  pinCode: string;
+  roadKm: number;
+  deliveryDays: number;
+  outOfRoutePaise: number;
+  estimated: boolean;
+}
+
+/**
+ * D-80: the complete lane set of a warehouse at `laneVersion` (own counter per warehouse), sent in
+ * `of` chunks of ≤ 1,000 lanes. Upsert rows when the version is newer; record each
+ * (warehouseId, laneVersion, chunk) once; when the distinct chunks received = `of`, delete the
+ * warehouse's rows of older versions. Chunks may arrive in any order or twice.
+ */
+export interface LogisticsDeliveryLanesChangedV1 {
+  warehouseId: string;
+  laneVersion: number;
+  chunk: number;
+  of: number;
+  lanes: DeliveryLaneV1[];
+}
+
 export interface LogisticsEventMap {
   'logistics.eligibility_changed.v1': LogisticsEligibilityChangedV1;
   'logistics.document_status_changed.v1': LogisticsDocumentStatusChangedV1;
@@ -146,6 +184,8 @@ export interface LogisticsEventMap {
   'logistics.statement_status_changed.v1': LogisticsStatementStatusChangedV1;
   'logistics.bank_account_status_changed.v1': LogisticsBankAccountStatusChangedV1;
   'logistics.trip_assigned.v1': LogisticsTripAssignedV1;
+  'logistics.delivery_rates_published.v1': LogisticsDeliveryRatesPublishedV1;
+  'logistics.delivery_lanes_changed.v1': LogisticsDeliveryLanesChangedV1;
 }
 
 export type LogisticsEvent<T extends LogisticsEventType = LogisticsEventType> = EventEnvelope<

@@ -1,6 +1,6 @@
 import type { Cradle } from '@fastify/awilix';
 
-import type { FarmFacts, VariantFacts } from './projections.types.js';
+import type { FarmFacts, VariantFacts, WarehouseFacts } from './projections.types.js';
 
 /** Public read API of the projections (other features inject `projectionsService`). */
 export class ProjectionsService {
@@ -29,5 +29,10 @@ export class ProjectionsService {
 
   farmLabels(farmIds: readonly string[]) {
     return farmIds.length === 0 ? Promise.resolve([]) : this.repo.farmLabels(farmIds);
+  }
+
+  /** D-80: every projected warehouse (small table; the delivery fee filters ACTIVE). */
+  warehouses(): Promise<WarehouseFacts[]> {
+    return this.repo.warehouses();
   }
 }

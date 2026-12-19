@@ -77,6 +77,8 @@ const warehouse = Joi.object({
   temperatureClasses: Joi.array().items(Joi.string().valid(...TEMP_CLASSES)),
   isAllocatable: Joi.boolean(),
   priority: Joi.number().integer(),
+  servesAllPins: Joi.boolean(),
+  allPinsPriority: Joi.number().integer(),
   timezone: Joi.string(),
   statusReason: Joi.string().allow(null),
   statusChangedAt: Joi.date().iso().allow(null),
@@ -94,8 +96,12 @@ const warehouse = Joi.object({
     total: Joi.number().integer(),
     steps: Joi.array().items(step),
   }).description('Wizard progress and what is still missing before activation'),
-  documents: Joi.array().items(document).description('D-78: firm documents (GST, address proof, agreement)'),
-  bankAccount: bankAccount.allow(null).description('D-78: masked bank account; full number via GET bank-account'),
+  documents: Joi.array()
+    .items(document)
+    .description('D-78: firm documents (GST, address proof, agreement)'),
+  bankAccount: bankAccount
+    .allow(null)
+    .description('D-78: masked bank account; full number via GET bank-account'),
   createdAt: Joi.date().iso(),
   updatedAt: Joi.date().iso(),
 }).meta({ className: 'Warehouse' });
@@ -148,6 +154,8 @@ const exampleWarehouse = {
   temperatureClasses: ['AMB', 'CC_REF'],
   isAllocatable: true,
   priority: 100,
+  servesAllPins: false,
+  allPinsPriority: 900,
   timezone: 'Asia/Kolkata',
   statusReason: null,
   statusChangedAt: '2026-11-23T06:00:00.000Z',
@@ -329,7 +337,14 @@ export const WAREHOUSE_DOCS = {
       status: 200,
       description: 'Masked bank account',
       data: bankAccount,
-      example: ok({ holderName: 'Satya Agro Warehousing', ifsc: 'SBIN0001234', last4: '4321', proofUploaded: true, version: 1, updatedAt: '2026-12-14T10:00:00.000Z' }),
+      example: ok({
+        holderName: 'Satya Agro Warehousing',
+        ifsc: 'SBIN0001234',
+        last4: '4321',
+        proofUploaded: true,
+        version: 1,
+        updatedAt: '2026-12-14T10:00:00.000Z',
+      }),
     },
     errors: [403, 404, 409, 422, 503],
   },

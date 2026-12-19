@@ -10,6 +10,7 @@ export {
   toPaise,
 } from './money.js';
 export type * from './pricing.types.js';
+export { gstFor } from './gst.js';
 export { isColdChain } from './shipping.js';
 export {
   type CouponStatus,

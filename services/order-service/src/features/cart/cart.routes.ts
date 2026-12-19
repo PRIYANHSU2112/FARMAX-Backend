@@ -89,7 +89,12 @@ export const cartRoutes: FastifyPluginAsync = async (app) => {
       const owner = await ownerOf(req, reply, false);
       void reply.header('cache-control', 'private, no-store');
       return ok(
-        await svc(req).get(owner, req.user, req.user === null ? undefined : req.query.farmId),
+        await svc(req).get(
+          owner,
+          req.user,
+          req.user === null ? undefined : req.query.farmId,
+          req.user === null ? undefined : req.query.addressId,
+        ),
       );
     },
   );

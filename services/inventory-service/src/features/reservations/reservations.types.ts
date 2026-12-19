@@ -52,11 +52,14 @@ export interface ReserveInput {
     lat?: number | null;
     lng?: number | null;
   };
+  /** D-80: only warehouses in this GST state may ship (the quoted seller state). */
+  sellerStateCode?: string;
 }
 
 export interface AvailabilityCheckInput {
   pinCode: string;
   routing?: ReserveInput['routing'];
+  sellerStateCode?: string;
   lines: ReserveLineInput[];
 }
 

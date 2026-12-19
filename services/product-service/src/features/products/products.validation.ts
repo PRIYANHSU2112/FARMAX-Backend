@@ -274,6 +274,9 @@ export const adminListSchema = {
     brandId: ID.description('One brand.'),
     isActive: Joi.boolean().description('Active flag (independent of status).'),
     isFeatured: Joi.boolean().description('Featured flag.'),
+    missingShipping: Joi.boolean().description(
+      'D-80: true = products with a live variant missing weight or a pack dimension (the delivery fee then uses category defaults); false = complete ones.',
+    ),
     ...PAGE,
   }),
 };

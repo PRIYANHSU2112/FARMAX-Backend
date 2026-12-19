@@ -330,6 +330,7 @@ export const buildTestApp = async (env: Record<string, string> = {}): Promise<Fa
         orderCalls.lineRefunds.push({ orderId, sourceRef: input.sourceRef, lines: input.lines });
         return Promise.resolve();
       },
+      quoteDirect: () => Promise.resolve({ invoice: { finalPayable: '1180.00' } }),
       placeDirect: async (input: {
         userId: string;
         key: string;

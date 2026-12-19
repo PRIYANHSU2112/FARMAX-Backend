@@ -1,3 +1,10 @@
+import type {
+  BenefitCandidate,
+  DeliveryParts,
+  DeliveryRates,
+  DeliveryStatus,
+} from '@farmx/infra/delivery';
+
 import type { BasisPoints, Paise } from './money.js';
 
 /** Pure engine types: plain data in, plain data out (no Prisma, no Decimal, no I/O). */
@@ -33,6 +40,50 @@ export interface PricingLine {
   hsnCode: string;
   gstRate: BasisPoints;
   temperatureClass: string;
+  /** D-80 pack size (billable weight); missing = category / general default weight. */
+  shipping?: {
+    grams: number | null;
+    lengthMm: number | null;
+    widthMm: number | null;
+    heightMm: number | null;
+  };
+}
+
+/**
+ * D-80: the fee warehouse's lane to the delivery PIN and the published rates (order-service read
+ * models). Absent = the FREIGHT_* env rule.
+ */
+export interface DeliveryContext {
+  rates: DeliveryRates;
+  warehouseId: string;
+  km: number;
+  outOfRoutePaise: number;
+  deliveryDays: number;
+  /** km is a district average (the PIN has no centroid). */
+  estimated: boolean;
+  /** Feed mill: the per-tonne bulk card. */
+  bulkBuyer: boolean;
+}
+
+/** D-80 buyer view of the delivery fee (never FarmX's cost). */
+export interface DeliveryFee {
+  rateVersion: number;
+  /** QUOTE_REQUIRED = "Contact us for a quote" (checkout refuses it). */
+  status: DeliveryStatus;
+  warehouseId: string;
+  km: number;
+  estimated: boolean;
+  deliveryDays: number;
+  billableGrams: { normal: number; cold: number; estimated: boolean };
+  vehicleCode: string | null;
+  coldVehicleCode: string | null;
+  parts: DeliveryParts;
+  calculatedPaise: Paise;
+  minimumPaise: Paise;
+  minimumApplied: boolean;
+  fullFeePaise: Paise;
+  benefit: BenefitCandidate | null;
+  payablePaise: Paise;
 }
 
 export interface PromoTarget {
@@ -63,6 +114,12 @@ export interface PromoDef {
   comboGetPercent: BasisPoints | null;
   bundlePrice: Paise | null;
   freeShipping: boolean;
+  /** D-80 free-delivery limits (null = none). */
+  shipMaxWeightGrams: number | null;
+  shipMaxDistanceKm: number | null;
+  shipIncludeCold: boolean;
+  /** SHIPPING: what is left of this month's delivery budget; null = no budget. */
+  deliveryBudgetLeft: Paise | null;
   scope: PromoScope;
   targets: readonly PromoTarget[];
   rules: readonly PromoRule[];
@@ -91,9 +148,15 @@ export interface BuyerContext {
   gstin: string | null;
   farmCategory: string;
   productionTypes: readonly string[];
+  /** Farm state: offer STATE rules only (D-80). */
   stateCode: string | null;
   territoryCode: string | null;
   pinCode: string | null;
+  /**
+   * D-80: place of supply = the delivery address state (any spelling, "AP" or "37"); null = not
+   * known (the farm state is used). Decides CGST + SGST vs IGST.
+   */
+  deliveryStateCode?: string | null;
   /** Orders already placed by this farm (NEW_FARM / EXISTING_FARM). */
   farmOrderCount: number;
   isMember: boolean;
@@ -222,4 +285,6 @@ export interface Invoice {
     priceDiscount: Paise;
     freightDiscount: Paise;
   } | null;
+  /** D-80: the engine's fee breakdown; absent = the env freight rule priced it. */
+  delivery?: DeliveryFee;
 }
