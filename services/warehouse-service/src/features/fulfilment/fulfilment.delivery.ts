@@ -824,7 +824,7 @@ export class FulfilmentDelivery {
       this.deps.assetsService.returnedOfShipment(s.id),
       this.repo.ordersByIds([s.orderId]),
     ]);
-    const received = new Map(((pod.receivedLines ?? []) as { lineNo: number; qty: number }[]).map((l) => [l.lineNo, l.qty]));
+    const received = new Map(((pod.receivedLines ?? []) as { lineNo: number; delivered: number }[]).map((l) => [l.lineNo, l.delivered]));
     const rejectedLines = s.lines.flatMap((l) => {
       const qty = received.get(l.lineNo);
       return qty === undefined || qty >= l.packedQty ? [] : [{ lineNo: l.lineNo, variantId: l.variantId, sentQty: l.packedQty, receivedQty: qty, rejectedQty: l.packedQty - qty }];

@@ -468,7 +468,7 @@ export const logisticsKeys = {
   driverOf: (userId: string) => logisticsKeyspace.key('driver', userId),
   /** Driver-app trip manifest from warehouse (short TTL; dropped on trip events and driver actions). */
   manifest: (tripId: string) => logisticsKeyspace.key('manifest', tripId),
-  /** Home weather card per ~11 km cell ('16.8,81.7'). Fresh 30 min, kept 60 min. */
+  /** Home weather card per ~11 km cell ('16.8_81.7'). Fresh 30 min, kept 60 min. */
   weather: (cell: string) => logisticsKeyspace.key('weather', cell),
   /** Bank + branch of an IFSC (public lookup). TTL 30 days. */
   ifsc: (code: string) => logisticsKeyspace.key('ifsc', code),
