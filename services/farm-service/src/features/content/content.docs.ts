@@ -319,7 +319,7 @@ export const CONTENT_DOCS = {
     tag: CONTENT_TAG,
     summary: 'News & updates feed (one call: featured + cards)',
     description:
-      'Targeted by the reader farm (territory + production types; `farmId` picks a farm, default = most recent live farm). `sort=trending` ranks by engagement decayed by age. Cached per segment for 60 s.' +
+      'Targeted by the reader farm (territory + production types; `farmId` picks a farm, default = most recent live farm). A reader without a live farm gets every published item. `sort=trending` ranks by engagement decayed by age. Cached per segment for 60 s.' +
       PRIVACY,
     auth: AUTH_CUSTOMER,
     success: { status: 200, description: 'Feed page', data: feedPage },

@@ -38,10 +38,11 @@ const DAY_MS = 86_400_000;
 const hashKey = (value: unknown): string =>
   createHash('sha1').update(JSON.stringify(value)).digest('hex').slice(0, 24);
 
-const segmentOf = (reader: ReaderContext | null): Segment => ({
-  territoryCode: reader?.territoryCode ?? null,
-  productionTypes: reader?.productionTypes ?? [],
-});
+/** No live farm → null: new users see all published news instead of an empty screen. */
+export const segmentOf = (reader: ReaderContext | null): Segment =>
+  reader === null
+    ? null
+    : { territoryCode: reader.territoryCode, productionTypes: reader.productionTypes };
 
 /** What readers see: feed, search, detail, saves, library + offline sync. */
 export class ContentService {
