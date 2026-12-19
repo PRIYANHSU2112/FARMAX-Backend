@@ -205,13 +205,16 @@ const toRevision = (r: Prisma.ContentRevisionGetPayload<object>): RevisionRow =>
   rejectReason: r.rejectReason,
 });
 
-/** Reader segment: empty target lists match everyone. */
-export interface Segment {
+/** Targeting of the reader's farm: empty target lists match everyone. */
+export interface FarmSegment {
   territoryCode: string | null;
   productionTypes: string[];
 }
 
-const segmentWhere = (s: Segment): Prisma.ContentItemWhereInput => ({
+/** null = the reader has no farm yet: targeting does not apply, every published item is shown. */
+export type Segment = FarmSegment | null;
+
+const farmWhere = (s: FarmSegment): Prisma.ContentItemWhereInput => ({
   AND: [
     {
       OR: [
@@ -236,6 +239,16 @@ const segmentWhere = (s: Segment): Prisma.ContentItemWhereInput => ({
     },
   ],
 });
+
+export const segmentWhere = (s: Segment): Prisma.ContentItemWhereInput =>
+  s === null ? {} : farmWhere(s);
+
+const segmentSql = (s: Segment): Prisma.Sql =>
+  s === null
+    ? Prisma.empty
+    : Prisma.sql`AND (cardinality(c."territoryCodes") = 0 OR ${s.territoryCode}::text = ANY(c."territoryCodes"))
+          AND (cardinality(c."productionTypes") = 0
+               OR c."productionTypes" && ${s.productionTypes}::text[]::"ProductionType"[])`;
 
 /** Prisma column values of the reader-visible fields (create / update / correction). */
 export type ItemData = Omit<
@@ -706,9 +719,7 @@ export class ContentRepository {
         FROM "content_items" c, q
         WHERE c."status" = 'PUBLISHED' AND c."deletedAt" IS NULL
           AND c."searchVector" @@ q.query
-          AND (cardinality(c."territoryCodes") = 0 OR ${segment.territoryCode}::text = ANY(c."territoryCodes"))
-          AND (cardinality(c."productionTypes") = 0
-               OR c."productionTypes" && ${segment.productionTypes}::text[]::"ProductionType"[])
+          ${segmentSql(segment)}
           ${filter.topicId === undefined ? Prisma.empty : Prisma.sql`AND c."topicId" = ${filter.topicId}::uuid`}
           ${filter.kind === undefined ? Prisma.empty : Prisma.sql`AND c."kind" = ${filter.kind}::"ContentKind"`}
         ORDER BY ts_rank(c."searchVector", q.query) DESC, c."publishedAt" DESC, c."id" DESC
