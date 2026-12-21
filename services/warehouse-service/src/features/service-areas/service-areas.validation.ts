@@ -17,10 +17,12 @@ const areaParams = { params: Joi.object({ id: ID.required(), areaId: ID.required
 export const listAreasSchema = warehouseParams;
 export const getAreaSchema = areaParams;
 
+// expectedVersion is optional on create and edit: sent, a stale value is a 409; left out, the write
+// applies to the current version (district and PIN clashes are still checked under the lock).
 export const createAreaSchema = {
   ...warehouseParams,
   body: Joi.object({
-    expectedVersion: VERSION.required(),
+    expectedVersion: VERSION,
     stateCode: STATE_CODE.required(),
     district: DISTRICT.required(),
     priority: PRIORITY.required(),
@@ -31,7 +33,7 @@ export const createAreaSchema = {
 export const updateAreaSchema = {
   ...areaParams,
   body: Joi.object({
-    expectedVersion: VERSION.required(),
+    expectedVersion: VERSION,
     stateCode: STATE_CODE,
     district: DISTRICT,
     priority: PRIORITY,

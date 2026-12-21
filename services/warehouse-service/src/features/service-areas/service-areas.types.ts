@@ -53,7 +53,8 @@ export interface ServiceAreasView {
 }
 
 export interface CreateAreaInput {
-  expectedVersion: number;
+  /** Left out = the current version (no stale-write check). */
+  expectedVersion?: number;
   stateCode: string;
   district: string;
   priority: AreaPriority;
@@ -62,7 +63,8 @@ export interface CreateAreaInput {
 }
 
 export interface UpdateAreaInput {
-  expectedVersion: number;
+  /** Left out = the current version (no stale-write check). */
+  expectedVersion?: number;
   stateCode?: string;
   district?: string;
   priority?: AreaPriority;

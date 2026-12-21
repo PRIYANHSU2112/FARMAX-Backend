@@ -7,7 +7,7 @@ import { AREA_PRIORITIES } from './service-areas.types.js';
 export const ADMIN_SERVICE_AREAS_TAG = 'Admin Warehouse Service Areas';
 
 const VERSION_NOTE =
-  '`expectedVersion` = the `coverageVersion` from the last read; a stale value → 409 `VERSION_CONFLICT`. Every write publishes the complete PIN coverage to inventory (allocation).';
+  '`expectedVersion` = the `coverageVersion` from the last read; a stale value → 409 `VERSION_CONFLICT`. Optional on create and edit (left out = the current version); required on delete and reassign. Every write publishes the complete PIN coverage to inventory (allocation).';
 
 const area = Joi.object({
   id: Joi.string().guid(),
