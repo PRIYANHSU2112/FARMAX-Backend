@@ -143,6 +143,47 @@ describe.skipIf(DB_URL === undefined)('warehouse-service against Postgres', () =
     expect(cov[1]?.entries).toEqual(cov[0]?.entries);
   });
 
+  it('service areas: create and edit without expectedVersion use the current version', async () => {
+    const w = await create();
+    const base = randomPinBase();
+    const first = await call(app, 'POST', `/admin/warehouses/${w.id}/service-areas`, admin, {
+      stateCode: '37',
+      district: 'Eluru',
+      priority: 'MEDIUM',
+      pins: [String(base + 6)],
+    });
+    expect(first.statusCode, first.body).toBe(201);
+    expect(data<Areas>(first).coverageVersion).toBe(1);
+    const areaId = data<Areas>(first).areas[0]?.id;
+    const edit = await call(
+      app,
+      'PATCH',
+      `/admin/warehouses/${w.id}/service-areas/${areaId}`,
+      admin,
+      {
+        addPins: [String(base + 7)],
+      },
+    );
+    expect(edit.statusCode, edit.body).toBe(200);
+    expect(data<Areas>(edit)).toMatchObject({ coverageVersion: 2, summary: { pinCodes: 2 } });
+  });
+
+  it('D-80: a coverage write sends the warehouse first, so a consumer that missed it can apply the coverage', async () => {
+    const w = await create();
+    const before = (await outbox(app, 'warehouse.upserted.v1', w.id)).length;
+    const add = await call(app, 'POST', `/admin/warehouses/${w.id}/service-areas`, admin, {
+      expectedVersion: 0,
+      stateCode: '37',
+      district: 'Eluru',
+      priority: 'LOW',
+      pins: [String(randomPinBase() + 4)],
+    });
+    expect(add.statusCode, add.body).toBe(201);
+    const ups = await outbox(app, 'warehouse.upserted.v1', w.id);
+    expect(ups).toHaveLength(before + 1);
+    expect(ups.at(-1)?.version).toBe(ups.at(-2)?.version);
+  });
+
   it('service areas: ranges, version check, one area per PIN, full coverage event', async () => {
     const w = await create();
     const base = randomPinBase();

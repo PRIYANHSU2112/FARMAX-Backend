@@ -609,11 +609,11 @@ export class WarehousesService {
   async lockForCoverage(
     tx: Tx,
     id: string,
-    expectedCoverageVersion: number,
+    expectedCoverageVersion: number | undefined,
   ): Promise<WarehouseRecord> {
     const w = await this.repo.lock(tx, id);
     if (w === null) throw new NotFoundError('Warehouse');
-    if (w.coverageVersion !== expectedCoverageVersion)
+    if (expectedCoverageVersion !== undefined && w.coverageVersion !== expectedCoverageVersion)
       throw new ConflictError('The service areas were changed by someone else; reload and retry', {
         details: { reason: 'VERSION_CONFLICT', currentVersion: w.coverageVersion },
       });
@@ -782,6 +782,12 @@ export class WarehousesService {
    * consumer (order-service, logistics-service) fills its copy. Consumers that already hold that
    * version skip it (version guard), so it is safe to repeat. Returns the warehouses emitted.
    */
+  /** Re-emits one warehouse's warehouse.upserted.v1 at its current version (consumers skip a known version). */
+  async republishOne(tx: Tx, id: string, correlationId: string): Promise<void> {
+    const w = await this.repo.lock(tx, id);
+    if (w !== null) await this.emitUpserted(tx, w, correlationId);
+  }
+
   async republishAll(correlationId: string): Promise<{ id: string; coverageVersion: number }[]> {
     return this.runInTransaction(async (tx) => {
       const all = await this.repo.allLive(tx);

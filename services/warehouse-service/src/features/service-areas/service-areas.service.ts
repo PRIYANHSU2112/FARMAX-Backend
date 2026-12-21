@@ -439,7 +439,7 @@ export class ServiceAreasService {
   private async write(
     caller: Caller,
     warehouseId: string,
-    expectedVersion: number,
+    expectedVersion: number | undefined,
     change: (
       tx: Tx,
     ) => Promise<{ action: string; targetId: string; before?: object; after?: object }>,
@@ -469,6 +469,10 @@ export class ServiceAreasService {
         before: audit.before ?? null,
         after: { ...audit.after, warehouseId, coverageVersion },
       });
+      // Consumers (logistics lanes) apply coverage only for a warehouse they already hold. A
+      // warehouse created before they listened was never sent, so its coverage was retried forever:
+      // send the master record first (same version, skipped where it is already known).
+      await warehousesService.republishOne(tx, warehouseId, caller.requestId);
       await emitWarehouseEvent(
         tx,
         WAREHOUSE_EVENTS.coverageReplaced,
