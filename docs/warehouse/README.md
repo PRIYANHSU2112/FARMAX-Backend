@@ -755,8 +755,8 @@ damaged → QUARANTINED, `rejectedUnpostedQty`) → inspection `QC-` (per-line h
 → quality release → AVAILABLE. Rejected stock leaves by disposal (WRITE_OFF, matrix-approved).
 Release before the GRN → 409 `GRN_PENDING`.
 
-**Stock value (decision 2):** qty × selling price, else MRP (`basis: SELLING | MRP | MIXED`). No service
-publishes `pricing.price_changed.v1` yet, so today every value is MRP.
+**Stock value (decision 2):** qty × selling price, else MRP (`basis: SELLING | MRP | MIXED`). The price
+comes from `pricing.price_changed.v1` (product-service, D-83).
 
 **PO (decision 3):** an approved PROCUREMENT restock request is the PO (`poNo` PO-YYMM-NNNN, `po.pdf`,
 line `unitPrice` / GST, `close`).

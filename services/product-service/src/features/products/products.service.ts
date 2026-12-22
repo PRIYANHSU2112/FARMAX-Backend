@@ -28,6 +28,7 @@ import {
   firstFreeSlug,
   pickDefaultIndex,
   pickPromotion,
+  isAboveMrp,
   priceSummary,
   productCodeOf,
   slugify,
@@ -49,6 +50,7 @@ import type {
   MediaView,
   ProductFields,
   ProductView,
+  SetPriceInput,
   UpdateMediaInput,
   UpdateProductInput,
   UpdateVariantInput,
@@ -636,6 +638,14 @@ export class ProductsService {
         });
       if (changes.sku !== undefined || changes.barcode !== undefined)
         await this.assertVariantKeysFree(tx, [changes], variantId);
+      if (
+        changes.mrp !== undefined &&
+        variant.price !== null &&
+        isAboveMrp(variant.price.sellingPrice.toString(), changes.mrp)
+      )
+        throw new ValidationError([
+          { path: 'mrp', message: 'must not be below the selling price; lower that first' },
+        ]);
       // Deactivating the default promotes another active variant (or refuses the last one).
       let promote: VariantRecord | undefined;
       if (changes.isActive === false && variant.isActive) {
@@ -681,6 +691,65 @@ export class ProductsService {
           this.facts(product, updated, await this.categoryPath(product.categoryId)),
           actor.requestId,
         );
+    });
+    return this.afterWrite(productId);
+  }
+
+  /**
+   * D-83: base selling price of one variant. Written here and published in the same transaction;
+   * our own consumer ignores the event because its sequence is not newer.
+   */
+  async setVariantPrice(
+    productId: string,
+    variantId: string,
+    { sellingPrice, reason }: SetPriceInput,
+    actor: Actor,
+  ): Promise<ProductView> {
+    await this.write(async (tx) => {
+      const product = await this.lockAndLoad(tx, productId, undefined);
+      const variant = this.variantOf(product, variantId);
+      if (isAboveMrp(sellingPrice, variant.mrp.toString()))
+        throw new ValidationError([
+          {
+            path: 'sellingPrice',
+            message: `must not be above the MRP (₹${variant.mrp.toString()})`,
+          },
+        ]);
+      // Clock based, so it also beats the versions of prices imported before this route existed.
+      const sequence = Math.max(
+        Date.now(),
+        ((await this.repo.priceVersion(tx, variantId)) ?? 0) + 1,
+      );
+      const price = sellingPrice.toFixed(2);
+      const effectiveFrom = new Date();
+      await this.repo.upsertPrice(
+        tx,
+        variantId,
+        { sellingPrice: price, currency: 'INR', effectiveFrom, sourceEventId: uuidv7() },
+        sequence,
+      );
+      await this.refreshPriceSummary(tx, productId);
+      await this.repo.touch(tx, productId, actor.userId);
+      await this.deps.auditService.record(tx, actor, {
+        action: 'variant.price',
+        targetType: 'variant',
+        targetId: variantId,
+        before: { sellingPrice: variant.price?.sellingPrice.toString() ?? null },
+        after: { sellingPrice: price },
+        reason,
+      });
+      await emitProductEvent(
+        tx,
+        'pricing.price_changed.v1',
+        {
+          variantId,
+          sellingPrice: price,
+          currency: 'INR',
+          effectiveFrom: effectiveFrom.toISOString(),
+          sequence,
+        },
+        actor.requestId,
+      );
     });
     return this.afterWrite(productId);
   }

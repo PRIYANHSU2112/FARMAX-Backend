@@ -14,6 +14,7 @@ import type {
   PublicListQuery,
   UpdateMediaInput,
   UpdateProductInput,
+  SetPriceInput,
   UpdateVariantInput,
   VariantInput,
   VariantListQuery,
@@ -214,6 +215,20 @@ export class ProductsController {
       variantId,
       request.body,
       ifMatch(request),
+      actorOf(request),
+    );
+    return ok(withVersion(reply, view));
+  }
+
+  async setVariantPrice(
+    request: Req<{ Params: VariantParams; Body: SetPriceInput }>,
+    reply: FastifyReply,
+  ) {
+    const { id, variantId } = request.params;
+    const view = await this.productsService.setVariantPrice(
+      id,
+      variantId,
+      request.body,
       actorOf(request),
     );
     return ok(withVersion(reply, view));

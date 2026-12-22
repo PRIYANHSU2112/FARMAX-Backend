@@ -206,7 +206,7 @@ Queue `inventory-service.events`: `product.variant_created.v1` / `variant_update
 | Type                                | Producer                                             | Data                                                                                                                                                            |
 | ----------------------------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `inventory.availability_changed.v1` | inventory-service                                    | `variantId`, `availableQty`, `inStock`, `lowStock`, `sequence`                                                                                                  |
-| `pricing.price_changed.v1`          | pricing-service (future)                             | `variantId`, `sellingPrice`, `currency`, `effectiveFrom`, `sequence`                                                                                            |
+| `pricing.price_changed.v1`          | product-service (D-83)                               | `variantId`, `sellingPrice`, `currency`, `effectiveFrom`, `sequence`                                                                                            |
 | `order.delivered.v1`                | F1 shipments (future; contract in `order.events.ts`) | `orderId`, `orderNo`, `userId`, `deliveredAt`, `lines[{ lineNo, variantId, productId, qty }]`, `netPaidPaise` (D-54: reward points) → review eligibility (D-49) |
 
 A projection applies an event only if its `sequence` is newer than the stored one.
@@ -381,7 +381,7 @@ warehouse-service consumes (queue `warehouse-service.events`): `order.placed|pai
 | `warehouse.bins_frozen.v1`  | A cycle count freezes bins                                    | `countId`, `countNo`, `warehouseId`, `binCodes`, `frozenBy`, `frozenAt`                                              | notification-service (`inventory.view` at the warehouse)                               |
 | `warehouse.user_notice.v1`  | Override decided, count assigned, task assigned (to one user) | `userId`, `warehouseId`, `kind`, `refNo`, `title`, `body`, `deepLink`. No PII.                                       | notification-service (USER audience → SSE on the handheld)                             |
 
-Consumed by warehouse-service (D-74): `pricing.price_changed.v1` (no producer yet; values use MRP), `product.variant_*` (adds `mrp`, `lengthMm`, `widthMm`, `heightMm`), `quality.batch_state_changed.v1` (now also stores `state` + `version`).
+Consumed by warehouse-service (D-74): `pricing.price_changed.v1` (from product-service, D-83; no price = MRP), `product.variant_*` (adds `mrp`, `lengthMm`, `widthMm`, `heightMm`), `quality.batch_state_changed.v1` (now also stores `state` + `version`).
 
 ### Published by quality-service (built 2026-11-25, D-60)
 

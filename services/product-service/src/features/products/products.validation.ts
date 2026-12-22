@@ -210,6 +210,11 @@ export const updateVariantSchema = {
     .custom(orderQuantities),
 };
 
+export const setPriceSchema = {
+  params: variantParams,
+  body: Joi.object({ sellingPrice: MONEY.required(), reason: REASON }),
+};
+
 export const variantActionSchema = { params: variantParams, body: Joi.object({ reason: REASON }) };
 
 export const deleteVariantSchema = {

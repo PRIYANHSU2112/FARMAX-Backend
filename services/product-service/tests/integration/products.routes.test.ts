@@ -58,6 +58,7 @@ const build = async (
   const products = {
     create: vi.fn(() => Promise.resolve({ id: ID, version: 0 })),
     transition: vi.fn(() => Promise.resolve({ id: ID, version: 4, status: 'PUBLISHED' })),
+    setVariantPrice: vi.fn(() => Promise.resolve({ id: ID, version: 5 })),
     blockReference: vi.fn(() => Promise.resolve()),
     list: vi.fn(() => Promise.resolve({ items: [], nextCursor: null, limit: 20 })),
   };
@@ -406,5 +407,26 @@ describe('internal + docs', () => {
       ]),
     );
     expect(paths.some((p) => p.startsWith('/internal'))).toBe(false);
+  });
+});
+
+describe('admin selling price route', () => {
+  const url = `/admin/catalog/products/${ID}/variants/${CAT}/price`;
+  const post = (a: FastifyInstance, payload: object) =>
+    a.inject({ method: 'POST', url, headers: auth, payload });
+  const body = { sellingPrice: 345.5, reason: 'Launch price approved' };
+
+  it('needs pricing.approve; catalogue.manage is not enough', async () => {
+    const { a, products } = await build(staff, ['catalogue.manage']);
+    expect((await post(a, body)).statusCode).toBe(403);
+    expect(products.setVariantPrice).not.toHaveBeenCalled();
+  });
+
+  it('sets the price and refuses zero, missing price or missing reason', async () => {
+    const { a, products } = await build(staff, ['pricing.approve']);
+    expect((await post(a, body)).statusCode).toBe(200);
+    expect(products.setVariantPrice).toHaveBeenCalledWith(ID, CAT, body, expect.anything());
+    for (const bad of [{ ...body, sellingPrice: 0 }, { reason: body.reason }, { sellingPrice: 5 }])
+      expect((await post(a, bad)).statusCode).toBe(422);
   });
 });

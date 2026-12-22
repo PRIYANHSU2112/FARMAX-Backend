@@ -3,6 +3,7 @@ import {
   type EventEnvelope,
   OutboxRelay,
   PRODUCT_EVENT_SOURCE,
+  type PricingEventMap,
   type ProductEventMap,
   type ProductEventType,
   createInbox,
@@ -27,11 +28,14 @@ export type EventHandlerMap = Partial<
   Record<string, (event: EventEnvelope, tx: Tx) => Promise<void>>
 >;
 
+/** product-service also publishes the base selling price until a pricing-service exists (D-83). */
+type EmittedEventMap = ProductEventMap & PricingEventMap;
+
 /** Transactional outbox write of a product-service event (commits with the business change). */
-export const emitProductEvent = async <T extends ProductEventType>(
+export const emitProductEvent = async <T extends ProductEventType | keyof PricingEventMap>(
   tx: Tx,
   type: T,
-  data: ProductEventMap[T],
+  data: EmittedEventMap[T],
   correlationId: string,
 ): Promise<void> => {
   const envelope: EventEnvelope = {
