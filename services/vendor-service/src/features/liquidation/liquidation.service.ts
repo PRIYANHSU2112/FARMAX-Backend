@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { ForbiddenError, NotFoundError, ValidationError } from '@farmx/common/errors';
 import { type Tx, toPage } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
@@ -806,7 +807,7 @@ export class LiquidationService {
       await this.repo.lockCategory(tx, c0.vendorId, c0.categoryId);
       const c = atVersion(await this.repo.lockChange(tx, id), body.expectedVersion, 'Ladder change');
       if (c.status !== 'PENDING') throw conflict('BAD_STATUS', `Not allowed while ${c.status}`, { status: c.status });
-      if (c.requestedBy === caller.userId) throw samePerson('Not by the person who asked for it');
+      if (c.requestedBy === caller.userId && !isSuperAdmin(caller)) throw samePerson('Not by the person who asked for it');
       if (approve) await this.repo.upsertLadder(tx, c.vendorId, c.categoryId, c.tiers as JsonInput, c.id);
       const updated = await this.repo.updateChange(tx, id, { status: approve ? 'APPROVED' : 'REJECTED', decidedBy: caller.userId, decidedAt: new Date(), reason });
       await this.deps.auditService.record(tx, actorOf(caller), { action: approve ? 'liquidation.ladder_approved' : 'liquidation.ladder_rejected', targetType: 'liquidation', targetId: id, before: { tiers: c.before }, after: { tiers: c.tiers, deep: c.deep }, reason });
@@ -859,7 +860,7 @@ export class LiquidationService {
   async approve(caller: Caller, id: string, body: { reason?: string | null; expectedVersion: number }) {
     const p0 = atVersion(await this.repo.programme(id), body.expectedVersion, 'Programme');
     if (p0.state !== 'PENDING_APPROVAL') throw conflict('BAD_STATUS', `Not allowed while ${p0.state}`, { state: p0.state });
-    if (p0.requestedBy === caller.userId) throw samePerson('Not by the person who asked for it');
+    if (p0.requestedBy === caller.userId && !isSuperAdmin(caller)) throw samePerson('Not by the person who asked for it');
     if (p0.approverRole === 'CATEGORY_MANAGER' && !(await caller.has('liquidation.approve_deep'))) throw new ForbiddenError('This programme needs the category manager (liquidation.approve_deep)');
     if (fromDateColumn(p0.endOn) < istToday()) throw conflict('PROGRAMME_EXPIRED', 'The programme end date has passed; the vendor must propose it again');
     const groups = groupsOf(p0);

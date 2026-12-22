@@ -516,6 +516,74 @@ export class FlocksService {
     return this.trendOf(flock, days);
   }
 
+  /** D-81 vet app: views of many flocks (any status). */
+  async viewsFor(ids: readonly string[]) {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return [];
+    const today = todayIst();
+    return (await this.repo.flocksByIds(unique)).map((f) => flockView(f, today));
+  }
+
+  /** D-81 vet app: active flocks of many farms (patients list). */
+  async activeViewsOfFarms(farmIds: readonly string[]) {
+    if (farmIds.length === 0) return [];
+    const today = todayIst();
+    return (await this.repo.activeOfFarms(farmIds)).map((f) => flockView(f, today));
+  }
+
+  /** D-81 vet app: active flocks of a farm, full view (patient record). */
+  async activeViewsOfFarm(farmId: string) {
+    const today = todayIst();
+    return (await this.repo.flocksOfFarm(farmId, 'ACTIVE')).map((f) => flockView(f, today));
+  }
+
+  /**
+   * D-81 vet app: the last `days` days of many flocks (oldest first) in two grouped reads. Birds at
+   * the start of a day = the count at its end − that day's ledger delta, walking back from the
+   * cached count (the ledger is the truth; the nightly reconcile keeps the cache equal to it).
+   */
+  async appTrends(ids: readonly string[], days: number) {
+    const out = new Map<string, { date: string; deaths: number; birds: number; eggs?: number }[]>();
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return out;
+    const today = todayIst();
+    const flocks = await this.repo.flocksByIds(unique);
+    if (flocks.length === 0) return out;
+    const ends = new Map(flocks.map((f) => [f.id, ageDay(f, today)]));
+    const from = [...ends.values()].reduce((a, b) => (a < b ? a : b));
+    const start = toDate(addDays(from, -(days - 1)));
+    const [ledger, eggs] = await Promise.all([
+      this.repo.ledgerOf(unique, start),
+      this.repo.productionOf(unique, start),
+    ]);
+    for (const f of flocks) {
+      const to = ends.get(f.id) ?? today;
+      const first = addDays(to, -(days - 1));
+      const placed = ymd(f.placedOn);
+      const mine = new Map(ledger.filter((l) => l.flockId === f.id).map((l) => [l.date, l]));
+      const eggsOn = new Map(
+        eggs.filter((e) => e.flockId === f.id).map((e) => [ymd(e.date), e.eggsCollected]),
+      );
+      let count = f.currentCount;
+      for (const l of mine.values()) if (l.date > to) count -= l.delta;
+      const rows: { date: string; deaths: number; birds: number; eggs?: number }[] = [];
+      for (let d = to; d >= first && d >= placed; d = addDays(d, -1)) {
+        const l = mine.get(d);
+        const birds = count - (l?.delta ?? 0);
+        const e = eggsOn.get(d);
+        rows.unshift({
+          date: d,
+          deaths: l?.deaths ?? 0,
+          birds,
+          ...(e === undefined ? {} : { eggs: e }),
+        });
+        count = birds;
+      }
+      out.set(f.id, rows);
+    }
+    return out;
+  }
+
   /** For other features: one flock's view (prescription flock snapshot, any status). */
   async viewFor(flockId: string) {
     const flock = await this.repo.flockById(flockId);

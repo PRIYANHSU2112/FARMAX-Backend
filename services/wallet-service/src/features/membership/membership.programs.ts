@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import type { StatsRange } from '@farmx/common/stats';
 import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import {
@@ -282,7 +283,7 @@ export class MembershipProgramsService {
   ): Promise<ProgramView> {
     const view = await this.deps.runInTransaction(async (tx) => {
       const p = await this.mustDraft(tx, id, undefined);
-      if (p.createdBy === actor.userId || p.updatedBy === actor.userId)
+      if (!isSuperAdmin(actor) && (p.createdBy === actor.userId || p.updatedBy === actor.userId))
         throw new ForbiddenError('A program must be published by someone other than its editors');
       const now = Date.now();
       const requested =

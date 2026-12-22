@@ -6,7 +6,7 @@ import { AUTH_TAG } from '../tokens/index.js';
 
 const userSummarySchema = Joi.object({
   id: Joi.string().guid(),
-  userType: Joi.string().valid('INTERNAL', 'CUSTOMER', 'VENDOR', 'LOGISTICS_PARTNER'),
+  userType: Joi.string().valid('INTERNAL', 'CUSTOMER', 'VENDOR', 'LOGISTICS_PARTNER', 'VET'),
   fullName: Joi.string().allow(''),
   roles: Joi.array().items(Joi.string().example('super_admin')),
   mustChangePassword: Joi.boolean().description('Force the change-password screen'),

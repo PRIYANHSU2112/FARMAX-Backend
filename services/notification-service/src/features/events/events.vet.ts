@@ -1,12 +1,16 @@
 import type {
   EventEnvelope,
+  VetApplicationDecidedV1,
+  VetApplicationSubmittedV1,
   VetChatMessageUnreadV1,
   VetConsultationReminderV1,
   VetConsultationStatusChangedV1,
   VetLabBookingStatusChangedV1,
   VetNotesReminderV1,
   VetPrescriptionIssuedV1,
+  VetRegistrationExpiringV1,
   VetRepeatCycleDueV1,
+  VetRtcSessionChangedV1,
   VetRxReminderV1,
 } from '@farmx/infra/events';
 
@@ -15,7 +19,8 @@ import type { Rule } from './events.rules.js';
 
 /**
  * vet-service events → notifications (D-63): ids, document numbers and statuses only, never clinical
- * text. Farmers get them in the customer app, vets in the staff console. WhatsApp reminders are
+ * text. Farmers get them in the customer app; vets in the FarmX Vet app (VET users, D-81) or the
+ * staff console (INTERNAL web vets), by the event's `recipientApp`. WhatsApp reminders are
  * Future (push / in-app now). Dedupe keys are business keys, so a redelivered event never notifies
  * twice; a consult that is booked again on another slot notifies again.
  */
@@ -25,14 +30,16 @@ interface Entity {
     | 'vet_prescription'
     | 'vet_conversation'
     | 'vet_repeat_plan'
-    | 'vet_lab_booking';
+    | 'vet_lab_booking'
+    | 'vet_application'
+    | 'vet_profile';
   id: string;
   data?: Record<string, string>;
 }
 
 const draft = (
   event: EventEnvelope,
-  app: 'CUSTOMER' | 'ADMIN',
+  app: 'CUSTOMER' | 'ADMIN' | 'VET',
   audience: NotificationDraft['audience'],
   entity: Entity,
   d: Pick<NotificationDraft, 'dedupeKey' | 'templateKey' | 'vars'> &
@@ -40,7 +47,7 @@ const draft = (
 ): NotificationDraft => ({
   source: 'event',
   sourceEventId: event.id,
-  category: app === 'CUSTOMER' ? 'ACCOUNT' : 'SYSTEM',
+  category: app === 'ADMIN' ? 'SYSTEM' : 'ACCOUNT',
   priority: 'NORMAL',
   channels: ['PUSH'],
   ...d,
@@ -52,6 +59,10 @@ const draft = (
 });
 
 const user = (id: string): NotificationDraft['audience'] => ({ kind: 'users', userIds: [id] });
+
+/** D-81: a vet's app (absent on older events = the web doctor panel). */
+const vetApp = (recipient: 'VET' | 'INTERNAL' | undefined) =>
+  recipient === 'VET' ? ('VET' as const) : ('ADMIN' as const);
 
 /** Consultation statuses the farmer hears about (the rest are visible in the app). */
 const CONSULT_TEMPLATES: Readonly<Record<string, { key: string; priority?: 'HIGH' }>> = {
@@ -127,7 +138,7 @@ export const VET_RULES: Readonly<Record<string, Rule>> = {
       return [
         draft(
           event,
-          d.role === 'VET' ? 'ADMIN' : 'CUSTOMER',
+          d.role === 'VET' ? vetApp(d.recipientApp) : 'CUSTOMER',
           user(d.userId),
           { type: 'vet_conversation', id: d.conversationId },
           {
@@ -158,7 +169,7 @@ export const VET_RULES: Readonly<Record<string, Rule>> = {
         ];
       if (d.vetUserId == null) return [];
       return [
-        draft(event, 'ADMIN', user(d.vetUserId), entity, {
+        draft(event, vetApp(d.recipientApp), user(d.vetUserId), entity, {
           dedupeKey: key,
           templateKey: 'vet.notes_reminder',
           vars: { hours: d.hoursSinceEnd },
@@ -243,6 +254,90 @@ export const VET_RULES: Readonly<Record<string, Rule>> = {
             templateKey: t.key,
             vars: { bookingNo: d.bookingNo },
             ...(t.priority === undefined ? {} : { priority: t.priority }),
+          },
+        ),
+      ];
+    },
+  },
+  /** D-81: the vet desk reviews new and resubmitted applications. */
+  'vet.application_submitted.v1': {
+    needsOrder: false,
+    build: (event) => {
+      const d = event.data as VetApplicationSubmittedV1;
+      return [
+        draft(
+          event,
+          'ADMIN',
+          { kind: 'permission', permission: 'vets.manage' },
+          { type: 'vet_application', id: d.applicationId },
+          {
+            dedupeKey: `vet.app_submitted:${event.id}`,
+            templateKey: 'vet.application_submitted',
+            vars: {},
+          },
+        ),
+      ];
+    },
+  },
+  /** D-81: the applicant hears in the app they applied from. */
+  'vet.application_decided.v1': {
+    needsOrder: false,
+    build: (event) => {
+      const d = event.data as VetApplicationDecidedV1;
+      return [
+        draft(
+          event,
+          d.source === 'VET_APP' ? 'VET' : 'CUSTOMER',
+          user(d.applicantUserId),
+          { type: 'vet_application', id: d.applicationId },
+          {
+            dedupeKey: `vet.app_decided:${d.applicationId}:${d.status}:${event.id}`,
+            templateKey: `vet.application_${d.status.toLowerCase()}`,
+            priority: 'HIGH',
+            vars: {},
+          },
+        ),
+      ];
+    },
+  },
+  /** D-81: 30 / 7 / 1 days before the council registration ends. */
+  'vet.registration_expiring.v1': {
+    needsOrder: false,
+    build: (event) => {
+      const d = event.data as VetRegistrationExpiringV1;
+      return [
+        draft(
+          event,
+          vetApp(d.recipientApp),
+          user(d.userId),
+          { type: 'vet_profile', id: d.vetId },
+          {
+            dedupeKey: `vet.reg_expiring:${d.vetId}:${d.validTill}:${String(d.daysLeft)}`,
+            templateKey: 'vet.registration_expiring',
+            priority: d.daysLeft <= 7 ? 'HIGH' : 'NORMAL',
+            vars: { daysLeft: d.daysLeft, validTill: d.validTill },
+          },
+        ),
+      ];
+    },
+  },
+  /** D-81 P4: the person who was called hears about a missed in-app call (other outcomes are in the chat). */
+  'vet.rtc_session_changed.v1': {
+    needsOrder: false,
+    build: (event) => {
+      const d = event.data as VetRtcSessionChangedV1;
+      if (d.status !== 'MISSED') return [];
+      return [
+        draft(
+          event,
+          d.calleeApp === 'CUSTOMER' ? 'CUSTOMER' : vetApp(d.calleeApp),
+          user(d.calleeUserId),
+          { type: 'vet_consultation', id: d.consultationId },
+          {
+            dedupeKey: `vet.call_missed:${d.sessionId}`,
+            templateKey: 'vet.call_missed',
+            priority: 'HIGH',
+            vars: { mode: d.mode === 'VIDEO' ? 'video' : 'voice' },
           },
         ),
       ];

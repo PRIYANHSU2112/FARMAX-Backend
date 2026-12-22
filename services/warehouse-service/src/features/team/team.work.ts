@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { AppError, ConflictError, ErrorCode, ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import { istDayStart } from '@farmx/common/stats';
 import type { Cradle } from '@fastify/awilix';
@@ -289,7 +290,7 @@ export class TeamWorkService {
         throw new ConflictError(`${t.taskNo} cannot move from ${t.status} to ${status}`, {
           details: { reason: 'INVALID_TRANSITION', from: t.status, to: status },
         });
-      if (status === 'DONE' && (!supervisor || t.assigneeId === caller.userId))
+      if (status === 'DONE' && (!supervisor || (t.assigneeId === caller.userId && !isSuperAdmin(caller))))
         throw new ForbiddenError('A supervisor other than the assignee closes the task');
     }
     if (fields.assigneeId !== undefined && fields.assigneeId !== null)

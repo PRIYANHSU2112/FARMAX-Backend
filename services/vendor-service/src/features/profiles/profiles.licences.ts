@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
@@ -157,7 +158,7 @@ export class LicencesService {
     const row = await this.deps.runInTransaction(async (tx) => {
       const cur = inStatus(atVersion(await this.repo.lockLicence(tx, id), body.expectedVersion, 'Licence'), ['PENDING_VERIFY']);
       if (cur.enteredBy === null) throw conflict('DETAILS_NEEDED', 'Type the licence number and dates from the document first');
-      if (cur.enteredBy === caller.userId) throw conflict('SOD_VIOLATION', 'You typed this licence; another person verifies it');
+      if (cur.enteredBy === caller.userId && !isSuperAdmin(caller)) throw conflict('SOD_VIOLATION', 'You typed this licence; another person verifies it');
       if (fromDateColumn(cur.expiresOn) < istDay()) throw conflict('EXPIRED', 'This licence has already expired');
       await this.repo.lock(tx, cur.vendorId);
       if (cur.renewsId !== null) {
@@ -176,7 +177,7 @@ export class LicencesService {
   async reject(caller: Caller, id: string, body: { expectedVersion: number; reason: string }) {
     const row = await this.deps.runInTransaction(async (tx) => {
       const cur = inStatus(atVersion(await this.repo.lockLicence(tx, id), body.expectedVersion, 'Licence'), ['PENDING_VERIFY']);
-      if (cur.enteredBy === caller.userId) throw conflict('SOD_VIOLATION', 'You typed this licence; another person decides it');
+      if (cur.enteredBy === caller.userId && !isSuperAdmin(caller)) throw conflict('SOD_VIOLATION', 'You typed this licence; another person decides it');
       const l = await this.repo.updateLicence(tx, id, { status: 'REJECTED', verifiedBy: caller.userId, verifiedAt: new Date(), decisionNote: body.reason });
       await this.deps.auditService.record(tx, actorOf(caller), { action: 'licence.rejected', targetType: 'licence', targetId: id, reason: body.reason });
       if (cur.source === 'VENDOR') await this.notice(tx, l, 'renewal_rejected', 'Licence renewal not accepted', body.reason, true);

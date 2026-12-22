@@ -220,11 +220,15 @@ export class UsersRepository {
   }
 
   /** Self sign-up through a verified OTP: ACTIVE customer with a verified phone. */
-  async createSelfCustomer(phone: string, now: Date): Promise<LoginUserRecord> {
+  async createSelfUser(
+    phone: string,
+    userType: 'CUSTOMER' | 'VET',
+    now: Date,
+  ): Promise<LoginUserRecord> {
     return withPrismaErrors(() =>
       this.db.user.create({
         data: {
-          userType: 'CUSTOMER',
+          userType,
           phone,
           phoneVerifiedAt: now,
           fullName: '',

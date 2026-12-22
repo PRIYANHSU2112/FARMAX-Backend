@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { ConflictError, ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import type { Paginated } from '@farmx/common/types';
 import type { Tx } from '@farmx/database';
@@ -246,7 +247,7 @@ export class PlacementsService {
   ): Promise<RateCardView> {
     const row = await this.runInTransaction(async (tx) => {
       const before = await this.loadPending(tx, id, input.expectedVersion);
-      if (before.proposedBy === actor.userId || before.updatedBy === actor.userId)
+      if (!isSuperAdmin(actor) && (before.proposedBy === actor.userId || before.updatedBy === actor.userId))
         throw new ForbiddenError('Someone who did not propose or edit this card must decide it', {
           details: { reason: 'SAME_PERSON' },
         });

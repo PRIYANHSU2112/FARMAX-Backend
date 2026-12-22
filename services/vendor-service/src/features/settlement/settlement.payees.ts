@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { NotFoundError } from '@farmx/common/errors';
 import { vendorKeys } from '@farmx/infra/redis';
 import type { Cradle } from '@fastify/awilix';
@@ -93,7 +94,7 @@ export class SettlementPayees {
   /** The full account for paying an APPROVED run; refused to its approvers; audited. */
   async forRun(c: Caller, runId: string) {
     const run = inStatus(found(await this.repo.run(runId), 'Settlement run'), ['APPROVED']);
-    if ([run.approvedBy, run.dualBy].includes(c.userId)) throw samePerson('An approver of this run cannot read the bank account');
+    if ([run.approvedBy, run.dualBy].includes(c.userId) && !isSuperAdmin(c)) throw samePerson('An approver of this run cannot read the bank account');
     const p = await this.repo.payee(run.vendorId);
     if (p === null) throw new NotFoundError('Payee');
     const accountNumber = this.deps.payeeCipher.decrypt(p.accountCipher, p.kid);

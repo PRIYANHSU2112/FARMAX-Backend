@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { type StatsRange, istRange } from '@farmx/common/stats';
 import { type ApprovalSla, approvalSla } from '@farmx/common/metrics';
 import { ConflictError, ForbiddenError, NotFoundError } from '@farmx/common/errors';
@@ -214,7 +215,7 @@ export class ReviewService {
     const found = await this.mustFind(caseId);
     if (found.status !== 'OPEN') throw new ConflictError('Case already resolved');
     const farm = await this.deps.farmsService.internalGet(found.farmId);
-    if (farm.createdByUserId === actor.userId || farm.owner.userId === actor.userId) {
+    if ((farm.createdByUserId === actor.userId && !isSuperAdmin(actor)) || farm.owner.userId === actor.userId) {
       throw new ForbiddenError('You cannot decide on a registration you created or own', {
         details: { reason: 'SOD_VIOLATION' },
       });

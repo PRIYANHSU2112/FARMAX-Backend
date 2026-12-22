@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import type { StatsRange } from '@farmx/common/stats';
 import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import {
@@ -989,7 +990,7 @@ export class StockService {
       throw new ConflictError('The adjustment is already decided', {
         details: { reason: 'ALREADY_DECIDED' },
       });
-    if (adj.requestedBy === caller.userId)
+    if (adj.requestedBy === caller.userId && !isSuperAdmin(caller))
       throw new ForbiddenError(
         'A second person must approve an adjustment (segregation of duties)',
       );
@@ -1399,7 +1400,7 @@ export class StockService {
       throw new ConflictError('The proposal is already decided', {
         details: { reason: 'ALREADY_DECIDED' },
       });
-    if (p.proposedBy === caller.userId)
+    if (p.proposedBy === caller.userId && !isSuperAdmin(caller))
       throw new ForbiddenError('Another person must decide a proposal (segregation of duties)');
     if (approve && p.action === 'ADD' && (d.permissionKey ?? null) === null)
       throw new ValidationError([

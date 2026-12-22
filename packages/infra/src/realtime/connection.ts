@@ -9,10 +9,27 @@ import type { RealtimePrincipal } from './tokens.js';
 export const userRoom = (userId: string): string => `user:${userId}`;
 
 /**
+ * What frame handlers and the hub use from a socket. Both transports implement it: the raw
+ * WebSocket `RealtimeConnection` and the Socket.IO client (`socketio.ts`), so one handler registry
+ * and one room index (the hub) serve both.
+ */
+export interface RealtimeClient {
+  readonly id: string;
+  readonly principal: RealtimePrincipal;
+  readonly rooms: ReadonlySet<string>;
+  hasTag(tag: string): boolean;
+  /** False when the per-socket room limit is reached. */
+  join(room: string): boolean;
+  leave(room: string): void;
+  push(type: string, data: unknown, room?: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+/**
  * One open socket. Handlers get this object; they never touch `ws` directly, so every frame goes
  * through the backpressure guard and the room index stays consistent.
  */
-export class RealtimeConnection {
+export class RealtimeConnection implements RealtimeClient {
   readonly id = randomUUID();
   readonly rooms = new Set<string>();
   readonly openedAt = Date.now();

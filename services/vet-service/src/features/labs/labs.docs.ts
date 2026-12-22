@@ -206,11 +206,20 @@ export const labsDocs = {
     tag: dTag,
     summary: 'Request lab tests for a patient',
     description:
-      'From an own consultation (patient window). Holds the pickup place; the farmer must approve within `labConsentHours` (always before the slot).',
+      'From an own consultation, or (D-81) with `farmId` instead from the patient record (patient window; exactly one of the two). Holds the pickup place; the farmer must approve within `labConsentHours` (always before the slot). Used by: Lab request → requestLab().',
     auth: AUTH_DOCTOR,
     permission: 'vets.consult',
     errors: [404, 409, 422],
     success: { status: 200, description: 'Booking', data: LabBookingSchema },
+  },
+  seen: {
+    tag: dTag,
+    summary: 'Mark a lab result as seen (vet app)',
+    description: "D-81. Used by: Labs → markLabSeen(). Idempotent; another vet's booking → 404.",
+    auth: AUTH_DOCTOR,
+    permission: 'vets.consult',
+    errors: [404],
+    success: { status: 200, description: 'Seen', data: Joi.object({ seen: Joi.boolean() }) },
   },
   doctorCatalog: {
     tag: dTag,

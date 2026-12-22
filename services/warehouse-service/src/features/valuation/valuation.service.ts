@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Cradle } from '@fastify/awilix';
 
@@ -255,7 +256,7 @@ export class ValuationService {
   async lock(caller: Caller, period: string, input: { expectedVersion: number }) {
     this.requireFinance(caller);
     await this.step(caller, period, input.expectedVersion, 'REVIEWED', 'valuation.locked', (p) => {
-      if (p.reviewedBy === caller.userId)
+      if (p.reviewedBy === caller.userId && !isSuperAdmin(caller))
         throw new ForbiddenError('Another person must lock the month you reviewed (segregation of duties)');
       return { status: 'LOCKED', lockedBy: caller.userId, lockedAt: new Date() };
     });

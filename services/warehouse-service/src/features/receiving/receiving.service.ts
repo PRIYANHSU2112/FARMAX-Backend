@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import {
   ConflictError,
   ForbiddenError,
@@ -1504,7 +1505,7 @@ export class ReceivingService {
       throw new ForbiddenError(`Approval needs ${permission}`, {
         details: { reason: 'TIER_PERMISSION', permission },
       });
-    if (r.grnSubmittedBy === caller.userId)
+    if (r.grnSubmittedBy === caller.userId && !isSuperAdmin(caller))
       throw new ForbiddenError('Another person must approve this (segregation of duties)', {
         details: { reason: 'SAME_PERSON' },
       });

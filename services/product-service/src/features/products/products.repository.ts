@@ -1123,6 +1123,28 @@ export class ProductsRepository {
   }
 
   /** Clinical facts of variants for vet-service prescriptions (D-63; internal API). */
+  /** D-81: live variants of published products that have actives (the vet medicine list). */
+  clinicalCatalogIds(after: string | undefined, take: number) {
+    return withPrismaErrors(() =>
+      this.db.productVariant.findMany({
+        where: {
+          isActive: true,
+          deletedAt: null,
+          ...(after === undefined ? {} : { id: { gt: after } }),
+          product: {
+            status: 'PUBLISHED',
+            isActive: true,
+            deletedAt: null,
+            ingredients: { some: {} },
+          },
+        },
+        orderBy: { id: 'asc' },
+        take,
+        select: { id: true },
+      }),
+    );
+  }
+
   clinicalFacts(ids: readonly string[]) {
     return withPrismaErrors(() =>
       this.db.productVariant.findMany({

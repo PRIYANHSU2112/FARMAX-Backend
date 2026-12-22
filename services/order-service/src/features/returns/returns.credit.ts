@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import type { Paginated } from '@farmx/common/types';
 import type { Tx } from '@farmx/database';
@@ -146,7 +147,7 @@ export class CreditNoteRequestsService {
       if (current === null) throw new NotFoundError('Credit-note request');
       if (current.status === 'APPROVED' && current.decidedBy === actor.userId) return;
       const c = await this.locked(tx, id, input.expectedVersion, ['PENDING_APPROVAL']);
-      if (c.makerId === actor.userId)
+      if (c.makerId === actor.userId && !isSuperAdmin(actor))
         throw new ForbiddenError('The person who raised it cannot approve it', {
           details: { reason: 'SOD_VIOLATION' },
         });
@@ -272,7 +273,7 @@ export class CreditNoteRequestsService {
         input.expectedVersion,
         to === 'REJECTED' ? ['PENDING_APPROVAL'] : ['DRAFT', 'PENDING_APPROVAL'],
       );
-      if (to === 'REJECTED' && c.makerId === actor.userId)
+      if (to === 'REJECTED' && c.makerId === actor.userId && !isSuperAdmin(actor))
         throw new ForbiddenError('The person who raised it cannot reject it; cancel it instead', {
           details: { reason: 'SOD_VIOLATION' },
         });

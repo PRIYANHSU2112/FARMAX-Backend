@@ -30,7 +30,8 @@ export class LegalRepository {
   constructor(private readonly deps: Pick<Cradle, 'db'>) {}
 
   /** The published version for the app, else the one for every app. */
-  async published(kind: LegalKind, app: App): Promise<LegalView | null> {
+  /** The app's published version, else the all-apps one (`app` null: the all-apps one only). */
+  async published(kind: LegalKind, app: App | null): Promise<LegalView | null> {
     const rows = await withPrismaErrors(() =>
       this.deps.db.legalDocument.findMany({
         where: { kind, status: 'PUBLISHED', OR: [{ app }, { app: null }] },

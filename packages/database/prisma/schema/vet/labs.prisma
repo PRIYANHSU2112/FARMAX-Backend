@@ -156,6 +156,8 @@ model LabBooking {
   testingAt         DateTime?
   resultReadyAt     DateTime?
   resultViewedAt    DateTime?
+  /// D-81: the requesting vet opened the result in the vet app.
+  vetSeenAt         DateTime?
   refundStatus      ConsultRefundStatus?
   refundAmount      Decimal?             @db.Decimal(14, 2)
   version           Int                  @default(0)
@@ -163,6 +165,8 @@ model LabBooking {
   updatedAt         DateTime             @default(now()) @updatedAt
 
   @@index([farmId, createdAt])
+  /// D-81 vet app lab list.
+  @@index([vetId, createdAt])
   @@index([status, paymentExpiresAt])
   @@index([status, consentExpiresAt])
   @@index([labId, status])

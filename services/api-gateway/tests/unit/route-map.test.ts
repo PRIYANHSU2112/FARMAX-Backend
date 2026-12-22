@@ -243,9 +243,15 @@ describe('route map', () => {
       },
       { prefix: '/v1/admin/vet', upstream: 'http://vet:3016', rewritePrefix: '/admin/vet' },
       {
-        prefix: '/v1/vet/chat',
+        prefix: '/v1/vet/socket.io',
         upstream: 'http://vet:3016',
-        rewritePrefix: '/vet/chat',
+        rewritePrefix: '/vet/socket.io',
+        websocket: true,
+      },
+      {
+        prefix: '/v1/vet/chat/ws',
+        upstream: 'http://vet:3016',
+        rewritePrefix: '/vet/chat/ws',
         websocket: true,
       },
       { prefix: '/v1/vet', upstream: 'http://vet:3016', rewritePrefix: '/vet' },
@@ -325,6 +331,14 @@ describe('route map', () => {
         ...(path === '/vendor-applications' ? { forwardPeer: true } : {}),
       })),
     ]);
+  });
+
+  it('sends only the vet sockets to VET_SOCKET_URL when the socket role is split (D-81)', () => {
+    const cfg = new Proxy({} as Parameters<typeof createRouteMap>[0], {
+      get: (_t, key) => (key === 'VET_SOCKET_URL' ? 'http://vet-socket:3016' : 'http://x'),
+    });
+    const socket = createRouteMap(cfg).filter((r) => r.upstream === 'http://vet-socket:3016');
+    expect(socket.map((r) => r.prefix)).toEqual(['/v1/vet/socket.io', '/v1/vet/chat/ws']);
   });
 
   it('recognises internal paths so the gateway can refuse them', () => {

@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import {
   AppError,
   ErrorCode,
@@ -229,7 +230,7 @@ export class DocumentsService {
 
   async approve(caller: Caller, id: string, expectedVersion: number) {
     const doc = await this.reviewable(caller, id);
-    if (doc.submittedBy === caller.userId)
+    if (doc.submittedBy === caller.userId && !isSuperAdmin(caller))
       throw new ForbiddenError('You uploaded this document; another reviewer must approve it', {
         details: { reason: 'SAME_PERSON' },
       });
@@ -483,7 +484,7 @@ export class DocumentsService {
       storedSha256: doc.storedSha256,
       submittedBy: doc.submittedBy,
       reviewedBy: doc.reviewedBy,
-      canReview: reviewer && doc.status === 'UNDER_REVIEW' && doc.submittedBy !== caller.userId,
+      canReview: reviewer && doc.status === 'UNDER_REVIEW' && (doc.submittedBy !== caller.userId || isSuperAdmin(caller)),
       fileUrl: urls[doc.mediaKey] ?? null,
     };
   }

@@ -65,6 +65,12 @@ export const instantSchema = {
 
 export const idSchema = idParams;
 
+/** D-81: a case file the vet adds (snapshot, photo, PDF). */
+export const caseFileSchema = {
+  ...idParams,
+  body: Joi.object({ receipt: RECEIPT.required() }),
+};
+
 export const myListSchema = {
   querystring: Joi.object({
     scope: Joi.string().valid('UPCOMING', 'PAST', 'ALL').default('ALL'),

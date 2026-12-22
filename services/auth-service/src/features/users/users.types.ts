@@ -1,6 +1,6 @@
 import type { CursorQuery } from '@farmx/common/types';
 
-export const USER_TYPES = ['INTERNAL', 'CUSTOMER', 'VENDOR', 'LOGISTICS_PARTNER'] as const;
+export const USER_TYPES = ['INTERNAL', 'CUSTOMER', 'VENDOR', 'LOGISTICS_PARTNER', 'VET'] as const;
 export type UserType = (typeof USER_TYPES)[number];
 
 export const USER_STATUSES = [

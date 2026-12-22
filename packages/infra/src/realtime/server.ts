@@ -7,20 +7,24 @@ import type { Redis } from 'ioredis';
 import { type RawData, WebSocketServer } from 'ws';
 
 import { hitRateLimit } from '../redis/rate-limit.js';
-import { RealtimeConnection, userRoom } from './connection.js';
+import { type RealtimeClient, RealtimeConnection, userRoom } from './connection.js';
 import type { RealtimeHub } from './hub.js';
 import { CloseCode, type ClientFrame, parseClientFrame } from './protocol.js';
 import type { ConnectTokens, RealtimePrincipal } from './tokens.js';
 
 /** One frame handler. `parse` validates `data` (throw an AppError to reject); `handle` replies. */
-export interface FrameHandler<T = unknown> {
+export interface FrameHandler<T = unknown, C extends RealtimeClient = RealtimeConnection> {
   parse?: (data: unknown) => T;
   /** May return a value or a promise of one (the ack payload). */
-  handle: (conn: RealtimeConnection, data: T) => unknown;
+  handle: (conn: C, data: T) => unknown;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- a registry mixes payload types
-export type FrameHandlers = Record<string, FrameHandler<any>>;
+/** A handler registry. Typed with `RealtimeClient`, it serves both transports. */
+export type FrameHandlers<C extends RealtimeClient = RealtimeConnection> = Record<
+  string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- a registry mixes payload types
+  FrameHandler<any, C>
+>;
 
 export interface RealtimeLimits {
   /** Max bytes of one inbound frame (ws closes with 1009 above it). Default 16 KiB. */
@@ -42,14 +46,14 @@ export interface RealtimeLimits {
   revalidateMs: number;
 }
 
-export interface RealtimeServerOptions {
+export interface RealtimeServerOptions<C extends RealtimeClient = RealtimeConnection> {
   /** Exact request path, e.g. `/support/chat/ws`. */
   path: string;
   logger: Logger;
   redis: () => Redis;
   hub: RealtimeHub;
   tokens: ConnectTokens;
-  handlers: FrameHandlers;
+  handlers: FrameHandlers<C>;
   /**
    * Allowed `Origin` values. A request WITHOUT an Origin (native apps) is accepted (the token
    * authenticates it); a browser Origin must be listed. `*` accepts any origin (local dev only).
@@ -59,12 +63,12 @@ export interface RealtimeServerOptions {
   keys: { connections: (userId: string) => string; rateLimit: (userId: string) => string };
   /** Re-checked every `revalidateMs`: false closes the socket with 4001 (revoked, suspended …). */
   revalidate?: (principal: RealtimePrincipal) => Promise<boolean>;
-  onConnect?: (conn: RealtimeConnection) => void;
-  onDisconnect?: (conn: RealtimeConnection) => void;
+  onConnect?: (conn: C) => void;
+  onDisconnect?: (conn: C) => void;
   limits?: Partial<RealtimeLimits>;
 }
 
-const DEFAULT_LIMITS: RealtimeLimits = {
+export const DEFAULT_LIMITS: RealtimeLimits = {
   maxPayloadBytes: 16 * 1024,
   maxConnectionsPerUser: 5,
   maxRoomsPerConnection: 21,
@@ -77,7 +81,7 @@ const DEFAULT_LIMITS: RealtimeLimits = {
 };
 
 /** Counter TTL: refreshed by every heartbeat, so a crashed replica's counts fade out. */
-const CONN_COUNT_TTL_SECONDS = 120;
+export const CONN_COUNT_TTL_SECONDS = 120;
 
 /**
  * THE WebSocket server of a FarmX service: every socket concern lives here, services only plug in

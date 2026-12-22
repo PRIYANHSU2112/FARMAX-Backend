@@ -4,7 +4,7 @@ import { INTERNAL_TOKEN_HEADER } from '@farmx/common/middleware';
 
 import type { NotificationConfig } from '../config/index.js';
 
-export type DirectoryUserType = 'INTERNAL' | 'CUSTOMER' | 'VENDOR' | 'LOGISTICS_PARTNER';
+export type DirectoryUserType = 'INTERNAL' | 'CUSTOMER' | 'VENDOR' | 'LOGISTICS_PARTNER' | 'VET';
 
 /** auth-service `/internal/users/:id/contact` (no credentials, ever). */
 export interface UserContact {

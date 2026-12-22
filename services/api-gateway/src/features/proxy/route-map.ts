@@ -236,13 +236,15 @@ export const createRouteMap = (config: ServiceUrls): ProxyRoute[] => [
   },
   // vet-service (D-63): /vet = farmer app + /vet/doctor (vets), /admin/vet = admin panel.
   { prefix: '/v1/admin/vet', upstream: config.VET_SERVICE_URL, rewritePrefix: '/admin/vet' },
-  // The vet chat socket (/v1/vet/chat/ws) is the second WebSocket-enabled proxy.
-  {
-    prefix: '/v1/vet/chat',
-    upstream: config.VET_SERVICE_URL,
-    rewritePrefix: '/vet/chat',
+  // D-81: the vet sockets go to the socket role (VET_SOCKET_URL, default VET_SERVICE_URL): Socket.IO
+  // for both apps and the legacy chat WS until the farmer app moves. HTTP (connect-token) stays on
+  // /v1/vet below.
+  ...(['/vet/socket.io', '/vet/chat/ws'] as const).map((path) => ({
+    prefix: '/v1' + path,
+    upstream: config.VET_SOCKET_URL ?? config.VET_SERVICE_URL,
+    rewritePrefix: path,
     websocket: true,
-  },
+  })),
   { prefix: '/v1/vet', upstream: config.VET_SERVICE_URL, rewritePrefix: '/vet' },
   {
     prefix: '/v1/vet-service/health',

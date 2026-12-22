@@ -1060,6 +1060,38 @@ export class PrescriptionsService {
   }
 
   /** The Rx rows of these ids (dispensing views, reminders). */
+  /**
+   * D-81 vet app: a vet's prescriptions (drafts included, newest first) with items, flocks and
+   * outcomes, or the given ids of this vet only.
+   */
+  async appBundle(
+    vetId: string,
+    q: { take: number; ids?: readonly string[]; status?: 'DRAFT'; farmId?: string },
+  ) {
+    const rows =
+      q.ids === undefined
+        ? await this.repo.appList({
+            vetId,
+            take: q.take,
+            ...(q.status === undefined ? {} : { status: q.status }),
+            ...(q.farmId === undefined ? {} : { farmId: q.farmId }),
+          })
+        : (await this.repo.byIds(q.ids)).filter((r) => r.vetId === vetId);
+    const ids = rows.map((r) => r.id);
+    if (ids.length === 0) return { rows, items: [], flocks: [], outcomes: [] };
+    const [items, flocks, outcomes] = await Promise.all([
+      this.repo.itemsOf(ids),
+      this.repo.flocksOf(ids),
+      this.repo.outcomesOf(ids),
+    ]);
+    return { rows, items, flocks, outcomes };
+  }
+
+  /** D-81 vet app analytics: a vet's prescriptions issued from `from` (drafts never count). */
+  async issuedOfVet(vetId: string, from: Date) {
+    return await this.repo.issuedOfVet(vetId, from);
+  }
+
   async rxById(id: string, tx?: Tx): Promise<RxRow | null> {
     return this.repo.byId(id, tx);
   }

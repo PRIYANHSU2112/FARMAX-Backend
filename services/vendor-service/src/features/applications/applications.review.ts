@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
@@ -20,7 +21,7 @@ export interface KycInput {
 }
 
 const sod = (caller: Caller, app: ApplicationRow) => {
-  if (kycActors(app).includes(caller.userId))
+  if (kycActors(app).includes(caller.userId) && !isSuperAdmin(caller))
     throw conflict('SOD_VIOLATION', 'You typed or verified the KYC of this application; another person must decide it');
 };
 
@@ -133,7 +134,7 @@ export class ApplicationsReview {
   async enterKyc(caller: Caller, id: string, body: KycInput) {
     await this.deps.runInTransaction(async (tx) => {
       const app = await this.locked(tx, id, body.expectedVersion, ['IN_REVIEW']);
-      if (app.decidedBy === caller.userId) throw conflict('SOD_VIOLATION', 'You decided this application before; another person types the KYC');
+      if (app.decidedBy === caller.userId && !isSuperAdmin(caller)) throw conflict('SOD_VIOLATION', 'You decided this application before; another person types the KYC');
       const data = {
         legalName: body.legalName.trim(),
         pan: body.pan.toUpperCase(),
@@ -208,7 +209,7 @@ export class ApplicationsReview {
       await this.locked(tx, id, null, ['IN_REVIEW']);
       const check = found(await this.repo.registryCheck(checkId, tx), 'Registry check');
       if (check.applicationId !== id) throw conflict('BAD_STATUS', 'This check belongs to another application');
-      if (check.enteredBy === caller.userId) throw conflict('SOD_VIOLATION', 'You recorded this check; another person signs it off');
+      if (check.enteredBy === caller.userId && !isSuperAdmin(caller)) throw conflict('SOD_VIOLATION', 'You recorded this check; another person signs it off');
       if (!(await this.repo.signOffRegistryCheck(tx, checkId, caller.userId))) throw conflict('BAD_STATUS', 'Already signed off');
       await this.deps.auditService.record(tx, actorOf(caller), { action: 'application.registry_signed_off', targetType: 'application', targetId: id, after: { checkId }, reason });
     });
@@ -310,7 +311,7 @@ export class ApplicationsReview {
     const keys = await this.deps.runInTransaction(async (tx) => {
       const app = await this.locked(tx, id, body.expectedVersion, ['DRAFT', 'ABANDONED', 'SUBMITTED', 'IN_REVIEW', 'RETURNED', 'REJECTED']);
       if (app.erasureRequestedBy === null) throw conflict('NOT_READY', 'Record the written erasure request first');
-      if (app.erasureRequestedBy === caller.userId) throw conflict('SOD_VIOLATION', 'You recorded the request; another person erases');
+      if (app.erasureRequestedBy === caller.userId && !isSuperAdmin(caller)) throw conflict('SOD_VIOLATION', 'You recorded the request; another person erases');
       const fileKeys = await this.repo.eraseDocuments(tx, app.id);
       await this.repo.erase(tx, app.id, {
         status: app.status === 'REJECTED' || app.status === 'DRAFT' || app.status === 'ABANDONED' ? app.status : 'REJECTED',

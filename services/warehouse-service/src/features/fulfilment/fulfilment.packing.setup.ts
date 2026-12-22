@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import {
   AppError,
   ConflictError,
@@ -651,7 +652,7 @@ export class FulfilmentPackingSetup {
         throw new ConflictError(`The request is ${r.status}`, {
           details: { reason: 'INVALID_STATE' },
         });
-      if (supervise && r.requestedBy === caller.userId)
+      if (supervise && r.requestedBy === caller.userId && !isSuperAdmin(caller))
         throw new ConflictError('Another supervisor must decide your request', {
           details: { reason: 'SAME_USER' },
         });

@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import type { StatsRange } from '@farmx/common/stats';
 import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import { ForbiddenError, NotFoundError } from '@farmx/common/errors';
@@ -746,7 +747,7 @@ export class FloorPutaway {
     if (a0 === null || !caller.access.can('inventory.view', a0.warehouseId))
       throw new NotFoundError('Approval');
     caller.access.require('putaway.approve', a0.warehouseId);
-    if (a0.requestedBy === caller.userId)
+    if (a0.requestedBy === caller.userId && !isSuperAdmin(caller))
       throw new ForbiddenError('The requester cannot decide their own override', {
         details: { reason: 'SOD_VIOLATION' },
       });

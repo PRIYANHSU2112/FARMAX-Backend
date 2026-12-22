@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { ConflictError, NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Cradle } from '@fastify/awilix';
 
@@ -271,7 +272,7 @@ export class AccountingService {
     if (!from.includes(r.status as InvoiceStatus))
       throw conflict('INVALID_STATE', `The invoice is ${r.status}`);
     // Segregation of duties: finance never decides on an invoice it captured.
-    if (r.capturedBy === caller.userId)
+    if (r.capturedBy === caller.userId && !isSuperAdmin(caller))
       throw new ConflictError('Someone else decides on an invoice you captured', { details: { reason: 'SAME_USER' } });
     const now = new Date();
     const s = step(r, now);

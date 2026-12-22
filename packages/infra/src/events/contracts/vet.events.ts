@@ -20,6 +20,10 @@ export const VET_EVENTS = {
   rxReminder: 'vet.rx_reminder.v1',
   repeatCycleDue: 'vet.repeat_cycle_due.v1',
   labBookingStatusChanged: 'vet.lab_booking_status_changed.v1',
+  applicationSubmitted: 'vet.application_submitted.v1',
+  applicationDecided: 'vet.application_decided.v1',
+  registrationExpiring: 'vet.registration_expiring.v1',
+  rtcSessionChanged: 'vet.rtc_session_changed.v1',
 } as const;
 
 export type VetEventType = (typeof VET_EVENTS)[keyof typeof VET_EVENTS];
@@ -76,6 +80,8 @@ export interface VetChatMessageUnreadV1 {
   role: 'FARMER' | 'VET';
   unread: number;
   lastSeq: number;
+  /** D-81, VET role only: VET = FarmX Vet app, INTERNAL = web doctor panel. Absent = INTERNAL. */
+  recipientApp?: 'VET' | 'INTERNAL';
 }
 
 /** The vet has not finalized consultation notes (12 h / 20 h reminders; 24 h = overdue, admin). */
@@ -84,6 +90,8 @@ export interface VetNotesReminderV1 {
   vetId: string;
   /** The vet's staff user (null = not linked). Absent on events published before 2026-11-29. */
   vetUserId?: string | null;
+  /** D-81: which app gets the vet reminder (absent = INTERNAL, the web doctor panel). */
+  recipientApp?: 'VET' | 'INTERNAL';
   stage: number;
   overdue: boolean;
   hoursSinceEnd: number;
@@ -137,6 +145,57 @@ export interface VetLabBookingStatusChangedV1 {
   by: 'FARMER' | 'STAFF' | 'SYSTEM';
 }
 
+/** D-81: a vet application was submitted or resubmitted (staff review queue alert). */
+export interface VetApplicationSubmittedV1 {
+  applicationId: string;
+  applicantUserId: string;
+  source: 'FARMER_APP' | 'VET_APP';
+  /** true = a resubmit after NEEDS_CHANGES. */
+  resubmitted: boolean;
+}
+
+/**
+ * D-81: staff answered an application (push to the applicant's app). APPROVED carries the vet
+ * profile; NEEDS_CHANGES / REJECTED notes stay in vet-service (free text never travels).
+ */
+export interface VetApplicationDecidedV1 {
+  applicationId: string;
+  applicantUserId: string;
+  source: 'FARMER_APP' | 'VET_APP';
+  status: 'APPROVED' | 'REJECTED' | 'NEEDS_CHANGES';
+  vetId: string | null;
+}
+
+/** D-81: a vet's council registration ends in `daysLeft` days (30, 7, 1); push to the vet. */
+export interface VetRegistrationExpiringV1 {
+  vetId: string;
+  userId: string;
+  /** Which app gets the push: VET = FarmX Vet app, INTERNAL = web doctor panel (ADMIN app). */
+  recipientApp: 'VET' | 'INTERNAL';
+  validTill: string;
+  daysLeft: number;
+}
+
+/**
+ * D-81 P4: an in-app call ended (ENDED, MISSED, DECLINED, BUSY, CANCELLED, FAILED). Notification
+ * rules tell the callee about a MISSED call; `calleeApp` picks the app (VET, INTERNAL = web doctor
+ * panel, CUSTOMER = farmer app).
+ */
+export interface VetRtcSessionChangedV1 {
+  sessionId: string;
+  consultationId: string;
+  farmId: string;
+  vetId: string | null;
+  mode: 'VOICE' | 'VIDEO';
+  status: 'ENDED' | 'MISSED' | 'DECLINED' | 'BUSY' | 'CANCELLED' | 'FAILED';
+  callerUserId: string;
+  callerRole: 'FARMER' | 'VET';
+  calleeUserId: string;
+  calleeApp: 'VET' | 'INTERNAL' | 'CUSTOMER';
+  connectedSec: number;
+  endedAt: string;
+}
+
 export interface VetEventMap {
   'vet.refund_requested.v1': VetRefundRequestedV1;
   'vet.consultation_status_changed.v1': VetConsultationStatusChangedV1;
@@ -147,6 +206,10 @@ export interface VetEventMap {
   'vet.rx_reminder.v1': VetRxReminderV1;
   'vet.repeat_cycle_due.v1': VetRepeatCycleDueV1;
   'vet.lab_booking_status_changed.v1': VetLabBookingStatusChangedV1;
+  'vet.application_submitted.v1': VetApplicationSubmittedV1;
+  'vet.application_decided.v1': VetApplicationDecidedV1;
+  'vet.registration_expiring.v1': VetRegistrationExpiringV1;
+  'vet.rtc_session_changed.v1': VetRtcSessionChangedV1;
 }
 
 export type VetEvent<T extends VetEventType = VetEventType> = EventEnvelope<T, VetEventMap[T]>;

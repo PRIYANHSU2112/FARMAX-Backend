@@ -1,45 +1,115 @@
-// vet-service (D-63) feature "applications": freelance vets apply (signed in), staff approve
-// (creates the vet profile, approver ≠ applicant) or reject. SUBMITTED → APPROVED | REJECTED.
+// vet-service (D-63) feature "applications": vet onboarding.
+// D-81: VET app users apply (FarmX Vet app): a DRAFT saved step by step, then submitted; staff
+// claim, request changes, approve (creates the vet profile, approver ≠ applicant) or reject.
+// The farmer-app route is retired (410).
+// DRAFT → SUBMITTED → UNDER_REVIEW → NEEDS_CHANGES → SUBMITTED …; → APPROVED | REJECTED | WITHDRAWN.
+// Invites link a vet profile to the VET account that signs in with the invited phone.
 
 enum VetApplicationStatus {
   SUBMITTED
   APPROVED
   REJECTED
+  UNDER_REVIEW
+  NEEDS_CHANGES
+  WITHDRAWN
+  DRAFT
+}
+
+/// Where the application was sent from. FARMER_APP = legacy D-63 route (applicant is a CUSTOMER).
+enum VetApplicationSource {
+  FARMER_APP
+  VET_APP
+}
+
+enum VetInviteStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+  EXPIRED
 }
 
 model VetApplication {
-  id                    String               @id @default(uuid(7)) @db.Uuid
-  applicantUserId       String               @db.Uuid
+  id                     String               @id @default(uuid(7)) @db.Uuid
+  applicantUserId        String               @db.Uuid
+  source                 VetApplicationSource
   /// Verified phone of the applicant, copied from auth (never typed by the client).
-  phone                 String               @db.VarChar(20)
-  name                  String               @db.VarChar(80)
-  email                 String?              @db.VarChar(254)
-  degrees               String[]
-  title                 String?              @db.VarChar(80)
-  about                 String?              @db.VarChar(1000)
-  specialities          String[]
-  languages             String[]
-  territoryCodes        String[]
-  modes                 ConsultMode[]
-  practiceSince         Int?                 @db.SmallInt
-  clinicName            String?              @db.VarChar(120)
-  clinicAddress         String?              @db.VarChar(300)
-  registrationNo        String               @db.VarChar(40)
-  council               String               @db.VarChar(80)
-  registrationValidTill DateTime             @db.Date
-  /// [{ type, title, key, mime, size }]: private media keys from verified upload receipts.
-  documents             Json
-  status                VetApplicationStatus @default(SUBMITTED)
-  decidedBy             String?              @db.Uuid
-  decidedAt             DateTime?
-  rejectReason          String?              @db.VarChar(500)
-  vetId                 String?              @db.Uuid
-  version               Int                  @default(0)
-  createdAt             DateTime             @default(now())
-  updatedAt             DateTime             @default(now()) @updatedAt
+  phone                  String               @db.VarChar(20)
+  name                   String               @db.VarChar(80)
+  email                  String?              @db.VarChar(254)
+  /// D-81: public profile photo URL (media upload without a private purpose); copied to the vet on approval.
+  photoUrl               String?              @db.VarChar(500)
+  degrees                String[]
+  title                  String?              @db.VarChar(80)
+  about                  String?              @db.VarChar(1000)
+  specialities           String[]
+  languages              String[]
+  territoryCodes         String[]
+  /// Free-text service areas from the vet app; staff set territories / radius on approval.
+  serviceAreaNote        String?              @db.VarChar(300)
+  modes                  ConsultMode[]
+  practiceSince          Int?                 @db.SmallInt
+  clinicName             String?              @db.VarChar(120)
+  clinicAddress          String?              @db.VarChar(300)
+  /// Registration: may be empty only in a DRAFT (CHECK).
+  registrationNo         String?              @db.VarChar(40)
+  council                String?              @db.VarChar(80)
+  registrationValidTill  DateTime?            @db.Date
+  /// [{ id, type, title, key, mime, size }]: private media keys from verified upload receipts.
+  documents              Json                 @default("[]")
+  /// Declarations shown (setting applicantDeclarations.version) and accepted on submit; required
+  /// once a VET_APP application leaves DRAFT (CHECK).
+  declarationsVersion    String?              @db.VarChar(20)
+  declarationsAcceptedAt DateTime?
+  /// Wizard step the applicant reached (DRAFT resume in the app).
+  currentStep            Int?                 @db.SmallInt
+  status                 VetApplicationStatus @default(SUBMITTED)
+  /// Last (re)submit: the review clock starts here.
+  submittedAt            DateTime?
+  /// Staff member who claimed it (UNDER_REVIEW, CHECK).
+  reviewerId             String?              @db.Uuid
+  claimedAt              DateTime?
+  /// What the applicant must change (NEEDS_CHANGES, CHECK); kept after the resubmit.
+  changesNote            String?              @db.VarChar(1000)
+  changesRequestedAt     DateTime?
+  withdrawnAt            DateTime?
+  decidedBy              String?              @db.Uuid
+  decidedAt              DateTime?
+  rejectReason           String?              @db.VarChar(500)
+  vetId                  String?              @db.Uuid
+  version                Int                  @default(0)
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @default(now()) @updatedAt
 
-  // Partial uniques (one SUBMITTED per applicant and per phone): raw SQL in the migration.
+  // Partial uniques (one open application per applicant and per phone; open = DRAFT, SUBMITTED,
+  // UNDER_REVIEW, NEEDS_CHANGES): raw SQL in the migrations.
   @@index([status, createdAt])
   @@index([applicantUserId, createdAt])
   @@map("vet_applications")
+}
+
+/// D-81: a vet profile waiting for the VET account that signs in with this phone (approval of a
+/// farmer-app application, a new number, or staff inviting an existing profile). Single use;
+/// accepted by that signed-in account only. PENDING → ACCEPTED | REVOKED | EXPIRED.
+model VetInvite {
+  id         String          @id @default(uuid(7)) @db.Uuid
+  vetId      String          @db.Uuid
+  /// E.164, stored in clear like applications (needed to resend); shown masked to staff.
+  phone      String          @db.VarChar(20)
+  status     VetInviteStatus @default(PENDING)
+  expiresAt  DateTime
+  sentCount  Int             @default(1)
+  lastSentAt DateTime        @default(now())
+  createdBy  String          @db.Uuid
+  acceptedBy String?         @db.Uuid
+  acceptedAt DateTime?
+  revokedBy  String?         @db.Uuid
+  revokedAt  DateTime?
+  version    Int             @default(0)
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @default(now()) @updatedAt
+
+  // Partial uniques (one PENDING per phone and per vet): raw SQL in the migration.
+  @@index([vetId, createdAt])
+  @@index([status, expiresAt])
+  @@map("vet_invites")
 }

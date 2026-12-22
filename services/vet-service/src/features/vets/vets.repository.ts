@@ -17,7 +17,7 @@ export class VetsRepository {
 
   /**
    * Admin list (newest first, keyset on id). `nodeIds` = the warehouses a scoped caller covers
-   * (only WAREHOUSE vets there); undefined = GLOBAL (every vet).
+   * (only FARMX vets there); undefined = GLOBAL (every vet).
    */
   list(q: {
     status?: VetStatus;
@@ -40,7 +40,7 @@ export class VetsRepository {
               { registrationNo: { contains: q.q, mode: 'insensitive' } },
             ],
           }),
-      ...(q.nodeIds === undefined ? {} : { kind: 'WAREHOUSE', nodeId: { in: [...q.nodeIds] } }),
+      ...(q.nodeIds === undefined ? {} : { kind: 'FARMX', nodeId: { in: [...q.nodeIds] } }),
     };
     return this.deps.db.vet.findMany({
       where,
@@ -53,7 +53,7 @@ export class VetsRepository {
   /** Vets per status and kind + not verified yet (`nodeIds` as in {@link list}). */
   async stats(nodeIds?: readonly string[]) {
     const where: Prisma.VetWhereInput =
-      nodeIds === undefined ? {} : { kind: 'WAREHOUSE', nodeId: { in: [...nodeIds] } };
+      nodeIds === undefined ? {} : { kind: 'FARMX', nodeId: { in: [...nodeIds] } };
     const [rows, unverified] = await Promise.all([
       this.deps.db.vet.groupBy({ by: ['status', 'kind'], where, _count: { _all: true } }),
       this.deps.db.vet.count({ where: { ...where, registrationVerifiedAt: null } }),
@@ -72,6 +72,9 @@ export class VetsRepository {
         userId: { not: null },
         registrationVerifiedAt: { not: null },
         registrationValidTill: { gte: today },
+        // D-81: the linked account is not ACTIVE in auth, or staff paused its app access.
+        accountHold: null,
+        appAccessSuspendedAt: null,
       },
       orderBy: { id: 'asc' },
     });
@@ -148,9 +151,12 @@ export class VetsRepository {
         nodeId: string | null;
         userId: string | null;
         version: number;
+        /** D-81: account not ACTIVE in auth, or app access paused: farmers cannot book. */
+        held: boolean;
       }[]
     >`
-      SELECT "id", "status", "modes"::text[] AS "modes", "nodeId", "userId", "version"
+      SELECT "id", "status", "modes"::text[] AS "modes", "nodeId", "userId", "version",
+             ("accountHold" IS NOT NULL OR "appAccessSuspendedAt" IS NOT NULL) AS "held"
       FROM "vets" WHERE "id" = ${id}::uuid FOR KEY SHARE`;
     return rows[0] ?? null;
   }
@@ -184,7 +190,7 @@ export class VetsRepository {
   /** Vets of these warehouses (a scoped staff caller's consultations). */
   idsOfNodes(nodeIds: readonly string[]) {
     return this.deps.db.vet.findMany({
-      where: { kind: 'WAREHOUSE', nodeId: { in: [...nodeIds] } },
+      where: { kind: 'FARMX', nodeId: { in: [...nodeIds] } },
       select: { id: true },
     });
   }
@@ -200,6 +206,7 @@ export class VetsRepository {
         degrees: true,
         title: true,
         userId: true,
+        linkedUserType: true,
         ratingSum: true,
         ratingCount: true,
       },
@@ -240,6 +247,151 @@ export class VetsRepository {
   }
 
   // ── documents ──
+
+  // ── D-81: linked account, app access, account hold, renewal, reminders ──
+
+  /** Link an account (unique userId: an account already linked elsewhere → unique violation). */
+  async linkAccount(
+    tx: Tx,
+    id: string,
+    userId: string,
+    linkedUserType: 'VET' | 'INTERNAL',
+  ): Promise<void> {
+    await tx.vet.update({
+      where: { id },
+      data: { userId, linkedUserType, accountHold: null, version: { increment: 1 } },
+    });
+  }
+
+  /** Pause / resume the linked account's doctor access (conditional on the current state). */
+  async setAppAccess(tx: Tx, id: string, by: string | null): Promise<boolean> {
+    const n = await tx.vet.updateMany({
+      where: { id, appAccessSuspendedAt: by === null ? { not: null } : null },
+      data:
+        by === null
+          ? { appAccessSuspendedAt: null, appAccessSuspendedBy: null, version: { increment: 1 } }
+          : {
+              appAccessSuspendedAt: new Date(),
+              appAccessSuspendedBy: by,
+              version: { increment: 1 },
+            },
+    });
+    return n.count === 1;
+  }
+
+  /** The vet linked to an account, locked (account events run inside the inbox transaction). */
+  async byUserIdForUpdate(tx: Tx, userId: string) {
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "vets" WHERE "userId" = ${userId}::uuid FOR UPDATE`;
+    const id = rows[0]?.id;
+    return id === undefined ? null : tx.vet.findUnique({ where: { id } });
+  }
+
+  async setAccountHold(tx: Tx, id: string, accountHold: string | null): Promise<void> {
+    await tx.vet.update({ where: { id }, data: { accountHold, version: { increment: 1 } } });
+  }
+
+  /**
+   * Deleted account (DPDP): drop the photo, bio and clinic address, unlink the account, and
+   * keep name + registration (signed prescriptions and notes are legal records).
+   */
+  async anonymize(tx: Tx, id: string): Promise<void> {
+    await tx.vet.update({
+      where: { id },
+      data: {
+        userId: null,
+        linkedUserType: null,
+        accountHold: null,
+        appAccessSuspendedAt: null,
+        appAccessSuspendedBy: null,
+        photoUrl: null,
+        about: null,
+        clinicAddress: null,
+        renewalValidTill: null,
+        renewalDocumentId: null,
+        renewalRequestedAt: null,
+        version: { increment: 1 },
+      },
+    });
+    await tx.vetDocument.updateMany({ where: { vetId: id }, data: { isPublic: false } });
+  }
+
+  async setRenewal(
+    tx: Tx,
+    id: string,
+    renewal: { validTill: Date; documentId: string } | null,
+  ): Promise<void> {
+    await tx.vet.update({
+      where: { id },
+      data:
+        renewal === null
+          ? { renewalValidTill: null, renewalDocumentId: null, renewalRequestedAt: null }
+          : {
+              renewalValidTill: renewal.validTill,
+              renewalDocumentId: renewal.documentId,
+              renewalRequestedAt: new Date(),
+            },
+    });
+  }
+
+  /**
+   * A verified renewal becomes the registration (the vet sent it, staff checked it), once: the
+   * row must still carry this renewal.
+   */
+  async applyRenewal(
+    tx: Tx,
+    id: string,
+    renewal: { validTill: Date; documentId: string },
+    by: string,
+    vetUserId: string,
+  ): Promise<boolean> {
+    const n = await tx.vet.updateMany({
+      where: { id, renewalValidTill: renewal.validTill, renewalDocumentId: renewal.documentId },
+      data: {
+        registrationValidTill: renewal.validTill,
+        registrationUpdatedBy: vetUserId,
+        registrationVerifiedAt: new Date(),
+        registrationVerifiedBy: by,
+        registrationReminderStage: 0,
+        renewalValidTill: null,
+        renewalDocumentId: null,
+        renewalRequestedAt: null,
+        version: { increment: 1 },
+      },
+    });
+    return n.count === 1;
+  }
+
+  /** Linked ACTIVE / ON_LEAVE vets whose registration ends within 30 days (reminder job). */
+  remindable(today: Date, until: Date) {
+    return this.deps.db.vet.findMany({
+      where: {
+        status: { in: ['ACTIVE', 'ON_LEAVE'] },
+        userId: { not: null },
+        registrationValidTill: { gte: today, lte: until },
+        registrationReminderStage: { lt: 3 },
+      },
+      select: {
+        id: true,
+        userId: true,
+        linkedUserType: true,
+        registrationValidTill: true,
+        registrationReminderStage: true,
+      },
+      orderBy: { id: 'asc' },
+      // More than 1000 due in one run: the rest go out on the next daily run (stage-based).
+      take: 1000,
+    });
+  }
+
+  /** Move the reminder stage forward only (a parallel run sends nothing twice). */
+  async advanceReminder(tx: Tx, id: string, from: number, to: number): Promise<boolean> {
+    const n = await tx.vet.updateMany({
+      where: { id, registrationReminderStage: from },
+      data: { registrationReminderStage: to },
+    });
+    return n.count === 1;
+  }
 
   documents(vetId: string, onlyPublic: boolean) {
     return this.deps.db.vetDocument.findMany({

@@ -58,6 +58,14 @@ const USERS: Record<
       warehouses: {},
     },
   },
+  // The same person as u-global, but the token carries super_admin (maker = checker allowed).
+  'u-global-sa': {
+    user: { ...user('01900000-0000-7000-8000-0000000000b9', 'INTERNAL'), roles: ['super_admin'] },
+    grants: {
+      permissions: ['drivers.view', 'drivers.documents_review', 'logistics.settings_manage'],
+      warehouses: {},
+    },
+  },
 };
 const tokenOf = (id: string) => Object.entries(USERS).find(([, u]) => u.user.id === id)?.[0];
 
@@ -192,6 +200,8 @@ beforeAll(async () => {
     documentsRepository: asValue({
       find: (id: string) => Promise.resolve(DOCS.find((d) => d.id === id) ?? null),
       ofOwners: () => Promise.resolve([]),
+      supersedeVerified: () => Promise.resolve(),
+      transition: () => Promise.resolve(false),
     } as never),
   });
   await app.ready();
@@ -292,6 +302,14 @@ describe('panel scope (IDOR)', () => {
     });
     expect(res.statusCode).toBe(403);
     expect(reason(res)).toBe('SAME_PERSON');
+  });
+
+  it('four-eyes: a super_admin may approve their own upload', async () => {
+    const res = await call('POST', `/admin/logistics/documents/${DOC_POOL}/approve`, 'u-global-sa', {
+      expectedVersion: 0,
+    });
+    // Past the four-eyes check: the stub then refuses the version write.
+    expect([res.statusCode, reason(res)]).toEqual([409, 'VERSION_CONFLICT']);
   });
 
   it('a reviewer sees the full number only while under review (none stored here → null)', async () => {

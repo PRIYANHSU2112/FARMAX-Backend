@@ -21,6 +21,7 @@ enum RoleAudience {
   CUSTOMER
   VENDOR
   LOGISTICS_PARTNER
+  VET
 }
 
 model Role {

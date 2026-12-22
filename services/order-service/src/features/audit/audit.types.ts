@@ -32,9 +32,11 @@ export interface Actor {
   userId: string;
   ip: string;
   requestId: string;
+  /** Token roles: `super_admin` skips maker ≠ checker (isSuperAdmin). Missing = strict. */
+  roles?: readonly string[];
 }
 
 export const actorOf = (request: FastifyRequest): Actor => {
   if (request.user === null) throw new Error('actorOf: route is missing requireAuth');
-  return { userId: request.user.id, ip: request.ip, requestId: request.id };
+  return { userId: request.user.id, ip: request.ip, requestId: request.id, roles: request.user.roles };
 };

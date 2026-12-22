@@ -19,6 +19,11 @@ export interface PushMessage {
   body: string;
   /** FCM data payload (string values only): notificationId + deep link ids. */
   data: Readonly<Record<string, string>>;
+  /**
+   * D-81 urgent lane (call rings): data-only, high priority, dropped by the provider after
+   * `ttlSeconds` so an old ring never shows; one per `collapseKey` on the device.
+   */
+  urgent?: { ttlSeconds: number; collapseKey: string };
 }
 
 export interface PushResult {

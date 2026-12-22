@@ -236,7 +236,7 @@ export const INTERNAL_TOKEN = 'it-internal-token-0123456789abcdef0123456789';
 
 const users = new Map<string, { user: AuthUser; permissions: string[] }>();
 
-const register = (userType: 'CUSTOMER' | 'INTERNAL', permissions: string[]): string => {
+const register = (userType: 'CUSTOMER' | 'INTERNAL', permissions: string[], roles: string[] = []): string => {
   const id = randomUUID();
   users.set(id, {
     user: {
@@ -244,7 +244,7 @@ const register = (userType: 'CUSTOMER' | 'INTERNAL', permissions: string[]): str
       sessionId: 's',
       jti: 'j',
       userType,
-      roles: [],
+      roles,
       scope: 'full',
       expiresAt: 0,
     } as unknown as AuthUser,
@@ -254,6 +254,9 @@ const register = (userType: 'CUSTOMER' | 'INTERNAL', permissions: string[]): str
 };
 export const customer = (): string => register('CUSTOMER', []);
 export const staff = (...permissions: string[]): string => register('INTERNAL', permissions);
+/** Staff whose token carries `super_admin` (exempt from maker ≠ checker). */
+export const superAdminStaff = (...permissions: string[]): string =>
+  register('INTERNAL', permissions, ['super_admin']);
 
 export const buildTestApp = async (): Promise<FastifyInstance> => {
   const app = await buildApp({

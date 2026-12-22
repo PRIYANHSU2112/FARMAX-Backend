@@ -101,7 +101,10 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
       .disposer((hub) => hub.close()),
     providers: asFunction(({ config: cfg, logger: log }: Cradle) => buildProviders(cfg, log))
       .singleton()
-      .disposer((providers) => providers.email?.close?.()),
+      .disposer((providers) => {
+        providers.email?.close?.();
+        providers.voip?.close();
+      }),
     queues: asFunction(
       ({ config: cfg, logger: log }: Cradle) => new Queues({ config: cfg, logger: log }),
     )

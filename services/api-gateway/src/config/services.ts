@@ -18,6 +18,8 @@ export interface ServiceUrls {
   WAREHOUSE_SERVICE_URL: string;
   QUALITY_SERVICE_URL: string;
   VET_SERVICE_URL: string;
+  /** D-81: vet-service socket role (Socket.IO + legacy chat WS). Unset = VET_SERVICE_URL. */
+  VET_SOCKET_URL?: string | undefined;
   SEARCH_SERVICE_URL: string;
   LOGISTICS_SERVICE_URL: string;
   ADS_SERVICE_URL: string;
@@ -46,6 +48,9 @@ export const serviceUrlsSchema = {
   WAREHOUSE_SERVICE_URL: url('http://localhost:3014'),
   QUALITY_SERVICE_URL: url('http://localhost:3015'),
   VET_SERVICE_URL: url('http://localhost:3016'),
+  VET_SOCKET_URL: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .optional(),
   SEARCH_SERVICE_URL: url('http://localhost:3017'),
   LOGISTICS_SERVICE_URL: url('http://localhost:3018'),
   ADS_SERVICE_URL: url('http://localhost:3019'),

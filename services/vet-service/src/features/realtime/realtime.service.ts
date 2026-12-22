@@ -4,6 +4,7 @@ import type { RealtimeHub } from '@farmx/infra/realtime';
 
 import type { OfflinePushQueue } from '../../adapters/offline-push.js';
 import type { RealtimeRepository } from './realtime.repository.js';
+import type { VetMetrics } from '../../adapters/metrics.js';
 
 /** One server push: a room, an event name and its data (ids + display fields only). */
 export interface Push {
@@ -21,6 +22,16 @@ export const rooms = {
   user: (userId: string) => `user:${userId}`,
   vetQueue: () => 'vet-queue',
 };
+
+/** Reserved outbox event: the user's sockets leave `rooms` on every replica (never sent to clients). */
+const LEAVE_EVENT = 'room.leave';
+
+/** The user lost access (a consult went back to the queue or to another vet): leave its rooms. */
+export const leavePush = (userId: string, leave: readonly string[]): Push => ({
+  room: rooms.user(userId),
+  event: LEAVE_EVENT,
+  data: { userId, rooms: [...leave] },
+});
 
 const BATCH = 200;
 const POLL_MS = 250;
@@ -44,6 +55,7 @@ export class RealtimeService {
       runInTransaction: RunInTransaction;
       realtimeHub: RealtimeHub;
       offlinePushQueue: OfflinePushQueue;
+      metrics: VetMetrics;
       logger: Logger;
     },
   ) {}
@@ -86,6 +98,10 @@ export class RealtimeService {
   }
 
   start(): void {
+    // Only the relay process reports the lag, so replicas do not each count on every scrape.
+    this.deps.metrics.onScrape(async () => {
+      this.deps.metrics.outboxUnpublished.set(await this.repo.countUnpublished());
+    });
     this.timer = setInterval(() => {
       void this.drain();
     }, POLL_MS);
@@ -162,10 +178,16 @@ export class RealtimeService {
       await this.deps.offlinePushQueue.schedule(p.conversationId, p.userId);
       return;
     }
-    for (const push of (payload as { pushes: Push[] }).pushes)
+    for (const push of (payload as { pushes: Push[] }).pushes) {
+      if (push.event === LEAVE_EVENT) {
+        const d = push.data as { userId: string; rooms: string[] };
+        await this.deps.realtimeHub.deliverLeave(d.userId, d.rooms);
+        continue;
+      }
       await this.deps.realtimeHub.deliver(push.room, push.event, push.data, {
         ...(push.audience === undefined ? {} : { audience: push.audience }),
         ...(push.except === undefined ? {} : { except: push.except }),
       });
+    }
   }
 }

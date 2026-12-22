@@ -4,7 +4,7 @@
  * Joi validation and Swagger.
  */
 
-export const APPS = ['CUSTOMER', 'ADMIN', 'WAREHOUSE', 'LOGISTICS', 'VENDOR'] as const;
+export const APPS = ['CUSTOMER', 'ADMIN', 'WAREHOUSE', 'LOGISTICS', 'VENDOR', 'VET'] as const;
 export type NotificationApp = (typeof APPS)[number];
 
 export const CATEGORIES = [

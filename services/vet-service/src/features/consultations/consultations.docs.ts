@@ -477,6 +477,18 @@ export const consultationsDocs = {
     errors: [404],
     success: { status: 200, description: 'Consultation', data: ConsultationSchema },
   },
+  caseFile: {
+    tag: dTag,
+    summary: 'Add a case file (vet app)',
+    description:
+      "D-81. Used by: Room / call snapshot → addCaseFile(). Upload to media-service first (`purpose=vet_clinical`), then send the receipt. ASSIGNED, IN_PROGRESS or COMPLETED consults of this vet only (else 409 `INVALID_TRANSITION`; another vet's consult → 404). The farmer's own attachment edits never remove it.",
+    auth: AUTH_DOCTOR,
+    permission: 'vets.consult',
+    rateLimit: '30 per vet per minute',
+    requestExample: { receipt: 'v1.eyJr…' },
+    errors: [404, 409, 422],
+    success: { status: 201, description: 'Added', data: Joi.object({ id: Joi.string().guid() }) },
+  },
   start: {
     tag: dTag,
     summary: 'Start the session',

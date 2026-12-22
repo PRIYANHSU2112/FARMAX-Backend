@@ -52,7 +52,9 @@ const work = {
 /** Enums, also published as reusable Swagger components (`.meta({ className })` → `$ref`). */
 export const userTypeSchema = Joi.string()
   .valid(...USER_TYPES)
-  .description('INTERNAL = FarmX staff · CUSTOMER = farmer/buyer · VENDOR · LOGISTICS_PARTNER')
+  .description(
+    'INTERNAL = FarmX staff · CUSTOMER = farmer/buyer · VENDOR · LOGISTICS_PARTNER · VET = FarmX Vet app doctor',
+  )
   .meta({ className: 'UserType' });
 export const userStatusSchema = Joi.string()
   .valid(...USER_STATUSES)

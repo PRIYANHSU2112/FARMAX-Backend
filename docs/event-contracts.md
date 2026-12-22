@@ -410,16 +410,23 @@ Transactional outbox (shared `outbox_events` + relay). Ids, codes and statuses o
 | `vet.consultation_status_changed.v1` | BOOKED, WAITING, ASSIGNED, IN_PROGRESS, COMPLETED and every terminal state | `consultationId`, `consultNo`, `farmId`, `farmerUserId`, `vetId`, `bookingType`, `mode`, `from`, `to`, `slotStart`, `reason`, `variantId`? (D-76; consumer: order-service blocked-Rx routing) |
 | `vet.consultation_reminder.v1`       | `reminderMinutesBefore` before a BOOKED slot (once)                        | `consultationId`, `consultNo`, `farmerUserId`, `vetId`, `slotStart`, `mode`, `minutesBefore`, `whatsapp`                                                                                      |
 
-| `vet.chat_message_unread.v1` | 20 s after chat messages a user has not received (collapsed) | `conversationId`, `userId`, `role`, `unread`, `lastSeq` |
-| `vet.notes_reminder.v1` | Clinical notes not final 12 h / 20 h / 24 h (overdue) after the consult | `consultationId`, `vetId`, `vetUserId?`, `stage`, `overdue`, `hoursSinceEnd` |
+| `vet.chat_message_unread.v1` | 20 s after chat messages a user has not received (collapsed) | `conversationId`, `userId`, `role`, `unread`, `lastSeq`, `recipientApp?` (D-81, VET role: VET app or INTERNAL web panel; absent = INTERNAL) |
+| `vet.notes_reminder.v1` | Clinical notes not final 12 h / 20 h / 24 h (overdue) after the consult | `consultationId`, `vetId`, `vetUserId?`, `recipientApp?` (D-81; absent = INTERNAL), `stage`, `overdue`, `hoursSinceEnd` |
 | `vet.prescription_issued.v1` | A prescription was signed | `rxId`, `rxNo`, `farmId`, `farmerUserId`, `vetId`, `consultationId`, `itemCount`, `isAntimicrobial`, `validTill` |
 | `vet.rx_reminder.v1` | An issued Rx is not bought after 6 h / 24 h / 48 h (once per stage) | `rxId`, `rxNo`, `farmId`, `farmerUserId`, `stage` |
 | `vet.repeat_cycle_due.v1` | An auto-repeat cycle opened for payment (once per cycle) | `planId`, `cycleId`, `cycleNo`, `rxId`, `farmerUserId`, `dueOn`, `cutoffAt` |
 | `vet.lab_booking_status_changed.v1` | A lab booking changed status | `bookingId`, `bookingNo`, `farmId`, `farmerUserId`, `vetId`, `from`, `to`, `reasonCode`, `by` (FARMER / STAFF / SYSTEM) |
+| `vet.application_submitted.v1` | D-81: a FarmX Vet app application was submitted (again after NEEDS_CHANGES: `resubmitted`) | `applicationId`, `applicantUserId`, `source` (VET_APP / FARMER_APP), `resubmitted` |
+| `vet.application_decided.v1` | D-81: staff approved, rejected or asked for changes | `applicationId`, `applicantUserId`, `source`, `status` (APPROVED / REJECTED / NEEDS_CHANGES), `vetId` (APPROVED only) |
+| `vet.registration_expiring.v1` | D-81: a linked vet's council registration ends in 30 / 7 / 1 days (once per stage; daily `registration-expiry` job) | `vetId`, `userId`, `recipientApp` (VET / INTERNAL), `validTill`, `daysLeft` |
+
+The three D-81 events have no consumer yet: notification-service picks them up in D-81 P2 (pushes to app VET or ADMIN by `recipientApp` / the linked account).
 
 Consumers: payment-service (`vet.refund_requested.v1` → refund; `sourceRef` dedups; system decision, no manual approval; consult `consult:<id>:refund`, lab `lab:<id>:refund`). notification-service (every other event; push / in-app; templates `vet.*`; a farmer is never told about their own lab action; WhatsApp is Future).
 
 ### Consumed by vet-service (D-63)
+
+D-81 (same queue, inbox dedup, one transaction): `user.status_changed.v1` → a linked vet whose account becomes PENDING_DELETION, SUSPENDED or DEACTIVATED is put on hold (offline, hidden from farmers, no new bookings); ACTIVE again lifts the hold. `user.deleted.v1` → the vet becomes INACTIVE and anonymous (photo, bio, clinic address, renewal file gone; account unlinked); name, registration, signed prescriptions and notes stay as legal records. The same event also closes that user's vet applications: open ones become WITHDRAWN, and every one loses phone, email, photo, bio, clinic address and documents (name, registration and decisions stay; one `vet_application.applicant_deleted` audit row each; the uploaded media objects are not deleted yet, listed as Future).
 
 Queue `vet-service.events` (inbox dedup): `payment.vet_service_captured.v1` → PENDING_PAYMENT → BOOKED / WAITING; after PAYMENT_FAILED the late-capture path books the slot again (savepoint + EXCLUDE, vet still offers it, farmer has not rebooked) or refunds; a capture on a cancelled / expired consult or a wrong amount → refund. `payment.vet_service_failed.v1` with `final: true` → PAYMENT_FAILED. `payment.vet_service_refunded.v1` → the consult's refund status. `referenceType` LAB_BOOKING goes to the lab handlers instead (capture → PICKUP_SCHEDULED; after PAYMENT_FAILED only if the pickup place is still free, else refund).
 

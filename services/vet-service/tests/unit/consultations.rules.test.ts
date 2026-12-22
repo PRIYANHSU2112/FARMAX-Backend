@@ -150,7 +150,16 @@ describe('availability rule cover (BOOKINGS_AFFECTED)', () => {
 });
 
 describe('modes before payment (#55)', () => {
-  it('VIDEO always 422 MODE_UNAVAILABLE; VOICE only with a vendor', () => {
+  it('VIDEO needs in-app calls (D-81 P4); VOICE needs in-app calls or a vendor', () => {
+    expect(() => {
+      requireBookableMode({ TELEPHONY_PROVIDER: 'none', RTC_PROVIDER: 'agora' }, 'VIDEO');
+    }).not.toThrow();
+    expect(() => {
+      requireBookableMode({ TELEPHONY_PROVIDER: 'none', RTC_PROVIDER: 'agora' }, 'VOICE');
+    }).not.toThrow();
+    expect(() => {
+      requireBookableMode({ TELEPHONY_PROVIDER: 'mock', RTC_PROVIDER: 'none' }, 'VIDEO');
+    }).toThrow(/VIDEO/);
     expect(() => {
       requireBookableMode({ TELEPHONY_PROVIDER: 'mock' }, 'VIDEO');
     }).toThrow(/VIDEO/);

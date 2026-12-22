@@ -1,7 +1,13 @@
 import type { Cradle } from '@fastify/awilix';
 import { type Job, Worker } from 'bullmq';
 
-import { CHANNEL_QUEUES, type DeliveryChannel, JOBS_QUEUE, queueConnection } from './queues.js';
+import {
+  CHANNEL_QUEUES,
+  type DeliveryChannel,
+  JOBS_QUEUE,
+  URGENT_QUEUE,
+  queueConnection,
+} from './queues.js';
 
 /**
  * BullMQ workers (every replica; each job is processed once across replicas).
@@ -16,6 +22,8 @@ import { CHANNEL_QUEUES, type DeliveryChannel, JOBS_QUEUE, queueConnection } fro
  *
  * `notification-push | -email | -sms`: one delivery attempt per job, per-channel concurrency and a
  * global rate limit (BullMQ limiter, shared by all replicas through Redis).
+ *
+ * `notification-push-urgent` (D-81): call rings / cancels; no inbox row, TTL-bound, no limiter.
  */
 export class JobsRuntime {
   private readonly workers: Worker[] = [];
@@ -34,7 +42,7 @@ export class JobsRuntime {
     await every('expire', 5 * 60_000);
     await every('retention', 24 * 60 * 60_000);
 
-    const watched = [JOBS_QUEUE, ...Object.values(CHANNEL_QUEUES)];
+    const watched = [JOBS_QUEUE, URGENT_QUEUE, ...Object.values(CHANNEL_QUEUES)];
     metrics.onScrape(async () => {
       for (const name of watched) {
         const counts = await queues
@@ -67,6 +75,13 @@ export class JobsRuntime {
       channel('PUSH', config.PUSH_CONCURRENCY, config.PUSH_RATE_PER_SEC),
       channel('EMAIL', config.EMAIL_CONCURRENCY, config.EMAIL_RATE_PER_SEC),
       channel('SMS', config.SMS_CONCURRENCY, config.SMS_RATE_PER_SEC),
+      // D-81: no rate limiter on rings; their own queue keeps them ahead of normal notices.
+      new Worker(
+        URGENT_QUEUE,
+        (job: Job<Parameters<Cradle['urgentPushService']['send']>[0]>) =>
+          this.cradle.urgentPushService.send(job.data),
+        { connection, concurrency: config.PUSH_CONCURRENCY },
+      ),
     );
     for (const worker of this.workers)
       worker.on('failed', (job, err) => {

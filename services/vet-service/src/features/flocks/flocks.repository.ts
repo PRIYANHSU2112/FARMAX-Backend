@@ -87,6 +87,19 @@ export class FlocksRepository {
     return (tx ?? this.deps.db).flock.findUnique({ where: { id }, include: FLOCK_INCLUDE });
   }
 
+  flocksByIds(ids: readonly string[]) {
+    return this.deps.db.flock.findMany({ where: { id: { in: [...ids] } }, include: FLOCK_INCLUDE });
+  }
+
+  /** D-81 vet app patients: ACTIVE flocks of many farms. */
+  activeOfFarms(farmIds: readonly string[]) {
+    return this.deps.db.flock.findMany({
+      where: { farmId: { in: [...farmIds] }, status: 'ACTIVE' },
+      orderBy: [{ shed: { name: 'asc' } }, { placedOn: 'desc' }, { id: 'asc' }],
+      include: FLOCK_INCLUDE,
+    });
+  }
+
   flocksOfFarm(farmId: string, status?: FlockStatus) {
     return this.deps.db.flock.findMany({
       where: { farmId, ...(status === undefined ? {} : { status }) },
@@ -216,6 +229,34 @@ export class FlocksRepository {
       deaths: toInt(r.deaths),
       mortalityLogged: r.logged,
     }));
+  }
+
+  /** D-81 vet app: ledgerDays of many flocks from `from` (one grouped read, index flockId, effectiveDate). */
+  async ledgerOf(flockIds: readonly string[], from: Date) {
+    const rows = await this.deps.db.$queryRaw<
+      { flockId: string; date: Date; delta: bigint; deaths: bigint }[]
+    >`
+      SELECT "flockId", "effectiveDate" AS "date",
+             SUM("delta") AS "delta",
+             COALESCE(SUM(-"delta") FILTER (
+               WHERE "type" = MORTALITY OR ("type" = CORRECTION AND "correctsType" = MORTALITY)
+             ), 0) AS "deaths"
+      FROM "vet_flock_adjustments"
+      WHERE "flockId" = ANY(${[...flockIds]}::uuid[]) AND "effectiveDate" >= ${from}::date
+      GROUP BY "flockId", "effectiveDate"`;
+    return rows.map((r) => ({
+      flockId: r.flockId,
+      date: r.date.toISOString().slice(0, 10),
+      delta: toInt(r.delta),
+      deaths: toInt(r.deaths),
+    }));
+  }
+
+  productionOf(flockIds: readonly string[], from: Date) {
+    return this.deps.db.flockProductionLog.findMany({
+      where: { flockId: { in: [...flockIds] }, date: { gte: from } },
+      select: { flockId: true, date: true, eggsCollected: true },
+    });
   }
 
   production(flockId: string, from: Date, to: Date) {

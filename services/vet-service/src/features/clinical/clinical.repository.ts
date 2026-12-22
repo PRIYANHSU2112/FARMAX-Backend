@@ -70,6 +70,21 @@ export class ClinicalRepository {
     });
   }
 
+  /** D-81 vet app: full notes of many consults. */
+  fullNotesOf(consultationIds: readonly string[]) {
+    return this.deps.db.clinicalNote.findMany({
+      where: { consultationId: { in: [...consultationIds] } },
+    });
+  }
+
+  addendaOf(consultationIds: readonly string[]) {
+    return this.deps.db.clinicalNoteAddendum.findMany({
+      where: { consultationId: { in: [...consultationIds] } },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, consultationId: true, text: true, createdAt: true },
+    });
+  }
+
   followUps(consultationIds: readonly string[]) {
     return this.deps.db.followUp.findMany({
       where: { consultationId: { in: [...consultationIds] } },

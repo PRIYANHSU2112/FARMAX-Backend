@@ -9,6 +9,8 @@ enum NotificationApp {
   WAREHOUSE
   LOGISTICS
   VENDOR
+  /// D-81: FarmX Vet app (VET users).
+  VET
 }
 
 enum NotificationCategory {

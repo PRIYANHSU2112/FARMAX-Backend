@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { type SalesReport, toSalesReport } from './orders.report.js';
 import { type StatsRange, istDayStart, istRange } from '@farmx/common/stats';
 import { type ApprovalSla, pct } from '@farmx/common/metrics';
@@ -510,7 +511,7 @@ export class OrdersAdminService {
         throw new ConflictError(`Only a FAILED refund can be resolved offline (${rr.status})`, {
           details: { reason: 'NOT_FAILED', status: rr.status },
         });
-      if (rr.requestedBy !== null && rr.requestedBy === actor.userId)
+      if (rr.requestedBy !== null && rr.requestedBy === actor.userId && !isSuperAdmin(actor))
         throw new ForbiddenError(
           'An offline refund must be resolved by someone other than its requester',
         );

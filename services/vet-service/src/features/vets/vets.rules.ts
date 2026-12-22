@@ -33,7 +33,7 @@ export const verifiedUntilYear = (
 
 /**
  * Who may see / change a vet (D-63): a GLOBAL grant covers every vet; a WAREHOUSE grant covers
- * the WAREHOUSE vets of that warehouse only; FREELANCE vets need GLOBAL.
+ * the FARMX vets of that warehouse only; FREELANCE vets need GLOBAL.
  */
 export const canAccessVet = (
   access: Access,

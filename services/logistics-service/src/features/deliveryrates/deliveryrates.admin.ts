@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { AppError, ErrorCode, ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import { type Tx, isUniqueViolation } from '@farmx/database';
 import {
@@ -725,7 +726,7 @@ export class DeliveryRatesAdminService {
       const own = p.requestedBy === caller.userId;
       if (to === 'CANCELLED' && !own)
         throw new ForbiddenError('Only the requester can cancel a publish request');
-      if (to !== 'CANCELLED' && own)
+      if (to !== 'CANCELLED' && own && !isSuperAdmin(caller))
         throw new ForbiddenError('You cannot approve or reject your own publish request', {
           details: { reason: 'SEGREGATION_OF_DUTIES' },
         });

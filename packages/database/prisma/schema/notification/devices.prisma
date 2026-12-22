@@ -1,6 +1,12 @@
 // notification-service feature: devices. FCM registration tokens. A token belongs to one user at
 // a time (re-registration by another user moves it). Max 10 active per user (oldest revoked).
 
+/// D-81: FCM for every app; APNS_VOIP = iOS PushKit token, used only for call rings.
+enum NotificationTokenKind {
+  FCM
+  APNS_VOIP
+}
+
 enum NotificationDevicePlatform {
   ANDROID
   IOS
@@ -13,6 +19,7 @@ model DeviceToken {
   app        NotificationApp
   platform   NotificationDevicePlatform
   token      String                     @unique @db.VarChar(512)
+  kind       NotificationTokenKind      @default(FCM)
   deviceId   String?                    @db.VarChar(100)
   lastSeenAt DateTime                   @default(now())
   /// Logout, replaced, or FCM said the token is invalid.

@@ -7,6 +7,7 @@ export const ERROR_RESPONSES = {
   403: 'Forbidden',
   404: 'NotFound',
   409: 'Conflict',
+  410: 'Gone',
   413: 'PayloadTooLarge',
   415: 'UnsupportedMediaType',
   422: 'ValidationError',
@@ -24,6 +25,8 @@ export const ERROR_STATUS_CODES: Readonly<Record<ErrorStatus, ErrorCode>> = {
   403: ErrorCode.FORBIDDEN,
   404: ErrorCode.NOT_FOUND,
   409: ErrorCode.CONFLICT,
+  // No GONE code: a retired route keeps NOT_FOUND and explains itself in details.reason.
+  410: ErrorCode.NOT_FOUND,
   413: ErrorCode.PAYLOAD_TOO_LARGE,
   415: ErrorCode.UNSUPPORTED_MEDIA_TYPE,
   422: ErrorCode.VALIDATION_ERROR,
@@ -170,6 +173,12 @@ export const sharedComponents = () => ({
       ErrorCode.CONFLICT,
       'email already exists',
       { fields: ['email'] },
+    ),
+    Gone: errorResponse(
+      'The route was retired and moved elsewhere (see the message and `details.reason`).',
+      ErrorCode.NOT_FOUND,
+      'Apply in the FarmX Vet app',
+      { reason: 'MOVED_TO_VET_APP' },
     ),
     ValidationError: errorResponse(
       'Request params, query or body failed validation. Every issue is listed.',

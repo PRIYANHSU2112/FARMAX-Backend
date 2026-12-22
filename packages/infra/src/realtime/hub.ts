@@ -2,12 +2,15 @@ import type { Logger } from '@farmx/common/logger';
 import type { Redis } from 'ioredis';
 
 import { CloseCode } from './protocol.js';
-import type { RealtimeConnection } from './connection.js';
+import type { RealtimeClient } from './connection.js';
 
 /** One fan-out message on the Redis channel (all replicas receive it). */
 export interface HubMessage {
-  /** Push to a room, or close every socket of a user. */
-  kind: 'push' | 'kick';
+  /**
+   * Push to a room; close every socket of a user (`kick`); or make every socket of a user leave the
+   * rooms in `data` (`leave`: access lost, e.g. a consult went to another vet).
+   */
+  kind: 'push' | 'kick' | 'leave';
   room: string;
   event?: string;
   data?: unknown;
@@ -40,7 +43,7 @@ export type HubTransport = 'pubsub' | 'streams' | 'local';
  * Publish only AFTER the database transaction commits.
  */
 export class RealtimeHub {
-  private readonly rooms = new Map<string, Set<RealtimeConnection>>();
+  private readonly rooms = new Map<string, Set<RealtimeClient>>();
   private subscriber: Redis | undefined;
   private subscribing: Promise<void> | undefined;
   private reading = false;
@@ -75,7 +78,18 @@ export class RealtimeHub {
     data: unknown,
     options: PublishOptions = {},
   ): Promise<void> {
-    const message: HubMessage = { kind: 'push', room, event, data, ...options };
+    await this.deliverMessage({ kind: 'push', room, event, data, ...options });
+  }
+
+  /**
+   * Awaitable `leave` for the outbox relay: every socket of the user, on every replica, leaves these
+   * rooms (legacy and Socket.IO alike). Their next subscribe re-checks access.
+   */
+  async deliverLeave(userId: string, rooms: readonly string[]): Promise<void> {
+    await this.deliverMessage({ kind: 'leave', room: `user:${userId}`, data: [...rooms] });
+  }
+
+  private async deliverMessage(message: HubMessage): Promise<void> {
     if (this.transport === 'local') {
       this.dispatch(message);
       return;
@@ -138,6 +152,10 @@ export class RealtimeHub {
         conn.close(message.closeCode ?? CloseCode.UNAUTHORIZED, message.reason ?? '');
         continue;
       }
+      if (message.kind === 'leave') {
+        for (const room of message.data as string[]) conn.leave(room);
+        continue;
+      }
       if (message.except === conn.id) continue;
       if (message.audience !== undefined && !message.audience.some((t) => conn.hasTag(t))) continue;
       conn.push(message.event ?? 'event', message.data, message.room);
@@ -145,13 +163,13 @@ export class RealtimeHub {
   }
 
   /** Room index maintenance (called by the connection). */
-  add(conn: RealtimeConnection, room: string): void {
+  add(conn: RealtimeClient, room: string): void {
     let set = this.rooms.get(room);
     if (set === undefined) this.rooms.set(room, (set = new Set()));
     set.add(conn);
   }
 
-  remove(conn: RealtimeConnection, room: string): void {
+  remove(conn: RealtimeClient, room: string): void {
     const set = this.rooms.get(room);
     if (set === undefined) return;
     set.delete(conn);
@@ -159,7 +177,7 @@ export class RealtimeHub {
   }
 
   /** Local connections in a room (for presence lists). */
-  localMembers(room: string): readonly RealtimeConnection[] {
+  localMembers(room: string): readonly RealtimeClient[] {
     return [...(this.rooms.get(room) ?? [])];
   }
 

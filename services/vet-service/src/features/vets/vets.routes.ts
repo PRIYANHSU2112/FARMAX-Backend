@@ -14,6 +14,9 @@ import { ifMatchOf } from '../../middleware/http.js';
 import { vetsDocs as D } from './vets.docs.js';
 import type {
   AdminListQuery,
+  AppAccessChange,
+  MyDocumentInput,
+  RenewalInput,
   DoctorProfileUpdate,
   DocumentInput,
   DocumentUpdate,
@@ -78,6 +81,31 @@ export const vetsAdminRoutes: FastifyPluginAsync = async (app) => {
     { schema: { ...V.vetIdSchema, ...routeDocs(D.verify) }, preHandler: staffWrite('vets.manage') },
     async (req) => ok(await svc(req).verifyRegistration(staffOf(req), req.params.id)),
   );
+  // D-81: the vet's registration renewal, and the linked account's app access.
+  app.post<Id>(
+    '/vets/:id/registration-renewal/verify',
+    {
+      schema: { ...V.vetIdSchema, ...routeDocs(D.verifyRenewal) },
+      preHandler: staffWrite('vets.manage'),
+    },
+    async (req) => ok(await svc(req).verifyRenewal(staffOf(req), req.params.id)),
+  );
+  app.post<Id & { Body: { reason: string } }>(
+    '/vets/:id/registration-renewal/reject',
+    {
+      schema: { ...V.rejectRenewalSchema, ...routeDocs(D.rejectRenewal) },
+      preHandler: staffWrite('vets.manage'),
+    },
+    async (req) => ok(await svc(req).rejectRenewal(staffOf(req), req.params.id, req.body.reason)),
+  );
+  app.post<Id & { Body: AppAccessChange }>(
+    '/vets/:id/app-access',
+    {
+      schema: { ...V.appAccessSchema, ...routeDocs(D.appAccess) },
+      preHandler: staffWrite('vets.manage'),
+    },
+    async (req) => ok(await svc(req).setAppAccess(staffOf(req), req.params.id, req.body)),
+  );
   app.post<Id & { Body: DocumentInput }>(
     '/vets/:id/documents',
     {
@@ -141,5 +169,22 @@ export const vetsDoctorRoutes: FastifyPluginAsync = async (app) => {
     '/me/presence/heartbeat',
     { schema: routeDocs(D.heartbeat), preHandler: doctorHeartbeat },
     async (req) => ok(await svc(req).heartbeat(staffOf(req))),
+  );
+  // D-81: own documents and registration renewal (FarmX Vet app: Profile → Documents).
+  app.get(
+    '/me/documents',
+    { schema: routeDocs(D.myDocuments), preHandler: doctorRead },
+    async (req) => ok(await svc(req).myDocuments(staffOf(req))),
+  );
+  app.post<{ Body: MyDocumentInput }>(
+    '/me/documents',
+    { schema: { ...V.myDocumentSchema, ...routeDocs(D.addMyDocument) }, preHandler: doctorWrite },
+    async (req, reply) =>
+      reply.code(201).send(ok(await svc(req).addMyDocument(staffOf(req), req.body))),
+  );
+  app.post<{ Body: RenewalInput }>(
+    '/me/registration-renewal',
+    { schema: { ...V.renewalSchema, ...routeDocs(D.requestRenewal) }, preHandler: doctorWrite },
+    async (req) => ok(await svc(req).requestRenewal(staffOf(req), req.body)),
   );
 };

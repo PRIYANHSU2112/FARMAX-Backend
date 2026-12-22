@@ -52,14 +52,14 @@ const CASES: Case[] = [
     returns: {
       rows: [
         { status: 'ACTIVE', kind: 'FREELANCE', count: 2 },
-        { status: 'BLOCKED', kind: 'WAREHOUSE', count: 1 },
+        { status: 'BLOCKED', kind: 'FARMX', count: 1 },
       ],
       unverified: 1,
     },
     data: {
       total: 3,
       byStatus: { ACTIVE: 2, BLOCKED: 1 },
-      byKind: { FREELANCE: 2, WAREHOUSE: 1 },
+      byKind: { FREELANCE: 2, FARMX: 1 },
       unverified: 1,
     },
     args: [undefined],

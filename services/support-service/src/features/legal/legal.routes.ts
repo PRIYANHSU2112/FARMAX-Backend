@@ -7,6 +7,7 @@ import { admin, adminWrite, publicRead } from '../../middleware/guards.js';
 import { APPS, type App, REASON, idParams } from '../../middleware/http.js';
 import { actorOf } from '../audit/index.js';
 import { LEGAL_DOCS } from './legal.docs.js';
+import { legalPageHtml } from './legal.html.js';
 import { LEGAL_KINDS, type LegalDraftInput, type LegalKind } from './legal.types.js';
 
 const APP = Joi.string().valid(...APPS);
@@ -47,6 +48,32 @@ export const legalRoutes: FastifyPluginAsync = async (app) => {
       void reply.header('etag', etag).header('cache-control', 'public, max-age=300');
       if (req.headers['if-none-match'] === etag) return reply.status(304).send();
       return ok(doc);
+    },
+  );
+
+  // D-81: the same page for browsers (Play Store account-deletion link). No scripts, strict CSP.
+  app.get<{ Params: { kind: LegalKind }; Querystring: { app?: App } }>(
+    '/:kind/page',
+    {
+      schema: {
+        params: Joi.object({ kind: KIND.required() }),
+        querystring: Joi.object({ app: APP }),
+        ...routeDocs(LEGAL_DOCS.page),
+      },
+      preHandler: publicRead,
+    },
+    async (req, reply) => {
+      const doc = await svc(req).published(req.params.kind, req.query.app ?? null);
+      const etag = `"${doc.id}.${String(doc.version)}.html"`;
+      void reply
+        .header('etag', etag)
+        .header('cache-control', 'public, max-age=300')
+        .header(
+          'content-security-policy',
+          "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        );
+      if (req.headers['if-none-match'] === etag) return reply.status(304).send();
+      return reply.type('text/html; charset=utf-8').send(legalPageHtml(doc));
     },
   );
 

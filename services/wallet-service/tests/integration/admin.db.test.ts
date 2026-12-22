@@ -14,6 +14,7 @@ import {
   ledgerOf,
   post,
   staff,
+  superAdminStaff,
 } from './harness.js';
 
 let app: FastifyInstance;
@@ -176,15 +177,14 @@ describe.skipIf(DB_URL === undefined)('wallet staff console (D-54 W5)', () => {
     expect(errorOf(refused).details?.reason).toBe('INSUFFICIENT_POINTS');
   });
 
-  it('the database refuses an adjustment decided by its requester', async () => {
-    const a = staff(...ALL);
-    const adj = data<Adjustment>(await request(a, credit(customer())));
-    await expect(
-      db().walletAdjustment.update({
-        where: { id: adj.id },
-        data: { status: 'REJECTED', decidedBy: a, decidedAt: new Date() },
-      }),
-    ).rejects.toThrow();
+  it('a super_admin may approve their own adjustment (maker = checker)', async () => {
+    const sa = superAdminStaff(...ALL);
+    const adj = data<Adjustment>(await request(sa, credit(customer())));
+    const ok = await call(app, 'POST', `/admin/wallet/adjustments/${adj.id}/approve`, {
+      user: sa,
+      payload: {},
+    });
+    expect(ok.statusCode, ok.body).toBe(200);
   });
 
   it('freeze blocks wallet checkout debits but not credits; unfreeze; audited', async () => {

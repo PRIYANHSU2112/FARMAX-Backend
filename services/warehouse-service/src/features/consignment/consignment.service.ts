@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@farmx/common/errors';
 import { isUniqueViolation } from '@farmx/database';
 import type { Tx } from '@farmx/database';
@@ -145,7 +146,7 @@ export class ConsignmentService {
   async approveRule(caller: Caller, id: string, input: { expectedVersion: number; note?: string | null }) {
     this.requireChecker(caller);
     await this.step(caller, id, input.expectedVersion, ['PENDING_APPROVAL'], 'ownership_rule.approved', null, async (tx, r) => {
-      if (r.makerId === caller.userId)
+      if (r.makerId === caller.userId && !isSuperAdmin(caller))
         throw new ForbiddenError('Another person must approve the rule you drafted (segregation of duties)');
       const now = new Date();
       const current = await this.repo.lockActiveRule(tx, r.vendorId, r.variantId);

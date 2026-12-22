@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import type { StatsRange } from '@farmx/common/stats';
 import type { ApprovalSla } from '@farmx/common/metrics';
 import {
@@ -186,7 +187,7 @@ export class ReviewsService {
         labelClaim: null,
       },
       actions: DECISIONS.map((decision) => {
-        const reason = this.blocked(decision, row, actor.userId, allowed, checks);
+        const reason = this.blocked(decision, row, actor, allowed, checks);
         return { decision, allowed: reason === null, reason };
       }),
       returnCodes: Object.entries(RETURN_CODES).map(([code, label]) => ({ code, label })),
@@ -220,7 +221,7 @@ export class ReviewsService {
           details: { reason: 'NOT_AT_THIS_GATE', status: b.status },
         });
       const advertiser = await this.deps.advertisersService.get(b.advertiserId);
-      const reason = this.blocked(decision, b, actor.userId, allowed, gateChecks(advertiser, b));
+      const reason = this.blocked(decision, b, actor, allowed, gateChecks(advertiser, b));
       if (reason === 'NO_PERMISSION') throw new ForbiddenError();
       if (reason === 'SAME_PERSON')
         throw new ForbiddenError(sodBlock(b, gate, actor.userId) ?? 'Another person decides', {
@@ -339,14 +340,14 @@ export class ReviewsService {
   private blocked(
     decision: Decision,
     b: BookingRow,
-    userId: string,
+    actor: { userId: string; roles?: readonly string[] | undefined },
     allowed: Set<string>,
     checks: GateCheck[],
   ): 'NOT_AT_THIS_GATE' | 'NO_PERMISSION' | 'SAME_PERSON' | 'GATE_CHECKS_FAILED' | null {
     const gate = gateOf(b.status);
     if (gate === undefined || !DECISION_GATES[decision].includes(gate)) return 'NOT_AT_THIS_GATE';
     if (!allowed.has(GATE_PERMISSION[gate])) return 'NO_PERMISSION';
-    if (sodBlock(b, gate, userId) !== null) return 'SAME_PERSON';
+    if (!isSuperAdmin(actor) && sodBlock(b, gate, actor.userId) !== null) return 'SAME_PERSON';
     if (decision === 'authorize' && checks.some((c) => c.blocking && !c.passed))
       return 'GATE_CHECKS_FAILED';
     return null;

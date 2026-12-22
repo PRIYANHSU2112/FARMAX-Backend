@@ -468,6 +468,17 @@ export class ClinicalService {
   }
 
   /** Follow-ups per consultation (summary, workspace). */
+  /** D-81 vet app: notes, addenda and follow-ups of many consults (no access check: ids are the vet's own). */
+  async appClinical(consultationIds: readonly string[]) {
+    if (consultationIds.length === 0) return { notes: [], addenda: [], followUps: [] };
+    const [notes, addenda, followUps] = await Promise.all([
+      this.repo.fullNotesOf(consultationIds),
+      this.repo.addendaOf(consultationIds),
+      this.repo.followUps(consultationIds),
+    ]);
+    return { notes, addenda, followUps };
+  }
+
   async followUpsOf(consultationIds: readonly string[]) {
     const rows = await this.repo.followUps(consultationIds);
     const out: Record<string, ReturnType<typeof followUpView>[]> = {};
@@ -501,6 +512,7 @@ export class ClinicalService {
       if (c.vetId === null || c.endedAt === null) continue;
       const vetId = c.vetId;
       const vetUserId = vets.get(vetId)?.userId ?? null;
+      const recipientApp = vets.get(vetId)?.linkedUserType === 'VET' ? 'VET' : 'INTERNAL';
       const hours = (now.getTime() - c.endedAt.getTime()) / HOUR;
       const due = [...STAGES].reverse().find((s) => hours >= s.afterHours);
       if (due === undefined) continue;
@@ -517,6 +529,7 @@ export class ClinicalService {
               consultationId: c.id,
               vetId,
               vetUserId,
+              recipientApp,
               stage: due.stage,
               overdue: due.overdue,
               hoursSinceEnd: Math.floor(hours),

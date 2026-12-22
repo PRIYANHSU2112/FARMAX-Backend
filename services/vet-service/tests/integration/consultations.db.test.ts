@@ -1,11 +1,14 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 
 import type { Database } from '@farmx/database/client';
 import type { FastifyInstance } from 'fastify';
 import type Joi from 'joi';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { asValue } from 'awilix';
+
 import { hmacJson } from '../../src/adapters/jcs.js';
+import { createRtc } from '../../src/adapters/rtc.js';
 import { istToUtc } from '../../src/features/availability/availability.rules.js';
 import {
   ConfirmSchema,
@@ -33,8 +36,10 @@ import {
  * replay, hold replaces hold), prepare / confirm / capture, payment timeout + late capture,
  * instant queue (one open per farmer, one winner per accept, re-queue keeps firstQueuedAt),
  * one live consult per vet, cancel refunds, BOOKINGS_AFFECTED, busy slots, IDOR, masked calls
- * + signed webhook, auto-end, the transition trigger, gap-free numbers.
+ * + signed webhook, auto-end, the transition trigger, gap-free numbers; D-81 P4 in-app calls
+ * (busy across vets, answer, signed Agora webhook, attempts per mode, ring timeout, auto-end).
  */
+const RTC_SECRET = 'it-agora-ncs-secret-0123456789abcdef';
 const suite = DB_URL === undefined ? describe.skip : describe;
 
 let app: FastifyInstance;
@@ -80,7 +85,9 @@ const slotAt = (days: number, hhmm: string) =>
 
 suite('vet-service phase 3: booking, instant queue, calls (Postgres)', () => {
   beforeAll(async () => {
-    app = await buildTestApp();
+    app = await buildTestApp({ AGORA_NCS_SECRET: RTC_SECRET });
+    // In-app calls on fake tokens; config stays RTC none, so VIDEO is still unbookable.
+    app.diContainer.register({ rtc: asValue(createRtc({ RTC_PROVIDER: 'mock' } as never)) });
     db = app.diContainer.resolve('db');
   });
   afterAll(async () => {
@@ -110,7 +117,7 @@ suite('vet-service phase 3: booking, instant queue, calls (Postgres)', () => {
     regNo += 1;
     const doctor = staff(['vets.consult']);
     const created = await call(app, 'POST', '/admin/vet/vets', ADMIN, {
-      kind: 'WAREHOUSE',
+      kind: 'FARMX',
       nodeId: W1,
       name: `Dr. Booking ${TAG}-${String(regNo)}`,
       degrees: ['BVSc'],
@@ -788,5 +795,140 @@ suite('vet-service phase 3: booking, instant queue, calls (Postgres)', () => {
     expect(nos).toHaveLength(10);
     expect(new Set(nos).size).toBe(10);
     expect((nos.at(-1) ?? 0) - (nos[0] ?? 0)).toBeLessThan(10 + 50);
+  });
+
+  it('in-app calls: busy across vets, answer, signed webhook, attempts per mode, timeout, auto-end', async () => {
+    const v = await listedVet();
+    const v2 = await listedVet();
+    const who = await farmerWithFlock();
+    const other = await farmerWithFlock();
+    const ids = [
+      await booked(who, v.vetId, slotAt(11, '10:00')),
+      await booked(who, v2.vetId, slotAt(11, '11:00')),
+    ];
+    for (const id of ids)
+      await db.consultation.update({
+        where: { id },
+        data: {
+          slotStart: new Date(Date.now() + 5 * 60_000),
+          slotEnd: new Date(Date.now() + 35 * 60_000),
+          blockedUntil: new Date(Date.now() + 35 * 60_000),
+        },
+      });
+    const [id1 = '', id2 = ''] = ids;
+    type Join = {
+      sessionId: string;
+      status: string;
+      channel: string;
+      uid: number;
+      token: string;
+      encryption: { key: string; salt: string };
+    };
+    const ring = (as: string, id: string, mode = 'VOICE') =>
+      call(app, 'POST', `/vet/doctor/consultations/${id}/rtc/ring`, as, { mode });
+    const farmerStep = (id: string, step: string, sessionId: string) =>
+      call(app, 'POST', `/vet/consultations/${id}/rtc/${step}`, who.f, { sessionId });
+
+    // Another farm's consult → 404; a chat-less mode check comes later.
+    expect(
+      (await call(app, 'POST', `/vet/consultations/${id1}/rtc/ring`, other.f, { mode: 'VOICE' }))
+        .statusCode,
+    ).toBe(404);
+
+    // Two vets ring the same farmer at once: the database lets one ring, the other is BUSY.
+    const [a, b] = await Promise.all([ring(v.doctor, id1), ring(v2.doctor, id2)]);
+    expect([a.statusCode, b.statusCode].sort()).toEqual([201, 409]);
+    const [won, lost] = a.statusCode === 201 ? [a, b] : [b, a];
+    const [cid, vet] = a.statusCode === 201 ? [id1, v] : [id2, v2];
+    expect(errorOf(lost).details?.reason).toBe('PEER_BUSY');
+    expect(errorOf(lost).details?.attemptsLeft).toEqual({ VOICE: 2, VIDEO: 3 });
+    const j = data<Join>(won);
+    expect(j.status).toBe('RINGING');
+    expect(j.channel).toMatch(/^[0-9a-f]{32}$/);
+    expect(j.token).toContain(j.channel);
+    expect(j.encryption.key).toMatch(/^[0-9a-f]{64}$/);
+
+    // The farmer sees the ring on sync and answers: same key, another uid.
+    const sync = data<{ rings: { sessionId: string }[] }>(
+      await call(app, 'GET', '/vet/me/sync', who.f),
+    );
+    expect(sync.rings.map((r) => r.sessionId)).toContain(j.sessionId);
+    const ans = data<Join>(await farmerStep(cid, 'join', j.sessionId));
+    expect(ans.status).toBe('CONNECTED');
+    expect(ans.encryption).toEqual(j.encryption);
+    expect(ans.uid).not.toBe(j.uid);
+
+    // Agora webhook: bad signature 401; the farmer leaving the channel ends the call; repeat = duplicate.
+    const hook = (body: object, sig?: string) =>
+      call(app, 'POST', '/vet/webhooks/rtc', null, body, {
+        'agora-signature-v2':
+          sig ?? createHmac('sha256', RTC_SECRET).update(JSON.stringify(body)).digest('hex'),
+      });
+    const left = {
+      noticeId: `it-${TAG}-1`,
+      eventType: 104,
+      payload: { channelName: j.channel, uid: ans.uid, ts: Math.floor(Date.now() / 1000) + 5 },
+    };
+    expect((await hook(left, 'ab'.repeat(32))).statusCode).toBe(401);
+    expect(data<{ outcome: string }>(await hook(left)).outcome).toBe('applied');
+    expect(data<{ outcome: string }>(await hook(left)).outcome).toBe('duplicate');
+    const ended = await db.rtcSession.findUniqueOrThrow({ where: { id: j.sessionId } });
+    expect(ended.status).toBe('ENDED');
+    expect(ended.connectedSec).toBeGreaterThan(0);
+    expect(
+      await db.rtcParticipant.count({ where: { sessionId: j.sessionId, state: { not: 'LEFT' } } }),
+    ).toBe(0);
+
+    // Attempts per mode: 3 declined VOICE rings use VOICE up; VIDEO still rings.
+    for (let i = 0; i < 3; i += 1) {
+      const r = data<Join>(await ring(vet.doctor, cid));
+      expect(data<{ status: string }>(await farmerStep(cid, 'decline', r.sessionId)).status).toBe(
+        'DECLINED',
+      );
+    }
+    expect(errorOf(await ring(vet.doctor, cid)).details?.reason).toBe('CALL_ATTEMPTS_USED');
+    expect(errorOf(await ring(vet.doctor, cid, 'VIDEO')).details?.reason).toBe('VIDEO_NOT_BOOKED');
+    await db.consultation.update({ where: { id: cid }, data: { mode: 'VIDEO' } });
+    const video = data<Join>(await ring(vet.doctor, cid, 'VIDEO'));
+    // The caller hangs up before an answer: CANCELLED, not an attempt.
+    expect(
+      data<{ status: string }>(
+        await call(app, 'POST', `/vet/doctor/consultations/${cid}/rtc/leave`, vet.doctor, {
+          sessionId: video.sessionId,
+        }),
+      ).status,
+    ).toBe('CANCELLED');
+
+    // Ring timeout (the delayed job): a ring past its time becomes MISSED; a repeat does nothing.
+    const missed = data<Join>(await ring(vet.doctor, cid, 'VIDEO'));
+    await db.rtcSession.update({
+      where: { id: missed.sessionId },
+      data: { ringExpiresAt: new Date(Date.now() - 1000) },
+    });
+    const rtc = app.diContainer.resolve('rtcService');
+    expect((await rtc.ringTimeout(missed.sessionId)).outcome).toBe('missed');
+    expect((await rtc.ringTimeout(missed.sessionId)).outcome).toBe('ignored');
+    expect(
+      await rtc.attemptsLeft(
+        cid,
+        (await db.vet.findUniqueOrThrow({ where: { id: vet.vetId } })).userId ?? '',
+      ),
+    ).toEqual({
+      VOICE: 0,
+      VIDEO: 2,
+    });
+
+    // Completing the consult ends a live call (same transaction).
+    expect(
+      (await call(app, 'POST', `/vet/doctor/consultations/${cid}/start`, vet.doctor)).statusCode,
+    ).toBe(200);
+    const live = data<Join>(await ring(vet.doctor, cid, 'VIDEO'));
+    expect(
+      (await call(app, 'POST', `/vet/doctor/consultations/${cid}/complete`, vet.doctor, {}))
+        .statusCode,
+    ).toBe(200);
+    const after = await db.rtcSession.findUniqueOrThrow({ where: { id: live.sessionId } });
+    expect(after.status).toBe('CANCELLED');
+    expect(after.endReason).toBe('CONSULT_COMPLETED');
   });
 });

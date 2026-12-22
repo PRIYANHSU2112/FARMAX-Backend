@@ -1,5 +1,5 @@
 import type { TransitionTable } from './adapters/transitions.js';
-import { APPLICATION_TRANSITIONS } from './features/applications/index.js';
+import { APPLICATION_TRANSITIONS, INVITE_TRANSITIONS } from './features/applications/index.js';
 import { FOLLOW_UP_TRANSITIONS } from './features/clinical/index.js';
 import { CONSULTATION_TRANSITIONS } from './features/consultations/index.js';
 import { DISPENSE_TRANSITIONS } from './features/dispensing/index.js';
@@ -19,6 +19,7 @@ export const ALL_TRANSITIONS: readonly TransitionTable[] = [
   FLOCK_TRANSITIONS,
   VET_TRANSITIONS,
   APPLICATION_TRANSITIONS,
+  INVITE_TRANSITIONS,
   CONSULTATION_TRANSITIONS,
   FOLLOW_UP_TRANSITIONS,
   RX_TRANSITIONS,

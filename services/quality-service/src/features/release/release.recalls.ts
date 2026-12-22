@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { AppError, ErrorCode, ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import { type RunInTransaction, type Tx, isUniqueViolation } from '@farmx/database';
 
@@ -334,7 +335,7 @@ export class RecallsService {
       if (r === null) throw new NotFoundError('Recall');
       if (r.status !== from) throw conflict('INVALID_STATE', `The recall is ${LABEL[r.status] ?? r.status}`);
       if (r.version !== expectedVersion) throw versionConflict(r.version);
-      if (checker && r.initiatedBy === caller.userId)
+      if (checker && r.initiatedBy === caller.userId && !isSuperAdmin(caller))
         throw new ForbiddenError('The person who opened the recall cannot decide it', { details: { reason: 'SOD_VIOLATION' } });
       const action = await run(tx, r);
       await this.audit(tx, actorOf(caller), action, r, reason);

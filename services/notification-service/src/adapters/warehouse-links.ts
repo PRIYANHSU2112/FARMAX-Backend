@@ -29,7 +29,10 @@ export class WarehouseLinks {
       const body = (await res.json()) as { data?: { url?: unknown } };
       return typeof body.data?.url === 'string' ? body.data.url : null;
     } catch (err) {
-      logger.warn({ err: (err as Error).name }, 'tracking link lookup failed; SMS without the link');
+      logger.warn(
+        { err: (err as Error).name },
+        'tracking link lookup failed; SMS without the link',
+      );
       return null;
     }
   }

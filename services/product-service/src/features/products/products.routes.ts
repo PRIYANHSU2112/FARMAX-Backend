@@ -48,6 +48,7 @@ import {
   productIdsSchema,
   variantActionSchema,
   variantIdParamsSchema,
+  clinicalCatalogSchema,
   variantIdsSchema,
   variantListSchema,
 } from './products.validation.js';
@@ -260,6 +261,12 @@ export const productsInternalRoutes: FastifyPluginAsync = async (app) => {
     '/variants',
     { schema: { hide: true, ...variantIdsSchema }, preHandler: guard },
     (req) => c(req).variantFacts(req),
+  );
+  // D-81 vet app medicine list (vet-service caches it).
+  app.get<{ Querystring: { cursor?: string; limit: number } }>(
+    '/clinical/catalog',
+    { schema: { hide: true, ...clinicalCatalogSchema }, preHandler: guard },
+    (req) => c(req).clinicalCatalog(req),
   );
   // D-63 vet-service: same actives + form (other packs of the product, other makers).
   app.get<{ Params: { id: string } }>(

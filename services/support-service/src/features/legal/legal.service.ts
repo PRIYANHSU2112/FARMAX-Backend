@@ -16,10 +16,10 @@ type Deps = Pick<
 export class LegalService {
   constructor(private readonly deps: Deps) {}
 
-  async published(kind: LegalKind, app: App): Promise<LegalView> {
+  async published(kind: LegalKind, app: App | null): Promise<LegalView> {
     const gen = await this.deps.cacheGen.content();
     const doc = await this.deps.cache.getOrSet(
-      supportKeys.content(gen, `legal.${kind}.${app}`),
+      supportKeys.content(gen, `legal.${kind}.${app ?? 'ALL'}`),
       600,
       async () => (await this.deps.legalRepository.published(kind, app)) ?? undefined,
     );

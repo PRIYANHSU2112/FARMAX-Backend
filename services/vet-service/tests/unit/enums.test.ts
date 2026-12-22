@@ -5,6 +5,9 @@ import {
   BookingType,
   CallProvider,
   CallStatus,
+  RtcMode,
+  RtcParticipantState,
+  RtcSessionStatus,
   DoseUnit,
   FollowUpStatus,
   FollowUpType,
@@ -29,9 +32,11 @@ import {
   ShedHousing,
   ShedStatus,
   SystemCardType,
+  VetApplicationSource,
   VetApplicationStatus,
   VetDocKind,
   VetDocumentType,
+  VetInviteStatus,
   VetKind,
   VetOptionKind,
   VetServiceType,
@@ -66,8 +71,17 @@ import {
   LAB_RESULT_TEMPLATES,
   SAMPLE_TYPES,
 } from '../../src/features/labs/labs.types.js';
-import { APPLICATION_STATUSES } from '../../src/features/applications/applications.types.js';
+import {
+  APPLICATION_SOURCES,
+  APPLICATION_STATUSES,
+  INVITE_STATUSES,
+} from '../../src/features/applications/applications.types.js';
 import { CALL_PROVIDERS, CALL_STATUSES } from '../../src/features/calls/calls.types.js';
+import {
+  RTC_MODES,
+  RTC_PARTICIPANT_STATES,
+  RTC_SESSION_STATUSES,
+} from '../../src/features/rtc/rtc.types.js';
 import {
   CHAT_ROLES,
   MESSAGE_KINDS,
@@ -127,6 +141,8 @@ describe('enum drift: API value lists == Prisma enums', () => {
     ['VetDocumentType', VET_DOCUMENT_TYPES, VetDocumentType],
     ['VetOptionKind', OPTION_KINDS, VetOptionKind],
     ['VetApplicationStatus', APPLICATION_STATUSES, VetApplicationStatus],
+    ['VetApplicationSource', APPLICATION_SOURCES, VetApplicationSource],
+    ['VetInviteStatus', INVITE_STATUSES, VetInviteStatus],
     ['ConsultationStatus', CONSULTATION_STATUSES, ConsultationStatus],
     ['BookingType', BOOKING_TYPES, BookingType],
     ['ConsentType', CONSENT_TYPES, ConsentType],
@@ -136,6 +152,9 @@ describe('enum drift: API value lists == Prisma enums', () => {
     ['VetDocKind', VET_DOC_KINDS, VetDocKind],
     ['CallProvider', CALL_PROVIDERS, CallProvider],
     ['CallStatus', CALL_STATUSES, CallStatus],
+    ['RtcMode', RTC_MODES, RtcMode],
+    ['RtcSessionStatus', RTC_SESSION_STATUSES, RtcSessionStatus],
+    ['RtcParticipantState', RTC_PARTICIPANT_STATES, RtcParticipantState],
     ['MessageKind', MESSAGE_KINDS, MessageKind],
     ['SystemCardType', SYSTEM_CARD_TYPES, SystemCardType],
     ['ChatRole', CHAT_ROLES, ChatRole],

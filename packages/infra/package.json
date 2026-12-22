@@ -25,6 +25,7 @@
     "@farmx/common": "workspace:*",
     "amqplib": "^0.10.9",
     "ioredis": "catalog:",
+    "socket.io": "^4.8.4",
     "ws": "^8.22.2"
   },
   "devDependencies": {
@@ -32,6 +33,7 @@
     "@types/amqplib": "^0.10.7",
     "@types/node": "catalog:",
     "@types/ws": "^8.18.2",
+    "socket.io-client": "^4.8.4",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

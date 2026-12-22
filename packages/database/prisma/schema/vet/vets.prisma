@@ -1,9 +1,20 @@
 // vet-service (D-63) feature "vets": vet profiles (warehouse vets + freelance vets) and their
 // certificate / education documents. Farmer-facing cards and detail (C-21a) read these rows.
 
+/// FARMX = FarmX vet of a warehouse (renamed from WAREHOUSE, D-81) · FREELANCE · COMPANY = a
+/// vendor's vet (D-81 P10).
 enum VetKind {
-  WAREHOUSE
+  FARMX
   FREELANCE
+  COMPANY
+}
+
+/// How the vet joined (D-81, spec 21.1): ADMIN = profile made by staff · SELF = approved
+/// application · INVITE = a vendor's invite (P10).
+enum VetOnboardedVia {
+  ADMIN
+  SELF
+  INVITE
 }
 
 /// ACTIVE ⇄ ON_LEAVE; → BLOCKED (registration lapsed or admin) ; → INACTIVE. Back to ACTIVE needs a
@@ -35,11 +46,16 @@ enum VetDocumentType {
 
 model Vet {
   id                     String           @id @default(uuid(7)) @db.Uuid
-  /// INTERNAL auth user who works as this vet (doctor APIs). Null until an admin links one; an
-  /// unlinked vet is not listed to farmers.
+  /// Auth user who works as this vet (doctor APIs): a VET app account (D-81) or an INTERNAL web
+  /// panel account. Null until linked (approval, invite, admin); an unlinked vet is not listed.
   userId                 String?          @unique @db.Uuid
+  /// VET or INTERNAL; set exactly when userId is (CHECK). Push routing (D-81).
+  linkedUserType         String?          @db.VarChar(16)
+  /// The linked account's status while it is not ACTIVE (PENDING_DELETION, SUSPENDED,
+  /// DEACTIVATED; from user.status_changed.v1): hidden from farmers, cannot be booked. D-81.
+  accountHold            String?          @db.VarChar(20)
   kind                   VetKind
-  /// Warehouse (node) of a WAREHOUSE vet. CHECK: set exactly when kind = WAREHOUSE.
+  /// Warehouse (node) of a FARMX vet. CHECK: set exactly when kind = FARMX.
   nodeId                 String?          @db.Uuid
   name                   String           @db.VarChar(80)
   photoUrl               String?          @db.VarChar(500)
@@ -78,6 +94,19 @@ model Vet {
   ratingSum              Int              @default(0)
   ratingCount            Int              @default(0)
   consultCount           Int              @default(0)
+  onboardedVia           VetOnboardedVia  @default(ADMIN)
+  /// Staff stopped the linked VET account from using the doctor APIs (lost phone, misuse):
+  /// set with appAccessSuspendedBy (CHECK); the vet is hidden from farmers meanwhile. D-81.
+  appAccessSuspendedAt   DateTime?
+  appAccessSuspendedBy   String?          @db.Uuid
+  /// Registration expiry reminders already sent for the current validTill: 0 none, 1 = 30 days,
+  /// 2 = 7 days, 3 = 1 day. Reset whenever the registration changes (D-81).
+  registrationReminderStage Int            @default(0) @db.SmallInt
+  /// Registration renewal sent by the vet (D-81): staff verify it, then it becomes the
+  /// registration. The three are set together (CHECK).
+  renewalValidTill       DateTime?        @db.Date
+  renewalDocumentId      String?          @db.Uuid
+  renewalRequestedAt     DateTime?
   version                Int              @default(0)
   createdBy              String           @db.Uuid
   createdAt              DateTime         @default(now())
@@ -116,4 +145,16 @@ model VetDocument {
 
   @@index([vetId, active, type, sortOrder])
   @@map("vet_documents")
+}
+
+/// D-81 vet app quick replies (chat). One row per vet; If-Match on `version`. A vet without a
+/// row gets the admin default list (setting `defaultQuickReplies`).
+model VetQuickReplies {
+  vetId     String   @id @db.Uuid
+  /// [{id, en, hi}] (≤ 50, each text ≤ 200).
+  items     Json
+  version   Int      @default(0)
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@map("vet_quick_replies")
 }

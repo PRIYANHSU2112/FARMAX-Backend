@@ -132,6 +132,7 @@ const register = (
   userType: 'INTERNAL' | 'VENDOR' | 'CUSTOMER',
   permissions: string[],
   vendors: Record<string, string[]> = {},
+  roles: string[] = [],
 ): string => {
   const id = randomUUID();
   users.set(id, {
@@ -140,7 +141,7 @@ const register = (
       sessionId: 's',
       jti: 'j',
       userType,
-      roles: [],
+      roles,
       scope: 'full',
       expiresAt: 0,
     } as unknown as AuthUser,
@@ -150,6 +151,9 @@ const register = (
   return id;
 };
 export const staff = (...permissions: string[]): string => register('INTERNAL', permissions);
+/** Staff whose token carries `super_admin` (exempt from maker ≠ checker). */
+export const superAdminStaff = (...permissions: string[]): string =>
+  register('INTERNAL', permissions, {}, ['super_admin']);
 /** A farmer (CUSTOMER) user. */
 export const customerUser = (): string => register('CUSTOMER', []);
 /** A vendor user; `vendors` = advertiser id → vendor_ads keys of its VENDOR-scoped role. */

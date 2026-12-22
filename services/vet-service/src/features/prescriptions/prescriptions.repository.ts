@@ -130,6 +130,31 @@ export class PrescriptionsRepository {
     });
   }
 
+  /** D-81 vet app: newest first (index vetId, createdAt), by status and / or farm. */
+  appList(q: { vetId: string; status?: RxStatus; farmId?: string; take: number }) {
+    return this.deps.db.prescription.findMany({
+      where: {
+        vetId: q.vetId,
+        ...(q.status === undefined ? {} : { status: q.status }),
+        ...(q.farmId === undefined ? {} : { farmId: q.farmId }),
+      },
+      orderBy: { createdAt: 'desc' },
+      take: q.take,
+    });
+  }
+
+  /** Issued from `from`: created at most 30 days earlier (drafts are short-lived; index vetId, createdAt). */
+  issuedOfVet(vetId: string, from: Date) {
+    return this.deps.db.prescription.findMany({
+      where: {
+        vetId,
+        createdAt: { gte: new Date(from.getTime() - 30 * 86_400_000) },
+        issuedAt: { gte: from },
+      },
+      select: { issuedAt: true, isAntimicrobial: true },
+    });
+  }
+
   listForVet(q: { vetId: string; status?: RxStatus; cursor?: string; take: number }) {
     return this.deps.db.prescription.findMany({
       where: {
@@ -508,6 +533,16 @@ export class PrescriptionsRepository {
   }
 
   // ── outcome ──
+
+  /** D-81 vet app: outcomes of many prescriptions. */
+  outcomesOf(rxIds: readonly string[]) {
+    return this.deps.db.rxOutcome.findMany({ where: { rxId: { in: [...rxIds] } } });
+  }
+
+  /** D-81 vet app: many prescriptions by id. */
+  byIds(ids: readonly string[]) {
+    return this.deps.db.prescription.findMany({ where: { id: { in: [...ids] } } });
+  }
 
   outcome(rxId: string) {
     return this.deps.db.rxOutcome.findUnique({ where: { rxId } });

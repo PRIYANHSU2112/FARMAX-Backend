@@ -127,7 +127,7 @@ export interface MfaEnrollmentResponse {
 export type AdminLoginResult = AuthTokens | MfaChallengeResponse | MfaEnrollmentResponse;
 
 /** Which app signs in with a phone OTP (D-67): the farmer app or the driver app. */
-export const LOGIN_APPS = ['CUSTOMER', 'DRIVER'] as const;
+export const LOGIN_APPS = ['CUSTOMER', 'DRIVER', 'VET'] as const;
 export type LoginApp = (typeof LOGIN_APPS)[number];
 
 export interface OtpSendResult {

@@ -21,7 +21,7 @@ export const AUTH_EVENTS = {
 
 export type AuthEventType = (typeof AUTH_EVENTS)[keyof typeof AUTH_EVENTS];
 
-export type UserTypeV1 = 'INTERNAL' | 'CUSTOMER' | 'VENDOR' | 'LOGISTICS_PARTNER';
+export type UserTypeV1 = 'INTERNAL' | 'CUSTOMER' | 'VENDOR' | 'LOGISTICS_PARTNER' | 'VET';
 export type UserStatusV1 =
   'PENDING_VERIFICATION' | 'ACTIVE' | 'LOCKED' | 'SUSPENDED' | 'DEACTIVATED' | 'PENDING_DELETION';
 

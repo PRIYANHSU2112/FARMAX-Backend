@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { ConflictError, NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
@@ -595,7 +596,7 @@ export class FulfilmentExceptions {
         throw new ConflictError('The exception changed; reload it', {
           details: { reason: 'VERSION_CONFLICT', version: e.version },
         });
-      if (e.reportedBy !== null && e.reportedBy === caller.userId)
+      if (e.reportedBy !== null && e.reportedBy === caller.userId && !isSuperAdmin(caller))
         throw new ConflictError('Someone else decides on a failure you reported', {
           details: { reason: 'SAME_USER' },
         });

@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { ForbiddenError, NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Cradle } from '@fastify/awilix';
 
@@ -331,7 +332,7 @@ export class GateSecurityService {
       o.warehouseId,
       to === 'EXITED' ? 'gate.security' : 'gate.approve',
     );
-    if (to !== 'EXITED' && o.createdBy === caller.userId)
+    if (to !== 'EXITED' && o.createdBy === caller.userId && !isSuperAdmin(caller))
       throw new ForbiddenError('The person who recorded the material cannot authorize it', {
         details: { reason: 'SAME_USER' },
       });

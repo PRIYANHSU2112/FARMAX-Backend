@@ -7,6 +7,8 @@ export const LEGAL_KINDS = [
   'SHIPPING_POLICY',
   // D-67: driver app payout policy (publish it for app LOGISTICS).
   'PAYOUT_POLICY',
+  // D-81: account deletion steps (the Play Store link `/v1/legal/ACCOUNT_DELETION/page`).
+  'ACCOUNT_DELETION',
 ] as const;
 export type LegalKind = (typeof LEGAL_KINDS)[number];
 

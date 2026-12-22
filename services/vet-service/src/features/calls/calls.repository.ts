@@ -20,6 +20,14 @@ export class CallsRepository {
     });
   }
 
+  /** D-81 vet app: call sessions of many consults. */
+  forConsults(ids: readonly string[]) {
+    return this.deps.db.callSession.findMany({
+      where: { consultationId: { in: [...ids] } },
+      orderBy: { attempt: 'asc' },
+    });
+  }
+
   latestFor(consultationId: string) {
     return this.deps.db.callSession.findFirst({
       where: { consultationId },

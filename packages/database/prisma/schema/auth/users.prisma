@@ -8,6 +8,7 @@ enum UserType {
   CUSTOMER /// farm owner, delegate, retail buyer (P1–P4)
   VENDOR /// vendor portal (P5, P6)
   LOGISTICS_PARTNER /// logistics app (P11)
+  VET /// FarmX Vet doctor app: phone OTP, created on first verify (D-81)
 }
 
 enum UserStatus {

@@ -7,7 +7,8 @@ import { VET_DOCUMENT_TYPES, VET_KINDS, VET_SERVICE_TYPES, VET_STATUSES } from '
 const NULLABLE_TEXT = (max: number) => Joi.string().trim().max(max).allow(null);
 
 const fields = {
-  kind: Joi.string().valid(...VET_KINDS),
+  // COMPANY vets come from vendor memberships (D-81 P10), never from this form.
+  kind: Joi.string().valid('FARMX', 'FREELANCE'),
   nodeId: ID.allow(null),
   userId: ID.allow(null),
   name: Joi.string().trim().min(2).max(80),
@@ -56,7 +57,7 @@ export const createVetSchema = {
     ...fields,
     kind: fields.kind.required(),
     nodeId: Joi.when('kind', {
-      is: 'WAREHOUSE',
+      is: 'FARMX',
       then: ID.required(),
       otherwise: Joi.valid(null),
     }),
@@ -128,3 +129,31 @@ export const doctorUpdateSchema = {
 };
 
 export const presenceSchema = { body: Joi.object({ online: Joi.boolean().required() }) };
+
+/** D-81: pause / resume the linked account's doctor access. */
+export const appAccessSchema = {
+  ...idParams,
+  body: Joi.object({
+    action: Joi.string().valid('SUSPEND', 'RESTORE').required(),
+    reason: REASON.required(),
+  }),
+};
+
+export const rejectRenewalSchema = { ...idParams, body: Joi.object({ reason: REASON.required() }) };
+
+/** D-81: the vet adds a certificate / degree file. */
+export const myDocumentSchema = {
+  body: Joi.object({
+    type: Joi.string()
+      .valid(...VET_DOCUMENT_TYPES)
+      .required(),
+    title: Joi.string().trim().min(1).max(120).required(),
+    specialities: fields.specialities,
+    receipt: RECEIPT.required(),
+  }),
+};
+
+/** D-81: a renewed council registration. */
+export const renewalSchema = {
+  body: Joi.object({ validTill: DATE.required(), receipt: RECEIPT.required() }),
+};

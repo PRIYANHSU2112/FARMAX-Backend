@@ -104,12 +104,30 @@ export const SETTINGS = {
   maxCallAttempts: {
     schema: Joi.number().integer().min(1).max(5),
     default: 3,
-    description: 'Masked call attempts per consult on NO_ANSWER / BUSY.',
+    description:
+      'Unanswered call attempts per caller per consult, counted separately for VOICE and VIDEO (D-81: missed, declined or busy; a masked phone call counts as VOICE).',
   },
   maxCallSeconds: {
     schema: Joi.number().integer().min(300).max(7200),
     default: 1800,
     description: 'Longest masked call bridge (seconds).',
+  },
+  rtcRingSeconds: {
+    schema: Joi.number().integer().min(20).max(90),
+    default: 45,
+    description:
+      'D-81 in-app calls: an unanswered ring becomes a missed call after this many seconds.',
+  },
+  rtcTokenTtlSeconds: {
+    schema: Joi.number().integer().min(600).max(86_400),
+    default: 3600,
+    description: 'D-81 in-app calls: lifetime of a call token; the app renews it before it ends.',
+  },
+  rtcJoinEarlyMinutes: {
+    schema: Joi.number().integer().min(0).max(30),
+    default: 10,
+    description:
+      'D-81 in-app calls: a BOOKED consult can be called this many minutes before its slot.',
   },
   dmWindowDays: {
     schema: Joi.number().integer().min(1).max(365),
@@ -220,6 +238,113 @@ export const SETTINGS = {
     schema: Joi.number().integer().min(1).max(30),
     default: 7,
     description: 'Reminder pop-up: the longest a farmer may snooze one reminder.',
+  },
+  // D-81 onboarding (FarmX Vet app).
+  reapplyWaitDays: {
+    schema: Joi.number().integer().min(0).max(365),
+    default: 30,
+    description:
+      'Days a vet waits after a REJECTED application before starting a new one (none after WITHDRAWN).',
+  },
+  inviteTtlDays: {
+    schema: Joi.number().integer().min(1).max(30),
+    default: 7,
+    description: 'A vet-app invite (link a profile to the account of a phone) expires after this.',
+  },
+  inviteMaxSends: {
+    schema: Joi.number().integer().min(1).max(20),
+    default: 5,
+    description: 'How many times staff may send one invite (first send + resends).',
+  },
+  applicantDeclarations: {
+    schema: Joi.object({
+      version: Joi.string()
+        .pattern(/^[A-Za-z0-9._-]{1,20}$/)
+        .required(),
+      items: Joi.array()
+        .items(
+          Joi.object({
+            en: Joi.string().trim().min(5).max(300).required(),
+            hi: Joi.string().trim().min(2).max(300).required(),
+          }),
+        )
+        .min(1)
+        .max(10)
+        .required(),
+    }),
+    default: {
+      version: '2026-12',
+      items: [
+        {
+          en: 'The details and documents I have given are true, complete and my own.',
+          hi: 'मेरे द्वारा दी गई जानकारी और दस्तावेज़ सही, पूर्ण और मेरे अपने हैं।',
+        },
+        {
+          en: 'I hold a valid registration with a State Veterinary Council or the Veterinary Council of India.',
+          hi: 'मेरे पास राज्य पशु चिकित्सा परिषद या भारतीय पशु चिकित्सा परिषद का वैध पंजीकरण है।',
+        },
+        {
+          en: 'I will advise and prescribe only within my competence and follow the FarmX code of conduct.',
+          hi: 'मैं केवल अपनी योग्यता के भीतर सलाह दूँगा/दूँगी और दवा लिखूँगा/लिखूँगी, और FarmX आचार संहिता का पालन करूँगा/करूँगी।',
+        },
+        {
+          en: 'FarmX may verify my registration and documents with the council that issued them.',
+          hi: 'FarmX मेरे पंजीकरण और दस्तावेज़ों की पुष्टि उन्हें जारी करने वाली परिषद से कर सकता है।',
+        },
+      ],
+    },
+    description:
+      'Declarations a vet accepts before submitting an application in the FarmX Vet app (English + Hindi). Change `version` whenever the text changes: a submit must name the current version.',
+  },
+  vetDeskContact: {
+    schema: Joi.object({
+      phone: Joi.string()
+        .pattern(/^\+?[0-9 -]{6,20}$/)
+        .allow(null)
+        .required(),
+      email: Joi.string().email().allow(null).required(),
+      hours: Joi.string().trim().max(80).allow(null).required(),
+    }),
+    default: { phone: null, email: null, hours: null },
+    description:
+      'D-81: the vet help desk shown in the FarmX Vet app (Help screen, "contact the desk"). null = not shown.',
+  },
+  defaultQuickReplies: {
+    schema: Joi.array()
+      .items(
+        Joi.object({
+          id: Joi.string()
+            .pattern(/^[A-Za-z0-9_-]{1,40}$/)
+            .required(),
+          en: Joi.string().trim().min(1).max(200).required(),
+          hi: Joi.string().trim().min(1).max(200).required(),
+        }),
+      )
+      .max(50),
+    default: [
+      {
+        id: 'photos',
+        en: 'Please send clear photos of the sick birds and the droppings.',
+        hi: 'कृपया बीमार पक्षियों और बीट की साफ़ तस्वीरें भेजें।',
+      },
+      {
+        id: 'water',
+        en: 'How much water did the flock drink today compared with yesterday?',
+        hi: 'आज झुंड ने कल की तुलना में कितना पानी पिया?',
+      },
+      {
+        id: 'isolate',
+        en: 'Please separate the sick birds from the rest of the flock.',
+        hi: 'कृपया बीमार पक्षियों को बाकी झुंड से अलग कर दें।',
+      },
+    ],
+    description:
+      'D-81: quick replies a vet starts with in the FarmX Vet chat (English + Hindi); each vet may edit their own list.',
+  },
+  vetAppMinVersion: {
+    schema: Joi.string().pattern(/^\d+\.\d+\.\d+$/),
+    default: '0.1.0',
+    description: 'D-81: the oldest FarmX Vet app version allowed; older apps are asked to update.',
   },
 } as const satisfies Record<string, { schema: Joi.Schema; default: unknown; description: string }>;
 

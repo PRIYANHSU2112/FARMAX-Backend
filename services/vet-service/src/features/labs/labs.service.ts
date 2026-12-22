@@ -305,10 +305,7 @@ export class LabsService {
   /** POST /vet/doctor/labs/requests: the farmer must approve (consent window, slot held). */
   async request(staff: Staff, input: LabRequestInput) {
     const vet = await this.deps.vetsService.vetOfUser(staff.userId);
-    const pair = await this.deps.consultationsService
-      .pairOf(input.consultationId)
-      .catch(() => null);
-    if (pair?.vetId !== vet.id) throw new NotFoundError('Consultation');
+    const pair = await this.pairForRequest(vet.id, input);
     await this.deps.clinicalService.requirePatient(vet.id, pair.farmId);
     const flock = await this.deps.flocksService.snapshotFor(pair.farmId, input.flockId);
     const { tests, slot, lab, categories } = await this.checkTests(
@@ -341,7 +338,7 @@ export class LabsService {
         requestedBy: 'VET',
         requestedByUserId: staff.userId,
         vetId: vet.id,
-        consultationId: input.consultationId,
+        consultationId: input.consultationId ?? null,
         note: input.note ?? null,
         amount,
         status: 'AWAITING_FARMER_CONSENT',
@@ -361,6 +358,49 @@ export class LabsService {
     if (b === null) throw new NotFoundError('Lab booking');
     this.push(b, 'AWAITING_FARMER_CONSENT');
     return this.view(b);
+  }
+
+  /** From an own consult, or (D-81) straight from a patient farm (farmer = the farm owner). */
+  private async pairForRequest(vetId: string, input: LabRequestInput) {
+    if (input.consultationId !== undefined) {
+      const pair = await this.deps.consultationsService
+        .pairOf(input.consultationId)
+        .catch(() => null);
+      if (pair?.vetId !== vetId) throw new NotFoundError('Consultation');
+      return pair;
+    }
+    const farmId = input.farmId ?? '';
+    await this.deps.clinicalService.requirePatient(vetId, farmId);
+    const farm = await this.deps.farmClient.view(farmId);
+    if (farm === null) throw new NotFoundError('Patient');
+    return { farmId, vetId, farmerUserId: farm.owner.userId };
+  }
+
+  /** D-81 vet app: the vet's lab bookings (newest first) with items and released results. */
+  async appForVet(vetId: string, take: number) {
+    const rows = await this.repo.listForVet(vetId, take);
+    const ids = rows.map((r) => r.id);
+    if (ids.length === 0) return { rows, items: [], results: [], slots: new Map<string, Date>() };
+    const [items, results, slots] = await Promise.all([
+      this.repo.items(ids),
+      this.repo.results(ids),
+      this.repo.slotsByIds([...new Set(rows.map((r) => r.pickupSlotId))]),
+    ]);
+    return {
+      rows,
+      items,
+      results: results.filter((r) => r.status === 'RELEASED'),
+      slots: new Map(slots.map((s) => [s.id, s.startsAt])),
+    };
+  }
+
+  /** D-81 POST /vet/doctor/labs/requests/{id}/seen: the vet opened the result (idempotent). */
+  async markSeen(staff: Staff, id: string): Promise<{ seen: true }> {
+    const vet = await this.deps.vetsService.vetOfUser(staff.userId);
+    const b = await this.repo.byId(id);
+    if (b?.vetId !== vet.id) throw new NotFoundError('Lab booking');
+    await this.repo.markVetSeen(id);
+    return { seen: true };
   }
 
   // ── payment outcomes (inside the inbox transaction) ──

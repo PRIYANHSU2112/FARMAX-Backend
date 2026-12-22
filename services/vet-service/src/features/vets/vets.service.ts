@@ -1,6 +1,8 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { sumCounts, toCounts } from '@farmx/common/stats';
 import { ForbiddenError, NotFoundError, ServiceUnavailableError } from '@farmx/common/errors';
 import type { Logger } from '@farmx/common/logger';
+import { type UserDeletedV1, type UserStatusChangedV1, VET_EVENTS } from '@farmx/infra/events';
 import {
   type RunInTransaction,
   type Tx,
@@ -9,12 +11,15 @@ import {
 } from '@farmx/database';
 
 import type { AuthClient } from '../../adapters/auth-client.js';
+import { emitVetEvent } from '../../adapters/events.js';
 import type { MediaClient } from '../../adapters/media-client.js';
 import type { PoolVersion, Presence } from '../../adapters/pool.js';
 import { allowedFrom } from '../../adapters/transitions.js';
 import { type Staff, staffActor } from '../../middleware/guards.js';
 import {
+  addDays,
   conflict,
+  daysBetween,
   invalid,
   toDate,
   todayIst,
@@ -30,6 +35,9 @@ import { canAccessVet, experienceYears, ratingOf, registrationValid } from './ve
 import { VET_TRANSITIONS } from './vets.transitions.js';
 import type {
   AdminListQuery,
+  AppAccessChange,
+  MyDocumentInput,
+  RenewalInput,
   DoctorProfileUpdate,
   DocumentInput,
   DocumentUpdate,
@@ -43,6 +51,20 @@ type DocumentRow = NonNullable<Awaited<ReturnType<VetsRepository['documentById']
 
 const REGISTRATION_FIELDS = ['registrationNo', 'council', 'registrationValidTill'] as const;
 
+/** auth statuses that put the linked vet on hold (hidden, not bookable). D-81. */
+const ACCOUNT_HOLDS: ReadonlySet<string> = new Set([
+  'PENDING_DELETION',
+  'SUSPENDED',
+  'DEACTIVATED',
+]);
+
+/** Registration reminders: stage 1 at ≤ 30 days left, 2 at ≤ 7, 3 at ≤ 1. */
+const REMINDER_STAGES = [
+  { stage: 1, days: 30 },
+  { stage: 2, days: 7 },
+  { stage: 3, days: 1 },
+] as const;
+
 const notAVet = () =>
   new NotFoundError('Vet profile', {
     details: { reason: 'NOT_A_VET' },
@@ -52,6 +74,8 @@ const notAVet = () =>
 const adminView = (v: VetRow, today: string) => ({
   id: v.id,
   userId: v.userId,
+  /** VET = FarmX Vet app account, INTERNAL = web doctor panel (D-81); null = not linked. */
+  linkedUserType: v.linkedUserType,
   kind: v.kind,
   nodeId: v.nodeId,
   name: v.name,
@@ -80,6 +104,22 @@ const adminView = (v: VetRow, today: string) => ({
   fee: v.fee.toFixed(2),
   status: v.status,
   statusReason: v.statusReason,
+  onboardedVia: v.onboardedVia,
+  /** The linked account is not ACTIVE in auth (deletion pending, suspended, closed): hidden. */
+  accountHold: v.accountHold,
+  appAccess: {
+    suspended: v.appAccessSuspendedAt !== null,
+    suspendedAt: v.appAccessSuspendedAt?.toISOString() ?? null,
+  },
+  /** A registration renewal the vet sent, waiting for staff to verify it. */
+  renewal:
+    v.renewalValidTill === null
+      ? null
+      : {
+          validTill: ymd(v.renewalValidTill),
+          documentId: v.renewalDocumentId,
+          requestedAt: v.renewalRequestedAt?.toISOString() ?? null,
+        },
   rating: ratingOf(v.ratingSum, v.ratingCount),
   reviewCount: v.ratingCount,
   consultCount: v.consultCount,
@@ -103,7 +143,7 @@ const documentView = (d: DocumentRow, url: string | null) => ({
 
 /**
  * Vet profiles (D-63 phase 2). Admin rules: warehouse-scoped staff see / change only the
- * WAREHOUSE vets of their warehouses (others answer 404); freelance vets need GLOBAL grants.
+ * FARMX vets of their warehouses (others answer 404); freelance vets need GLOBAL grants.
  * Registration data has a maker (who last entered it) and a checker (who verifies): never the
  * same person, and never the vet themself. Writes bump the farmer pool version after commit.
  */
@@ -115,6 +155,8 @@ export interface VetBrief {
   degrees: string[];
   title: string | null;
   userId: string | null;
+  /** VET = FarmX Vet app user, INTERNAL = web doctor panel (D-81 push routing). */
+  linkedUserType: string | null;
   ratingSum: number;
   ratingCount: number;
 }
@@ -160,7 +202,7 @@ export class VetsService {
     const empty = { items: [], nextCursor: null, limit: q.limit };
     let nodeIds: string[] | undefined;
     if (scope !== 'ALL') {
-      if (q.kind === 'FREELANCE') return empty;
+      if (q.kind !== undefined && q.kind !== 'FARMX') return empty;
       nodeIds = q.nodeId === undefined ? [...scope] : scope.includes(q.nodeId) ? [q.nodeId] : [];
       if (nodeIds.length === 0) return empty;
     }
@@ -207,8 +249,9 @@ export class VetsService {
       const created = await this.deps.runInTransaction(async (tx) => {
         const vet = await this.repo.create(tx, {
           kind: input.kind,
-          nodeId: input.kind === 'WAREHOUSE' ? (input.nodeId ?? null) : null,
+          nodeId: input.kind === 'FARMX' ? (input.nodeId ?? null) : null,
           userId: input.userId ?? null,
+          linkedUserType: (input.userId ?? null) === null ? null : 'INTERNAL',
           name: input.name,
           photoUrl: input.photoUrl ?? null,
           degrees: input.degrees,
@@ -247,11 +290,10 @@ export class VetsService {
   async update(staff: Staff, id: string, ifMatch: number, input: VetUpdate) {
     const vet = await this.visibleVet(staff, id, 'vets.manage');
     const kind = input.kind ?? vet.kind;
-    const nodeId =
-      kind === 'FREELANCE' ? null : input.nodeId !== undefined ? input.nodeId : vet.nodeId;
+    const nodeId = kind !== 'FARMX' ? null : input.nodeId !== undefined ? input.nodeId : vet.nodeId;
     if (kind !== vet.kind || nodeId !== vet.nodeId) this.requireManage(staff, { kind, nodeId });
-    if (kind === 'WAREHOUSE' && nodeId === null)
-      throw invalid('body.nodeId', 'is required for a WAREHOUSE vet');
+    if (kind === 'FARMX' && nodeId === null)
+      throw invalid('body.nodeId', 'is required for a FARMX vet');
     await this.checkCodes(input);
     if (input.userId !== undefined && input.userId !== null && input.userId !== vet.userId)
       await this.requireStaffUser(input.userId);
@@ -285,6 +327,10 @@ export class VetsService {
             'council',
             'fee',
           ]),
+          // Staff link web-panel accounts here; VET app accounts come through invites (D-81).
+          ...(input.userId === undefined || input.userId === vet.userId
+            ? {}
+            : { linkedUserType: input.userId === null ? null : 'INTERNAL', accountHold: null }),
           ...(input.registrationValidTill === undefined
             ? {}
             : { registrationValidTill: toDate(input.registrationValidTill) }),
@@ -293,6 +339,7 @@ export class VetsService {
                 registrationUpdatedBy: staff.userId,
                 registrationVerifiedAt: null,
                 registrationVerifiedBy: null,
+                registrationReminderStage: 0,
               }
             : {}),
         });
@@ -362,7 +409,10 @@ export class VetsService {
   /** Checker step: not the maker of the registration data and not the vet themself. */
   async verifyRegistration(staff: Staff, id: string) {
     const vet = await this.visibleVet(staff, id, 'vets.manage');
-    if (vet.registrationUpdatedBy === staff.userId || vet.userId === staff.userId)
+    if (
+      (vet.registrationUpdatedBy === staff.userId && !isSuperAdmin(staff)) ||
+      vet.userId === staff.userId
+    )
       throw conflict(
         'MAKER_CHECKER',
         'Someone other than the person who entered the registration (and not the vet) must verify it',
@@ -555,6 +605,10 @@ export class VetsService {
   async vetOfUser(userId: string): Promise<VetRow> {
     const vet = await this.repo.byUserId(userId);
     if (vet === null) throw notAVet();
+    if (vet.appAccessSuspendedAt !== null)
+      throw new ForbiddenError('Your doctor access is paused; contact the FarmX vet desk', {
+        details: { reason: 'APP_ACCESS_SUSPENDED' },
+      });
     return vet;
   }
 
@@ -627,6 +681,8 @@ export class VetsService {
     if (
       vet?.status !== 'ACTIVE' ||
       vet.userId === null ||
+      vet.accountHold !== null ||
+      vet.appAccessSuspendedAt !== null ||
       vet.registrationVerifiedAt === null ||
       !registrationValid(ymd(vet.registrationValidTill), today)
     )
@@ -659,12 +715,16 @@ export class VetsService {
       fee: number;
       documents: { type: 'CERTIFICATE' | 'EDUCATION'; title: string; key: string; mime: string }[];
       applicantUserId: string;
+      /** VET = the applicant's own FarmX Vet app account; INTERNAL = a web-panel account. */
+      linkedUserType: 'VET' | 'INTERNAL' | null;
     },
   ): Promise<VetRow> {
     const vet = await this.repo.create(tx, {
       kind: data.kind,
-      nodeId: data.kind === 'WAREHOUSE' ? (data.nodeId ?? null) : null,
+      nodeId: data.kind === 'FARMX' ? (data.nodeId ?? null) : null,
       userId: data.userId ?? null,
+      linkedUserType: (data.userId ?? null) === null ? null : data.linkedUserType,
+      onboardedVia: 'SELF',
       name: data.name,
       photoUrl: data.photoUrl ?? null,
       degrees: data.degrees,
@@ -704,8 +764,8 @@ export class VetsService {
 
   /** Lint helpers shared with applications. */
   requireManage(staff: Staff, vet: { kind: string; nodeId: string | null }): void {
-    if (vet.kind === 'WAREHOUSE' && vet.nodeId === null)
-      throw invalid('body.nodeId', 'is required for a WAREHOUSE vet');
+    if (vet.kind === 'FARMX' && vet.nodeId === null)
+      throw invalid('body.nodeId', 'is required for a FARMX vet');
     if (!canAccessVet(staff.access, vet, 'vets.manage')) throw new ForbiddenError();
   }
 
@@ -735,11 +795,245 @@ export class VetsService {
       err instanceof Error ? err.message : '',
     ].join(' ');
     if (text.includes('userId'))
-      return conflict('USER_ALREADY_VET', 'This staff account is already linked to a vet');
+      return conflict('USER_ALREADY_VET', 'This account is already linked to a vet');
     return conflict(
       'REGISTRATION_TAKEN',
       'Another vet already has this council registration number',
     );
+  }
+
+  // ── D-81: linked account, app access, account events, own documents, renewal ──
+
+  /** Approvals / invites: link an account to a vet inside the caller's transaction. */
+  async linkAccount(tx: Tx, vetId: string, userId: string, type: 'VET' | 'INTERNAL') {
+    await this.repo.linkAccount(tx, vetId, userId, type);
+  }
+
+  /**
+   * Admin: pause / resume the linked account's doctor access (lost phone, misuse). Paused = every
+   * doctor route answers 403 APP_ACCESS_SUSPENDED and farmers cannot see or book the vet.
+   */
+  async setAppAccess(staff: Staff, id: string, input: AppAccessChange) {
+    const vet = await this.visibleVet(staff, id, 'vets.manage');
+    const suspend = input.action === 'SUSPEND';
+    if (suspend && vet.userId === null)
+      throw conflict('NOT_LINKED', 'No account is linked to this vet');
+    const today = todayIst();
+    const updated = await this.deps.runInTransaction(async (tx) => {
+      if (!(await this.repo.setAppAccess(tx, id, suspend ? staff.userId : null)))
+        throw suspend
+          ? conflict('ALREADY_SUSPENDED', 'App access is already paused')
+          : conflict('NOT_SUSPENDED', 'App access is not paused');
+      const after = await this.repo.byId(id, tx);
+      if (after === null) throw new NotFoundError('Vet');
+      await this.deps.auditService.record(tx, staffActor(staff), {
+        action: suspend ? 'vet.app_access_suspended' : 'vet.app_access_restored',
+        targetType: 'vet',
+        targetId: id,
+        before: { suspended: vet.appAccessSuspendedAt !== null },
+        after: { suspended: suspend },
+        reason: input.reason,
+      });
+      return adminView(after, today);
+    });
+    if (suspend) await this.deps.presence.offline(id);
+    await this.deps.poolVersion.bump();
+    return updated;
+  }
+
+  /**
+   * auth `user.status_changed.v1`, inside the inbox transaction: a linked account that is not
+   * ACTIVE (deletion pending, suspended, closed) hides its vet from farmers and blocks bookings;
+   * ACTIVE again (deletion cancelled, suspension lifted) restores it. LOCKED / PENDING_VERIFICATION
+   * are short and change nothing. Pool / presence writes are idempotent (60 s TTL bounds a stale
+   * pool if the transaction rolls back).
+   */
+  async onAccountStatus(tx: Tx, data: UserStatusChangedV1): Promise<void> {
+    const hold = ACCOUNT_HOLDS.has(data.status)
+      ? data.status
+      : data.status === 'ACTIVE'
+        ? null
+        : undefined;
+    if (hold === undefined) return;
+    const vet = await this.repo.byUserIdForUpdate(tx, data.userId);
+    if (vet === null || vet.accountHold === hold) return;
+    await this.repo.setAccountHold(tx, vet.id, hold);
+    await this.deps.auditService.record(tx, SYSTEM, {
+      action: hold === null ? 'vet.account_hold_lifted' : 'vet.account_hold_set',
+      targetType: 'vet',
+      targetId: vet.id,
+      before: { accountHold: vet.accountHold },
+      after: { accountHold: hold },
+      reason: `Linked account is ${data.status}`,
+    });
+    if (hold !== null) await this.deps.presence.offline(vet.id);
+    await this.deps.poolVersion.bump();
+  }
+
+  /**
+   * auth `user.deleted.v1` (purge after the grace period, or an admin delete): the profile becomes
+   * INACTIVE and anonymous (photo, bio, clinic address gone; account unlinked). Name and
+   * registration stay: signed prescriptions and notes are legal records (D-81 decision 12).
+   */
+  async onAccountDeleted(tx: Tx, data: UserDeletedV1): Promise<void> {
+    const vet = await this.repo.byUserIdForUpdate(tx, data.userId);
+    if (vet === null) return;
+    if (vet.status !== 'INACTIVE')
+      await this.repo.changeStatus(
+        tx,
+        vet.id,
+        'INACTIVE',
+        allowedFrom(VET_TRANSITIONS, 'INACTIVE'),
+        'Account deleted',
+      );
+    await this.repo.anonymize(tx, vet.id);
+    await this.deps.auditService.record(tx, SYSTEM, {
+      action: 'vet.account_deleted',
+      targetType: 'vet',
+      targetId: vet.id,
+      before: { status: vet.status, linkedUserType: vet.linkedUserType },
+      after: { status: 'INACTIVE', linked: false },
+      reason: 'Linked account deleted',
+    });
+    await this.deps.presence.offline(vet.id);
+    await this.deps.poolVersion.bump();
+  }
+
+  /** The vet's own documents (all, with 5-minute signed URLs). */
+  async myDocuments(staff: Staff) {
+    const vet = await this.vetOfUser(staff.userId);
+    const docs = await this.repo.documents(vet.id, false);
+    const urls = await this.deps.mediaClient.signRead(
+      docs.map((d) => d.mediaKey).filter((k): k is string => k !== null),
+    );
+    return docs.map((d) =>
+      documentView(d, d.mediaKey === null ? null : (urls[d.mediaKey] ?? null)),
+    );
+  }
+
+  /** The vet adds a certificate / degree file. Private until staff make it public. */
+  async addMyDocument(staff: Staff, input: MyDocumentInput) {
+    const vet = await this.vetOfUser(staff.userId);
+    const file = this.deps.mediaClient.verify(input.receipt, staff.userId, 'body.receipt');
+    if (input.specialities !== undefined)
+      await this.deps.optionsService.requireCodes(
+        'SPECIALITY',
+        input.specialities,
+        'body.specialities',
+      );
+    return this.deps.runInTransaction(async (tx) => {
+      const doc = await this.repo.createDocument(tx, {
+        vetId: vet.id,
+        type: input.type,
+        title: input.title,
+        specialities: input.specialities ?? [],
+        mediaKey: file.key,
+        mime: file.mime,
+        isPublic: false,
+        sortOrder: 100,
+        createdBy: staff.userId,
+      });
+      await this.deps.auditService.record(tx, staffActor(staff, 'VET'), {
+        action: 'vet_document.self_added',
+        targetType: 'vet_document',
+        targetId: doc.id,
+        after: documentView(doc, null),
+      });
+      return documentView(doc, null);
+    });
+  }
+
+  /**
+   * The vet sends a renewed council registration (new valid-till + the certificate file). It
+   * stays a request until someone else verifies it (maker ≠ checker); a newer request replaces
+   * an older one.
+   */
+  async requestRenewal(staff: Staff, input: RenewalInput) {
+    const vet = await this.vetOfUser(staff.userId);
+    const today = todayIst();
+    if (input.validTill <= today) throw invalid('body.validTill', 'must be a future date');
+    if (input.validTill <= ymd(vet.registrationValidTill))
+      throw invalid('body.validTill', 'must be later than the current registration');
+    const file = this.deps.mediaClient.verify(input.receipt, staff.userId, 'body.receipt');
+    const updated = await this.deps.runInTransaction(async (tx) => {
+      await this.repo.lockForUpdate(tx, vet.id);
+      const doc = await this.repo.createDocument(tx, {
+        vetId: vet.id,
+        type: 'CERTIFICATE',
+        title: `Registration renewal (valid till ${input.validTill})`,
+        specialities: [],
+        mediaKey: file.key,
+        mime: file.mime,
+        isPublic: false,
+        sortOrder: 100,
+        createdBy: staff.userId,
+      });
+      await this.repo.setRenewal(tx, vet.id, {
+        validTill: toDate(input.validTill),
+        documentId: doc.id,
+      });
+      const after = await this.repo.byId(vet.id, tx);
+      if (after === null) throw notAVet();
+      await this.deps.auditService.record(tx, staffActor(staff, 'VET'), {
+        action: 'vet.registration_renewal_requested',
+        targetType: 'vet',
+        targetId: vet.id,
+        after: { validTill: input.validTill, documentId: doc.id },
+      });
+      return adminView(after, today);
+    });
+    return updated;
+  }
+
+  /** Staff verify the vet's renewal: it becomes the registration (verified by the checker). */
+  async verifyRenewal(staff: Staff, id: string) {
+    const vet = await this.visibleVet(staff, id, 'vets.manage');
+    if (vet.renewalValidTill === null || vet.renewalDocumentId === null)
+      throw conflict('NO_RENEWAL', 'There is no registration renewal to verify');
+    if (vet.userId === staff.userId)
+      throw conflict('MAKER_CHECKER', 'A vet cannot verify their own registration');
+    const renewal = { validTill: vet.renewalValidTill, documentId: vet.renewalDocumentId };
+    const today = todayIst();
+    const updated = await this.deps.runInTransaction(async (tx) => {
+      if (
+        !(await this.repo.applyRenewal(tx, id, renewal, staff.userId, vet.userId ?? staff.userId))
+      )
+        throw conflict('RENEWAL_CHANGED', 'The renewal changed meanwhile; reload and try again');
+      const after = await this.repo.byId(id, tx);
+      if (after === null) throw new NotFoundError('Vet');
+      await this.deps.auditService.record(tx, staffActor(staff), {
+        action: 'vet.registration_renewed',
+        targetType: 'vet',
+        targetId: id,
+        before: { validTill: ymd(vet.registrationValidTill) },
+        after: { validTill: ymd(renewal.validTill), documentId: renewal.documentId },
+      });
+      return adminView(after, today);
+    });
+    await this.deps.poolVersion.bump();
+    return updated;
+  }
+
+  /** Staff turn down the renewal (wrong file / date): the vet sends a new one. */
+  async rejectRenewal(staff: Staff, id: string, reason: string) {
+    const vet = await this.visibleVet(staff, id, 'vets.manage');
+    if (vet.renewalValidTill === null)
+      throw conflict('NO_RENEWAL', 'There is no registration renewal to reject');
+    const today = todayIst();
+    return this.deps.runInTransaction(async (tx) => {
+      await this.repo.lockForUpdate(tx, id);
+      await this.repo.setRenewal(tx, id, null);
+      const after = await this.repo.byId(id, tx);
+      if (after === null) throw new NotFoundError('Vet');
+      await this.deps.auditService.record(tx, staffActor(staff), {
+        action: 'vet.registration_renewal_rejected',
+        targetType: 'vet',
+        targetId: id,
+        before: { validTill: ymd(vet.renewalValidTill ?? vet.registrationValidTill) },
+        reason,
+      });
+      return adminView(after, today);
+    });
   }
 
   // ── jobs ──
@@ -798,6 +1092,55 @@ export class VetsService {
     }
     if (blocked > 0) await this.deps.poolVersion.bump();
     return { blocked };
+  }
+
+  /**
+   * Daily (D-81): registration ends in ≤ 30 / 7 / 1 days → one push each (stage moves forward
+   * only, so a repeated or missed run neither doubles nor drops a reminder).
+   */
+  async remindRegistrations(): Promise<{ sent: number }> {
+    const { runInTransaction, logger } = this.deps;
+    const today = todayIst();
+    const rows = await this.repo.remindable(toDate(today), toDate(addDays(today, 30)));
+    let sent = 0;
+    for (const row of rows) {
+      const validTill = ymd(row.registrationValidTill);
+      const daysLeft = daysBetween(today, validTill);
+      const stage = REMINDER_STAGES.findLast((s) => daysLeft <= s.days);
+      if (stage === undefined || stage.stage <= row.registrationReminderStage) continue;
+      if (row.userId === null) continue;
+      const userId = row.userId;
+      try {
+        const done = await runInTransaction(async (tx) => {
+          if (
+            !(await this.repo.advanceReminder(
+              tx,
+              row.id,
+              row.registrationReminderStage,
+              stage.stage,
+            ))
+          )
+            return false;
+          await emitVetEvent(
+            tx,
+            VET_EVENTS.registrationExpiring,
+            {
+              vetId: row.id,
+              userId,
+              recipientApp: row.linkedUserType === 'VET' ? 'VET' : 'INTERNAL',
+              validTill,
+              daysLeft,
+            },
+            `vet:${row.id}`,
+          );
+          return true;
+        });
+        if (done) sent += 1;
+      } catch (err) {
+        logger.error({ err, vetId: row.id }, 'registration reminder failed');
+      }
+    }
+    return { sent };
   }
 
   private async ownDocument(vetId: string, docId: string): Promise<DocumentRow> {

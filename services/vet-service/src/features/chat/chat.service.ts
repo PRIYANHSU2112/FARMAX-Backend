@@ -12,6 +12,7 @@ import { modeViews } from '../../adapters/modes.js';
 import type { VetConfig } from '../../config/index.js';
 import { conflict, invalid } from '../../middleware/http.js';
 import type { ConsultationsService } from '../consultations/index.js';
+import type { RtcService } from '../rtc/index.js';
 import { type Push, type RealtimeService, rooms } from '../realtime/index.js';
 import type { SettingsService } from '../settings/index.js';
 import type { VetBrief, VetsService } from '../vets/index.js';
@@ -22,6 +23,7 @@ import {
   type HistoryQuery,
   type SendInput,
   type SystemCard,
+  MESSAGES_PAGE,
 } from './chat.types.js';
 
 const KIND_OF = { image: 'IMAGE', video: 'VIDEO', document: 'PDF' } as const;
@@ -47,6 +49,10 @@ const vetView = (v: VetBrief | undefined, vetId: string) => ({
   degrees: v?.degrees ?? [],
   title: v?.title ?? null,
 });
+
+/** D-81 sync overlap: app clocks differ a little between replicas; a repeat is harmless (versions). */
+const SYNC_OVERLAP_MS = 5_000;
+const FIRST_ID = '00000000-0000-0000-0000-000000000000';
 
 /** Opaque keyset of GET /me/chat/sync: base64url([updatedAt ISO, conversationId]). */
 const encodeCursor = (at: Date, id: string) =>
@@ -84,6 +90,8 @@ export class ChatService {
       settingsService: SettingsService;
       mediaClient: MediaClient;
       config: Readonly<VetConfig>;
+      /** D-81 P4: rings waiting for the user, in `sync` (optional in unit tests). */
+      rtcService?: Pick<RtcService, 'ringsFor'>;
       logger: Logger;
     },
   ) {}
@@ -250,6 +258,23 @@ export class ChatService {
       cursor: tail === undefined ? (cursor ?? null) : encodeCursor(tail.updatedAt, tail.id),
       hasMore: rows.length > limit,
     };
+  }
+
+  /**
+   * D-81 realtime `sync` (socket event + `GET /vet/me/sync`, `GET /vet/doctor/sync`): conversations
+   * and consults changed since `since` (the `now` of the previous answer; null = first sync).
+   * `rings` (live incoming calls) arrive with RTC (P4). Each list pages at 100 (`hasMore`): page
+   * the rest with `/chat/sync` and the consult lists.
+   */
+  async syncAll(viewer: ChatViewer, since: Date | null) {
+    const now = new Date();
+    const from = since === null ? null : new Date(since.getTime() - SYNC_OVERLAP_MS);
+    const [conversations, consults, rings] = await Promise.all([
+      this.sync(viewer, from === null ? undefined : encodeCursor(from, FIRST_ID), MESSAGES_PAGE),
+      this.deps.consultationsService.changedSince(viewer, from, MESSAGES_PAGE),
+      this.deps.rtcService?.ringsFor(viewer.userId) ?? [],
+    ]);
+    return { now: now.toISOString(), conversations, consults, rings };
   }
 
   // ── write ──
@@ -419,6 +444,10 @@ export class ChatService {
       }
     }
     if (me.lastDeliveredSeq >= conv.lastSeq) return { reschedule: false };
+    const vetApp =
+      me.role === 'VET'
+        ? (await this.deps.vetsService.briefs([conv.vetId])).get(conv.vetId)?.linkedUserType
+        : undefined;
     await this.deps.runInTransaction((tx) =>
       emitVetEvent(
         tx,
@@ -429,6 +458,7 @@ export class ChatService {
           role: me.role,
           unread: Math.max(1, conv.lastSeq - me.lastReadSeq),
           lastSeq: conv.lastSeq,
+          ...(me.role === 'VET' ? { recipientApp: vetApp === 'VET' ? 'VET' : 'INTERNAL' } : {}),
         },
         `chat:${conversationId}`,
       ),

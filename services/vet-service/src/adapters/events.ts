@@ -27,6 +27,9 @@ export const VET_BINDINGS = [
   'order.rejected.v1',
   // Farm owner / status changes: access is re-decided at once (#11 / #45).
   'farm.facts_changed.v1',
+  // D-81: a linked vet account pending deletion / suspended / deleted → the vet is held / anonymized.
+  'user.status_changed.v1',
+  'user.deleted.v1',
 ];
 
 /** Several features may handle one event type: they run in order inside the same inbox transaction. */
@@ -103,6 +106,8 @@ export class EventsRuntime {
         this.cradle.repeatsEventHandlers,
         this.cradle.labsEventHandlers,
         this.cradle.chatEventHandlers,
+        this.cradle.vetsEventHandlers,
+        this.cradle.applicationsEventHandlers,
       ),
     });
     this.consumer = new RabbitConsumer({

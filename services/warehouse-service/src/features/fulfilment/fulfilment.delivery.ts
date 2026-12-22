@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import {
   createCipheriv,
   createDecipheriv,
@@ -758,7 +759,7 @@ export class FulfilmentDelivery {
           });
         if (!caller.access.can('logistics.delivery_override', s.warehouseId))
           throw new ForbiddenError();
-        if (pod.overrideBy === caller.userId)
+        if (pod.overrideBy === caller.userId && !isSuperAdmin(caller))
           throw new ForbiddenError(
             'Another person must approve the override (segregation of duties)',
           );

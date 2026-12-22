@@ -17,7 +17,7 @@ export const idParams = { params: Joi.object({ id: ID.required() }) };
 export const APP = Joi.string()
   .valid(...APPS)
   .description(
-    "Which app's inbox. Allowed per account type: CUSTOMER → CUSTOMER · INTERNAL → ADMIN (default) or WAREHOUSE · LOGISTICS_PARTNER → LOGISTICS · VENDOR → VENDOR. Default: the first allowed.",
+    "Which app's inbox. Allowed per account type: CUSTOMER → CUSTOMER · INTERNAL → ADMIN (default) or WAREHOUSE · LOGISTICS_PARTNER → LOGISTICS · VENDOR → VENDOR · VET → VET (FarmX Vet app). Default: the first allowed.",
   );
 
 /** The signed-in user (route must run requireUser first). */

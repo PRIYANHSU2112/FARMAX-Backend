@@ -28,11 +28,11 @@ describe('vet rules', () => {
     expect(verifiedUntilYear(true, '2026-11-28', '2026-11-29')).toBeNull();
   });
 
-  it('scopes vets: GLOBAL sees all, a warehouse grant only its WAREHOUSE vets', () => {
+  it('scopes vets: GLOBAL sees all, a warehouse grant only its FARMX vets', () => {
     const global = new Access({ permissions: ['vets.view'], warehouses: {} });
     const scoped = new Access({ permissions: [], warehouses: { W1: ['vets.view'] } });
-    const w1 = { kind: 'WAREHOUSE', nodeId: 'W1' };
-    const w2 = { kind: 'WAREHOUSE', nodeId: 'W2' };
+    const w1 = { kind: 'FARMX', nodeId: 'W1' };
+    const w2 = { kind: 'FARMX', nodeId: 'W2' };
     const free = { kind: 'FREELANCE', nodeId: null };
     expect([w1, w2, free].map((v) => canAccessVet(global, v, 'vets.view'))).toEqual([
       true,

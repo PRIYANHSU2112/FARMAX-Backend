@@ -26,12 +26,14 @@ export interface Actor {
   userId: string | null;
   ip: string | null;
   requestId: string | null;
+  /** Token roles: `super_admin` skips maker ≠ checker (isSuperAdmin). Missing = strict. */
+  roles?: readonly string[];
 }
 
 /** Staff actor of an admin request (the route must run requireStaff first). */
 export const actorOf = (request: FastifyRequest): Actor => {
   if (request.user === null) throw new Error('actorOf: route is missing the staff guard');
-  return { userId: request.user.id, ip: request.ip, requestId: request.id };
+  return { userId: request.user.id, ip: request.ip, requestId: request.id, roles: request.user.roles };
 };
 
 /** A service-to-service call (`/internal/*`): no user, but keep the request id. */

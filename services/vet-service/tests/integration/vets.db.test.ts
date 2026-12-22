@@ -1,4 +1,3 @@
-import { istToday } from '@farmx/common/stats';
 import { randomUUID } from 'node:crypto';
 
 import type { Database } from '@farmx/database/client';
@@ -29,8 +28,7 @@ import {
  * D-63 phase 2 against Postgres: warehouse scope, maker ≠ checker, unique keys, state machine +
  * trigger + expiry job, availability (validation, If-Match, ×5 parallel replace), holidays,
  * the farmer directory (listing rules, ranking, filters, Figma contract shapes, IDOR), favourites
- * (×10 parallel), doctor profile / presence, applications (×5 apply, ×3 approve), options,
- * settings.
+ * (×10 parallel), doctor profile / presence, options, settings. Applications: applications.db.test.ts.
  */
 const suite = DB_URL === undefined ? describe.skip : describe;
 
@@ -79,7 +77,7 @@ suite('vet-service phase 2: vets, availability, directory, applications (Postgre
   const vetBody = (over: Record<string, unknown> = {}) => {
     regNo += 1;
     return {
-      kind: 'WAREHOUSE',
+      kind: 'FARMX',
       nodeId: W1,
       name: `Dr. Test ${TAG}-${regNo}`,
       degrees: ['BVSc', 'MVSc'],
@@ -122,7 +120,7 @@ suite('vet-service phase 2: vets, availability, directory, applications (Postgre
     return vet.id;
   };
 
-  it('scope: a warehouse admin sees and manages only the WAREHOUSE vets of their warehouse', async () => {
+  it('scope: a warehouse admin sees and manages only the FARMX vets of their warehouse', async () => {
     const a = data<Vet>(await createVet(ADMIN));
     const b = data<Vet>(await createVet(ADMIN, { nodeId: W2 }));
     const c = data<Vet>(await createVet(ADMIN, { kind: 'FREELANCE', nodeId: null }));
@@ -448,91 +446,6 @@ suite('vet-service phase 2: vets, availability, directory, applications (Postgre
       { 'if-match': '0' },
     );
     expect(errorOf(edit).details?.reason).toBe('VERSION_CONFLICT');
-  });
-
-  it('applications: verified phone, one under review (×5), maker ≠ checker, ×3 approvals → one vet', async () => {
-    const body = (registrationNo: string) => ({
-      name: 'Dr. Lavanya',
-      degrees: ['BVSc'],
-      specialities: ['BROILER_HEALTH'],
-      languages: ['EN'],
-      territoryCodes: ['WG'],
-      modes: ['VOICE', 'CHAT'],
-      registrationNo,
-      council: 'APSVC',
-      registrationValidTill: '2030-06-30',
-      documents: [{ type: 'CERTIFICATE', title: 'APSVC registration', receipt: 'abc.def' }],
-    });
-    expect(
-      errorOf(await call(app, 'POST', '/vet/applications', farmer(false), body(`${TAG}-A0`)))
-        .details?.reason,
-    ).toBe('PHONE_NOT_VERIFIED');
-    const applicant = farmer();
-    const tries = await Promise.all(
-      Array.from({ length: 5 }, () =>
-        call(app, 'POST', '/vet/applications', applicant, body(`${TAG}-A1`)),
-      ),
-    );
-    expect(tries.filter((r) => r.statusCode === 201)).toHaveLength(1);
-    for (const r of tries.filter((x) => x.statusCode !== 201))
-      expect(errorOf(r).details?.reason).toBe('APPLICATION_PENDING');
-    const appId = data<{ id: string }>(tries.find((r) => r.statusCode === 201) ?? tries[0]!).id;
-    expect(data<unknown[]>(await call(app, 'GET', '/vet/applications/me', applicant))).toHaveLength(
-      1,
-    );
-
-    const self = await call(app, 'POST', `/admin/vet/applications/${appId}/approve`, CHECKER, {
-      userId: CHECKER,
-      kind: 'FREELANCE',
-      serviceTypes: ['PANEL'],
-    });
-    expect(errorOf(self).details?.reason).toBe('MAKER_CHECKER');
-    const doctor = staff(['vets.consult']);
-    const approvals = await Promise.all(
-      Array.from({ length: 3 }, () =>
-        call(app, 'POST', `/admin/vet/applications/${appId}/approve`, CHECKER, {
-          userId: doctor,
-          kind: 'FREELANCE',
-          serviceTypes: ['PANEL'],
-        }),
-      ),
-    );
-    expect(approvals.filter((r) => r.statusCode === 200)).toHaveLength(1);
-    for (const r of approvals.filter((x) => x.statusCode !== 200))
-      expect(errorOf(r).details?.reason).toBe('ALREADY_DECIDED');
-    const vetId = data<{ vetId: string }>(
-      approvals.find((r) => r.statusCode === 200) ?? approvals[0]!,
-    ).vetId;
-    const vet = data<Vet & { documents: unknown[] }>(
-      await call(app, 'GET', `/admin/vet/vets/${vetId}`, ADMIN),
-    );
-    expect(vet.registration.verified).toBe(true);
-    expect(vet.documents).toHaveLength(1);
-    expect(
-      errorOf(
-        await call(app, 'POST', `/admin/vet/applications/${appId}/reject`, CHECKER, {
-          reason: 'too late now',
-        }),
-      ).details?.reason,
-    ).toBe('ALREADY_DECIDED');
-
-    {
-      const day = istToday();
-      const sla = data<{ entered: number; inSla: number; open: number }>(
-        await call(app, 'GET', `/admin/vet/applications/sla?from=${day}&to=${day}`, ADMIN),
-      );
-      expect(sla.inSla).toBeGreaterThanOrEqual(1);
-      expect(
-        (
-          await call(
-            app,
-            'GET',
-            `/admin/vet/applications/sla?from=${day}&to=${day}`,
-            staff(['vets.manage']),
-          )
-        ).statusCode,
-      ).toBe(403);
-    }
   });
 
   it('options and settings: unique codes, inactive codes refused, typed values with If-Match', async () => {

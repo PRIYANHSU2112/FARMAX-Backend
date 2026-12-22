@@ -110,7 +110,8 @@ infra/docker        compose.yml (+ compose.prod.yml)     docs/ · implementation
 - Every non-public route uses `requireAuth` plus `requirePermission('<module>.<action>')`.
   Authorization is enforced in the backend, never only in the UI.
 - Sensitive actions need a reason, an audit row (`auditService.record`) and segregation of duties
-  (approver ≠ requester). Audit tables are append-only (DB triggers).
+  (approver ≠ requester; `super_admin` is exempt via `isSuperAdmin(actor)`, D-82). Audit tables are
+  append-only (DB triggers).
 - Never store card, bank or full Aadhaar data: gateway tokens and masked references only. One
   exception (D-67, user decision 2026-12-04): driver payout accounts are stored encrypted
   (logistics `payeeCipher`) for manual payouts, shown only to finance / releasers and audited.

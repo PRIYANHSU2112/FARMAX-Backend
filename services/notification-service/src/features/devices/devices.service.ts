@@ -17,6 +17,7 @@ export class DevicesService {
       userId,
       app,
       platform: input.platform,
+      kind: input.kind ?? 'FCM',
       token: input.token,
       deviceId: input.deviceId ?? null,
     });
@@ -25,6 +26,11 @@ export class DevicesService {
   /** Push targets for a delivery (worker side; tokens never leave this service's callers). */
   pushTargets(userId: string, app: NotificationApp): Promise<{ id: string; token: string }[]> {
     return this.deps.devicesRepository.activeTokens(userId, app);
+  }
+
+  /** D-81 urgent lane (call rings): FCM and VoIP tokens of the given users. */
+  urgentTargets(userIds: readonly string[], app: NotificationApp) {
+    return this.deps.devicesRepository.urgentTokens(userIds, app);
   }
 
   revokeDead(ids: readonly string[]): Promise<void> {

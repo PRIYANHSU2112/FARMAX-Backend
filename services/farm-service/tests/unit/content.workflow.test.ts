@@ -360,6 +360,14 @@ describe('authoring with separation of duties', () => {
     ]);
   });
 
+  it('a super_admin author may publish their own content (maker = checker)', async () => {
+    const d = await draftAlert();
+    await admin.submit(AUTHOR, d.id, undefined);
+    await admin.signOff(VET, d.id, undefined);
+    const live = await admin.publish({ ...AUTHOR, roles: ['super_admin'] }, d.id, undefined, {});
+    expect(live).toMatchObject({ status: 'PUBLISHED', publishedByUserId: AUTHOR.userId });
+  });
+
   it('a stale If-Match is refused', async () => {
     const d = await draftAlert();
     await expect(admin.submit(AUTHOR, d.id, d.version + 5)).rejects.toMatchObject(

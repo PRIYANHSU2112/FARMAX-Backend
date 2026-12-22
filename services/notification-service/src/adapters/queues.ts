@@ -5,6 +5,8 @@ import type { NotificationConfig } from '../config/index.js';
 import type { NotificationPriority } from '../domain.js';
 
 export const JOBS_QUEUE = 'notification-jobs';
+/** D-81: call rings and other urgent pushes; never behind normal notices. */
+export const URGENT_QUEUE = 'notification-push-urgent';
 
 export type DeliveryChannel = 'PUSH' | 'EMAIL' | 'SMS';
 /** One queue per channel: a slow SMTP server never delays pushes. */

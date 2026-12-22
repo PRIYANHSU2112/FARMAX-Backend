@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { ConflictError, NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
@@ -550,7 +551,7 @@ export class FulfilmentPicking {
     if (a === null || sp === null) throw new NotFoundError('Short pick');
     if (mode === 'resolve') {
       caller.access.require('fulfilment.supervise', sp.warehouseId);
-      if (sp.reportedBy === caller.userId)
+      if (sp.reportedBy === caller.userId && !isSuperAdmin(caller))
         throw new ConflictError('The reporter cannot resolve their own short pick', {
           details: { reason: 'SAME_USER' },
         });

@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { type StatsRange, istRange } from '@farmx/common/stats';
 import { type ApprovalSla, approvalSla } from '@farmx/common/metrics';
 import {
@@ -573,7 +574,7 @@ export class ComplianceService {
       const c = await this.lockOpen(tx, caller, id, 'fulfilment.view');
       const chk = c.checks.find((x) => x.id === checkId);
       if (chk === undefined) throw new NotFoundError('Check');
-      if (chk.uploadedBy === caller.userId)
+      if (chk.uploadedBy === caller.userId && !isSuperAdmin(caller))
         throw new ForbiddenError(
           'Another person must verify the document you uploaded (segregation of duties)',
         );
@@ -666,7 +667,7 @@ export class ComplianceService {
     if (input.decision === 'REJECT') {
       if ((input.note ?? '').trim().length < 5)
         throw new ValidationError([{ path: 'body.note', message: 'a reason is required' }]);
-      if (c.checks.some((x) => x.uploadedBy === caller.userId))
+      if (!isSuperAdmin(caller) && c.checks.some((x) => x.uploadedBy === caller.userId))
         throw new ForbiddenError(
           'You uploaded documents on this case; another reviewer must reject it',
         );

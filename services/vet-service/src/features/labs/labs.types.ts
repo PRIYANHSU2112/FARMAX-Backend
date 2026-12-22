@@ -90,7 +90,9 @@ export interface LabBookingInput {
 }
 
 export interface LabRequestInput {
-  consultationId: string;
+  /** D-81: or `farmId` (a patient within the window, from the patient record). */
+  consultationId?: string;
+  farmId?: string;
   flockId: string;
   testIds: string[];
   pickupSlotId: string;

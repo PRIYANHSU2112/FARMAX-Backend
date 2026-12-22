@@ -32,6 +32,13 @@ const driver: LoginUserRecord = {
   phone: '+919876500001',
   email: null,
 };
+const vet: LoginUserRecord = {
+  ...admin,
+  id: 'u-vet',
+  userType: 'VET',
+  phone: '+919876500100',
+  email: null,
+};
 
 function setup(
   overrides: {
@@ -51,6 +58,7 @@ function setup(
       ADMIN_SESSION_IDLE_MINUTES: 30,
       ADMIN_SESSION_MAX_HOURS: 12,
       DRIVER_SESSION_HOURS: 14,
+      VET_SESSION_DAYS: 30,
       MFA_ENFORCED: overrides.mfaEnforced ?? false,
     },
     logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
@@ -226,6 +234,63 @@ describe('driver OTP login (D-67)', () => {
     expect(t.deps.smsSender.send).toHaveBeenCalledWith(
       '+919876500001',
       expect.stringContaining('FarmX Driver'),
+    );
+  });
+});
+
+describe('vet OTP login (D-81)', () => {
+  it('a new number creates a VET account with a 30-day session', async () => {
+    const t = setup({ user: vet, created: true });
+    t.deps.usersService.findByPhone.mockResolvedValueOnce(null);
+    const tokens = await t.service.verifyLoginOtp('+919876500100', '123456', 'VET', meta);
+    expect(tokens).toMatchObject({ status: 'authenticated', isNewUser: true });
+    expect(t.deps.usersService.findOrCreateByVerifiedPhone).toHaveBeenCalledWith(
+      '+919876500100',
+      'VET',
+    );
+    expect(t.deps.sessionsService.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ idleSeconds: 30 * 86_400, absoluteSeconds: 30 * 86_400 }),
+    );
+  });
+
+  it('a farmer phone in the vet app gets the generic 401 and creates nothing', async () => {
+    const t = setup({ user: customer });
+    await expect(
+      t.service.verifyLoginOtp('+919876543210', '123456', 'VET', meta),
+    ).rejects.toMatchObject({ statusCode: 401, message: 'Invalid or expired code' });
+    expect(t.deps.usersService.findOrCreateByVerifiedPhone).not.toHaveBeenCalled();
+    expect(t.events.at(-1)).toMatchObject({ type: 'LOGIN_FAILED', reason: 'app_mismatch' });
+  });
+
+  it('a vet phone in the farmer app gets the same 401', async () => {
+    const t = setup({ user: vet });
+    await expect(
+      t.service.verifyLoginOtp('+919876500100', '123456', 'CUSTOMER', meta),
+    ).rejects.toMatchObject({ statusCode: 401 });
+    expect(t.deps.sessionsService.createSession).not.toHaveBeenCalled();
+  });
+
+  it('a sign-up race won by the farmer app gives the same 401 and no session', async () => {
+    const t = setup({ user: customer, created: false });
+    t.deps.usersService.findByPhone.mockResolvedValueOnce(null);
+    await expect(
+      t.service.verifyLoginOtp('+919876543210', '123456', 'VET', meta),
+    ).rejects.toMatchObject({ statusCode: 401 });
+    expect(t.deps.sessionsService.createSession).not.toHaveBeenCalled();
+  });
+
+  it('send: a new phone gets the FarmX Vet SMS', async () => {
+    const t = setup({ user: null });
+    t.deps.otpService.issue.mockImplementationOnce(
+      async (_p: string, _d: string, deliver: (c: string) => Promise<void>) => {
+        await deliver('123456');
+        return { expiresIn: 300, resendAfter: 30 };
+      },
+    );
+    await t.service.sendLoginOtp('+919876500100', 'VET', meta);
+    expect(t.deps.smsSender.send).toHaveBeenCalledWith(
+      '+919876500100',
+      expect.stringContaining('FarmX Vet login code'),
     );
   });
 });

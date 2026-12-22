@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import type { StatsRange } from '@farmx/common/stats';
 import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import {
@@ -889,7 +890,7 @@ export class ReceivingClaims {
       throw new ForbiddenError(`Approval needs ${permission}`, {
         details: { reason: 'TIER_PERMISSION', permission },
       });
-    if (makers.includes(caller.userId))
+    if (makers.includes(caller.userId) && !isSuperAdmin(caller))
       throw new ForbiddenError('Another person must approve this (segregation of duties)', {
         details: { reason: 'SAME_PERSON' },
       });

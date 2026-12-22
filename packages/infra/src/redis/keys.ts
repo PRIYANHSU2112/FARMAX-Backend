@@ -529,6 +529,16 @@ export const vetKeys = {
   wsConnections: (userId: string) => vetKeyspace.key('ws-conns', userId),
   /** Inbound chat frames per user (fixed window). */
   wsRate: (userId: string) => vetKeyspace.key('ws-rl', userId),
+  /** D-81: queue requests a vet hid (SET of consult ids). TTL 1 h (a request waits ≤ 30 min). */
+  queueHidden: (vetId: string) => vetKeyspace.key('q-hide', vetId),
+  /** D-81 P4: a participant is still in the call (socket rtc.heartbeat every 30 s, TTL 90 s). */
+  rtcHeartbeat: (sessionId: string, userId: string) => vetKeyspace.key('rtc-hb', sessionId, userId),
+  /** D-81 vet app home (JSON). TTL 15 s. */
+  appHome: (vetId: string) => vetKeyspace.key('app-home', vetId),
+  /** D-81 vet app analytics per period (JSON). TTL 60 s. */
+  appAnalytics: (vetId: string, days: number) => vetKeyspace.key('app-an', vetId, String(days)),
+  /** D-81 clinical medicine list from product-service (JSON). TTL 10 min. */
+  medicines: () => vetKeyspace.key('medicines'),
 };
 
 const adsKeyspace = createKeyspace({ service: 'ads', version: CACHE_VERSIONS.ads });

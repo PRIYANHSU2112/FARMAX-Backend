@@ -451,4 +451,11 @@ describe('Admin: invoice-name review decision', () => {
       service.decideInvoiceName(actor, FARM, 'approve', REASON, undefined),
     ).rejects.toMatchObject({ details: { reason: 'SOD_VIOLATION' } });
   });
+
+  it('403 SOD_VIOLATION for the farm owner even as super_admin (only the maker side is exempt)', async () => {
+    const { service } = setup(pending());
+    await expect(
+      service.decideInvoiceName({ ...actor, roles: ['super_admin'] }, FARM, 'approve', REASON, undefined),
+    ).rejects.toMatchObject({ details: { reason: 'SOD_VIOLATION' } });
+  });
 });

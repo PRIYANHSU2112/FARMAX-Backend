@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import type { StatsRange } from '@farmx/common/stats';
 import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import {
@@ -197,7 +198,7 @@ export class AdjustmentsService {
   async approve(actor: StaffActor, id: string, input: DecideInput): Promise<AdjustmentView> {
     return this.deps.runInTransaction(async (tx) => {
       const a = await this.lockPending(tx, id, input.expectedVersion);
-      if (a.requestedBy === actor.userId)
+      if (a.requestedBy === actor.userId && !isSuperAdmin(actor))
         throw new ForbiddenError('Someone other than the requester must approve', {
           details: { reason: 'SAME_PERSON' },
         });
@@ -239,7 +240,7 @@ export class AdjustmentsService {
   ): Promise<AdjustmentView> {
     return this.deps.runInTransaction(async (tx) => {
       const a = await this.lockPending(tx, id, input.expectedVersion);
-      if (a.requestedBy === actor.userId)
+      if (a.requestedBy === actor.userId && !isSuperAdmin(actor))
         throw new ForbiddenError('Withdraw your own request with cancel', {
           details: { reason: 'SAME_PERSON' },
         });

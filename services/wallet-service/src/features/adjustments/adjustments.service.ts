@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { type StatsRange, istRange, sumCounts, toCounts } from '@farmx/common/stats';
 import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import { randomBytes } from 'node:crypto';
@@ -107,7 +108,7 @@ export class AdjustmentsService {
       if (a === null) throw new NotFoundError('Adjustment');
       if (a.status !== 'PENDING_APPROVAL')
         throw refuse(409, `The adjustment is already ${a.status}`, 'ALREADY_DECIDED');
-      if (a.requestedBy === actor.userId)
+      if (a.requestedBy === actor.userId && !isSuperAdmin(actor))
         throw new ForbiddenError(
           'An adjustment must be approved by someone other than its requester',
         );
@@ -177,7 +178,7 @@ export class AdjustmentsService {
       if (a === null) throw new NotFoundError('Adjustment');
       if (a.status !== 'PENDING_APPROVAL')
         throw refuse(409, `The adjustment is already ${a.status}`, 'ALREADY_DECIDED');
-      if (a.requestedBy === actor.userId)
+      if (a.requestedBy === actor.userId && !isSuperAdmin(actor))
         throw new ForbiddenError(
           'An adjustment must be decided by someone other than its requester',
         );

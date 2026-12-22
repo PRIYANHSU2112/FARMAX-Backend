@@ -22,7 +22,17 @@ const nullableString = Joi.string().allow(null);
 export const VetAdminViewSchema = Joi.object({
   id: Joi.string().required(),
   userId: nullableString.required(),
-  kind: Joi.string().valid('WAREHOUSE', 'FREELANCE').required(),
+  linkedUserType: Joi.string()
+    .valid('VET', 'INTERNAL')
+    .allow(null)
+    .required()
+    .description('VET = FarmX Vet app account · INTERNAL = web doctor panel · null = not linked'),
+  kind: Joi.string()
+    .valid('FARMX', 'FREELANCE', 'COMPANY')
+    .required()
+    .description(
+      "FARMX = a FarmX warehouse vet (was WAREHOUSE) · COMPANY = a vendor's vet (D-81 P10)",
+    ),
   nodeId: nullableString.required(),
   name: Joi.string().required(),
   photoUrl: nullableString.required(),
@@ -50,6 +60,24 @@ export const VetAdminViewSchema = Joi.object({
   fee: Joi.string().required().description('₹, fixed-scale decimal, e.g. "299.00"'),
   status: Joi.string().valid('ACTIVE', 'ON_LEAVE', 'BLOCKED', 'INACTIVE').required(),
   statusReason: nullableString.required(),
+  onboardedVia: Joi.string().valid('ADMIN', 'SELF', 'INVITE').required(),
+  accountHold: Joi.string()
+    .valid('PENDING_DELETION', 'SUSPENDED', 'DEACTIVATED')
+    .allow(null)
+    .required()
+    .description('The linked account is not ACTIVE in auth: hidden from farmers, cannot be booked'),
+  appAccess: Joi.object({
+    suspended: Joi.boolean().required(),
+    suspendedAt: nullableString.required(),
+  }).required(),
+  renewal: Joi.object({
+    validTill: Joi.string().required(),
+    documentId: Joi.string().required(),
+    requestedAt: Joi.string().isoDate().required(),
+  })
+    .allow(null)
+    .required()
+    .description('A registration renewal sent by the vet, waiting for staff'),
   rating: Joi.number().allow(null).required(),
   reviewCount: Joi.number().integer().required(),
   consultCount: Joi.number().integer().required(),
@@ -74,7 +102,8 @@ const DocumentViewSchema = Joi.object({
 export const VET_EXAMPLE = {
   id: '0193a5f2-7c1e-7b2a-9f00-1a2b3c4d9201',
   userId: '0193a5f2-7c1e-7b2a-9f00-1a2b3c4d9202',
-  kind: 'WAREHOUSE',
+  linkedUserType: 'VET',
+  kind: 'FARMX',
   nodeId: '0193a5f2-7c1e-7b2a-9f00-1a2b3c4d9203',
   name: 'Dr. K. Srinivas',
   photoUrl: 'https://cdn.farmx.in/vets/srinivas.webp',
@@ -103,6 +132,10 @@ export const VET_EXAMPLE = {
   fee: '299.00',
   status: 'ACTIVE',
   statusReason: null,
+  onboardedVia: 'SELF',
+  accountHold: null,
+  appAccess: { suspended: false, suspendedAt: null },
+  renewal: null,
   rating: 4.8,
   reviewCount: 512,
   consultCount: 540,
@@ -125,7 +158,7 @@ const DOCUMENT = {
 };
 
 const SCOPED =
-  'A warehouse-scoped caller covers the WAREHOUSE vets of that warehouse only; anything else answers 404.';
+  'A warehouse-scoped caller covers the FARMX vets of that warehouse only; anything else answers 404.';
 
 export const vetsDocs = {
   stats: {
@@ -163,12 +196,12 @@ export const vetsDocs = {
     tag,
     summary: 'Add a vet profile',
     description:
-      'WAREHOUSE vets need `nodeId` and `vets.manage` at that warehouse; FREELANCE vets need it GLOBALLY. Speciality / language codes must be active options. `userId` links an INTERNAL staff account (doctor panel); without it the vet is not listed to farmers. The registration starts UNVERIFIED: someone else must verify it. `fee` defaults to the `defaultFee` setting.',
+      'FARMX vets need `nodeId` and `vets.manage` at that warehouse; FREELANCE vets need it GLOBALLY. Speciality / language codes must be active options. `userId` links an INTERNAL staff account (doctor panel); without it the vet is not listed to farmers. The registration starts UNVERIFIED: someone else must verify it. `fee` defaults to the `defaultFee` setting.',
     auth: AUTH_STAFF,
     permission: 'vets.manage',
     errors: [409, 422],
     requestExample: {
-      kind: 'WAREHOUSE',
+      kind: 'FARMX',
       nodeId: VET_EXAMPLE.nodeId,
       name: 'Dr. K. Srinivas',
       degrees: ['BVSc', 'MVSc'],
@@ -413,6 +446,121 @@ export const vetsDocs = {
       example: {
         success: true,
         data: { vetId: VET_EXAMPLE.id, online: true, expiresInSeconds: 90 },
+      },
+    },
+  },
+  verifyRenewal: {
+    tag,
+    summary: "Verify the vet's registration renewal",
+    description:
+      'The renewal the vet sent (`POST /v1/vet/doctor/me/registration-renewal`) becomes the registration, verified by you (maker ≠ checker: not the vet themself). Expiry reminders restart for the new date. A BLOCKED vet is reactivated with the status route.',
+    auth: AUTH_STAFF,
+    permission: 'vets.manage',
+    errors: [404, 409],
+    errorExamples: {
+      409: {
+        message: 'There is no registration renewal to verify',
+        details: { reason: 'NO_RENEWAL' },
+      },
+    },
+    success: {
+      status: 200,
+      description: 'Renewed',
+      data: VetAdminViewSchema,
+      example: { success: true, data: VET_EXAMPLE },
+    },
+  },
+  rejectRenewal: {
+    tag,
+    summary: "Turn down the vet's registration renewal",
+    description:
+      "Wrong file or date: the request is cleared (the file stays in the vet's documents) and the vet sends a new one. Reason audited.",
+    auth: AUTH_STAFF,
+    permission: 'vets.manage',
+    errors: [404, 409, 422],
+    success: {
+      status: 200,
+      description: 'Cleared',
+      data: VetAdminViewSchema,
+      example: { success: true, data: VET_EXAMPLE },
+    },
+  },
+  appAccess: {
+    tag,
+    summary: "Pause or resume the vet's app access",
+    description:
+      'SUSPEND (lost phone, misuse): every doctor route of the linked account answers 403 `APP_ACCESS_SUSPENDED`, the vet goes offline and farmers cannot see or book them. RESTORE lifts it. To move the profile to a new number, send an invite instead. Reason audited.',
+    auth: AUTH_STAFF,
+    permission: 'vets.manage',
+    errors: [404, 409, 422],
+    errorExamples: {
+      409: { message: 'App access is already paused', details: { reason: 'ALREADY_SUSPENDED' } },
+    },
+    success: {
+      status: 200,
+      description: 'Changed',
+      data: VetAdminViewSchema,
+      example: {
+        success: true,
+        data: {
+          ...VET_EXAMPLE,
+          appAccess: { suspended: true, suspendedAt: '2026-12-21T09:00:00.000Z' },
+        },
+      },
+    },
+  },
+  myDocuments: {
+    tag: dtag,
+    summary: 'My documents',
+    description:
+      'Used by: FarmX Vet app → Profile → Documents. Every document of my profile (5-minute signed URLs); `isPublic` = shown to farmers.',
+    auth: AUTH_DOCTOR,
+    permission: 'vets.consult',
+    errors: [403, 404],
+    success: {
+      status: 200,
+      description: 'Documents',
+      data: Joi.array().items(DocumentViewSchema),
+      example: { success: true, data: [DOCUMENT] },
+    },
+  },
+  addMyDocument: {
+    tag: dtag,
+    summary: 'Add a certificate or degree',
+    description:
+      'Used by: FarmX Vet app → Profile → Documents. Upload the file first (media-service, purpose `vet_document`) and send its receipt. Private until staff make it public.',
+    auth: AUTH_DOCTOR,
+    permission: 'vets.consult',
+    errors: [403, 404, 422],
+    success: {
+      status: 201,
+      description: 'Added',
+      data: DocumentViewSchema,
+      example: { success: true, data: { ...DOCUMENT, isPublic: false } },
+    },
+  },
+  requestRenewal: {
+    tag: dtag,
+    summary: 'Send my renewed registration',
+    description:
+      'Used by: FarmX Vet app → Profile → Registration. The new valid-till date (later than today and the current one) and the renewed certificate (media receipt, purpose `vet_document`). Staff verify it; until then the current registration stands. A newer request replaces an older one.',
+    auth: AUTH_DOCTOR,
+    permission: 'vets.consult',
+    errors: [403, 404, 422],
+    success: {
+      status: 200,
+      description: 'Sent',
+      data: VetAdminViewSchema,
+      example: {
+        success: true,
+        data: {
+          ...VET_EXAMPLE,
+          renewal: {
+            validTill: '2031-03-31',
+            documentId: '0193a5f2-7c1e-7b2a-9f00-1a2b3c4d9299',
+            requestedAt: '2026-12-21T09:00:00.000Z',
+          },
+        },
       },
     },
   },

@@ -157,4 +157,135 @@ describe('vet notification rules', () => {
     ).toEqual({ kind: 'permission', permission: 'vets.manage' });
     expect(build('vet.notes_reminder.v1', { ...notes, stage: 1, overdue: false })).toEqual([]);
   });
+
+  it('D-81: vet pushes follow recipientApp (VET app or web panel); P1 events reach the right app', () => {
+    const chat = { conversationId: 'k', userId: 'vu', role: 'VET', unread: 1, lastSeq: 1 };
+    expect(build('vet.chat_message_unread.v1', { ...chat, recipientApp: 'VET' })[0]?.app).toBe(
+      'VET',
+    );
+    expect(build('vet.chat_message_unread.v1', { ...chat, recipientApp: 'INTERNAL' })[0]?.app).toBe(
+      'ADMIN',
+    );
+    const remind = { ...notes, vetUserId: 'vu', stage: 1, overdue: false, recipientApp: 'VET' };
+    expect(build('vet.notes_reminder.v1', remind)[0]).toMatchObject({
+      app: 'VET',
+      category: 'ACCOUNT',
+    });
+    expect(build('vet.notes_reminder.v1', { ...remind, stage: 3, overdue: true })[0]?.app).toBe(
+      'ADMIN',
+    );
+
+    const app = { applicationId: 'a1', applicantUserId: 'u9', resubmitted: false };
+    expect(build('vet.application_submitted.v1', { ...app, source: 'VET_APP' })[0]).toMatchObject({
+      app: 'ADMIN',
+      audience: { kind: 'permission', permission: 'vets.manage' },
+    });
+    const decided = (source: string, status: string) =>
+      build('vet.application_decided.v1', { ...app, source, status, vetId: null })[0];
+    expect(decided('VET_APP', 'APPROVED')).toMatchObject({
+      app: 'VET',
+      templateKey: 'vet.application_approved',
+      audience: { kind: 'users', userIds: ['u9'] },
+    });
+    expect(decided('FARMER_APP', 'NEEDS_CHANGES')).toMatchObject({
+      app: 'CUSTOMER',
+      templateKey: 'vet.application_needs_changes',
+    });
+    const reg = { vetId: 'v1', userId: 'vu', validTill: '2027-01-20' };
+    expect(
+      build('vet.registration_expiring.v1', { ...reg, recipientApp: 'VET', daysLeft: 7 })[0],
+    ).toMatchObject({ app: 'VET', priority: 'HIGH' });
+    expect(
+      build('vet.registration_expiring.v1', { ...reg, recipientApp: 'INTERNAL', daysLeft: 30 })[0],
+    ).toMatchObject({ app: 'ADMIN', priority: 'NORMAL' });
+  });
+
+  it('D-81: every new template key has a migration row with the same variables', () => {
+    const sql = readFileSync(
+      new URL(
+        '../../../../packages/database/prisma/migrations/20261231610030_d81_vet_app_notification_templates/migration.sql',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    const app = { applicationId: 'a1', applicantUserId: 'u9', resubmitted: false, vetId: null };
+    const samples: [string, object][] = [
+      ['vet.application_submitted.v1', { ...app, source: 'VET_APP' }],
+      ...['APPROVED', 'REJECTED', 'NEEDS_CHANGES'].map((status): [string, object] => [
+        'vet.application_decided.v1',
+        { ...app, source: 'VET_APP', status },
+      ]),
+      [
+        'vet.registration_expiring.v1',
+        { vetId: 'v', userId: 'u', recipientApp: 'VET', validTill: '2027-01-20', daysLeft: 1 },
+      ],
+    ];
+    for (const [type, data] of samples) {
+      const draft = build(type, data)[0];
+      const key = draft?.templateKey ?? '';
+      const at = sql.indexOf(`'${key}', 'IN_APP'`);
+      expect(at, `template ${key}`).toBeGreaterThan(0);
+      const row = sql.slice(at).split('(gen_random_uuid()')[0] ?? '';
+      const vars = /'(\[.*?\])'/.exec(row)?.[1] ?? '[]';
+      const names = (JSON.parse(vars) as { name: string }[]).map((v) => v.name);
+      expect(Object.keys(draft?.vars ?? {}).sort(), key).toEqual(names.sort());
+    }
+  });
+  it('D-81 P4: only a MISSED in-app call notifies, the callee, in their app; template row matches', () => {
+    const call = {
+      sessionId: 's1',
+      consultationId: 'c1',
+      farmId: 'f1',
+      vetId: 'v1',
+      mode: 'VIDEO',
+      callerUserId: 'caller',
+      calleeUserId: 'callee',
+      connectedSec: 0,
+      endedAt: '2026-12-22T06:00:45.000Z',
+    };
+    for (const status of ['ENDED', 'DECLINED', 'BUSY', 'CANCELLED', 'FAILED'])
+      expect(
+        build('vet.rtc_session_changed.v1', {
+          ...call,
+          status,
+          callerRole: 'VET',
+          calleeApp: 'CUSTOMER',
+        }),
+      ).toEqual([]);
+    const farmer = build('vet.rtc_session_changed.v1', {
+      ...call,
+      status: 'MISSED',
+      callerRole: 'VET',
+      calleeApp: 'CUSTOMER',
+    });
+    expect(farmer).toHaveLength(1);
+    expect(farmer[0]).toMatchObject({
+      app: 'CUSTOMER',
+      templateKey: 'vet.call_missed',
+      priority: 'HIGH',
+      vars: { mode: 'video' },
+      audience: { kind: 'users', userIds: ['callee'] },
+    });
+    for (const [calleeApp, app] of [
+      ['VET', 'VET'],
+      ['INTERNAL', 'ADMIN'],
+    ])
+      expect(
+        build('vet.rtc_session_changed.v1', {
+          ...call,
+          status: 'MISSED',
+          callerRole: 'FARMER',
+          calleeApp,
+        })[0],
+      ).toMatchObject({ app });
+    const sql = readFileSync(
+      new URL(
+        '../../../../packages/database/prisma/migrations/20261231610110_d81_vet_call_missed_template/migration.sql',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    expect(sql).toContain(`'vet.call_missed', 'IN_APP'`);
+    expect(sql).toContain('[{"name":"mode","type":"string","maxLength":5}]');
+  });
 });

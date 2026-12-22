@@ -16,6 +16,26 @@ type TokenOutcome =
   | { kind: 'retry'; code: string; message: string }
   | { kind: 'failed'; code: string; message: string };
 
+/** One FCM v1 message. Urgent = data-only (the app draws its own call screen), TTL, collapse key. */
+export const fcmMessage = (token: string, message: PushMessage) =>
+  message.urgent === undefined
+    ? {
+        token,
+        notification: { title: message.title, body: message.body },
+        data: message.data,
+        android: { priority: 'HIGH' },
+        apns: { headers: { 'apns-priority': '10' }, payload: { aps: { sound: 'default' } } },
+      }
+    : {
+        token,
+        data: message.data,
+        android: {
+          priority: 'HIGH',
+          ttl: `${String(message.urgent.ttlSeconds)}s`,
+          collapse_key: message.urgent.collapseKey,
+        },
+      };
+
 const OAUTH_URL = 'https://oauth2.googleapis.com/token';
 const SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
 /** FCM error codes that mean "this token will never work again" → revoke it. */
@@ -84,15 +104,7 @@ export class FcmPushProvider implements PushProvider {
         {
           method: 'POST',
           headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
-          body: JSON.stringify({
-            message: {
-              token: device.token,
-              notification: { title: message.title, body: message.body },
-              data: message.data,
-              android: { priority: 'HIGH' },
-              apns: { headers: { 'apns-priority': '10' }, payload: { aps: { sound: 'default' } } },
-            },
-          }),
+          body: JSON.stringify({ message: fcmMessage(device.token, message) }),
           signal: AbortSignal.timeout(this.timeoutMs),
         },
       );

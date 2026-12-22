@@ -12,7 +12,13 @@ export interface AccessClaims {
   exp: number;
 }
 
-const USER_TYPES: readonly UserType[] = ['INTERNAL', 'CUSTOMER', 'VENDOR', 'LOGISTICS_PARTNER'];
+const USER_TYPES: readonly UserType[] = [
+  'INTERNAL',
+  'CUSTOMER',
+  'VENDOR',
+  'LOGISTICS_PARTNER',
+  'VET',
+];
 const SCOPES: readonly TokenScope[] = ['full', 'mfa_enroll'];
 
 const isStringArray = (value: unknown): value is string[] =>

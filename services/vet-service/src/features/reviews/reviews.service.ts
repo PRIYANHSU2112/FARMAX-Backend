@@ -195,6 +195,11 @@ export class ReviewsService {
     return (await this.repo.visibleOfVet(vetId, undefined, take)).map(publicView);
   }
 
+  /** D-81 vet app: reviews of many consults (hidden ones too: it is the vet's own record). */
+  async ofConsults(ids: readonly string[]) {
+    return await this.repo.byConsultations(ids);
+  }
+
   /** Summary: my rating of a consultation (null = not rated). */
   async ratingOf(consultationId: string): Promise<number | null> {
     return (await this.repo.byConsultations([consultationId]))[0]?.rating ?? null;

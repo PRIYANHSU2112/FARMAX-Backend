@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { ValidationError } from '@farmx/common/errors';
 import { type Tx, isUniqueViolation } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
@@ -109,7 +110,7 @@ export class SettlementTerms {
 
   reject(c: Caller, id: string, input: Decide) {
     return this.move(c, id, input, ['PENDING_APPROVAL'], 'term.reject', (t) => {
-      if (t.makerId === c.userId) throw samePerson('Someone other than the maker must decide');
+      if (t.makerId === c.userId && !isSuperAdmin(c)) throw samePerson('Someone other than the maker must decide');
       return { status: 'REJECTED', decidedBy: c.userId, decidedAt: new Date(), decisionNote: input.note ?? null };
     });
   }
@@ -118,7 +119,7 @@ export class SettlementTerms {
   approve(c: Caller, id: string, input: Decide) {
     return this.deps.runInTransaction(async (tx) => {
       const t = inStatus(atVersion(await this.lockRow(tx, id), input.expectedVersion, 'Vendor term'), ['PENDING_APPROVAL']);
-      if (t.makerId === c.userId) throw samePerson('Someone other than the maker must approve');
+      if (t.makerId === c.userId && !isSuperAdmin(c)) throw samePerson('Someone other than the maker must approve');
       const now = new Date();
       const current = await this.repo.activeTerm(tx, t.vendorId, t.scopeKey);
       if (current !== null) {

@@ -12,7 +12,7 @@ export {
   consultationsDoctorModule,
   consultationsModule,
 } from './consultations.module.js';
-export type { ConsultationsService } from './consultations.service.js';
+export { START_EARLY_MINUTES, type ConsultationsService } from './consultations.service.js';
 export { CONSULTATION_TRANSITIONS } from './consultations.transitions.js';
 export {
   ATTACHMENT_KINDS,

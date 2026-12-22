@@ -14,6 +14,8 @@ enum SystemCardType {
   CALL_ENDED
   LAB_UPDATE
   CONSULT_BOOKED
+  /// D-81 P4: a VOICE / VIDEO call that was missed, declined or busy.
+  CALL_MISSED
 }
 
 enum ChatRole {

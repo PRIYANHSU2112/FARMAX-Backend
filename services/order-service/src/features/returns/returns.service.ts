@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import {
   ConflictError,
   ForbiddenError,
@@ -262,7 +263,7 @@ export class ReturnsService {
   ) {
     await this.deps.runInTransaction(async (tx) => {
       const r = await this.locked(tx, id, input.expectedVersion, ['REQUESTED']);
-      if (r.requestedBy === actor.userId) throw sod();
+      if (r.requestedBy === actor.userId && !isSuperAdmin(actor)) throw sod();
       if (r.biological) {
         if (
           !(await this.deps.accessClient.hasPermission(actor.userId, 'returns.biological_approve'))

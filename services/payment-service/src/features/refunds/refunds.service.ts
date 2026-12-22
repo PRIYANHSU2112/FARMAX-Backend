@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { type StatsRange, istRange, sumCounts } from '@farmx/common/stats';
 import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import { ConflictError, ForbiddenError, NotFoundError } from '@farmx/common/errors';
@@ -197,7 +198,7 @@ export class RefundsService {
         throw new ConflictError(`Refund is ${r.status}`, {
           details: { reason: 'NOT_PENDING_APPROVAL', status: r.status },
         });
-      if (actor.userId === null || actor.userId === r.requestedBy)
+      if (actor.userId === null || (actor.userId === r.requestedBy && !isSuperAdmin(actor)))
         throw new ForbiddenError('A refund must be approved by someone other than its requester');
       const after = await this.deps.refundsRepository.update(
         id,

@@ -13,7 +13,8 @@ import { canMove } from '../../adapters/transitions.js';
 import { conflict } from '../../middleware/http.js';
 import type { AvailabilityService } from '../availability/index.js';
 import type { ChatService } from '../chat/index.js';
-import { type Push, type RealtimeService, rooms } from '../realtime/index.js';
+import type { RtcService } from '../rtc/index.js';
+import { leavePush, type Push, type RealtimeService, rooms } from '../realtime/index.js';
 import type { SettingsService } from '../settings/index.js';
 import type { VetsService } from '../vets/index.js';
 import type { ConsultationRow, ConsultationsRepository } from './consultations.repository.js';
@@ -44,6 +45,8 @@ const statusPushes = (
     vetId: row.vetId,
     slotStart: row.slotStart?.toISOString() ?? null,
     reason,
+    // D-81: clients keep the newest status per consult by `at` (events may repeat or reorder).
+    at: row.updatedAt.toISOString(),
   };
   const out: Push[] = [
     { room: rooms.consultation(row.id), event: 'consult.status', data },
@@ -55,6 +58,31 @@ const statusPushes = (
       event: 'queue.updated',
       data: { consultationId: row.id, status: row.status, mode: row.mode },
     });
+  // D-81: a new (or requeued) instant request, anonymous, in the vet app QueueItem shape. One
+  // room for every vet: the app shows it only when the mode is one of its own.
+  if (row.status === 'WAITING' && from !== 'WAITING') {
+    const flock = (row.flockSnapshot ?? {}) as {
+      birdType?: string;
+      currentCount?: number;
+      ageDays?: number;
+    };
+    out.push({
+      room: rooms.vetQueue(),
+      event: 'queue.request',
+      data: {
+        consultId: row.id,
+        no: row.consultNo,
+        mode: row.mode,
+        queuedAt: (row.firstQueuedAt ?? row.updatedAt).toISOString(),
+        birdType: flock.birdType ?? null,
+        birds: flock.currentCount ?? 0,
+        ageDays: flock.ageDays ?? 0,
+        question: row.observation ?? '',
+        hasOrder: Boolean((row.context as { orderId?: string | null } | null)?.orderId),
+        at: row.updatedAt.toISOString(),
+      },
+    });
+  }
   return out;
 };
 
@@ -75,6 +103,8 @@ export class ConsultationsLifecycle {
       paymentClient: PaymentClient;
       realtimeService: RealtimeService;
       chatService: ChatService;
+      /** D-81 P4: ends a live in-app call when the consult leaves a callable status (optional in unit tests). */
+      rtcService?: Pick<RtcService, 'endForConsult'>;
       logger: Logger;
     },
   ) {}
@@ -117,6 +147,15 @@ export class ConsultationsLifecycle {
       ...(opts.reason == null ? {} : { data: { reason: opts.reason.slice(0, 300) } }),
     });
     await this.deps.realtimeService.push(tx, statusPushes(row, c.status, opts.reason ?? null));
+    await this.deps.rtcService?.endForConsult(tx, c.id, to);
+    if (c.vetId !== null && row.vetId !== c.vetId)
+      await this.vetLost(
+        tx,
+        row.id,
+        c.vetId,
+        to === 'WAITING' ? 'REQUEUED' : to,
+        opts.reason ?? null,
+      );
     if ((to === 'BOOKED' || to === 'ASSIGNED') && row.vetId !== null)
       await this.deps.chatService.postCard(
         tx,
@@ -292,7 +331,7 @@ export class ConsultationsLifecycle {
     const vetId = c.vetId;
     const result = await this.repo.inSavepoint(tx, 'sp_late_capture', async () => {
       const vet = await this.deps.vetsService.lockKeyShare(tx, vetId);
-      if (vet.status !== 'ACTIVE' || c.slotEnd === null) return null;
+      if (vet.status !== 'ACTIVE' || vet.held || c.slotEnd === null) return null;
       const offered = await this.deps.availabilityService.offersInTx(tx, vet, {
         start: c.slotStart ?? new Date(0),
         end: c.slotEnd,
@@ -393,6 +432,29 @@ export class ConsultationsLifecycle {
       if (done !== null) n += 1;
     }
     return n;
+  }
+
+  /**
+   * A vet no longer has this consult (requeued, reassigned, ended without them): their sockets
+   * leave its room on every replica (D-81 realtime v2), and they hear why (`queue.requeued`).
+   */
+  async vetLost(
+    tx: Tx,
+    consultationId: string,
+    vetId: string,
+    why: string,
+    reason: string | null,
+  ): Promise<void> {
+    const userId = (await this.deps.vetsService.briefs([vetId])).get(vetId)?.userId;
+    if (userId == null) return;
+    await this.deps.realtimeService.push(tx, [
+      leavePush(userId, [rooms.consultation(consultationId)]),
+      {
+        room: rooms.user(userId),
+        event: 'queue.requeued',
+        data: { consultationId, why, reason },
+      },
+    ]);
   }
 
   /**

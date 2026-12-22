@@ -11,6 +11,7 @@ import { internalRoutes } from './notifications.internal.routes.js';
 import { NotificationsRepository } from './notifications.repository.js';
 import { inboxRoutes } from './notifications.routes.js';
 import { NotificationsService } from './notifications.service.js';
+import { UrgentPushService } from './notifications.urgent.js';
 
 declare module '@fastify/awilix' {
   interface Cradle {
@@ -21,6 +22,7 @@ declare module '@fastify/awilix' {
     deliveryService: DeliveryService;
     notificationsAdminRepository: NotificationsAdminRepository;
     notificationsAdminService: NotificationsAdminService;
+    urgentPushService: UrgentPushService;
   }
 }
 
@@ -37,12 +39,14 @@ export const notificationsModule = defineModule({
       deliveryService: asClass(DeliveryService).singleton(),
       notificationsAdminRepository: asClass(NotificationsAdminRepository).singleton(),
       notificationsAdminService: asClass(NotificationsAdminService).singleton(),
+      urgentPushService: asClass(UrgentPushService).singleton(),
     });
   },
   routes: inboxRoutes,
 });
 
 /** D-75: service-to-service reads at `/internal/notifications` (never routed by the gateway). */
+/** D-75 reads + D-81 urgent push, service token only. */
 export const notificationsInternalModule = defineModule({
   name: 'notifications-internal',
   prefix: '/internal/notifications',

@@ -42,6 +42,16 @@ export interface NotificationConfig extends BaseConfig {
   SMTP_URL?: string;
   EMAIL_FROM: string;
   SMS_PROVIDER: SmsProviderName;
+  /**
+   * D-81: iOS PushKit VoIP rings (call screen on a locked iPhone). Off until an iOS app exists;
+   * needs the .p8 key (base64), its key id, the team id and the `<bundle>.voip` topic.
+   */
+  APNS_ENABLED: boolean;
+  APNS_KEY_ID?: string;
+  APNS_TEAM_ID?: string;
+  APNS_PRIVATE_KEY_BASE64?: string;
+  APNS_VOIP_TOPIC?: string;
+  APNS_PRODUCTION: boolean;
   /** Per provider call. */
   PROVIDER_TIMEOUT_MS: number;
   /** Attempts per delivery before FAILED (transient errors only). */
@@ -124,6 +134,22 @@ const schema = Joi.object<NotificationConfig>({
     .when('EMAIL_PROVIDER', { is: 'smtp', then: Joi.required() }),
   EMAIL_FROM: Joi.string().max(200).default('FarmX <no-reply@farmx.in>'),
   SMS_PROVIDER: provider(['console', 'none'], 'none'),
+  APNS_ENABLED: flag().default(false),
+  APNS_KEY_ID: Joi.string()
+    .alphanum()
+    .length(10)
+    .when('APNS_ENABLED', { is: true, then: Joi.required() }),
+  APNS_TEAM_ID: Joi.string()
+    .alphanum()
+    .length(10)
+    .when('APNS_ENABLED', { is: true, then: Joi.required() }),
+  APNS_PRIVATE_KEY_BASE64: Joi.string()
+    .base64()
+    .when('APNS_ENABLED', { is: true, then: Joi.required() }),
+  APNS_VOIP_TOPIC: Joi.string()
+    .pattern(/\.voip$/)
+    .when('APNS_ENABLED', { is: true, then: Joi.required() }),
+  APNS_PRODUCTION: flag().default(false),
   PROVIDER_TIMEOUT_MS: Joi.number().integer().min(1000).max(60_000).default(10_000),
   DELIVERY_MAX_ATTEMPTS: Joi.number().integer().min(1).max(20).default(6),
   PUSH_CONCURRENCY: Joi.number().integer().min(1).max(100).default(20),

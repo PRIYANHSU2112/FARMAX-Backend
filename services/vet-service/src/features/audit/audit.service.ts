@@ -24,6 +24,7 @@ export interface AuditEntry {
     | 'vet_time_off'
     | 'vet_holiday'
     | 'vet_application'
+    | 'vet_invite'
     | 'vet_option'
     | 'vet_setting'
     | 'consultation'

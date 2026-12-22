@@ -1,7 +1,7 @@
 import type { SessionId, UserId } from './common.js';
 
 /** Persona family of a user (mirrors auth-service `UserType`). */
-export type UserType = 'INTERNAL' | 'CUSTOMER' | 'VENDOR' | 'LOGISTICS_PARTNER';
+export type UserType = 'INTERNAL' | 'CUSTOMER' | 'VENDOR' | 'LOGISTICS_PARTNER' | 'VET';
 
 /**
  * Token scope. `full` = normal access. `mfa_enroll` = an MFA-required user who has not enrolled

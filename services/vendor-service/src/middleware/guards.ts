@@ -84,13 +84,15 @@ export interface Caller {
   ip: string | null;
   requestId: string;
   has(key: string): Promise<boolean>;
+  /** Token roles: `super_admin` skips maker ≠ checker (isSuperAdmin). Missing = strict. */
+  roles?: readonly string[];
 }
 
 export const callerOf = (request: FastifyRequest): Caller => {
   const user = request.user;
   if (user === null) throw new Error('callerOf: route is missing the staff guard');
   const access = request.diScope.resolve('accessClient');
-  return { userId: user.id, ip: request.ip, requestId: request.id, has: (key) => access.hasPermission(user.id, key) };
+  return { userId: user.id, ip: request.ip, requestId: request.id, has: (key) => access.hasPermission(user.id, key), roles: user.roles };
 };
 
 // ── D-79 vendor portal guard ───────────────────────────────────────────────────────────────

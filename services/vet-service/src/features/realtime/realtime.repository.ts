@@ -56,14 +56,18 @@ export class RealtimeRepository {
     });
   }
 
+  /** Rows waiting for the relay, capped at 10 000 so a backlog never makes the scrape slow. */
+  async countUnpublished(): Promise<number> {
+    const [row] = await this.deps.db.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM (
+        SELECT 1 FROM "vet_outbox" WHERE "publishedAt" IS NULL LIMIT 10000) t`;
+    return Number(row?.n ?? 0);
+  }
+
   /** Housekeeping: published rows older than `before` (one bounded batch). */
   async purge(before: Date, batch: number): Promise<number> {
     return this.deps.db.$executeRaw`
       DELETE FROM "vet_outbox" WHERE "id" IN (
         SELECT "id" FROM "vet_outbox" WHERE "publishedAt" < ${before} LIMIT ${batch})`;
-  }
-
-  countUnpublished() {
-    return this.deps.db.vetOutbox.count({ where: { publishedAt: null } });
   }
 }

@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import { type StatsRange, istRange, istToday, sumCounts, toCounts } from '@farmx/common/stats';
 import { NotFoundError, ValidationError } from '@farmx/common/errors';
@@ -388,7 +389,7 @@ export class CoasService {
         'INVALID_TRANSITION',
         `Only entered results can be reviewed (this certificate is ${coa.status.toLowerCase()})`,
       );
-    if (coa.enteredBy === caller.userId)
+    if (coa.enteredBy === caller.userId && !isSuperAdmin(caller))
       throw conflict(
         'SAME_PERSON',
         'The person who entered the results cannot approve them; ask another QA approver',
@@ -838,7 +839,7 @@ export class CoasService {
       out.push('enter-results');
     if (
       c.status === 'RESULTS_ENTERED' &&
-      c.enteredBy !== caller.userId &&
+      (c.enteredBy !== caller.userId || isSuperAdmin(caller)) &&
       caller.access.isGlobal('traceability.coa_verify')
     )
       out.push('approve', 'reject');

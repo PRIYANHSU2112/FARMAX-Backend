@@ -1,0 +1,89 @@
+// vet-service feature: rtc (D-81 P4). In-app VOICE / VIDEO calls on Agora between the consult's
+// farmer and its vet. Recording off; media encrypted with a per-session key (derived on the server,
+// never stored). Raw SQL in the migration adds:
+//  - one live session per consult: UNIQUE ("consultationId") WHERE status IN ('RINGING','CONNECTED');
+//  - one live call per user (busy): UNIQUE ("userId") WHERE state IN ('RINGING','JOINED').
+// Webhook events are idempotent per noticeId and only move a session forward.
+
+enum RtcMode {
+  VOICE
+  VIDEO
+}
+
+enum RtcSessionStatus {
+  RINGING
+  CONNECTED
+  ENDED
+  /// Not answered before the ring timeout (counts as an attempt).
+  MISSED
+  /// The callee said no (counts as an attempt).
+  DECLINED
+  /// The callee was in another call (counts as an attempt).
+  BUSY
+  /// The caller hung up before an answer (not an attempt).
+  CANCELLED
+  FAILED
+}
+
+enum RtcParticipantState {
+  RINGING
+  JOINED
+  LEFT
+}
+
+model RtcSession {
+  id             String           @id @default(uuid(7)) @db.Uuid
+  consultationId String           @db.Uuid
+  mode           RtcMode
+  /// Random 32 hex characters (the Agora channel name).
+  channel        String           @unique @db.VarChar(40)
+  status         RtcSessionStatus @default(RINGING)
+  callerUserId   String           @db.Uuid
+  callerRole     VetActorType
+  calleeUserId   String           @db.Uuid
+  ringExpiresAt  DateTime
+  answeredAt     DateTime?
+  endedAt        DateTime?
+  connectedSec   Int              @default(0)
+  endReason      String?          @db.VarChar(40)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @default(now()) @updatedAt
+
+  @@index([consultationId, createdAt])
+  @@index([createdAt])
+  @@map("vet_rtc_sessions")
+}
+
+model RtcParticipant {
+  id           String              @id @default(uuid(7)) @db.Uuid
+  sessionId    String              @db.Uuid
+  userId       String              @db.Uuid
+  role         VetActorType
+  /// Agora uid (random, 1..2^31-1), unique within the session.
+  uid          Int
+  state        RtcParticipantState
+  joinedAt     DateTime?
+  leftAt       DateTime?
+  /// Client report: failed joins before this one, setup time, moved to a phone call.
+  joinFailures Int                 @default(0)
+  setupMs      Int?
+  pstnFallback Boolean             @default(false)
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @default(now()) @updatedAt
+
+  @@unique([sessionId, userId])
+  @@unique([sessionId, uid])
+  @@map("vet_rtc_participants")
+}
+
+/// Agora channel-event webhook log: one row per noticeId → a repeat is ignored.
+model RtcWebhookEvent {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  noticeId  String   @unique @db.VarChar(80)
+  eventType Int
+  channel   String   @db.VarChar(40)
+  payload   Json
+  createdAt DateTime @default(now())
+
+  @@map("vet_rtc_webhook_events")
+}

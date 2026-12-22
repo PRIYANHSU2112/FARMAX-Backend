@@ -135,11 +135,13 @@ export interface Caller {
   ip: string | null;
   requestId: string;
   access: Access;
+  /** Token roles: `super_admin` skips maker ≠ checker (isSuperAdmin). Missing = strict. */
+  roles?: readonly string[];
 }
 
 export const callerOf = (request: FastifyRequest): Caller => {
   if (request.user === null || request.access === undefined) throw new UnauthorizedError();
-  return { userId: request.user.id, ip: request.ip, requestId: request.id, access: request.access };
+  return { userId: request.user.id, ip: request.ip, requestId: request.id, access: request.access, roles: request.user.roles };
 };
 
 /** A signed-in customer. */

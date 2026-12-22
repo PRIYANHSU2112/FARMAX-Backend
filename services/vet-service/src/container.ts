@@ -28,7 +28,11 @@ import { ProductClient } from './adapters/product-client.js';
 import { PoolVersion, Presence } from './adapters/pool.js';
 import { RxSigner } from './adapters/signing.js';
 import { type TelephonyProvider, createTelephony } from './adapters/telephony.js';
+import { NotificationClient } from './adapters/notification-client.js';
+import { type RtcProvider, createRtc } from './adapters/rtc.js';
+import { RtcTimers } from './adapters/rtc-timers.js';
 import type { VetConfig } from './config/index.js';
+import { VetMetrics } from './adapters/metrics.js';
 
 declare module '@fastify/awilix' {
   interface Cradle {
@@ -62,6 +66,12 @@ declare module '@fastify/awilix' {
     orderClient: OrderClient;
     /** Masked-call vendor (null = VOICE unavailable). */
     telephony: TelephonyProvider | null;
+    /** D-81 in-app calls (null = RTC off: no VIDEO). */
+    rtc: RtcProvider | null;
+    /** Ring timeouts (BullMQ delayed jobs). */
+    rtcTimers: RtcTimers;
+    /** notification-service urgent push lane. */
+    notificationClient: NotificationClient;
     /** BullMQ jobs (started by server.ts when JOBS_ENABLED). */
     jobsRuntime: JobsRuntime;
     /** Outbox relay + payment outcome consumer (started by server.ts when EVENTS_ENABLED). */
@@ -76,6 +86,8 @@ declare module '@fastify/awilix' {
     productClient: ProductClient;
     /** Prescription signatures + public link tokens. */
     rxSigner: RxSigner;
+    /** Prometheus registry shared with the D-68 /metrics plugin (D-81 realtime metrics). */
+    metrics: VetMetrics;
   }
 }
 
@@ -146,6 +158,15 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
       (cradle: Cradle) => new OrderClient({ config: cradle.config, logger: cradle.logger }),
     ).singleton(),
     telephony: asFunction((cradle: Cradle) => createTelephony(cradle.config)).singleton(),
+    rtc: asFunction((cradle: Cradle) => createRtc(cradle.config)).singleton(),
+    rtcTimers: asFunction(
+      (cradle: Cradle) => new RtcTimers({ config: cradle.config, logger: cradle.logger }),
+    )
+      .singleton()
+      .disposer((timers) => timers.close()),
+    notificationClient: asFunction(
+      (cradle: Cradle) => new NotificationClient({ config: cradle.config, logger: cradle.logger }),
+    ).singleton(),
     realtimeHub: asFunction(
       (cradle: Cradle) =>
         new RealtimeHub({
@@ -172,6 +193,7 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
       (cradle: Cradle) => new ProductClient({ config: cradle.config, logger: cradle.logger }),
     ).singleton(),
     rxSigner: asFunction((cradle: Cradle) => new RxSigner(cradle.config)).singleton(),
+    metrics: asFunction((cradle: Cradle) => new VetMetrics(cradle.config.SERVICE_NAME)).singleton(),
     offlinePushQueue: asFunction(
       (cradle: Cradle) => new OfflinePushQueue({ config: cradle.config, logger: cradle.logger }),
     ).singleton(),

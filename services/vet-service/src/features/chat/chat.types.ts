@@ -7,6 +7,7 @@ export const SYSTEM_CARD_TYPES = [
   'CALL_ENDED',
   'LAB_UPDATE',
   'CONSULT_BOOKED',
+  'CALL_MISSED',
 ] as const;
 export type SystemCardType = (typeof SYSTEM_CARD_TYPES)[number];
 

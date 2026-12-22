@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { ForbiddenError, NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
@@ -650,7 +651,7 @@ export class GateWeighbridgeService {
         (x) => x.kind === 'TARE' && x.status === 'ACTIVE',
       );
       const maker = cur.holdReason === 'MANUAL' ? cur.heldBy : (tare?.capturedBy ?? null);
-      if (input.resolution !== 'REWEIGH' && maker === caller.userId) throw sameUser();
+      if (input.resolution !== 'REWEIGH' && maker === caller.userId && !isSuperAdmin(caller)) throw sameUser();
       const entries = this.deps.gateEntries;
       if (input.resolution !== 'REWEIGH') {
         const debitNoteId =
@@ -866,7 +867,7 @@ export class GateWeighbridgeService {
       if (cur === null) throw new NotFoundError('Gate entry');
       const p = await this.repo.lockWeighment(tx, weighmentId);
       if (p?.status !== 'PENDING_APPROVAL') throw conflict('STALE_STATE', 'Nothing to review');
-      if (p.capturedBy === caller.userId) throw sameUser();
+      if (p.capturedBy === caller.userId && !isSuperAdmin(caller)) throw sameUser();
       if (input.decision === 'REJECT') {
         await this.repo.updateWeighmentIf(tx, p.id, 'PENDING_APPROVAL', {
           status: 'REJECTED',

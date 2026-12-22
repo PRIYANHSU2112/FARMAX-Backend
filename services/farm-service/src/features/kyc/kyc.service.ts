@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import type { StatsRange } from '@farmx/common/stats';
 import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import {
@@ -326,7 +327,7 @@ export class KycService {
     input: DocumentDecisionInput,
   ): Promise<KycDocumentView> {
     const farm = await this.deps.farmsService.internalGet(farmId);
-    if (farm.owner.userId === actor.userId || farm.createdByUserId === actor.userId) {
+    if (farm.owner.userId === actor.userId || (farm.createdByUserId === actor.userId && !isSuperAdmin(actor))) {
       throw new ForbiddenError('You cannot review documents of a registration you created or own', {
         details: { reason: 'SOD_VIOLATION' },
       });

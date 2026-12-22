@@ -449,6 +449,14 @@ export const toArray = <T>(value: T | T[] | undefined): T[] | undefined =>
   value === undefined ? undefined : Array.isArray(value) ? value : [value];
 
 /** D-63 internal: one variant id in the path. */
+/** D-81 vet app medicine list: live clinical variants, keyset by variant id. */
+export const clinicalCatalogSchema = {
+  querystring: Joi.object({
+    cursor: ID,
+    limit: Joi.number().integer().min(1).max(200).default(200),
+  }),
+};
+
 export const variantIdParamsSchema = {
   params: Joi.object({ id: ID.required() }),
 };

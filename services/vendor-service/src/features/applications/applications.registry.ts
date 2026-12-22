@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { ok } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { Cradle } from '@fastify/awilix';
@@ -51,7 +52,7 @@ export class VendorRegistry {
     const row = await this.deps.runInTransaction(async (tx) => {
       const check = found(await this.deps.applicationsRepository.registryCheck(checkId, tx), 'Registry check');
       if (check.vendorId === null) throw conflict('BAD_STATUS', 'This check belongs to an application; sign it off there');
-      if (check.enteredBy === caller.userId) throw conflict('SOD_VIOLATION', 'You recorded this check; another person signs it off');
+      if (check.enteredBy === caller.userId && !isSuperAdmin(caller)) throw conflict('SOD_VIOLATION', 'You recorded this check; another person signs it off');
       if (!(await this.deps.applicationsRepository.signOffRegistryCheck(tx, checkId, caller.userId))) throw conflict('BAD_STATUS', 'Already signed off');
       await this.deps.auditService.record(tx, actorOf(caller), { action: 'vendor.registry_signed_off', targetType: 'profile', targetId: check.vendorId, after: { checkId }, reason });
       const result = check.result === 'PASS' ? 'passed' : check.result === 'FAIL' ? 'failed' : 'is pending';

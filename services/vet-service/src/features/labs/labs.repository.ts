@@ -160,6 +160,13 @@ export class LabsRepository {
     return this.client(tx).labPickupSlot.findUnique({ where: { id } });
   }
 
+  slotsByIds(ids: readonly string[]) {
+    return this.deps.db.labPickupSlot.findMany({
+      where: { id: { in: [...ids] } },
+      select: { id: true, startsAt: true },
+    });
+  }
+
   createSlot(data: Prisma.LabPickupSlotUncheckedCreateInput) {
     return this.deps.db.labPickupSlot.create({ data });
   }
@@ -265,6 +272,22 @@ export class LabsRepository {
     return this.deps.db.labBooking.updateMany({
       where: { id, kitDispatchedAt: null, status: 'PICKUP_SCHEDULED' },
       data: { kitDispatchedAt: new Date() },
+    });
+  }
+
+  /** D-81: a vet's bookings, newest first (index vetId, createdAt). */
+  listForVet(vetId: string, take: number) {
+    return this.deps.db.labBooking.findMany({
+      where: { vetId },
+      orderBy: { createdAt: 'desc' },
+      take,
+    });
+  }
+
+  markVetSeen(id: string) {
+    return this.deps.db.labBooking.updateMany({
+      where: { id, vetSeenAt: null },
+      data: { vetSeenAt: new Date() },
     });
   }
 

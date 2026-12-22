@@ -47,7 +47,7 @@ import {
 } from './consultations.types.js';
 
 const ANY_VET_CANDIDATES = 5;
-const START_EARLY_MINUTES = 10;
+export const START_EARLY_MINUTES = 10;
 const UPCOMING: readonly ConsultationStatus[] = OPEN_STATUSES.filter((s) => s !== 'HOLD');
 const PAST: readonly ConsultationStatus[] = [
   'COMPLETED',
@@ -234,7 +234,7 @@ export class ConsultationsService {
             const slotEnd = new Date(cand.slot.end);
             const r = await this.repo.inSavepoint(tx, `sp_hold_${String(i)}`, async () => {
               const vet = await this.deps.vetsService.lockKeyShare(tx, cand.vet.id);
-              if (vet.status !== 'ACTIVE') return null;
+              if (vet.status !== 'ACTIVE' || vet.held) return null;
               // Re-checked under the lock: an availability edit that just committed wins (#38).
               if (
                 !(await this.deps.availabilityService.offersInTx(tx, vet, {
@@ -522,6 +522,7 @@ export class ConsultationsService {
         const vet = await this.deps.vetsService.lockKeyShare(tx, vetId);
         if (
           vet.status !== 'ACTIVE' ||
+          vet.held ||
           !(await this.deps.availabilityService.offersInTx(tx, vet, {
             start: slotStart,
             end: slotEnd,
@@ -832,6 +833,8 @@ export class ConsultationsService {
     const c = await this.visibleToStaff(staff, id, 'vets.manage');
     const target = await this.deps.vetsService.visibleVet(staff, input.vetId, 'vets.manage');
     if (target.status !== 'ACTIVE') throw conflict('VET_NOT_ACTIVE', 'That vet is not active');
+    if (target.accountHold !== null || target.appAccessSuspendedAt !== null)
+      throw conflict('VET_ON_HOLD', 'That vet cannot take consults now (account on hold)');
     if (!target.modes.includes(c.mode))
       throw conflict('MODE_NOT_OFFERED', `That vet does not offer ${c.mode} consults`);
     if (c.vetId === input.vetId) throw invalid('body.vetId', 'is already the vet');
@@ -861,6 +864,14 @@ export class ConsultationsService {
         after: { vetId: input.vetId },
         reason: input.reason,
       });
+      if (row.vetId !== null)
+        await this.deps.consultationsLifecycle.vetLost(
+          tx,
+          id,
+          row.vetId,
+          'REASSIGNED',
+          input.reason,
+        );
     });
     return this.adminGet(staff, id);
   }
@@ -1050,6 +1061,66 @@ export class ConsultationsService {
     return this.visibleToVetUser(userId, id);
   }
 
+  // ── D-81 vet app (batch reads; ids always come from the vet's own rows) ──
+
+  async appRowsForVet(vetId: string, from: Date, to: Date, take: number) {
+    return await this.repo.appRowsForVet(vetId, from, to, take);
+  }
+
+  async appRowsOfFarm(vetId: string, farmId: string, take: number) {
+    return await this.repo.appRowsOfFarm(vetId, farmId, take);
+  }
+
+  async rowsByIds(ids: readonly string[]) {
+    return ids.length === 0 ? [] : await this.repo.rowsByIds(ids);
+  }
+
+  async liveForVet(vetId: string) {
+    return await this.repo.liveForVet(vetId);
+  }
+
+  async nextForVet(vetId: string, now = new Date()) {
+    return await this.repo.nextForVet(vetId, now);
+  }
+
+  /** Events, attachments (signed read URLs) and consents of many consults. */
+  async appExtras(ids: readonly string[]) {
+    if (ids.length === 0) return { events: [], attachments: [], consents: [] };
+    const [events, files, consents] = await Promise.all([
+      this.repo.eventsOf(ids),
+      this.repo.attachmentsOf(ids),
+      this.repo.consentsOf(ids),
+    ]);
+    const urls = await this.deps.mediaClient.signRead(files.map((a) => a.mediaKey));
+    return {
+      events,
+      attachments: files.map((a) => ({ ...a, url: urls[a.mediaKey] ?? null })),
+      consents,
+    };
+  }
+
+  /**
+   * D-81 POST /vet/doctor/consultations/{id}/case-files: a snapshot / photo the vet keeps on the
+   * consult (media receipt, purpose vet_clinical). The farmer's own edits never remove it.
+   */
+  async addCaseFile(staff: Staff, id: string, receipt: string): Promise<{ id: string }> {
+    const c = await this.visibleToVetUser(staff.userId, id);
+    if (!['ASSIGNED', 'IN_PROGRESS', 'COMPLETED'].includes(c.status))
+      throw conflict('INVALID_TRANSITION', `A ${c.status} consultation takes no case files`);
+    const f = this.deps.mediaClient.verify(receipt, staff.userId, 'body.receipt', 'vet_clinical');
+    return this.deps.runInTransaction((tx) =>
+      this.repo.addAttachment(tx, {
+        consultationId: id,
+        uploadedBy: staff.userId,
+        kind: KIND_OF[f.kind],
+        mediaKey: f.key,
+        mime: f.mime,
+        sizeBytes: f.size,
+        fileName: f.fileName,
+      }),
+    );
+  }
+
   /** Chat header: the live consult of this pair (call button). */
   async liveBetween(
     farmId: string,
@@ -1119,6 +1190,34 @@ export class ConsultationsService {
     const c = await this.repo.byId(id);
     if (c?.vetId !== vet.id) throw new NotFoundError('Consultation');
     return c;
+  }
+
+  /**
+   * D-81 realtime `sync`: the viewer's consults changed after `since` (oldest first, at most
+   * `limit`; null = the latest `limit`). Index (vetId | farmerUserId, updatedAt).
+   */
+  async changedSince(
+    viewer: { userId: string; role: 'VET' | 'FARMER' },
+    since: Date | null,
+    limit: number,
+  ) {
+    const owner =
+      viewer.role === 'VET'
+        ? { vetId: (await this.deps.vetsService.vetOfUser(viewer.userId)).id }
+        : { farmerUserId: viewer.userId };
+    // A first sync (no `since`) is just the newest `limit`; later ones page oldest first.
+    const rows = await this.repo.changedSince(owner, since, since === null ? limit : limit + 1);
+    return {
+      items: rows.slice(0, limit).map((c) => ({
+        consultationId: c.id,
+        consultNo: c.consultNo,
+        status: c.status,
+        mode: c.mode,
+        slotStart: c.slotStart?.toISOString() ?? null,
+        updatedAt: c.updatedAt.toISOString(),
+      })),
+      hasMore: since !== null && rows.length > limit,
+    };
   }
 
   /** A connected call / vet message counts as vet activity (auto-end, #40). */

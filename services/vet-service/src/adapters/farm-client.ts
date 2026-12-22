@@ -12,11 +12,13 @@ export interface FarmView {
   status: string;
   /** LAYER, BROILER, BROILER_BREEDER, LAYER_BREEDER, HATCHERY, FEED_MILL, BACKYARD. */
   productionTypes?: string[];
-  owner: { userId: string };
+  owner: { userId: string; fullName?: string };
   location?: {
     territoryCode: string | null;
     districtName: string | null;
     pinCode?: string | null;
+    village?: string | null;
+    mandalName?: string | null;
     primaryNodeId?: string | null;
   } | null;
 }
@@ -55,5 +57,48 @@ export class FarmClient {
       logger.warn({ status: res.status, farmId }, 'farm-service refused the farm lookup');
       throw new ServiceUnavailableError('farm-service is unavailable; try again');
     }
+  }
+
+  /**
+   * D-81 vet app: many farms in one call (farm-service caps a batch at 100). Missing farms are left
+   * out. Same timeout / retry / 503 rules as `view`.
+   */
+  async batch(farmIds: readonly string[]): Promise<Map<string, FarmView>> {
+    const ids = [...new Set(farmIds)];
+    const out = new Map<string, FarmView>();
+    if (ids.length === 0) return out;
+    const { config, logger } = this.deps;
+    const token = config.INTERNAL_SERVICE_TOKEN;
+    if (token === undefined)
+      throw new ServiceUnavailableError('farm-service is not configured (INTERNAL_SERVICE_TOKEN)');
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100);
+      for (let attempt = 1; ; attempt += 1) {
+        let res: Response;
+        try {
+          res = await fetch(`${config.FARM_SERVICE_URL}/internal/farms/batch`, {
+            method: 'POST',
+            headers: { [INTERNAL_TOKEN_HEADER]: token, 'content-type': 'application/json' },
+            body: JSON.stringify({ ids: chunk }),
+            signal: AbortSignal.timeout(2_000),
+          });
+        } catch (err) {
+          if (attempt < 2) continue;
+          logger.warn({ err }, 'farm-service batch failed');
+          throw new ServiceUnavailableError('farm-service is unavailable; try again', {
+            cause: err,
+          });
+        }
+        const body = (await res.json().catch(() => ({}))) as { data?: FarmView[] };
+        if (res.ok) {
+          for (const f of body.data ?? []) out.set(f.id, f);
+          break;
+        }
+        if (res.status >= 500 && attempt < 2) continue;
+        logger.warn({ status: res.status }, 'farm-service refused the farm batch');
+        throw new ServiceUnavailableError('farm-service is unavailable; try again');
+      }
+    }
+    return out;
   }
 }

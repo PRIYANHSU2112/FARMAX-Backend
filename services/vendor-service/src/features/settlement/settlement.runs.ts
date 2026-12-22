@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { ForbiddenError, ValidationError } from '@farmx/common/errors';
 import { type Tx, advisoryXactLock, isUniqueViolation } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
@@ -128,7 +129,7 @@ export class SettlementRuns {
   async approve(c: Caller, id: string, input: Decide) {
     const superAdmin = await c.has('settlements.reverse');
     return this.move(c, id, input, PENDING, 'run.approve', (r) => {
-      if ([r.submittedBy, r.generatedBy, r.approvedBy].includes(c.userId)) throw samePerson('Someone who did not prepare or approve this run must approve it');
+      if ([r.submittedBy, r.generatedBy, r.approvedBy].includes(c.userId) && !isSuperAdmin(c)) throw samePerson('Someone who did not prepare or approve this run must approve it');
       const now = new Date();
       if (r.status === 'PENDING_DUAL') {
         if (!superAdmin) throw new ForbiddenError('A Super Admin gives the second approval', { details: { reason: 'DUAL_CONTROL' } });
@@ -142,7 +143,7 @@ export class SettlementRuns {
   /** DRAFT / pending → REJECTED: payables back to ACCRUED and deductions back to APPROVED for the next run. */
   reject(c: Caller, id: string, input: Decide & { note: string }) {
     return this.move(c, id, input, ['DRAFT', ...PENDING], 'run.reject', async (r, tx) => {
-      if (r.submittedBy === c.userId) throw samePerson('Someone other than the submitter must reject');
+      if (r.submittedBy === c.userId && !isSuperAdmin(c)) throw samePerson('Someone other than the submitter must reject');
       await this.repo.unclaim(tx, id);
       return { status: 'REJECTED', rejectedBy: c.userId, rejectedAt: new Date(), rejectReason: input.note };
     });
@@ -162,7 +163,7 @@ export class SettlementRuns {
     if (paidAt.getTime() > Date.now() + 60_000) throw new ValidationError([{ path: 'paidAt', message: 'must not be in the future' }]);
     try {
       return await this.move(c, id, input, ['APPROVED'], 'run.paid', async (r, tx) => {
-        if ([r.approvedBy, r.dualBy].includes(c.userId)) throw samePerson('Someone who did not approve this run must record the payment');
+        if ([r.approvedBy, r.dualBy].includes(c.userId) && !isSuperAdmin(c)) throw samePerson('Someone who did not approve this run must record the payment');
         await this.repo.insertPayment(tx, { runId: id, vendorId: r.vendorId, utr: input.utr.toUpperCase(), paidAt, amountPaise: r.netPaise, proofKey: input.proofKey ?? null, payerId: c.userId });
         await this.repo.settle(tx, id);
         return { status: 'PAID', paidAt };
@@ -232,7 +233,7 @@ export class SettlementRuns {
     return this.deps.runInTransaction(async (tx) => {
       const lockedRow = (await this.repo.lock(tx, 'reversal', id)) ? await this.repo.reversal(id, tx) : null;
       const r = inStatus(atVersion(lockedRow, input.expectedVersion, 'Reversal'), ['PENDING_APPROVAL']);
-      if (r.raisedBy === c.userId) throw samePerson('Someone other than the raiser must decide');
+      if (r.raisedBy === c.userId && !isSuperAdmin(c)) throw samePerson('Someone other than the raiser must decide');
       const row = await this.repo.updateReversal(tx, id, { ...(await change(r, tx)), decidedBy: c.userId, decidedAt: new Date(), decisionNote: input.note ?? null });
       await this.deps.auditService.record(tx, actorOf(c), {
         action: `reversal.${row.status.toLowerCase()}`,

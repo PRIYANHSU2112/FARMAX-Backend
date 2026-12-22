@@ -73,6 +73,11 @@ export class CallsService {
     return this.start(c, 'VET', staff.userId);
   }
 
+  /** D-81 vet app: call sessions of many consults. */
+  async ofConsults(ids: readonly string[]) {
+    return ids.length === 0 ? [] : await this.repo.forConsults(ids);
+  }
+
   /** The latest call of a consultation (consultation views), or null. */
   async latestFor(consultationId: string) {
     const s = await this.repo.latestFor(consultationId);

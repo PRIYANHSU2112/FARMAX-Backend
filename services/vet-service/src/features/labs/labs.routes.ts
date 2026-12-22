@@ -139,6 +139,11 @@ export const labsDoctorRoutes: FastifyPluginAsync = async (app) => {
     { schema: { ...V.requestSchema, ...routeDocs(D.request) }, preHandler: doctorWrite },
     async (req) => ok(await svc(req).request(staffOf(req), req.body)),
   );
+  app.post<{ Params: { id: string } }>(
+    '/labs/requests/:id/seen',
+    { schema: { ...V.idSchema, ...routeDocs(D.seen) }, preHandler: doctorWrite },
+    async (req) => ok(await svc(req).markSeen(staffOf(req), req.params.id)),
+  );
 };
 
 /** Admin `/admin/vet`: labs, categories, tests, pickup slots, bookings, results. */

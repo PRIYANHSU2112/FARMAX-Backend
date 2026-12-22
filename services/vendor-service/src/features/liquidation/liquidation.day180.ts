@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { NotFoundError } from '@farmx/common/errors';
 import { toPage } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
@@ -170,7 +171,7 @@ export class Day180Service {
     const done = await this.deps.runInTransaction(async (tx) => {
       const d = atVersion(await this.repo.lockDecision(tx, id), body.expectedVersion, 'Day-180 decision');
       if (d.status !== 'SUBMITTED') throw conflict('BAD_STATUS', `Not allowed while ${d.status}`, { status: d.status });
-      if (d.requestedBy === caller.userId) throw samePerson('Not by the person who asked for it');
+      if (d.requestedBy === caller.userId && !isSuperAdmin(caller)) throw samePerson('Not by the person who asked for it');
       const updated = await this.repo.updateDecision(tx, id, { status: approve ? 'APPROVED' : 'REJECTED', decidedBy: caller.userId, decidedAt: new Date(), reason });
       await this.deps.auditService.record(tx, actorOf(caller), { action: approve ? 'liquidation.day180_approved' : 'liquidation.day180_rejected', targetType: 'liquidation', targetId: id, before: { status: d.status }, after: { status: updated.status, choice: d.choice }, reason });
       await this.deps.liquidationService.notice(tx, d.vendorId, id, `d180:${id}:${approve ? 'A' : 'R'}:${String(d.version)}`, `Day-180 decision ${approve ? 'approved' : 'not approved'}`, approve ? `Your ${d.choice.toLowerCase()} decision for ${String(d.units)} units is approved.` : (reason ?? ''));
@@ -185,7 +186,7 @@ export class Day180Service {
       const d = atVersion(await this.repo.lockDecision(tx, id), body.expectedVersion, 'Day-180 decision');
       if (d.status !== 'APPROVED') throw conflict('BAD_STATUS', `Not allowed while ${d.status}`, { status: d.status });
       if (d.choice === 'EXTEND') throw conflict('NOTHING_TO_EXECUTE', 'An approved extension needs no execution');
-      if (d.decidedBy === caller.userId) throw samePerson('The approver cannot also record the execution');
+      if (d.decidedBy === caller.userId && !isSuperAdmin(caller)) throw samePerson('The approver cannot also record the execution');
       const updated = await this.repo.updateDecision(tx, id, { status: 'EXECUTED', documentNo: body.documentNo.trim(), executedBy: caller.userId, executedAt: new Date() });
       await this.deps.auditService.record(tx, actorOf(caller), { action: 'liquidation.day180_executed', targetType: 'liquidation', targetId: id, before: { status: d.status }, after: { status: 'EXECUTED', documentNo: updated.documentNo }, reason: body.reason ?? null });
       await this.deps.liquidationService.notice(tx, d.vendorId, id, `d180:${id}:X`, d.choice === 'RETURN' ? 'Day-180 return dispatched' : 'Day-180 destruction done', `Document ${body.documentNo.trim()} for ${String(d.units)} units.`);

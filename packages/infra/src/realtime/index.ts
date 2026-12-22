@@ -6,3 +6,4 @@ export * from './tokens.js';
 export * from './connection.js';
 export * from './hub.js';
 export * from './server.js';
+export * from './socketio.js';

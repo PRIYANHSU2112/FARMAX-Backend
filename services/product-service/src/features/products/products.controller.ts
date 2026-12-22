@@ -296,6 +296,12 @@ export class ProductsController {
     return ok(await this.productsService.equivalents(request.params.id));
   }
 
+  async clinicalCatalog(request: Req<{ Querystring: { cursor?: string; limit: number } }>) {
+    return ok(
+      await this.productsService.clinicalCatalog(request.query.cursor, request.query.limit),
+    );
+  }
+
   async clinicalFacts(request: Req<{ Querystring: { ids: string | string[] } }>) {
     return ok(await this.productsService.clinicalFacts(toArray(request.query.ids) ?? []));
   }

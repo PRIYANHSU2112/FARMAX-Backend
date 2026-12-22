@@ -4,11 +4,13 @@ import type { VetConfig } from '../config/index.js';
 import { adminTag, doctorTag, farmerTag } from '../docs/shared.js';
 import {
   APPLICATIONS_AREA,
+  ONBOARDING_AREA,
   applicationsAdminModule,
   applicationsModule,
 } from '../features/applications/index.js';
 import { auditModule } from '../features/audit/index.js';
 import { CHAT_AREA, chatDoctorModule, chatModule } from '../features/chat/index.js';
+import { VETAPP_AREA, vetappModule } from '../features/vetapp/index.js';
 import {
   CLINICAL_AREA,
   clinicalDoctorModule,
@@ -16,6 +18,7 @@ import {
   clinicalAdminModule,
 } from '../features/clinical/index.js';
 import { CALLS_AREA, callsDoctorModule, callsModule } from '../features/calls/index.js';
+import { RTC_AREA, rtcAdminModule, rtcDoctorModule, rtcModule } from '../features/rtc/index.js';
 import {
   CONSULTATIONS_AREA,
   consultationsAdminModule,
@@ -101,6 +104,9 @@ export const features: readonly ServiceModule[] = [
   consultationsAdminModule,
   callsModule,
   callsDoctorModule,
+  rtcModule,
+  rtcDoctorModule,
+  rtcAdminModule,
   realtimeModule,
   chatModule,
   chatDoctorModule,
@@ -128,6 +134,7 @@ export const features: readonly ServiceModule[] = [
   reviewsAdminModule,
   reportsAdminModule,
   reportsDoctorModule,
+  vetappModule,
 ];
 
 /** Spec only (`/api-docs.json`); the gateway merges it into the single FarmX Swagger UI. */
@@ -150,7 +157,8 @@ export const createDocsOptions = (config: VetConfig): DocsOptions => ({
     },
     {
       name: farmerTag(APPLICATIONS_AREA),
-      description: 'Apply as a freelance vet (signed in, verified phone, certificate uploads).',
+      description:
+        'My applications sent from the farmer app (D-63). Applying moved to the FarmX Vet app (D-81): POST answers 410.',
     },
     {
       name: farmerTag(CONSULTATIONS_AREA),
@@ -161,6 +169,11 @@ export const createDocsOptions = (config: VetConfig): DocsOptions => ({
       name: farmerTag(CALLS_AREA),
       description:
         'Farmer app: "Call me" masked voice call during a live VOICE consult; the telephony vendor webhook.',
+    },
+    {
+      name: farmerTag(RTC_AREA),
+      description:
+        'Farmer app (D-81 P4): in-app VOICE / VIDEO calls with the consult vet on Agora (ring, answer, decline, renew, hang up, quality report) and the Agora webhook. Socket events and push payloads: docs/vet-realtime-contract.md.',
     },
     {
       name: farmerTag(CHAT_AREA),
@@ -179,12 +192,17 @@ export const createDocsOptions = (config: VetConfig): DocsOptions => ({
     {
       name: doctorTag(PRESCRIPTIONS_AREA),
       description:
-        'Doctor panel: templates, quote, drafts, issue (sign), supersede, cancel, outcome, outside-prescription review.',
+        'FarmX Vet app / doctor panel: templates, quote, drafts, issue (sign), supersede, cancel, outcome, outside-prescription review.',
     },
     {
       name: doctorTag(CLINICAL_AREA),
       description:
-        'Doctor panel: notes (finalize, addenda), follow-ups, consultation workspace, patients.',
+        'FarmX Vet app / doctor panel: notes (finalize, addenda), follow-ups, consultation workspace, patients.',
+    },
+    {
+      name: adminTag(RTC_AREA),
+      description:
+        'Live consults (D-81 P4): in-app calls ringing or connected now, and call stats.',
     },
     {
       name: adminTag(CLINICAL_AREA),
@@ -204,25 +222,42 @@ export const createDocsOptions = (config: VetConfig): DocsOptions => ({
         'Admin: prescriptions (scoped), CSV export, cancel, overridden warnings, templates, outside-prescription assignment.',
     },
     {
+      name: doctorTag(VETAPP_AREA),
+      description:
+        "FarmX Vet app (D-81): one read per screen in the app's own shapes (home, badges, config, analytics, queue, consults, workspace, patients, chats, prescriptions, labs, outside Rx), medicines and quick replies. Each route says which screen and repository method uses it.",
+    },
+    {
       name: doctorTag(CHAT_AREA),
-      description: 'Doctor panel: chats with patients (same API, own conversations only).',
+      description:
+        'FarmX Vet app / doctor panel: chats with patients (same API, own conversations only).',
     },
     {
       name: doctorTag(CONSULTATIONS_AREA),
       description:
-        'Doctor panel: instant queue (accept), my consultations, start / complete / farmer no-show.',
+        'FarmX Vet app / doctor panel: instant queue (accept), my consultations, start / complete / farmer no-show.',
+    },
+    {
+      name: doctorTag(ONBOARDING_AREA),
+      description:
+        'FarmX Vet app (D-81), before a vet profile is linked: the Apply wizard (draft saved step by step with If-Match, documents as media receipts, declarations, submit / withdraw), my application status, and invites to an existing profile.',
     },
     {
       name: doctorTag(CALLS_AREA),
-      description: 'Doctor panel: call the farmer (masked number).',
+      description: 'FarmX Vet app / doctor panel: call the farmer (masked number).',
+    },
+    {
+      name: doctorTag(RTC_AREA),
+      description:
+        'FarmX Vet app (D-81 P4): in-app VOICE / VIDEO calls with the farmer on Agora (ring, answer, decline, renew, hang up, quality report). Attempts are counted per mode; `GET /app/consults/{id}/workspace` → `attemptsLeft {VOICE, VIDEO}`.',
     },
     {
       name: doctorTag(DOCTOR_PROFILE_AREA),
-      description: 'Doctor panel: my profile (presentation fields) and online / offline presence.',
+      description:
+        'FarmX Vet app / doctor panel: my profile (presentation fields) and online / offline presence.',
     },
     {
       name: doctorTag(AVAILABILITY_AREA),
-      description: 'Doctor panel: my weekly rules and time off.',
+      description: 'FarmX Vet app / doctor panel: my weekly rules and time off.',
     },
     {
       name: adminTag(VETS_AREA),
@@ -235,7 +270,13 @@ export const createDocsOptions = (config: VetConfig): DocsOptions => ({
     },
     {
       name: adminTag(APPLICATIONS_AREA),
-      description: 'Admin: review, approve, reject freelance vet applications.',
+      description:
+        'Admin: vet applications from the FarmX Vet app and the farmer app: claim, ask for changes, approve (creates the vet profile, maker ≠ checker), reject.',
+    },
+    {
+      name: adminTag('Vet invites'),
+      description:
+        'Admin: link a vet profile to the FarmX Vet app account of a phone (new number, profile made by staff, farmer-app applicant): invite, resend, revoke.',
     },
     {
       name: adminTag(OPTIONS_AREA),
@@ -265,7 +306,10 @@ export const createDocsOptions = (config: VetConfig): DocsOptions => ({
       description:
         'Farmer app: withdrawal tracker (C-20b) — start, log doses, share safe dates; public safe-dates page.',
     },
-    { name: doctorTag(WITHDRAWALS_AREA), description: 'Doctor panel: residue clearance.' },
+    {
+      name: doctorTag(WITHDRAWALS_AREA),
+      description: 'FarmX Vet app / doctor panel: residue clearance.',
+    },
     {
       name: farmerTag(NUDGES_AREA),
       description: 'Farmer app: reminder pop-up on app open — dismiss, snooze.',
@@ -278,7 +322,7 @@ export const createDocsOptions = (config: VetConfig): DocsOptions => ({
     {
       name: doctorTag(LABS_AREA),
       description:
-        'Doctor panel: request lab tests for a patient (farmer consent), catalog, slots.',
+        'FarmX Vet app / doctor panel: request lab tests for a patient (farmer consent), catalog, slots.',
     },
     {
       name: adminTag(LABS_AREA),
@@ -289,12 +333,12 @@ export const createDocsOptions = (config: VetConfig): DocsOptions => ({
       name: farmerTag(REVIEWS_AREA),
       description: 'Farmer app: rate a consultation (Reviews), the reviews of a vet (See all).',
     },
-    { name: doctorTag(REVIEWS_AREA), description: 'Doctor panel: my reviews.' },
+    { name: doctorTag(REVIEWS_AREA), description: 'FarmX Vet app / doctor panel: my reviews.' },
     {
       name: adminTag(REVIEWS_AREA),
       description: 'Admin: review moderation (hide / unhide adjust the rating).',
     },
-    { name: doctorTag(REPORTS_AREA), description: 'Doctor panel: my stats.' },
+    { name: doctorTag(REPORTS_AREA), description: 'FarmX Vet app / doctor panel: my stats.' },
     {
       name: adminTag(REPORTS_AREA),
       description: 'Admin: vet performance, fee statement, antimicrobial use.',

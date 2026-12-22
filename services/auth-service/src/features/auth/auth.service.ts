@@ -61,9 +61,20 @@ const mask = (identifier: string): string =>
 const isUsable = (user: LoginUserRecord): boolean =>
   user.deletedAt === null && user.status === 'ACTIVE';
 
-/** OTP login: the farmer app is for customers, the driver app for logistics partners (D-67). */
+/** OTP login: one account type per app (D-67 driver, D-81 vet). */
+const USER_TYPE_OF_APP = {
+  CUSTOMER: 'CUSTOMER',
+  DRIVER: 'LOGISTICS_PARTNER',
+  VET: 'VET',
+} as const satisfies Record<LoginApp, LoginUserRecord['userType']>;
+
 const appMatches = (user: LoginUserRecord, app: LoginApp): boolean =>
-  user.userType === (app === 'DRIVER' ? 'LOGISTICS_PARTNER' : 'CUSTOMER');
+  user.userType === USER_TYPE_OF_APP[app];
+
+/** Apps that create the account on the first verified OTP (the driver app never does). */
+const SELF_SIGNUP_APPS = new Set<LoginApp>(['CUSTOMER', 'VET']);
+
+const SMS_APP_NAME: Record<LoginApp, string> = { CUSTOMER: '', DRIVER: 'Driver ', VET: 'Vet ' };
 
 /** PENDING_DELETION gets its own reason: the app offers "Restore my account" (recovery flow). */
 const inactiveError = (user: LoginUserRecord): ForbiddenError =>
@@ -96,12 +107,12 @@ export class AuthService {
    */
   async sendLoginOtp(phone: string, app: LoginApp, meta: RequestMeta): Promise<OtpSendResult> {
     const existing = await this.deps.usersService.findByPhone(phone);
-    const deliver = existing === null ? app === 'CUSTOMER' : appMatches(existing, app);
+    const deliver = existing === null ? SELF_SIGNUP_APPS.has(app) : appMatches(existing, app);
     const result = await this.deps.otpService.issue('login', phone, (code) =>
       deliver
         ? this.deps.smsSender.send(
             phone,
-            `${code} is your FarmX ${app === 'DRIVER' ? 'Driver ' : ''}login code. Valid for 5 minutes. Do not share it.`,
+            `${code} is your FarmX ${SMS_APP_NAME[app]}login code. Valid for 5 minutes. Do not share it.`,
           )
         : Promise.resolve(),
     );
@@ -136,20 +147,14 @@ export class AuthService {
     // another account type, the driver app never creates an account. Both get the same generic
     // error, so the account type is never revealed (D-67). Staff use password + MFA.
     const existing = await this.deps.usersService.findByPhone(phone);
-    const mismatch = existing === null ? app === 'DRIVER' : !appMatches(existing, app);
-    if (mismatch) {
-      await this.event({
-        type: 'LOGIN_FAILED',
-        success: false,
-        userId: existing?.id ?? null,
-        identifier: existing === null ? mask(phone) : null,
-        reason: 'app_mismatch',
-        ...this.metaOf(meta),
-        metadata: { app },
-      });
-      throw new UnauthorizedError(INVALID_CODE);
-    }
-    const { user, created } = await this.deps.usersService.findOrCreateByVerifiedPhone(phone);
+    const mismatch = existing === null ? !SELF_SIGNUP_APPS.has(app) : !appMatches(existing, app);
+    if (mismatch) await this.appMismatch(existing?.id ?? null, phone, app, meta);
+    const { user, created } = await this.deps.usersService.findOrCreateByVerifiedPhone(
+      phone,
+      app === 'VET' ? 'VET' : 'CUSTOMER',
+    );
+    // A concurrent sign-up from the other app may have won the phone (unique): same generic error.
+    if (!appMatches(user, app)) await this.appMismatch(user.id, phone, app, meta);
     if (!isUsable(user)) {
       await this.event({
         type: 'LOGIN_FAILED',
@@ -168,6 +173,25 @@ export class AuthService {
     });
     const tokens = await this.startSession(user, meta, null);
     return created ? { ...tokens, isNewUser: true } : tokens;
+  }
+
+  /** Wrong app for this phone: the generic code error, so the account type is never revealed. */
+  private async appMismatch(
+    userId: string | null,
+    phone: string,
+    app: LoginApp,
+    meta: RequestMeta,
+  ): Promise<never> {
+    await this.event({
+      type: 'LOGIN_FAILED',
+      success: false,
+      userId,
+      identifier: userId === null ? mask(phone) : null,
+      reason: 'app_mismatch',
+      ...this.metaOf(meta),
+      metadata: { app },
+    });
+    throw new UnauthorizedError(INVALID_CODE);
   }
 
   // ── Admin: email/username + password (+ TOTP) ────────────────────────────────────────────
@@ -693,19 +717,25 @@ export class AuthService {
     const isCustomer = user.userType === 'CUSTOMER';
     // D-67: a driver's session lasts one shift (PRD 2.3), then a fresh OTP on the bound device.
     const isDriver = user.userType === 'LOGISTICS_PARTNER';
+    // D-81: a vet stays signed in on the device for VET_SESSION_DAYS (refresh rotation).
+    const isVet = user.userType === 'VET';
     const idleMinutes = isCustomer
       ? config.CUSTOMER_SESSION_IDLE_DAYS * 24 * 60
       : isDriver
         ? config.DRIVER_SESSION_HOURS * 60
-        : Math.min(
-            access.sessionIdleMinutes ?? config.ADMIN_SESSION_IDLE_MINUTES,
-            config.ADMIN_SESSION_IDLE_MINUTES,
-          );
+        : isVet
+          ? config.VET_SESSION_DAYS * 24 * 60
+          : Math.min(
+              access.sessionIdleMinutes ?? config.ADMIN_SESSION_IDLE_MINUTES,
+              config.ADMIN_SESSION_IDLE_MINUTES,
+            );
     const absoluteSeconds = isCustomer
       ? config.CUSTOMER_SESSION_MAX_DAYS * 86_400
       : isDriver
         ? config.DRIVER_SESSION_HOURS * 3_600
-        : config.ADMIN_SESSION_MAX_HOURS * 3_600;
+        : isVet
+          ? config.VET_SESSION_DAYS * 86_400
+          : config.ADMIN_SESSION_MAX_HOURS * 3_600;
 
     const session = await sessionsService.createSession({
       userId: user.id,
@@ -715,7 +745,8 @@ export class AuthService {
       // Activity is only seen at a refresh, and the panel refreshes after its access token ended. So
       // the idle clock of staff starts there: an idle limit as short as the token lifetime must not
       // make every refresh fail (D-65).
-      idleSeconds: idleMinutes * 60 + (isCustomer || isDriver ? 0 : ACCESS_TOKEN_TTL_SECONDS),
+      idleSeconds:
+        idleMinutes * 60 + (isCustomer || isDriver || isVet ? 0 : ACCESS_TOKEN_TTL_SECONDS),
       absoluteSeconds,
       mfaVerifiedAt,
     });

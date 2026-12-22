@@ -929,6 +929,112 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
 - **Deviations from the plan (phases 4–8):** cycle orders are created at Pay, not 3 days ahead by a job; one pack size per Rx line; a post-confirm return is seen only as `order.cancelled` (there is no return event yet); PDFs are rendered on request from immutable snapshots instead of stored; OTP-style masked call and video stay as planned (VOICE mock in dev, off in prod; VIDEO Future). Future / null until a source exists: vet reply time, consignment number, product images in the order context, shed history, follow-up reminders, cycle delivery notes, WhatsApp.
 - **Deviations from the plan text:** no VET role is seeded (auth seeds only `super_admin`; roles are made in the admin panel, and doctors get `vet.consult` there); permissions, settings, the realtime outbox and the doc-number counters arrive with the phases that first use them (no placeholder code). Migration `20261226100000_vet_service_flocks` is applied to the local DB (5433) only, not Neon.
 
+### D-82 · Super Admin is exempt from maker ≠ checker (user, 2026-12-21)
+
+**Decision (user, 2026-12-21):** a caller whose token roles hold `super_admin` (always GLOBAL) may
+approve, reject, post or release an item they made themselves. Every other role keeps strict
+maker ≠ checker with the same 403 / 409 errors.
+
+- **How:** `isSuperAdmin()` in `@farmx/common/auth`. Each service actor / caller carries
+  `roles` from the token (`actorOf` / `callerOf` / `staffOf`); every same-person guard reads
+  `… && !isSuperAdmin(actor)`. An actor built without `roles` (jobs, internal calls) stays strict.
+- **Only the maker side is exempt.** Subject-of-record checks stay strict for everyone: own farm
+  (owner), own vet application / account, own credentials, self-referral, outside Rx reviewer ≠
+  farmer, and the auth-service self-lockout guards.
+- **DB:** the CHECK backstops that compared people (wallet / ad adjustments, ad rate cards,
+  delivery-rate publishes, vet lab release, membership publish) are dropped or relaxed by migration
+  `20261231600090_super_admin_sod_exempt`; the rule lives in the services only.
+- Audit rows are unchanged (the actor and the item maker are both recorded, so a self-approval is
+  visible); no extra override flag.
+
+### D-81 · FarmX Vet app on real APIs + spec v1.1 (plan rev 2, 2026-12-21)
+
+**Decision (user, 2026-12-21):** build every API the FarmX Vet app (`farmX-Vet/`, React Native,
+Android first) uses, plus all spec v1.1 extras (`Documents/FarmX_Vet_Technical_Specification_v1.1.pdf`),
+in 14 phases. STOP B comes after P1 + P2 + a P3 pilot slice; P3–P14 then run back to back. Neon
+migrations, deploys and server writes each need a separate OK.
+
+- **Socket.IO for both apps** (supersedes the D-63 "no Socket.IO" choice). Postgres stays the
+  message log (gap-free `seq`); Socket.IO is only the transport. The legacy `/v1/vet/chat/ws` runs
+  alongside until the farmer app has moved and its metric has been 0 for 14 days.
+- **`VET` user type**, phone OTP with `app: 'VET'`; the account is made on the first verify; a phone
+  of another user type gets the generic "invalid or expired code". `VET_SESSION_DAYS` (30) with
+  refresh bound to the device. INTERNAL web-panel vets keep working.
+- **Calls: Agora RTC** for VOICE and VIDEO (Exotel PSTN fallback, recording off, a new media key per
+  session sent only to the two participants). At most 3 unanswered rings per caller per consult
+  **per mode** (VOICE and VIDEO counted separately).
+- **Applications stay one flow** (`applications` feature): DRAFT → SUBMITTED → UNDER_REVIEW →
+  NEEDS_CHANGES → APPROVED | REJECTED | WITHDRAWN. The farmer route `POST /vet/applications` answers
+  410 `MOVED_TO_VET_APP`. A pending farmer-app application is approved with a different vet-app
+  phone and an invite (`users.phone` is unique). The 30-day wait applies after REJECTED only; a
+  WITHDRAWN application reopens as DRAFT at once. PAN / payout account are needed only before the
+  first statement (P11), signing enrolment only before the first prescription (P6).
+- **Vet kinds:** `VetKind` WAREHOUSE renamed in place to FARMX; COMPANY added in its own migration
+  (a new enum value cannot be used in the transaction that adds it).
+- **Delete account for VET users** uses the existing auth deletion flow and events (no new auth
+  events): `user.status_changed.v1` puts a linked vet on hold or lifts it, `user.deleted.v1` makes the
+  vet INACTIVE and anonymous and redacts that user's applications; signed prescriptions, notes and
+  statements stay as legal records. The Play Store web path is the published support-service
+  `ACCOUNT_DELETION` legal page (`GET /v1/legal/ACCOUNT_DELETION/page`) plus the agent intake.
+- **Timers** are BullMQ delayed jobs with fixed ids; ids never contain `:` (BullMQ 5.81.5 throws).
+- **Spec ch. 30 defaults** accepted: vet ≠ farmer phone, freelance FEE_SHARE 80/20, weekly MANUAL
+  payouts with UTR (RazorpayX after CA sign-off), farm discovery opt-in, distance = straight line ×
+  1.3, admin-set fees, 50 % on farmer no-show, radius 15 / 30 km (cap 50), locked quantity for
+  VACCINE / ANTIMICROBIAL / RX_DRUG lines, company-vet visits free by default, vendors never see
+  prescriptions, no promotions on vet screens, AI credits expire after 365 days, ai-service :3021.
+- **Out of scope:** feed formulator (waits for the owner's document); anything Telugu. iOS VoIP /
+  CallKit code sits behind `APNS_ENABLED=false` (no iOS project yet).
+- **P1 built (2026-12-21):** auth VET login; vet-service onboarding (`/vet/onboarding/*`: options with
+  declarations, draft with If-Match, documents, submit, withdraw, invite + accept), admin claim /
+  request changes / approve (+ invite phone), invites (create, resend, revoke), registration renewal
+  (`me/registration-renewal`, admin verify / reject), app access (suspend / restore), account events,
+  events `vet.application_submitted.v1` / `vet.application_decided.v1` / `vet.registration_expiring.v1`
+  (no consumer until P2); support legal page; admin screens; vet-app sign-in, apply, status, invite,
+  delete and restore account (app `DATA_SOURCE` stays `mock` until P3). Migrations
+  `20261231600000`–`20261231600080` local only (not Neon).
+- **P2 built (2026-12-21), with these deviations from the plan:**
+  - **No `@socket.io/redis-streams-adapter`.** Socket.IO sockets join the existing
+    `@farmx/infra/realtime` hub as room members, so one Redis stream fans out to Socket.IO and
+    legacy sockets alike, with the same audience / except rules. Room removal across replicas uses a
+    hub `leave` message sent through the outbox (`room.leave`), in place of the adapter's
+    `socketsLeave`. One fan-out path instead of two; the trade-off is that Socket.IO's own
+    broadcast API is unused.
+  - **Sync indexes are equality-first** (`(vetId, updatedAt)`, `(farmerUserId, updatedAt)`):
+    every sync query filters one owner and ranges on time, so the owner column leads. This is an
+    exception to the "range column first" habit.
+  - **Invite SMS moves to P7**, with the SMS DLT adapter. Until then an invited vet sees the invite
+    after signing in with that phone.
+  - **Vet-app FCM registration moves to P4**, with the call packages (it needs
+    `google-services.json`).
+- **P3 built (2026-12-22), with these choices:**
+  - **Screen reads are a separate feature, `vetapp`** (`/v1/vet/doctor/app/*`). It answers in the
+    app's own shapes (pure mappers, unit tested), so the app maps nothing. It reads other features
+    only through their `index.ts`, in batches (no N+1). The older doctor routes stay as they are
+    for the web panel.
+  - **Caches:** home `todo / week / critical` 15 s (live, next, queue and today are always fresh),
+    analytics 60 s per (vet, days), medicines 600 s. Analytics is the app's `analyse()` ported to
+    the server on IST days.
+  - **One queue room for every vet.** `queue.request` goes to `vet-queue`; the app shows it only
+    when the mode is one of its own and it is not hidden. Per-mode rooms are left for when load
+    shows a need.
+  - **A lab test can be requested without a consult** (`farmId` instead of `consultationId`):
+    the farm must be the vet's patient (patient window), and the farmer comes from farm-service.
+  - **Lab rows:** one app row per test. The first keeps the booking id; the others are
+    `{bookingId}#{n}`, and `seen` strips the suffix.
+  - **The bell takes its type from `data.entityType`.** The inbox has no template key; add one to
+    `InboxItem` when a notice type needs it.
+  - **Rx warnings → acknowledgements** are matched by the quote's line product name, then by
+    type, because the app keys reasons by `type:medicine:other`.
+  - **Outcome saves** retry once with `details.currentVersion` on a version conflict.
+  - **Outside prescriptions:** `issuedBy` and `medicines` are blank (Future): the upload has no
+    parsed fields yet (P13 extraction).
+  - **Medicines:** `inStock` is always true (Future: stock per node); the catalogue comes from
+    product-service's internal clinical catalogue, up to 10 pages.
+  - **App tests stay on sample data** (`jest/setup.ts` pins `DATA_SOURCE` to `mock`); the API
+    mapping is tested with plain functions, and `npm run check:api` in `farmX-Vet/` checks every
+    repository method and path against the extracted routes.
+  - **`minAppVersion`** is read from `/app/config`; the update prompt comes in P14.
+
 ### D-80 · Delivery fee engine + multi-warehouse sourcing (PDF 18 Dec 2026, plan rev 3, 2026-12-18)
 
 **Decision (user, 2026-12-18):** replace the flat env freight (₹495 if cold, else ₹0) with a

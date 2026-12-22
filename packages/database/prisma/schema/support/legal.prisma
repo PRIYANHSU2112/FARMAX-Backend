@@ -8,6 +8,8 @@ enum LegalDocKind {
   SHIPPING_POLICY
   /// D-67: driver payout policy (driver app: daily payouts, TDS, bank changes).
   PAYOUT_POLICY
+  /// D-81: how to delete a FarmX account (the Play Store deletion link; publish it for all apps).
+  ACCOUNT_DELETION
 }
 
 enum LegalDocStatus {

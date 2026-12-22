@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { istMonth } from '@farmx/common/metrics';
 import { sumCounts, toCounts } from '@farmx/common/stats';
 import {
@@ -339,7 +340,7 @@ export class PromotionsService {
         throw stateInvalid(current.status, input.to);
       if (input.to === 'ACTIVE') {
         // D-80: free delivery goes live (or resumes after a change) only by a second person.
-        if (current.kind === 'SHIPPING' && current.updatedByUserId === actor.userId)
+        if (current.kind === 'SHIPPING' && current.updatedByUserId === actor.userId && !isSuperAdmin(actor))
           throw new ForbiddenError('Another admin must activate a delivery offer you edited', {
             details: { reason: 'SEGREGATION_OF_DUTIES' },
           });

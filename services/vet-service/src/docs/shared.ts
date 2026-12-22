@@ -3,23 +3,27 @@
 export const AUTH_FARMER =
   'Bearer access token (full scope) of a `CUSTOMER`. Only farms the caller may act for (the owner today; farm supervisors / delegates are Future): any other farm, shed or flock answers **404**, exactly like a missing one. Writes need an ACTIVE farm (409 `FARM_NOT_ACTIVE`).';
 
-/** Farmer-app tag of an area (`Vet · Sheds & flocks`). */
-export const farmerTag = (area: string) => `Vet · ${area}`;
+/** Farmer-app tag of an area (`Farmer App · Vet · Sheds & flocks`), D-81. */
+export const farmerTag = (area: string) => `Farmer App · Vet · ${area}`;
 
 /** Admin-panel tag of an area (`Admin Vet · Vets`). */
 export const adminTag = (area: string) => `Admin Vet · ${area}`;
 
-/** Doctor-panel tag of an area (`Vet Doctor · Profile & presence`). */
-export const doctorTag = (area: string) => `Vet Doctor · ${area}`;
+/** FarmX Vet app (doctor) tag of an area (`Vet App · Profile & presence`), D-81. */
+export const doctorTag = (area: string) => `Vet App · ${area}`;
 
 export const AUTH_STAFF =
-  'Bearer access token of an `INTERNAL` (staff) user with full scope. A GLOBAL grant covers every vet; a WAREHOUSE grant covers the WAREHOUSE vets of that warehouse only (freelance vets need GLOBAL). A vet outside your scope answers **404**.';
+  'Bearer access token of an `INTERNAL` (staff) user with full scope. A GLOBAL grant covers every vet; a WAREHOUSE grant covers the FARMX vets of that warehouse only (freelance and company vets need GLOBAL). A vet outside your scope answers **404**.';
 
 export const AUTH_STAFF_GLOBAL =
   'Bearer access token of an `INTERNAL` (staff) user with full scope; the permission must be held **GLOBALLY**.';
 
 export const AUTH_DOCTOR =
-  'Bearer access token of an `INTERNAL` user with full scope holding `vets.consult`, whose account is linked to a vet profile (404 `NOT_A_VET` otherwise). Acts on that vet profile only.';
+  'Bearer access token of a `VET` account (FarmX Vet app, phone OTP `app=VET`), or of an `INTERNAL` user with full scope holding `vets.consult` (web doctor panel), linked to a vet profile (404 `NOT_A_VET` otherwise; 403 `APP_ACCESS_SUSPENDED` while staff pause it). Acts on that vet profile only.';
+
+/** D-81 onboarding: any VET account, with or without a vet profile. */
+export const AUTH_VET_USER =
+  'Bearer access token (full scope) of a `VET` account: the FarmX Vet app signs in with phone OTP (`POST /v1/auth/otp/send` + `/verify` with `app: "VET"`; the account is created on the first verify). No vet profile is needed yet.';
 
 export const IF_MATCH_HEADER = {
   'If-Match': {

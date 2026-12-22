@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import type { StatsRange } from '@farmx/common/stats';
 import { randomUUID } from 'node:crypto';
 
@@ -719,7 +720,7 @@ export class FarmsService {
         throw new ConflictError('No invoice-name review is pending for this farm', {
           details: { reason: 'NO_PENDING_REVIEW' },
         });
-      if (actor.userId === farm.owner.userId || actor.userId === farm.createdByUserId)
+      if (actor.userId === farm.owner.userId || (actor.userId === farm.createdByUserId && !isSuperAdmin(actor)))
         throw new ForbiddenError('You cannot review a farm you own or registered', {
           details: { reason: 'SOD_VIOLATION' },
         });

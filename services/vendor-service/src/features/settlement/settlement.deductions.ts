@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import type { Tx } from '@farmx/database';
 import type { EventEnvelope, WarehouseVendorChargeRaisedV1 } from '@farmx/infra/events';
 import type { Cradle } from '@fastify/awilix';
@@ -90,14 +91,14 @@ export class SettlementDeductions {
 
   approve(c: Caller, id: string, input: Decide) {
     return this.move(c, id, input, ['PENDING_APPROVAL'], 'deduction.approve', (d) => {
-      if (d.makerId === c.userId) throw samePerson('Someone other than the maker must approve');
+      if (d.makerId === c.userId && !isSuperAdmin(c)) throw samePerson('Someone other than the maker must approve');
       return { status: 'APPROVED', decidedBy: c.userId, decidedAt: new Date(), decisionNote: input.note ?? null };
     });
   }
 
   reject(c: Caller, id: string, input: Decide) {
     return this.move(c, id, input, ['PENDING_APPROVAL'], 'deduction.reject', (d) => {
-      if (d.makerId === c.userId) throw samePerson('Withdraw your own deduction with cancel');
+      if (d.makerId === c.userId && !isSuperAdmin(c)) throw samePerson('Withdraw your own deduction with cancel');
       return { status: 'REJECTED', decidedBy: c.userId, decidedAt: new Date(), decisionNote: input.note ?? null };
     });
   }

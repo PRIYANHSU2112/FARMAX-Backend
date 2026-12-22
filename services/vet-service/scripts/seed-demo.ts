@@ -2154,7 +2154,7 @@ async function main() {
           VETS.map((v) => ({
             id: vetId(v.key),
             userId: null,
-            kind: v.warehouse ? 'WAREHOUSE' : 'FREELANCE',
+            kind: v.warehouse ? 'FARMX' : 'FREELANCE',
             nodeId: v.warehouse ? NODE : null,
             name: v.name,
             photoUrl: photoUrls.get(v.key) ?? fail('photo'),

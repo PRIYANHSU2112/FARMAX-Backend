@@ -135,6 +135,9 @@ model Consultation {
   updatedAt         DateTime             @default(now()) @updatedAt
 
   @@index([farmerUserId, createdAt])
+  /// D-81 realtime sync: changed since (per farmer / per vet).
+  @@index([farmerUserId, updatedAt])
+  @@index([vetId, updatedAt])
   @@index([farmId, createdAt])
   @@index([vetId, slotStart])
   @@index([status, holdExpiresAt])

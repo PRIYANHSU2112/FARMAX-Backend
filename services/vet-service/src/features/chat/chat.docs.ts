@@ -50,7 +50,7 @@ export const MessageSchema = Joi.object({
     .allow(null)
     .required()
     .description(
-      'CONSULT_BOOKED {consultationId, consultNo, mode, slotStart} · CALL_ENDED {consultationId, connectedSec} ("Call ended · 08:42" → Rate Consult / Get Summary) · RX_ISSUED / LAB_UPDATE (phases 5 / 7)',
+      'CONSULT_BOOKED {consultationId, consultNo, mode, slotStart} · CALL_ENDED {consultationId, connectedSec, mode?} ("Call ended · 08:42" → Rate Consult / Get Summary) · CALL_MISSED {consultationId, mode, outcome (MISSED | DECLINED | BUSY), by (FARMER | VET)} (D-81 in-app calls) · RX_ISSUED / LAB_UPDATE (phases 5 / 7)',
     ),
   attachments: Joi.array()
     .items(
@@ -163,6 +163,39 @@ const TokenSchema = Joi.object({
   path: Joi.string().required().description('`/v1/vet/chat/ws?token=…` (single use, 60 s)'),
 });
 
+const RealtimeTokenSchema = Joi.object({
+  token: Joi.string().required().description('Send as `auth.token` (single use, 60 s)'),
+  expiresIn: Joi.number().integer().required(),
+  path: Joi.string().required().description('Socket.IO `path` option: `/v1/vet/socket.io`'),
+}).meta({ className: 'VetRealtimeToken' });
+
+const SyncAllSchema = Joi.object({
+  now: Joi.string().isoDate().required().description('Send it back as `since` next time'),
+  conversations: SyncSchema.required(),
+  consults: Joi.object({
+    items: Joi.array()
+      .items(
+        Joi.object({
+          consultationId: Joi.string(),
+          consultNo: Joi.string(),
+          status: Joi.string(),
+          mode: Joi.string(),
+          slotStart: Joi.string().isoDate().allow(null),
+          updatedAt: Joi.string().isoDate(),
+        }),
+      )
+      .required(),
+    hasMore: Joi.boolean().required(),
+  }).required(),
+  rings: Joi.array()
+    .items(Joi.object())
+    .required()
+    .description('Live incoming calls (RTC, P4); [] until then'),
+}).meta({ className: 'VetRealtimeSync' });
+
+const REALTIME =
+  'Socket.IO 4 (`path: "/v1/vet/socket.io"`, `transports: ["websocket"]`, `auth: cb => cb({token})` so every reconnect fetches a new token from this route). Events are the frames of the chat socket with Socket.IO acks `{ok: true, data}` / `{ok: false, error: {code, message, details?}}`, plus `sync {since?}` (same answer as GET …/sync). Server events: `ready`, `message.new`, `receipt`, `typing`, `chat.updated`, `consult.status`, `queue.updated`, `queue.requeued` (a consult left you; you also leave its room), `call.status`, `session.revoked` (then disconnect). Events can repeat or arrive out of order: keep the newest by `seq` (messages) / `at` (consult.status), and call `sync` after a reconnect or a seq gap. Connection-state recovery is off: `sync` is the catch-up.';
+
 const SOCKET =
   'Frames (`{id?, type, data}`; replies `ack` / `error`): `conv.subscribe {conversationId, afterSeq?}` → header + up to 100 messages after afterSeq + hasMore (page with REST until done) · `message.send {conversationId, clientMessageId, body?, attachments?}` → `{message, replayed}` · `message.delivered` / `message.read {conversationId, seq}` · `typing {conversationId, state}` (1 per 3 s, never stored, not echoed) · `consult.subscribe {consultationId}` · `queue.subscribe` (vets) · `presence.heartbeat` (vets). Pushes: `message.new`, `receipt`, `typing`, `chat.updated` (your user room), `consult.status`, `call.status`, `queue.updated`. Delivery is at least once: dedupe by (conversationId, seq); if a push has seq > lastSeq + 1, re-sync with `afterSeq`. Files never go over the socket: upload to media-service (`purpose=vet_clinical`) and send the receipt.';
 
@@ -242,6 +275,23 @@ export const chatDocs = {
     rateLimit: '20 per user per minute',
     success: { status: 200, description: 'Token', data: TokenSchema },
   },
+  realtimeToken: {
+    tag,
+    summary: 'Realtime (Socket.IO) connect token',
+    description: `FarmX farmer app. Single-use, 60 s. ${REALTIME}`,
+    auth: AUTH_FARMER,
+    rateLimit: '20 per user per minute',
+    success: { status: 200, description: 'Token', data: RealtimeTokenSchema },
+  },
+  syncAll: {
+    tag,
+    summary: 'Catch up after offline (chats + consults)',
+    description:
+      'What changed since `since` (the `now` of your previous answer; leave it out the first time): conversations (then open each with `afterSeq`) and consults. Each list pages at 100 (`hasMore`).',
+    auth: AUTH_FARMER,
+    errors: [422],
+    success: { status: 200, description: 'Changes', data: SyncAllSchema },
+  },
   socket: {
     tag,
     summary: 'Chat WebSocket',
@@ -306,6 +356,25 @@ export const chatDocs = {
     permission: 'vets.consult',
     errors: [422],
     success: { status: 200, description: 'Changes', data: SyncSchema },
+  },
+  dRealtimeToken: {
+    tag: dTag,
+    summary: 'Realtime (Socket.IO) connect token (vet)',
+    description: `FarmX Vet app: open the socket on start and keep it while signed in. Tag \`vet\` (queue.subscribe, presence.heartbeat). ${REALTIME}`,
+    auth: AUTH_DOCTOR,
+    permission: 'vets.consult',
+    rateLimit: '20 per user per minute',
+    success: { status: 200, description: 'Token', data: RealtimeTokenSchema },
+  },
+  dSyncAll: {
+    tag: dTag,
+    summary: 'Catch up after offline (chats + consults)',
+    description:
+      'FarmX Vet app: on start and after every reconnect (the socket `sync` event answers the same). Conversations and your consults changed since `since`.',
+    auth: AUTH_DOCTOR,
+    permission: 'vets.consult',
+    errors: [422],
+    success: { status: 200, description: 'Changes', data: SyncAllSchema },
   },
   dToken: {
     tag: dTag,

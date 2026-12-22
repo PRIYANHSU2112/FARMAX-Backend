@@ -546,8 +546,10 @@ export class UsersService {
    * Customer OTP login: the phone is proven. Existing user → verify the phone (activating a
    * pending account); unknown → create an ACTIVE customer. Race-safe on the unique phone.
    */
+  /** OTP sign-in: the phone's account, or a new self-signup account of `userType` (D-81 VET). */
   async findOrCreateByVerifiedPhone(
     phone: string,
+    userType: 'CUSTOMER' | 'VET' = 'CUSTOMER',
   ): Promise<{ user: LoginUserRecord; created: boolean }> {
     const { usersRepository } = this.deps;
     const now = new Date();
@@ -562,7 +564,7 @@ export class UsersService {
       };
     }
     try {
-      return { user: await usersRepository.createSelfCustomer(phone, now), created: true };
+      return { user: await usersRepository.createSelfUser(phone, userType, now), created: true };
     } catch (error) {
       if (!isUniqueViolation(error)) throw error;
       const raced = await usersRepository.findLoginUser({ phone });

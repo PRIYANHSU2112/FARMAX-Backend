@@ -31,6 +31,8 @@ export function createServiceOptions(env: NodeJS.ProcessEnv = process.env): Serv
       redis: () => createRedisHealthCheck(container.cradle.redis)(),
     },
     docs: docsEnabled(config) ? createDocsOptions(config) : false,
+    // Realtime metrics (D-81) share the /metrics registry with the HTTP ones.
+    metrics: container.cradle.metrics,
   };
 }
 

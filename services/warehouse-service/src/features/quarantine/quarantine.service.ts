@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { AppError, ConflictError, ErrorCode, ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
@@ -508,7 +509,7 @@ export class QuarantineService {
     if (!caller.access.isGlobal('quality.deviation_close'))
       throw new ForbiddenError('Needs a QA approver (quality.deviation_close)');
     await this.stepInvestigation(caller, id, input.expectedVersion, ['SUBMITTED'], null, async (tx, inv, holds) => {
-      if (inv.openedBy === caller.userId || inv.submittedBy === caller.userId)
+      if (!isSuperAdmin(caller) && (inv.openedBy === caller.userId || inv.submittedBy === caller.userId))
         throw sod('The person who opened or submitted the investigation cannot decide it');
       await this.repo.updateInvestigation(tx, id, {
         status: 'DECIDED',

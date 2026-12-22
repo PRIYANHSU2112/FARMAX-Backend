@@ -1,7 +1,7 @@
 import Joi from 'joi';
 
 import { APP, idParams } from '../../middleware/http.js';
-import { PLATFORMS } from './devices.types.js';
+import { PLATFORMS, TOKEN_KINDS } from './devices.types.js';
 
 export const registerDeviceSchema = {
   body: Joi.object({
@@ -13,7 +13,14 @@ export const registerDeviceSchema = {
       .description('FCM registration token from the Firebase SDK on the device'),
     platform: Joi.string()
       .valid(...PLATFORMS)
-      .required(),
+      .required()
+      .when('kind', { is: 'APNS_VOIP', then: Joi.valid('IOS') }),
+    kind: Joi.string()
+      .valid(...TOKEN_KINDS)
+      .default('FCM')
+      .description(
+        'FCM (default) or APNS_VOIP: the iOS PushKit token, used only for incoming-call rings (D-81)',
+      ),
     app: APP,
     deviceId: Joi.string()
       .max(100)

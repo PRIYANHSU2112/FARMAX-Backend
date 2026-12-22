@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@farmx/common/errors';
 import { isUniqueViolation, type Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
@@ -485,7 +486,7 @@ export class ColdPolicies {
     try {
       await this.deps.runInTransaction(async (tx) => {
         const p = await this.draft(k.lock(tx), input.expectedVersion, 'Policy');
-        if (p.createdBy === caller.userId) throw new ForbiddenError('The maker cannot activate their own policy', { details: { reason: 'SOD_VIOLATION' } });
+        if (p.createdBy === caller.userId && !isSuperAdmin(caller)) throw new ForbiddenError('The maker cannot activate their own policy', { details: { reason: 'SOD_VIOLATION' } });
         const now = new Date();
         const current = await k.lockActive(tx, p.scopeKey);
         if (current !== null) await k.update(tx, current, { status: 'SUPERSEDED', endedAt: now });

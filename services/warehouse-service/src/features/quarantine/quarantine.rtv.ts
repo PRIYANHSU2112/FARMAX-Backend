@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { AppError, ConflictError, ErrorCode, ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
@@ -166,7 +167,7 @@ export class VendorReturns {
   async approve(caller: Caller, id: string, input: { expectedVersion: number; note?: string | null }) {
     if (!caller.access.isGlobal(APPROVE)) throw new ForbiddenError(`Needs a debit-note approver (${APPROVE})`);
     await this.step(caller, id, input.expectedVersion, ['DRAFT'], null, async (tx, r) => {
-      if (r.createdBy === caller.userId)
+      if (r.createdBy === caller.userId && !isSuperAdmin(caller))
         throw new ForbiddenError('The maker of the return cannot approve it', { details: { reason: 'SOD_VIOLATION' } });
       const perSku = new Map<string, { qty: number; paise: bigint }>();
       for (const l of r.lines) {

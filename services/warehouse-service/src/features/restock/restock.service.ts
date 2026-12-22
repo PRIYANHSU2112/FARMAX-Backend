@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import type { StatsRange } from '@farmx/common/stats';
 import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import {
@@ -350,7 +351,7 @@ export class RestockService {
       if (!caller.access.isGlobal('inventory.restock_approve')) throw new ForbiddenError();
       if (r.status !== 'PENDING_APPROVAL')
         throw this.state(`The request is ${STATUS_LABEL[r.status] ?? r.status}`);
-      if (r.createdBy === caller.userId || r.submittedBy === caller.userId)
+      if (!isSuperAdmin(caller) && (r.createdBy === caller.userId || r.submittedBy === caller.userId))
         throw new ForbiddenError('Another person must review this request (segregation of duties)');
       await this.repo.updateRequest(tx, id, {
         status: 'DRAFT',
@@ -385,7 +386,7 @@ export class RestockService {
       if (r === null) throw new NotFoundError('Restock request');
       if (r.status !== 'PENDING_APPROVAL')
         throw this.state(`The request is ${STATUS_LABEL[r.status] ?? r.status}`);
-      if (r.createdBy === caller.userId || r.submittedBy === caller.userId)
+      if (!isSuperAdmin(caller) && (r.createdBy === caller.userId || r.submittedBy === caller.userId))
         throw new ForbiddenError(
           'Another person must approve this request (segregation of duties)',
         );

@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import {
   AppError,
   ConflictError,
@@ -171,7 +172,7 @@ export class FulfilmentExceptionFlow {
       'inventory.exception_approve',
       ['PENDING_APPROVAL'],
       async (tx, e) => {
-        if (caller.userId === e.reportedBy || caller.userId === e.investigatedBy)
+        if (!isSuperAdmin(caller) && (caller.userId === e.reportedBy || caller.userId === e.investigatedBy))
           throw new ForbiddenError(
             'Someone else approves an exception you raised or investigated',
             {

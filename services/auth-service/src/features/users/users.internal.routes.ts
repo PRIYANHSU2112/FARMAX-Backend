@@ -52,6 +52,28 @@ export const usersInternalRoutes: FastifyPluginAsync = async (app) => {
     },
   );
 
+  // D-81 vet-service invites: is this phone already an account, and of which type? POST keeps the
+  // phone out of URLs and access logs. Ids and type only.
+  app.post<{ Body: { phone: string } }>(
+    '/by-phone',
+    {
+      schema: {
+        hide: true,
+        body: Joi.object({
+          phone: Joi.string()
+            .pattern(/^\+[1-9]\d{7,14}$/)
+            .required(),
+        }),
+      },
+      onRequest: [guard],
+    },
+    async (request) => {
+      const user = await request.diScope.resolve('usersService').findByPhone(request.body.phone);
+      if (user?.deletedAt !== null) throw new NotFoundError('User not found');
+      return { success: true, data: { id: user.id, userType: user.userType, status: user.status } };
+    },
+  );
+
   // POST (not GET): up to 100 ids do not fit a query string. warehouse-service team / manager names.
   app.post<{ Body: { ids: string[] } }>(
     '/contacts',

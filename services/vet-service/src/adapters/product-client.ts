@@ -99,4 +99,42 @@ export class ProductClient {
       throw new ServiceUnavailableError('product-service is unavailable; try again');
     }
   }
+  /** D-81 vet app medicines: one page of the clinical catalogue (published, active, with actives). */
+  async clinicalCatalog(
+    cursor: string | null,
+  ): Promise<{ items: ClinicalFacts[]; nextCursor: string | null }> {
+    const { config, logger } = this.deps;
+    const token = config.INTERNAL_SERVICE_TOKEN;
+    if (token === undefined)
+      throw new ServiceUnavailableError(
+        'product-service is not configured (INTERNAL_SERVICE_TOKEN)',
+      );
+    const qs = cursor === null ? 'limit=200' : `limit=200&cursor=${encodeURIComponent(cursor)}`;
+    for (let attempt = 1; ; attempt += 1) {
+      let res: Response;
+      try {
+        res = await fetch(
+          `${config.PRODUCT_SERVICE_URL}/internal/products/clinical/catalog?${qs}`,
+          {
+            headers: { [INTERNAL_TOKEN_HEADER]: token },
+            signal: AbortSignal.timeout(5_000),
+          },
+        );
+      } catch (err) {
+        if (attempt < 2) continue;
+        logger.warn({ err }, 'product-service catalogue call failed');
+        throw new ServiceUnavailableError('product-service is unavailable; try again', {
+          cause: err,
+        });
+      }
+      const body = (await res.json().catch(() => ({}))) as {
+        data?: { items?: ClinicalFacts[]; nextCursor?: string | null };
+      };
+      if (res.ok)
+        return { items: body.data?.items ?? [], nextCursor: body.data?.nextCursor ?? null };
+      if (res.status >= 500 && attempt < 2) continue;
+      logger.warn({ status: res.status }, 'product-service refused the catalogue read');
+      throw new ServiceUnavailableError('product-service is unavailable; try again');
+    }
+  }
 }

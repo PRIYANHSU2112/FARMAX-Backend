@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import { istRange, sumCounts, toCounts, type StatsRange } from '@farmx/common/stats';
 import {
@@ -517,7 +518,7 @@ export class ContentAdminService {
   async signOffCorrection(actor: Actor, id: string, revisionId: string): Promise<RevisionRow> {
     const reviewer = await this.verifiedReviewer(actor.userId);
     const revision = await this.mustRevision(id, revisionId);
-    if (revision.requestedByUserId === actor.userId)
+    if (revision.requestedByUserId === actor.userId && !isSuperAdmin(actor))
       throw this.sod('The requester cannot sign off their own correction');
     await this.deps.runInTransaction(async (tx) => {
       if (!(await this.deps.contentRepository.signOffRevision(tx, revisionId, reviewer.id)))
@@ -542,7 +543,7 @@ export class ContentAdminService {
     const revision = await this.mustRevision(id, revisionId);
     if (revision.status !== 'PENDING')
       throw new ConflictError('This correction was already decided');
-    if (revision.requestedByUserId === actor.userId)
+    if (revision.requestedByUserId === actor.userId && !isSuperAdmin(actor))
       throw this.sod('The requester cannot approve their own correction');
     return this.change(actor, id, undefined, async (item) => {
       if (revision.baseVersion !== item.contentVersion)
@@ -987,7 +988,7 @@ export class ContentAdminService {
   }
 
   private assertNotAuthor(item: ContentRow, actor: Actor, message: string): void {
-    if (authorsOf(item).has(actor.userId)) throw this.sod(message);
+    if (authorsOf(item).has(actor.userId) && !isSuperAdmin(actor)) throw this.sod(message);
   }
 
   private assertNoBlockers(issues: GateIssue[]): void {

@@ -11,7 +11,8 @@ import { Access } from './access.js';
  *   vets.manage     edit profiles / documents / availability, decide applications, block vets
  *   vets.consult    work as a vet (OWN: the vet profile linked to the caller)
  *   vets.configure  settings and option lists (GLOBAL)
- * A warehouse-scoped grant covers WAREHOUSE vets of that warehouse; FREELANCE vets need GLOBAL.
+ * A warehouse-scoped grant covers FARMX vets of that warehouse; FREELANCE and COMPANY vets need
+ * GLOBAL. VET app accounts (D-81) hold only `vets.consult`, on their own profile.
  */
 export const VET_PERMISSIONS = new Set([
   'vets.view',
@@ -49,6 +50,38 @@ const requireStaff: preHandlerAsyncHookHandler = async function (request, reply)
   if (user?.scope !== 'full') throw new ForbiddenError('Finish MFA enrolment first');
   if (user.userType !== 'INTERNAL') throw new ForbiddenError();
   request.access = new Access(await request.diScope.resolve('accessClient').grants(user.id));
+};
+
+/** D-81: a VET (FarmX Vet app) account works only as its own vet: no staff grants. */
+const VET_APP_ACCESS = { permissions: ['vets.consult'], warehouses: {} };
+
+/**
+ * D-81 FarmX Vet app account (phone OTP, `app=VET`), full scope. Onboarding routes (apply,
+ * invite) need no vet profile yet.
+ */
+const requireVetUser: preHandlerAsyncHookHandler = async function (request, reply) {
+  const verify = request.diScope.resolve('tokenVerifier');
+  await authenticate(verify).call(this, request, reply);
+  if (request.user?.scope !== 'full') throw new ForbiddenError('Finish sign-in first');
+  if (request.user.userType !== 'VET') throw new ForbiddenError();
+};
+
+/**
+ * Doctor routes: a VET app account (D-81), or an INTERNAL web-panel account holding
+ * `vets.consult`. The service then resolves the caller's vet profile (404 NOT_A_VET).
+ */
+const requireDoctor: preHandlerAsyncHookHandler = async function (request, reply) {
+  const verify = request.diScope.resolve('tokenVerifier');
+  await authenticate(verify).call(this, request, reply);
+  const user = request.user;
+  if (user?.scope !== 'full') throw new ForbiddenError('Finish sign-in first');
+  if (user.userType === 'VET') {
+    request.access = new Access(VET_APP_ACCESS);
+    return;
+  }
+  if (user.userType !== 'INTERNAL') throw new ForbiddenError();
+  request.access = new Access(await request.diScope.resolve('accessClient').grants(user.id));
+  if (!request.access.holdsAnywhere('vets.consult')) throw new ForbiddenError();
 };
 
 const known = (key: string): string => {
@@ -112,19 +145,15 @@ export const globalWrite = (key: string) => [
   rateLimit('staff-write', 60, 60),
 ];
 
-/** Doctor (`/vet/doctor`): staff with `vets.consult`; the service resolves the caller's vet. */
-export const doctorRead = [requireStaff, requireAnywhere('vets.consult')];
-export const doctorWrite = [
-  requireStaff,
-  requireAnywhere('vets.consult'),
-  rateLimit('doctor-write', 120, 60),
-];
-/** Presence heartbeats every ~30 s per open doctor panel. */
-export const doctorHeartbeat = [
-  requireStaff,
-  requireAnywhere('vets.consult'),
-  rateLimit('doctor-heartbeat', 12, 60),
-];
+/** Doctor (`/vet/doctor`): a VET app account or staff with `vets.consult` (D-81). */
+export const doctorRead = [requireDoctor, rateLimit('doctor-read', 240, 60)];
+export const doctorWrite = [requireDoctor, rateLimit('doctor-write', 120, 60)];
+/** Presence heartbeats every ~30 s per open doctor app / panel. */
+export const doctorHeartbeat = [requireDoctor, rateLimit('doctor-heartbeat', 12, 60)];
+
+/** FarmX Vet app onboarding (`/vet/onboarding`): any VET account, with or without a profile. */
+export const vetUserRead = [requireVetUser, rateLimit('vet-user-read', 120, 60)];
+export const vetUserWrite = [requireVetUser, rateLimit('vet-user-write', 30, 60)];
 
 /** A signed-in farmer (the farm is checked per operation). */
 export interface Farmer {
@@ -152,11 +181,13 @@ export interface Staff {
   requestId: string;
   ip: string | null;
   access: Access;
+  /** Token roles: `super_admin` skips maker ≠ checker (isSuperAdmin). Missing = strict. */
+  roles?: readonly string[];
 }
 
 export const staffOf = (request: FastifyRequest): Staff => {
   if (request.user === null || request.access === undefined) throw new UnauthorizedError();
-  return { userId: request.user.id, requestId: request.id, ip: request.ip, access: request.access };
+  return { userId: request.user.id, requestId: request.id, ip: request.ip, access: request.access, roles: request.user.roles };
 };
 
 /** Audit actor of a staff caller (admin = STAFF, the vet themself = VET). */
@@ -165,4 +196,24 @@ export const staffActor = (staff: Staff, type: 'STAFF' | 'VET' = 'STAFF') => ({
   type,
   requestId: staff.requestId,
   ip: staff.ip,
+});
+
+/** D-81: a signed-in FarmX Vet app account (onboarding routes; no vet profile needed). */
+export interface VetUser {
+  userId: string;
+  requestId: string;
+  ip: string | null;
+}
+
+export const vetUserOf = (request: FastifyRequest): VetUser => {
+  if (request.user === null) throw new UnauthorizedError();
+  return { userId: request.user.id, requestId: request.id, ip: request.ip };
+};
+
+/** Audit actor of a VET app account. */
+export const vetUserActor = (user: VetUser) => ({
+  userId: user.userId,
+  type: 'VET' as const,
+  requestId: user.requestId,
+  ip: user.ip,
 });

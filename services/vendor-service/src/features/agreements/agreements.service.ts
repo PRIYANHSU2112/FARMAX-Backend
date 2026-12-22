@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { randomUUID } from 'node:crypto';
 
 import { ForbiddenError, NotFoundError, RateLimitError, ValidationError } from '@farmx/common/errors';
@@ -229,7 +230,7 @@ export class AgreementsService {
   async countersign(caller: Caller, id: string, body: { expectedVersion: number; reason: string }) {
     const row = await this.deps.runInTransaction(async (tx) => {
       const cur = await this.locked(tx, id, body.expectedVersion, ['ACCEPTED']);
-      if (cur.createdBy === caller.userId || cur.sentBy === caller.userId)
+      if (!isSuperAdmin(caller) && (cur.createdBy === caller.userId || cur.sentBy === caller.userId))
         throw conflict('SOD_VIOLATION', 'You drafted or sent this agreement; another person countersigns it');
       const now = new Date();
       if (cur.supersedesId !== null) {
@@ -250,7 +251,7 @@ export class AgreementsService {
   async terminate(caller: Caller, id: string, body: { expectedVersion: number; reason: string }) {
     const row = await this.deps.runInTransaction(async (tx) => {
       const cur = await this.locked(tx, id, body.expectedVersion, ['ACTIVE']);
-      if (cur.createdBy === caller.userId) throw conflict('SOD_VIOLATION', 'You drafted this agreement; another person terminates it');
+      if (cur.createdBy === caller.userId && !isSuperAdmin(caller)) throw conflict('SOD_VIOLATION', 'You drafted this agreement; another person terminates it');
       const now = new Date();
       const a = await this.repo.update(tx, id, { status: 'TERMINATED', terminatedBy: caller.userId, terminatedAt: now, terminationReason: body.reason, endedAt: now });
       await this.deps.auditService.record(tx, actorOf(caller), { action: 'agreement.terminated', targetType: 'agreement', targetId: id, reason: body.reason });

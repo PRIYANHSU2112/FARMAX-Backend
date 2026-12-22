@@ -37,6 +37,7 @@ export const APP_USER_TYPE: Readonly<Record<NotificationApp, DirectoryUserType>>
   WAREHOUSE: 'INTERNAL',
   LOGISTICS: 'LOGISTICS_PARTNER',
   VENDOR: 'VENDOR',
+  VET: 'VET',
 };
 
 /** Apps a user type may read. */

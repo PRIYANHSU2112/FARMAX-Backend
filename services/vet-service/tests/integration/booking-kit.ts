@@ -40,7 +40,7 @@ export const bookingKit = (app: () => FastifyInstance, label: string) => {
     n += 1;
     const doctor = staff(['vets.consult']);
     const created = await call(app(), 'POST', '/admin/vet/vets', admin, {
-      kind: 'WAREHOUSE',
+      kind: 'FARMX',
       nodeId: node,
       name: `Dr. ${tag}-${String(n)}`,
       degrees: ['BVSc'],

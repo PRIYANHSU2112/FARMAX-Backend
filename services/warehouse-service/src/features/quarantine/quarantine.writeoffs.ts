@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { AppError, ConflictError, ErrorCode, ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
@@ -249,7 +250,7 @@ export class QuarantineWriteOffs {
   async qaApprove(caller: Caller, id: string, input: { expectedVersion: number; note?: string | null }) {
     if (!caller.access.isGlobal('quality.deviation_close')) throw new ForbiddenError('Needs a QA approver (quality.deviation_close)');
     await this.step(caller, id, input.expectedVersion, ['PENDING_QA'], async (tx, w) => {
-      if (w.createdBy === caller.userId || w.submittedBy === caller.userId)
+      if (!isSuperAdmin(caller) && (w.createdBy === caller.userId || w.submittedBy === caller.userId))
         throw sod('The maker of the write-off cannot approve it');
       await this.repo.updateWriteOff(tx, id, { status: 'PENDING_FINANCE', qaBy: caller.userId, qaAt: new Date() });
       return 'write_off.qa_approved';
@@ -261,7 +262,7 @@ export class QuarantineWriteOffs {
     const pre = await this.visible(caller, id);
     this.requireFinance(caller, pre);
     await this.step(caller, id, input.expectedVersion, ['PENDING_FINANCE'], async (tx, w) => {
-      if (w.createdBy === caller.userId || w.submittedBy === caller.userId || w.qaBy === caller.userId)
+      if (!isSuperAdmin(caller) && (w.createdBy === caller.userId || w.submittedBy === caller.userId || w.qaBy === caller.userId))
         throw sod('Finance approval needs a third person (not the maker or the QA approver)');
       await this.repo.updateWriteOff(tx, id, { status: 'APPROVED', financeBy: caller.userId, financeAt: new Date() });
       return 'write_off.finance_approved';
@@ -274,7 +275,7 @@ export class QuarantineWriteOffs {
     if (pre.status === 'PENDING_FINANCE') this.requireFinance(caller, pre);
     else if (!caller.access.isGlobal('quality.deviation_close')) throw new ForbiddenError('Needs a QA approver (quality.deviation_close)');
     await this.step(caller, id, input.expectedVersion, [pre.status === 'PENDING_FINANCE' ? 'PENDING_FINANCE' : 'PENDING_QA'], async (tx, w) => {
-      if (w.createdBy === caller.userId || w.submittedBy === caller.userId) throw sod('The maker of the write-off cannot reject it');
+      if (!isSuperAdmin(caller) && (w.createdBy === caller.userId || w.submittedBy === caller.userId)) throw sod('The maker of the write-off cannot reject it');
       await this.repo.updateWriteOff(tx, id, {
         status: 'REJECTED',
         rejectedBy: caller.userId,

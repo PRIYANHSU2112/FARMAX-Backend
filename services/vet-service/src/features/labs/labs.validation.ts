@@ -88,12 +88,13 @@ export const consentSchema = {
 
 export const requestSchema = {
   body: Joi.object({
-    consultationId: ID.required(),
+    consultationId: ID,
+    farmId: ID,
     flockId: ID.required(),
     testIds: TEST_IDS.required(),
     pickupSlotId: ID.required(),
     note: Joi.string().trim().max(500),
-  }),
+  }).xor('consultationId', 'farmId'),
 };
 
 export const doctorSlotsSchema = { querystring: Joi.object({ farmId: ID.required(), from: DATE }) };

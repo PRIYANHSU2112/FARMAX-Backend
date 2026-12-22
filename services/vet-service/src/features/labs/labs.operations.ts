@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { type StatsRange, istRange, sumCounts, toCounts } from '@farmx/common/stats';
 import { NotFoundError } from '@farmx/common/errors';
 import type { RunInTransaction } from '@farmx/database';
@@ -231,7 +232,7 @@ export class LabsOperations {
       ]);
       if (items.some((i) => !results.some((r) => r.itemId === i.id)))
         throw conflict('RESULTS_MISSING', 'Enter every test result first');
-      if (results.some((r) => r.enteredBy === staff.userId))
+      if (!isSuperAdmin(staff) && results.some((r) => r.enteredBy === staff.userId))
         throw conflict('SAME_PERSON', 'The person who entered a result cannot release it');
       await this.repo.releaseResults(tx, id, staff.userId);
       await this.repo.move(tx, id, 'TESTING', 'RESULT_READY', { resultReadyAt: new Date() });

@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import {
   AppError,
   ErrorCode,
@@ -498,7 +499,7 @@ export class StatementsService {
           statementNos: bad.map((r) => r.statementNo),
         });
       const adjustments = await d.statementsRepository.adjustmentsOf(ids, tx);
-      if (adjustments.some((a) => a.createdBy === caller.userId))
+      if (!isSuperAdmin(caller) && adjustments.some((a) => a.createdBy === caller.userId))
         throw new ForbiddenError(
           'You adjusted one of these statements; another person must approve',
           {
@@ -629,7 +630,7 @@ export class StatementsService {
       const adjusters = (await d.statementsRepository.adjustmentsOf([st.id], tx)).map(
         (a) => a.createdBy,
       );
-      if (st.approvedBy === caller.userId || adjusters.includes(caller.userId))
+      if (!isSuperAdmin(caller) && (st.approvedBy === caller.userId || adjusters.includes(caller.userId)))
         throw new ForbiddenError(
           'You approved or adjusted this statement; another person must pay it',
           {

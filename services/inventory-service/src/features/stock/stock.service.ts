@@ -1,3 +1,4 @@
+import { isSuperAdmin } from '@farmx/common/auth';
 import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
 import type { StatsRange } from '@farmx/common/stats';
 import { istRange, sumCounts, toCounts } from '@farmx/common/stats';
@@ -196,7 +197,7 @@ export class StockService {
     const userId = staffId(actor);
     return this.deps.runInTransaction(async (tx) => {
       const op = await this.pendingAdjustment(tx, id);
-      if (op.requestedBy === userId)
+      if (op.requestedBy === userId && !isSuperAdmin(actor))
         throw new ForbiddenError(
           'An adjustment must be approved by someone other than its requester',
         );

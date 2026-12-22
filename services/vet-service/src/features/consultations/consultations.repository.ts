@@ -204,8 +204,9 @@ export class ConsultationsRepository {
       fileName: string | null;
     }[],
   ): Promise<void> {
+    // Only the uploader's own files: the vet's case files (D-81) stay when the farmer edits.
     await tx.consultAttachment.updateMany({
-      where: { consultationId, removedAt: null },
+      where: { consultationId, uploadedBy, removedAt: null },
       data: { removedAt: new Date() },
     });
     if (files.length > 0)
@@ -219,6 +220,85 @@ export class ConsultationsRepository {
       where: { consultationId, removedAt: null },
       orderBy: { createdAt: 'asc' },
       select: { id: true, kind: true, mediaKey: true, mime: true, sizeBytes: true, fileName: true },
+    });
+  }
+
+  /** D-81 vet app: a case file (snapshot, photo) added by the vet. */
+  addAttachment(
+    tx: Tx,
+    data: {
+      consultationId: string;
+      uploadedBy: string;
+      kind: 'IMAGE' | 'VIDEO' | 'PDF';
+      mediaKey: string;
+      mime: string;
+      sizeBytes: number;
+      fileName: string | null;
+    },
+  ) {
+    return tx.consultAttachment.create({ data, select: { id: true } });
+  }
+
+  // ── D-81 vet app batch reads (ids always come from the vet's own rows) ──
+
+  /** A vet's consults with a slot in [from, to), newest first (index vetId, slotStart). */
+  appRowsForVet(vetId: string, from: Date, to: Date, take: number) {
+    return this.deps.db.consultation.findMany({
+      where: { vetId, slotStart: { gte: from, lt: to } },
+      orderBy: { slotStart: 'desc' },
+      take,
+    });
+  }
+
+  /** A vet's consults of one farm, newest first (index farmId, createdAt). */
+  appRowsOfFarm(vetId: string, farmId: string, take: number) {
+    return this.deps.db.consultation.findMany({
+      where: { farmId, vetId },
+      orderBy: { createdAt: 'desc' },
+      take,
+    });
+  }
+
+  rowsByIds(ids: readonly string[]) {
+    return this.deps.db.consultation.findMany({ where: { id: { in: [...ids] } } });
+  }
+
+  /** The vet's running or just accepted consult (one at most, partial unique index). */
+  liveForVet(vetId: string) {
+    return this.deps.db.consultation.findFirst({
+      where: { vetId, status: { in: ['ASSIGNED', 'IN_PROGRESS'] } },
+    });
+  }
+
+  /** The next booked consult from `now`. */
+  nextForVet(vetId: string, now: Date) {
+    return this.deps.db.consultation.findFirst({
+      where: { vetId, status: 'BOOKED', slotStart: { gte: now } },
+      orderBy: { slotStart: 'asc' },
+    });
+  }
+
+  eventsOf(ids: readonly string[]) {
+    return this.deps.db.consultationEvent.findMany({
+      where: { consultationId: { in: [...ids] } },
+      orderBy: { createdAt: 'asc' },
+      select: { consultationId: true, type: true, toStatus: true, createdAt: true },
+    });
+  }
+
+  attachmentsOf(ids: readonly string[]) {
+    return this.deps.db.consultAttachment.findMany({
+      where: { consultationId: { in: [...ids] }, removedAt: null },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, consultationId: true, kind: true, mediaKey: true, fileName: true },
+    });
+  }
+
+  consentsOf(ids: readonly string[]) {
+    return this.deps.db.consultationConsent.findMany({
+      where: { consultationId: { in: [...ids] } },
+      orderBy: { createdAt: 'asc' },
+      select: { consultationId: true, type: true, granted: true },
     });
   }
 
@@ -449,6 +529,36 @@ export class ConsultationsRepository {
   }
 
   /** The latest consulted consult per (farm, vet) pair ("My doctors" list). */
+  /** Changed after `since` (oldest first); null → the newest `take`, returned oldest first. */
+  async changedSince(
+    owner: { vetId: string } | { farmerUserId: string },
+    since: Date | null,
+    take: number,
+  ) {
+    const select = {
+      id: true,
+      consultNo: true,
+      status: true,
+      mode: true,
+      slotStart: true,
+      updatedAt: true,
+    } as const;
+    if (since !== null)
+      return this.deps.db.consultation.findMany({
+        where: { ...owner, updatedAt: { gt: since } },
+        orderBy: { updatedAt: 'asc' },
+        take,
+        select,
+      });
+    const rows = await this.deps.db.consultation.findMany({
+      where: owner,
+      orderBy: { updatedAt: 'desc' },
+      take,
+      select,
+    });
+    return rows.reverse();
+  }
+
   latestConsultedForPairs(pairs: readonly { farmId: string; vetId: string }[]) {
     if (pairs.length === 0) return Promise.resolve([]);
     return this.deps.db.consultation.findMany({

@@ -48,6 +48,24 @@ export const LEGAL_DOCS = {
     },
     errors: [404, 422],
   },
+  page: {
+    tag: LEGAL_TAG,
+    public: true,
+    auth: AUTH_PUBLIC,
+    summary: 'A legal page as a web page (Play Store account-deletion link)',
+    description:
+      'The published version of `GET /v1/legal/{kind}` as a plain HTML page (no scripts) for links that must open in a browser, e.g. the Play Store **account deletion** link `/v1/legal/ACCOUNT_DELETION/page` (D-81: publish one version for all apps). Without `app`: the all-apps version.',
+    headers: { 'If-None-Match': { description: 'ETag of the copy the browser holds' } },
+    success: {
+      status: 200,
+      description: 'The HTML page',
+      headers: {
+        'Content-Type': { description: 'text/html; charset=utf-8' },
+        ETag: { description: '"<id>.<version>.html"' },
+      },
+    },
+    errors: [404, 422],
+  },
   list: {
     ...adm,
     summary: 'List legal document versions',

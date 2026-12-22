@@ -229,6 +229,8 @@ export interface Caller {
   ip: string | null;
   requestId: string;
   access: Access;
+  /** Token roles: `super_admin` skips maker ≠ checker (isSuperAdmin). Missing = strict. */
+  roles?: readonly string[];
 }
 
 export const callerOf = (request: FastifyRequest): Caller => {
@@ -238,6 +240,7 @@ export const callerOf = (request: FastifyRequest): Caller => {
     ip: request.ip,
     requestId: request.id,
     access: request.access,
+    roles: request.user.roles,
   };
 };
 

@@ -3,7 +3,13 @@ import type { CursorQuery } from '@farmx/common/types';
 export const SCOPE_TYPES = ['GLOBAL', 'WAREHOUSE', 'REGION', 'VENDOR', 'OWN'] as const;
 export type ScopeType = (typeof SCOPE_TYPES)[number];
 
-export const ROLE_AUDIENCES = ['INTERNAL', 'CUSTOMER', 'VENDOR', 'LOGISTICS_PARTNER'] as const;
+export const ROLE_AUDIENCES = [
+  'INTERNAL',
+  'CUSTOMER',
+  'VENDOR',
+  'LOGISTICS_PARTNER',
+  'VET',
+] as const;
 /** Mirrors users' UserType on purpose (no shared types between features). */
 export type RoleAudience = (typeof ROLE_AUDIENCES)[number];
 

@@ -1,7 +1,7 @@
 import type { ConsultMode } from '../../adapters/modes.js';
 
 /** Value lists of the Prisma enums of this feature (drift-tested). */
-export const VET_KINDS = ['WAREHOUSE', 'FREELANCE'] as const;
+export const VET_KINDS = ['FARMX', 'FREELANCE', 'COMPANY'] as const;
 export const VET_STATUSES = ['ACTIVE', 'ON_LEAVE', 'BLOCKED', 'INACTIVE'] as const;
 export const VET_SERVICE_TYPES = ['PANEL', 'FIELD'] as const;
 export const VET_DOCUMENT_TYPES = ['CERTIFICATE', 'EDUCATION'] as const;
@@ -76,4 +76,27 @@ export interface AdminListQuery {
   q?: string;
   cursor?: string;
   limit: number;
+}
+
+/** D-81: pause / resume the linked account's doctor access. */
+export interface AppAccessChange {
+  action: 'SUSPEND' | 'RESTORE';
+  reason: string;
+}
+
+/** D-81: a certificate / degree file the vet adds in the app (private until staff publish it). */
+export interface MyDocumentInput {
+  type: VetDocumentType;
+  title: string;
+  specialities?: string[];
+  /** media-service receipt (purpose vet_document) uploaded by the vet. */
+  receipt: string;
+}
+
+/** D-81: a renewed council registration sent by the vet. */
+export interface RenewalInput {
+  /** New valid-till (YYYY-MM-DD), later than today and than the current registration. */
+  validTill: string;
+  /** media-service receipt of the renewed certificate (purpose vet_document). */
+  receipt: string;
 }

@@ -57,6 +57,8 @@ const NO_GRANTS: Grants = { permissions: [], warehouses: {} };
 
 /** A signed-in CUSTOMER (farmer). */
 export const farmer = (phoneVerified = true) => register('CUSTOMER', NO_GRANTS, phoneVerified);
+/** A signed-in FarmX Vet app account (D-81). */
+export const vetUser = (phoneVerified = true) => register('VET', NO_GRANTS, phoneVerified);
 /** A signed-in staff user (must be refused by farmer routes). */
 export const staffUser = () => register('INTERNAL', NO_GRANTS);
 /** Staff with GLOBAL keys and optional per-warehouse keys. */
@@ -256,6 +258,8 @@ export const buildTestApp = async (env: Record<string, string> = {}): Promise<Fa
     INTERNAL_SERVICE_TOKEN: 'it-internal-token-0123456789abcdef0123456789',
     REALTIME_TRANSPORT: 'local',
     VET_TELEPHONY_WEBHOOK_SECRET: TELEPHONY_SECRET,
+    // D-81 P4: in-app calls off unless a suite turns them on (VIDEO stays unbookable).
+    VET_RTC_PROVIDER: 'none',
     ...env,
   });
   app.diContainer.register({
@@ -269,6 +273,12 @@ export const buildTestApp = async (env: Record<string, string> = {}): Promise<Fa
     } as never),
     authClient: asValue({
       contact: (userId: string) => Promise.resolve(contacts.get(userId) ?? null),
+      byPhone: (phone: string) => {
+        const c = [...contacts.values()].find((x) => x.phone === phone);
+        return Promise.resolve(
+          c === undefined ? null : { id: c.id, userType: c.userType, status: c.status },
+        );
+      },
     } as never),
     farmClient: asValue({
       view: (farmId: string) => {

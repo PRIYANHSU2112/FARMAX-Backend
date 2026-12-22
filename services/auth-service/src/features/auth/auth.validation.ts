@@ -40,11 +40,13 @@ const device = {
     .meta({ className: 'DevicePlatform' }),
 };
 
-/** D-67: which app signs in. A phone of the other app's account type gets the generic error. */
+/** D-67/D-81: which app signs in. A phone of another app's account type gets the generic error. */
 const app = Joi.string()
   .valid(...LOGIN_APPS)
   .default('CUSTOMER')
-  .description('CUSTOMER = farmer app (default) · DRIVER = logistics (driver) app');
+  .description(
+    'CUSTOMER = farmer app (default) · DRIVER = logistics (driver) app · VET = FarmX Vet doctor app (a new phone gets a VET account on the first verify; a farmer phone cannot be used)',
+  );
 
 export const otpSendSchema = { body: Joi.object({ phone: phone.required(), app }) };
 

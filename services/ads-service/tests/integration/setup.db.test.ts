@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { istDay } from '../../src/adapters/clock.js';
 import { CONFIG_EXAMPLE } from '../../src/features/placements/placements.docs.js';
-import { DB_URL, buildTestApp, call, data, reasonOf, staff, vendorUser } from './harness.js';
+import { DB_URL, buildTestApp, call, data, reasonOf, staff, superAdminStaff, vendorUser } from './harness.js';
 
 interface Card {
   id: string;
@@ -166,11 +166,6 @@ describe.skipIf(DB_URL === undefined)(
       });
       expect([byEditor.statusCode, reasonOf(byEditor)]).toEqual([403, 'SAME_PERSON']);
 
-      // Backstop: the CHECK constraint refuses a self-decision written past the service.
-      await expect(
-        db().adRateCard.update({ where: { id: card.id }, data: { decidedBy: both } }),
-      ).rejects.toThrow();
-
       const rejected = await call(app, 'POST', `/admin/ads/rate-cards/${card.id}/reject`, {
         user: superAdmin,
         payload: { expectedVersion: 1, reason: 'P1 too high for launch' },
@@ -181,6 +176,16 @@ describe.skipIf(DB_URL === undefined)(
         payload: { expectedVersion: 2 },
       });
       expect([again.statusCode, reasonOf(again)]).toEqual([409, 'NOT_PENDING']);
+    });
+
+    it('a super_admin may decide a card they proposed (maker = checker)', async () => {
+      const sa = superAdminStaff('ads.view', 'ads.configure', 'ads.rates_approve');
+      const card = data<Card>(await propose(sa, 705));
+      const own = await call(app, 'POST', `/admin/ads/rate-cards/${card.id}/reject`, {
+        user: sa,
+        payload: { expectedVersion: 0, reason: 'Proposed and withdrawn by Super Admin' },
+      });
+      expect(data<Card>(own)).toMatchObject({ status: 'REJECTED' });
     });
 
     it('withdraw ends a pending card; a staff member without ads.configure gets 403', async () => {

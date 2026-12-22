@@ -10,6 +10,7 @@ import {
   farmerOf,
   farmerRead,
   farmerWrite,
+  rateLimit,
   staffOf,
   staffRead,
   staffWrite,
@@ -121,6 +122,17 @@ export const consultationsDoctorRoutes: FastifyPluginAsync = async (app) => {
     '/consultations/:id',
     { schema: { ...V.idSchema, ...routeDocs(D.doctorGet) }, preHandler: doctorRead },
     async (req) => ok(await svc(req).doctorGet(staffOf(req), req.params.id)),
+  );
+  app.post<Id & { Body: { receipt: string } }>(
+    '/consultations/:id/case-files',
+    {
+      schema: { ...V.caseFileSchema, ...routeDocs(D.caseFile) },
+      preHandler: [...doctorWrite, rateLimit('case-file', 30, 60)],
+    },
+    async (req, reply) =>
+      reply
+        .code(201)
+        .send(ok(await svc(req).addCaseFile(staffOf(req), req.params.id, req.body.receipt))),
   );
   app.post<Id>(
     '/consultations/:id/start',

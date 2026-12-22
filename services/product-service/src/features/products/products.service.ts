@@ -877,6 +877,18 @@ export class ProductsService {
    * vet-service (D-63): what a prescription needs of a variant — actives (molecule + strength),
    * form, routes, species, withdrawal days (null = not stated, never 0), antimicrobial flag, pack.
    */
+  /** D-81 vet app medicine list: one page of clinical facts, keyset by variant id. */
+  async clinicalCatalog(cursor: string | undefined, limit: number) {
+    const rows = await this.repo.clinicalCatalogIds(cursor, limit + 1);
+    const page = rows.slice(0, limit).map((r) => r.id);
+    const facts = await this.clinicalFacts(page);
+    const order = new Map(page.map((id, i) => [id, i]));
+    return {
+      items: facts.sort((a, b) => (order.get(a.variantId) ?? 0) - (order.get(b.variantId) ?? 0)),
+      nextCursor: rows.length > limit ? (page.at(-1) ?? null) : null,
+    };
+  }
+
   async clinicalFacts(ids: readonly string[]) {
     const rows = await this.repo.clinicalFacts(ids);
     return rows.map((v) => ({

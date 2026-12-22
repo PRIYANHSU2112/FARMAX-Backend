@@ -31,7 +31,10 @@ const conversationRoutes = (
   role: ChatRole,
   read: typeof farmerRead,
   write: typeof farmerWrite,
-  docs: Record<'header' | 'history' | 'send' | 'receipt' | 'sync' | 'token', RouteDocs>,
+  docs: Record<
+    'header' | 'history' | 'send' | 'receipt' | 'sync' | 'token' | 'syncAll' | 'realtimeToken',
+    RouteDocs
+  >,
 ) => {
   app.get<Id>(
     '/conversations/:id',
@@ -69,6 +72,23 @@ const conversationRoutes = (
       if (req.user === null) throw new UnauthorizedError();
       return ok(await req.diScope.resolve('chatSocket').issueToken(req.user, role));
     },
+  );
+  // D-81 realtime v2 (Socket.IO): token + catch-up after any gap.
+  app.post(
+    '/realtime/token',
+    {
+      schema: routeDocs(docs.realtimeToken),
+      preHandler: [...read, rateLimit(`realtime-token-${role}`, 20, 60)],
+    },
+    async (req) => {
+      if (req.user === null) throw new UnauthorizedError();
+      return ok(await req.diScope.resolve('chatSocket').issueToken(req.user, role, 'socket.io'));
+    },
+  );
+  app.get<{ Querystring: { since?: Date } }>(
+    role === 'FARMER' ? '/me/sync' : '/sync',
+    { schema: { ...V.syncAllSchema, ...routeDocs(docs.syncAll) }, preHandler: read },
+    async (req) => ok(await svc(req).syncAll(viewer(req, role), req.query.since ?? null)),
   );
 };
 
@@ -123,5 +143,7 @@ export const chatDoctorRoutes: FastifyPluginAsync = async (app) => {
     receipt: D.dReceipt,
     sync: D.dSync,
     token: D.dToken,
+    syncAll: D.dSyncAll,
+    realtimeToken: D.dRealtimeToken,
   });
 };

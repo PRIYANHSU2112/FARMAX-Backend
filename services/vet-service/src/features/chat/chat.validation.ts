@@ -44,6 +44,11 @@ export const receiptSchema = {
   }),
 };
 
+/** D-81 `GET /vet/me/sync`, `GET /vet/doctor/sync`. */
+export const syncAllSchema = {
+  querystring: Joi.object({ since: Joi.date().iso() }),
+};
+
 export const syncSchema = {
   querystring: Joi.object({
     cursor: Joi.string().max(200),
