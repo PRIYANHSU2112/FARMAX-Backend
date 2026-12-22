@@ -5,7 +5,14 @@ import { Prisma } from '@farmx/database/client';
 import { type InboxFilter, type InboxRow, inboxSql } from '../approvals/index.js';
 import type { Cradle } from '@fastify/awilix';
 import { uuidv7 } from '../../adapters/uuid.js';
-import type { Column, OwnerType, Quantities, StockStatus } from './stock.rules.js';
+import {
+  type Column,
+  DOC_COLUMN,
+  type DocKind,
+  type OwnerType,
+  type Quantities,
+  type StockStatus,
+} from './stock.rules.js';
 
 type Db = Cradle['db'];
 
@@ -188,6 +195,38 @@ export class StockRepository {
       ON CONFLICT ("kind", "period") DO UPDATE SET "last" = "warehouse_sequences"."last" + 1
       RETURNING "last"`;
     return rows[0]?.last ?? 1;
+  }
+
+  /**
+   * Next number of a series that no document has yet. Rows written without the counter (imports,
+   * demo data) leave it behind; it then jumps past the highest stored number. Safe under
+   * concurrency: `nextSeq` keeps the counter row locked until the transaction ends.
+   */
+  async nextFreeDocNo(
+    tx: Tx,
+    kind: DocKind,
+    period: number,
+    format: (n: number) => string,
+  ): Promise<string> {
+    const no = format(await this.nextSeq(tx, kind, period));
+    const at = DOC_COLUMN[kind];
+    if (at === null) return no;
+    const table = Prisma.raw(`"${at[0]}"`);
+    const column = Prisma.raw(`"${at[1]}"`);
+    const taken = await tx.$queryRaw<unknown[]>`
+      SELECT 1 FROM ${table} WHERE ${column} = ${no} LIMIT 1`;
+    if (taken.length === 0) return no;
+    const prefix = no.slice(0, no.lastIndexOf('-') + 1);
+    const rows = await tx.$queryRaw<{ last: number }[]>`
+      UPDATE "warehouse_sequences" SET "last" = GREATEST("last", (
+        SELECT COALESCE(MAX(substring(${column} FROM '^[A-Z]+-[0-9]+-([0-9]{1,9})$')::int), 0)
+        FROM ${table} WHERE starts_with(${column}, ${prefix})
+      )) + 1
+      WHERE "kind" = ${kind} AND "period" = ${period}
+      RETURNING "last"`;
+    const next = rows[0];
+    if (next === undefined) throw new Error(`no counter row for ${kind} ${String(period)}`);
+    return format(next.last);
   }
 
   // ── variant projection ──

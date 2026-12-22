@@ -245,6 +245,65 @@ export const DOC_SERIES: Record<DocKind, string> = {
   DMG: 'Vendor damage incident',
 };
 
+/**
+ * Where the numbers of each series are stored: `[table, column]`. `null` = not looked up (RLC is
+ * unused; RULE keeps only the latest number per warehouse).
+ */
+export const DOC_COLUMN: Record<DocKind, readonly [table: string, column: string] | null> = {
+  CN: ['warehouse_receipts', 'cnNo'],
+  RT: ['warehouse_receipts', 'cnNo'],
+  ADJ: ['warehouse_stock_adjustments', 'adjNo'],
+  RST: ['warehouse_restock_requests', 'requestNo'],
+  TR: ['warehouse_transfers', 'trNo'],
+  SHP: ['warehouse_shipments', 'shipmentNo'],
+  BLK: ['warehouse_shipments', 'shipmentNo'],
+  TSK: ['warehouse_tasks', 'taskNo'],
+  TT: ['warehouse_team_tasks', 'taskNo'],
+  SI: ['warehouse_supplier_invoices', 'docNo'],
+  EX: ['warehouse_exceptions', 'exNo'],
+  B: ['warehouse_pick_batches', 'batchNo'],
+  CMP: ['warehouse_compliance_cases', 'caseNo'],
+  RLC: null,
+  TRP: ['warehouse_dispatch_trips', 'tripNo'],
+  INB: ['warehouse_inbound_shipments', 'shipmentNo'],
+  GE: ['warehouse_gate_entries', 'entryNo'],
+  GPI: ['warehouse_gate_passes', 'passNo'],
+  GPO: ['warehouse_gate_passes', 'passNo'],
+  RCV: ['warehouse_receivings', 'rcvNo'],
+  VIS: ['warehouse_gate_visitors', 'visitorNo'],
+  OM: ['warehouse_gate_outward_materials', 'omNo'],
+  GRN: ['warehouse_receipts', 'grnNo'],
+  VAR: ['warehouse_receiving_variances', 'varNo'],
+  DN: ['warehouse_debit_notes', 'dnNo'],
+  QC: ['warehouse_receivings', 'inspectionNo'],
+  LBL: ['warehouse_label_jobs', 'jobNo'],
+  PRJ: ['warehouse_label_print_jobs', 'printNo'],
+  PA: ['warehouse_floor_tasks', 'taskNo'],
+  RP: ['warehouse_floor_tasks', 'taskNo'],
+  BT: ['warehouse_floor_tasks', 'taskNo'],
+  SP: ['warehouse_short_picks', 'spNo'],
+  WV: ['warehouse_pick_batches', 'batchNo'],
+  RQ: ['warehouse_pack_material_requests', 'requestNo'],
+  SRV: ['warehouse_vehicle_services', 'serviceNo'],
+  OVR: ['warehouse_floor_approvals', 'approvalNo'],
+  CC: ['warehouse_count_tasks', 'countNo'],
+  RC: ['warehouse_count_recounts', 'recountNo'],
+  RULE: null,
+  PO: ['warehouse_restock_requests', 'poNo'],
+  DSP: ['warehouse_receiving_disposals', 'dspNo'],
+  TCL: ['warehouse_transfer_claims', 'claimNo'],
+  DC: ['warehouse_transfer_docs', 'docNo'],
+  STI: ['warehouse_transfer_docs', 'docNo'],
+  QH: ['warehouse_quality_holds', 'holdNo'],
+  QI: ['warehouse_investigations', 'qiNo'],
+  EXC: ['warehouse_cold_excursions', 'excNo'],
+  WO: ['warehouse_write_offs', 'woNo'],
+  RTV: ['warehouse_vendor_returns', 'rtvNo'],
+  RX: ['warehouse_returns', 'returnNo'],
+  OWR: ['warehouse_ownership_rules', 'ruleNo'],
+  DMG: ['warehouse_damage_incidents', 'incidentNo'],
+};
+
 export const docNo = (kind: DocKind, period: number, n: number): string =>
   `${kind}-${String(period).padStart(4, '0')}-${String(n).padStart(4, '0')}`;
 
