@@ -106,6 +106,11 @@ export interface ProductFields {
 
 export type CreateProductInput = ProductFields & { variants: VariantInput[]; reason: string };
 export type UpdateProductInput = Partial<ProductFields> & { reason: string };
+export interface SetPriceInput {
+  sellingPrice: number;
+  reason: string;
+}
+
 export type UpdateVariantInput = Partial<Omit<VariantInput, 'isDefault'>> & { reason: string };
 
 export interface MediaInput {

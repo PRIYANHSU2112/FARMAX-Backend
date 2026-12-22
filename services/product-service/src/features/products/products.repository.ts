@@ -969,6 +969,15 @@ export class ProductsRepository {
     return changed === 1;
   }
 
+  /** Version of the current price (null = never priced). Call with the product row locked. */
+  async priceVersion(tx: Tx, variantId: string): Promise<number | null> {
+    const row = await tx.variantPriceProjection.findUnique({
+      where: { variantId },
+      select: { sourceVersion: true },
+    });
+    return row === null ? null : Number(row.sourceVersion);
+  }
+
   async upsertAvailability(
     tx: Tx,
     variantId: string,

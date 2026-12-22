@@ -929,6 +929,13 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
 - **Deviations from the plan (phases 4–8):** cycle orders are created at Pay, not 3 days ahead by a job; one pack size per Rx line; a post-confirm return is seen only as `order.cancelled` (there is no return event yet); PDFs are rendered on request from immutable snapshots instead of stored; OTP-style masked call and video stay as planned (VOICE mock in dev, off in prod; VIDEO Future). Future / null until a source exists: vet reply time, consignment number, product images in the order context, shed history, follow-up reminders, cycle delivery notes, WhatsApp.
 - **Deviations from the plan text:** no VET role is seeded (auth seeds only `super_admin`; roles are made in the admin panel, and doctors get `vet.consult` there); permissions, settings, the realtime outbox and the doc-number counters arrive with the phases that first use them (no placeholder code). Migration `20261226100000_vet_service_flocks` is applied to the local DB (5433) only, not Neon.
 
+### D-83 · Admin sets the selling price in product-service (user, 2026-12-22)
+
+- **Problem:** `pricing.price_changed.v1` had consumers but no producer, so a new product never got a selling price and could not be bought.
+- **Route:** `POST /admin/catalog/products/:id/variants/:variantId/price` `{ sellingPrice, reason }`, permission `pricing.approve` (sensitive), audited as `variant.price`. One step, effective at once; no draft or schedule.
+- **Rules:** selling price ≤ MRP, and the MRP cannot be lowered below the selling price (422). Placed orders keep their price.
+- **Sequence:** `max(now in ms, last + 1)` per variant, so it beats prices imported earlier. A future pricing-service must continue above it and take over the event.
+
 ### D-82 · Super Admin is exempt from maker ≠ checker (user, 2026-12-21)
 
 **Decision (user, 2026-12-21):** a caller whose token roles hold `super_admin` (always GLOBAL) may
@@ -1333,7 +1340,7 @@ and for sourcing once it has its own GSTIN; without one it stays out.
 
 - **Scope (user, 2026-12-08):** read every screen in `Documents/FarmX warehouse-1` + the v2 flow PDF and make every warehouse API match the Figma (change / remove / create), naming the service; dashboards may defer widgets without data. Plan approved after two review rounds; Phases 0–7 run back to back without stops (user).
 - **CN at unload, GRN later (user):** the CN is custody (QC_HOLD / QUARANTINED, physical, not sellable); the GRN posts accounting. Unposted = `pendingGrnQty` (accepted, waiting for GRN) + `rejectedUnpostedQty` (damaged / held, until a disposal). Accounting = physical − unposted. Release before the GRN → 409 `GRN_PENDING`; only pending quantity is subtracted from releasable QC_HOLD.
-- **Stock value (user):** qty × selling price, else MRP; `basis` on every value. `pricing.price_changed.v1` has no producer, so values are MRP until pricing-service exists.
+- **Stock value (user):** qty × selling price, else MRP; `basis` on every value. `pricing.price_changed.v1` comes from product-service since D-83; variants without a price use MRP.
 - **PO (user):** an approved PROCUREMENT restock request is the PO (`poNo`, prices, PDF, close). No separate PO entity.
 - **Approvals (user):** admin-only, tiered matrix per subject (GLOBAL key per tier, maker ≠ checker); replaces `stock.adjustApprovalUnits` (no auto-apply).
 - **Quality release (user):** `quality.hold_release` (G) or new W-scoped `quality.release_local` only after GRN, accepted inspection, not blocked, and `qualityState = RELEASED` or certificate VALID; else `NEEDS_GLOBAL_RELEASE`. GRN auto-releases only when `qualityState = RELEASED` (from `quality.batch_state_changed.v1`, highest version wins).

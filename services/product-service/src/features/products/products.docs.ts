@@ -1155,7 +1155,7 @@ export const PRODUCT_DOCS = {
     operationId: 'adminUpdateProductVariant',
     summary: 'Update a variant',
     description:
-      '`If-Match` = the variant version. Deactivating the default promotes another active variant; deactivating the last active variant → 409 `LAST_VARIANT`. Selling price is owned by pricing-service and cannot be set here.',
+      '`If-Match` = the variant version. Deactivating the default promotes another active variant; deactivating the last active variant → 409 `LAST_VARIANT`. The MRP cannot go below the current selling price → 422. The selling price has its own route (`…/price`).',
     auth: AUTH_ADMIN,
     permission: MANAGE,
     headers: IF_MATCH,
@@ -1169,6 +1169,24 @@ export const PRODUCT_DOCS = {
     },
     errors: [404, 409, 422],
     errorExamples: { 409: [lastVariant, duplicateSku, versionConflict] },
+  },
+  setVariantPrice: {
+    tag: ADMIN_PRODUCTS_TAG,
+    operationId: 'adminSetProductVariantPrice',
+    summary: 'Set the selling price of a variant',
+    description:
+      'Takes effect at once: listings, cart, checkout, stock value and ads follow through `pricing.price_changed.v1`. Not above the MRP → 422. Orders already placed keep their price. A variant without a selling price cannot be bought.',
+    auth: AUTH_ADMIN,
+    permission: 'pricing.approve',
+    requestExample: { sellingPrice: 345, reason: 'Launch price approved' },
+    success: {
+      status: 200,
+      description: 'Product',
+      data: adminProduct,
+      example: ok(adminExample),
+      headers: VERSION_ETAG,
+    },
+    errors: [404, 409, 422],
   },
   setDefaultVariant: {
     tag: ADMIN_PRODUCTS_TAG,

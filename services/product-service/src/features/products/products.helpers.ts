@@ -73,6 +73,10 @@ export const discountOf = (
   };
 };
 
+/** Selling above the MRP is not allowed; compared in paise. */
+export const isAboveMrp = (price: string | number, mrp: string | number): boolean =>
+  toPaise(price) > toPaise(mrp);
+
 /** Product price range + best discount from its active variants' projections. */
 export const priceSummary = (
   variants: readonly { mrp: string | number; sellingPrice: string | number | null }[],

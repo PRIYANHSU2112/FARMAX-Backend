@@ -153,6 +153,8 @@ const setup = (record = product()) => {
       Promise.resolve({ ...variant(id), ...data, version: 1 }),
     ),
     softDeleteVariant: vi.fn(() => Promise.resolve()),
+    priceVersion: vi.fn((): Promise<number | null> => Promise.resolve(null)),
+    upsertPrice: vi.fn(() => Promise.resolve(true)),
     pricedVariants: vi.fn(() => Promise.resolve([])),
     setPriceSummary: vi.fn(() => Promise.resolve()),
   };
@@ -453,6 +455,61 @@ describe('ProductsService — variant invariants', () => {
     await expect(
       service.setDefaultVariant('p1', 'v1', 'best seller pack', 9, actor),
     ).rejects.toMatchObject({ details: { reason: 'VERSION_CONFLICT' } });
+  });
+});
+
+describe('ProductsService — selling price', () => {
+  const set = (service: ReturnType<typeof setup>['service'], sellingPrice: number) =>
+    service.setVariantPrice('p1', 'v1', { sellingPrice, reason: 'launch price' }, actor);
+
+  it('stores, audits and publishes the price with one sequence', async () => {
+    const { service, repo, audit, tx } = setup();
+    const mrp = Number(product().variants[0]?.mrp);
+    await set(service, mrp);
+    const [, id, data, sequence] = repo.upsertPrice.mock.calls[0] as unknown as [
+      unknown,
+      string,
+      { sellingPrice: string },
+      number,
+    ];
+    expect([id, data.sellingPrice]).toEqual(['v1', mrp.toFixed(2)]);
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.anything(),
+      actor,
+      expect.objectContaining({ action: 'variant.price', before: { sellingPrice: null } }),
+    );
+    expect(JSON.stringify(tx.outboxEvent.create.mock.calls)).toContain('pricing.price_changed.v1');
+    expect(JSON.stringify(tx.outboxEvent.create.mock.calls)).toContain(`"sequence":${sequence}`);
+  });
+
+  it('refuses a price above the MRP', async () => {
+    const { service, repo } = setup();
+    await expect(set(service, 1_000_000)).rejects.toBeInstanceOf(ValidationError);
+    expect(repo.upsertPrice).not.toHaveBeenCalled();
+  });
+
+  it('always moves past the stored version, even one ahead of the clock', async () => {
+    const { service, repo } = setup();
+    const ahead = Date.now() + 1_000_000;
+    repo.priceVersion.mockResolvedValueOnce(ahead);
+    await set(service, 1);
+    expect(repo.upsertPrice).toHaveBeenCalledWith(
+      expect.anything(),
+      'v1',
+      expect.anything(),
+      ahead + 1,
+    );
+  });
+
+  it('the MRP cannot be lowered below the selling price', async () => {
+    const { service } = setup(
+      product({
+        variants: [variant('v1', { isDefault: true, price: { sellingPrice: D(100) } })],
+      }),
+    );
+    await expect(
+      service.updateVariant('p1', 'v1', { mrp: 99, reason: 'new label' }, undefined, actor),
+    ).rejects.toBeInstanceOf(ValidationError);
   });
 });
 

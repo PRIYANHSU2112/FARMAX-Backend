@@ -19,6 +19,7 @@ import type {
   CreateProductInput,
   MediaInput,
   PublicListQuery,
+  SetPriceInput,
   UpdateMediaInput,
   UpdateProductInput,
   UpdateVariantInput,
@@ -39,6 +40,7 @@ import {
   referenceBlockSchema,
   referenceParamsSchema,
   searchDocsSchema,
+  setPriceSchema,
   slugOrIdSchema,
   statusSchema,
   updateMediaSchema,
@@ -193,6 +195,15 @@ export const productsAdminRoutes: FastifyPluginAsync = async (app) => {
       preHandler: manage,
     },
     (req, reply) => c(req).updateVariant(req, reply),
+  );
+  // Changes what customers pay, so it needs the sensitive pricing permission (D-83).
+  app.post<{ Params: Id & { variantId: string }; Body: SetPriceInput }>(
+    '/:id/variants/:variantId/price',
+    {
+      schema: { ...setPriceSchema, ...routeDocs(PRODUCT_DOCS.setVariantPrice) },
+      preHandler: admin('pricing.approve'),
+    },
+    (req, reply) => c(req).setVariantPrice(req, reply),
   );
   app.post<{ Params: Id & { variantId: string }; Body: Reason }>(
     '/:id/variants/:variantId/default',

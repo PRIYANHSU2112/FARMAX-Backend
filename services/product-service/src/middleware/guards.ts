@@ -14,6 +14,7 @@ export const PRODUCT_PERMISSIONS = new Set([
   'catalogue.publish',
   'catalogue.manage',
   'catalogue.view',
+  'pricing.approve',
   'reviews.view',
   'reviews.moderate',
 ]);

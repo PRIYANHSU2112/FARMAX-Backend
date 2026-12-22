@@ -1,6 +1,7 @@
 /**
- * Event contracts PUBLISHED by pricing-service (future; contract fixed now so product-service can
- * consume it). Consumers: product-service (read-only price projection for listings).
+ * Event contracts for the base selling price. PUBLISHED by product-service (D-83, admin sets the
+ * price of a variant) until a pricing-service exists. Consumers: product-service (price projection
+ * for listings), order-service (cart / checkout), warehouse-service (stock value), ads-service.
  */
 import type { EventEnvelope } from '../envelope.js';
 
