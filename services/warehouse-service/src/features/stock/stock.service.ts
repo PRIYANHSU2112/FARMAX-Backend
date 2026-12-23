@@ -852,8 +852,7 @@ export class StockService {
       value,
     });
     const id = await this.runInTransaction(async (tx) => {
-      const period = periodOf(new Date());
-      const adjNo = docNo('ADJ', period, await this.repo.nextSeq(tx, 'ADJ', period));
+      const adjNo = await this.nextDocNo(tx, 'ADJ');
       const adj = await this.repo.createAdjustment(tx, {
         adjNo,
         warehouseId: input.warehouseId,
@@ -1470,13 +1469,18 @@ export class StockService {
   /** Next document number `<kind>-YYMM-####` (CN, RT, TR, RST …), inside the caller's tx. */
   async nextDocNo(tx: Tx, kind: DocKind): Promise<string> {
     const period = periodOf(new Date());
-    return docNo(kind, period, await this.repo.nextSeq(tx, kind, period));
+    return this.repo.nextFreeDocNo(tx, kind, period, (n) => docNo(kind, period, n));
   }
 
   /** D-75 waves: `<kind>-YYMMDD-NN` per IST day, inside the caller's tx. */
   async nextDayDocNo(tx: Tx, kind: DocKind): Promise<string> {
     const day = new Date(Date.now() + 330 * 60_000).toISOString().slice(2, 10).replaceAll('-', '');
-    return `${kind}-${day}-${String(await this.repo.nextSeq(tx, kind, Number(day))).padStart(2, '0')}`;
+    return this.repo.nextFreeDocNo(
+      tx,
+      kind,
+      Number(day),
+      (n) => `${kind}-${day}-${String(n).padStart(2, '0')}`,
+    );
   }
 
   /** Available, thresholds, open inbound and suggested qty per SKU at one warehouse. */
