@@ -3,6 +3,7 @@ import type { Prisma } from '@farmx/database/client';
 import type { Paginated } from '@farmx/common/types';
 import type { Cradle } from '@fastify/awilix';
 
+import { nextYearlyNo } from '../orders/index.js';
 import type { CnrListQuery, CnrStatus, ReturnListQuery, ReturnStatus } from './returns.types.js';
 
 const WITH_LINES = { lines: { orderBy: { orderLineNo: 'asc' } } } as const;
@@ -35,13 +36,8 @@ export class ReturnsRepository {
   }
 
   /** RET-yy-nnnnnnn / CNR-yy-nnnnnnn from the shared yearly counter (committed with the row). */
-  async nextNo(tx: Tx, kind: 'RET' | 'CNR', now = new Date()): Promise<string> {
-    const yy = now.getUTCFullYear() % 100;
-    const rows = await tx.$queryRaw<{ last: number }[]>`
-      INSERT INTO "order_sequences" ("kind", "year", "last") VALUES (${kind}, ${yy}, 1)
-      ON CONFLICT ("kind", "year") DO UPDATE SET "last" = "order_sequences"."last" + 1
-      RETURNING "last"`;
-    return `${kind}-${String(yy).padStart(2, '0')}-${String(rows[0]?.last ?? 1).padStart(7, '0')}`;
+  nextNo(tx: Tx, kind: 'RET' | 'CNR', now = new Date()): Promise<string> {
+    return nextYearlyNo(tx, kind, now);
   }
 
   // ── Returns ──

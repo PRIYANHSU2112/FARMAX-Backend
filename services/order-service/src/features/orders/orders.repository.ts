@@ -3,6 +3,7 @@ import { type Tx, cursorArgs, toPage, withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
+import { nextYearlyNo } from './orders.numbers.repository.js';
 import type {
   Actor,
   AdminOrderQuery,
@@ -55,14 +56,8 @@ export class OrdersRepository {
   }
 
   /** ORD-yy-nnnnnnn from an atomic yearly counter (committed with the order). */
-  async nextOrderNo(tx: Tx, now = new Date()): Promise<string> {
-    const yy = now.getUTCFullYear() % 100;
-    const rows = await tx.$queryRaw<{ last: number }[]>`
-      INSERT INTO "order_sequences" ("kind", "year", "last") VALUES ('ORD', ${yy}, 1)
-      ON CONFLICT ("kind", "year") DO UPDATE SET "last" = "order_sequences"."last" + 1
-      RETURNING "last"`;
-    const last = rows[0]?.last ?? 1;
-    return `ORD-${String(yy).padStart(2, '0')}-${String(last).padStart(7, '0')}`;
+  nextOrderNo(tx: Tx, now = new Date()): Promise<string> {
+    return nextYearlyNo(tx, 'ORD', now);
   }
 
   async create(
