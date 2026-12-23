@@ -1,5 +1,6 @@
 import { type StatsRange, statsQuery } from '@farmx/common/stats';
 import { UnauthorizedError, ValidationError } from '@farmx/common/errors';
+import { type FeedQuery, feedPage, feedPosition, feedQuery } from '@farmx/common/feeds';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { AuthUser } from '@farmx/common/types';
@@ -203,6 +204,19 @@ export const paymentsInternalRoutes: FastifyPluginAsync = async (app) => {
           return ok(await svc(req).mockPay({ id: userId }, req.params.id, input, result));
         },
       );
+  // D-84 accounting-service: money that came in, in change order.
+  app.get<{ Querystring: FeedQuery }>(
+    '/accounting',
+    { schema: { hide: true, querystring: feedQuery }, onRequest: [guard] },
+    async (req) =>
+      ok(
+        feedPage(
+          await req.diScope
+            .resolve('paymentsRepository')
+            .captures(feedPosition(req.query.after), req.query.limit),
+        ),
+      ),
+  );
   // D-57b W3.18 (warehouse-service payments view): capture clearance SLA for a period.
   app.get<{ Querystring: { from?: string; to?: string } }>(
     '/stats',

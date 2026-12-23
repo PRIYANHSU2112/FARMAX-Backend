@@ -331,8 +331,20 @@ export interface FulfilmentSettingValues {
   };
   /** D-75: run FEFO automatically after release / hold release / compliance approval. */
   'fulfilment.autoAllocate': boolean;
-  /** D-75: issue the GST invoice at order confirmation (planned lines) or only at gate-out. */
-  'fulfilment.invoiceAt': 'CONFIRMATION' | 'GATE_OUT';
+  /**
+   * D-75: issue the GST invoice at order confirmation (planned lines) or only at gate-out. D-84:
+   * READY_TO_DISPATCH = from the packed lines, with an accounting draft; the gate only checks.
+   */
+  'fulfilment.invoiceAt': InvoiceAt;
+  /** D-84: on the last day of a month nothing is invoiced by itself after this time (`HH:mm` IST). */
+  'fulfilment.monthEndCutoff': string;
+  /**
+   * D-84: vendor-owned lots allocated from this moment pass title at dispatch when no rule says
+   * otherwise. null = the old default (fulfilment). GLOBAL only.
+   */
+  'fulfilment.titleCutoverAt': string | null;
+  /** D-84: a B2B invoice needs its IRN before the goods leave (switch on when e-invoicing applies). */
+  'fulfilment.requireIrn': boolean;
   /** D-75 05.20 "High value" tab: shipment value at or above this (paise). */
   'fulfilment.highValuePaise': number;
   /** D-75 06.31 dimensional weight = L × W × H (cm³) ÷ this (cm³/kg). */
@@ -341,6 +353,7 @@ export interface FulfilmentSettingValues {
   'fulfilment.redeliveryHoldDays': number;
 }
 export type FulfilmentSettingKey = keyof FulfilmentSettingValues;
+export type InvoiceAt = 'CONFIRMATION' | 'READY_TO_DISPATCH' | 'GATE_OUT';
 
 export const FULFILMENT_SETTINGS: FulfilmentSettingValues = {
   'fulfilment.priorityDispatchHours': 6,
@@ -400,6 +413,9 @@ export const FULFILMENT_SETTINGS: FulfilmentSettingValues = {
   },
   'fulfilment.autoAllocate': true,
   'fulfilment.invoiceAt': 'CONFIRMATION',
+  'fulfilment.monthEndCutoff': '20:00',
+  'fulfilment.titleCutoverAt': null,
+  'fulfilment.requireIrn': false,
   'fulfilment.highValuePaise': 2_500_000,
   'fulfilment.carrierDivisor': 5000,
   'fulfilment.redeliveryHoldDays': 3,
@@ -484,6 +500,59 @@ export const invoiceLinesFrom = <L extends { orderLineNo: number | null }>(
   return billed
     .map((l) => ({ lineNo: l.orderLineNo ?? 0, qty: qtyOf(l) }))
     .sort((a, b) => a.lineNo - b.lineNo);
+};
+
+/** D-84: why a value is refused (null = fine). The other settings keep their old, free form. */
+export const settingProblem = (
+  key: FulfilmentSettingKey,
+  v: unknown,
+  scope: string,
+  now = new Date(),
+): string | null => {
+  switch (key) {
+    case 'fulfilment.invoiceAt':
+      return ['CONFIRMATION', 'READY_TO_DISPATCH', 'GATE_OUT'].includes(v as string)
+        ? null
+        : 'must be CONFIRMATION, READY_TO_DISPATCH or GATE_OUT';
+    case 'fulfilment.monthEndCutoff':
+      return typeof v === 'string' && /^(0\d|1\d|2[0-2]):[0-5]\d$/.test(v)
+        ? null
+        : 'must be a time HH:mm, 22:59 at the latest';
+    case 'fulfilment.requireIrn':
+      return typeof v === 'boolean' ? null : 'must be true or false';
+    case 'fulfilment.titleCutoverAt': {
+      if (scope !== 'GLOBAL') return 'is one time for all warehouses (scope GLOBAL)';
+      if (v === null) return null;
+      const at = typeof v === 'string' ? Date.parse(v) : NaN;
+      if (Number.isNaN(at)) return 'must be a date and time, or null';
+      // A past time would change the rule of goods that are already on the road.
+      return at < now.getTime() - 300_000 ? 'cannot be in the past' : null;
+    }
+    default:
+      return null;
+  }
+};
+
+/** `YYYY-MM` of an instant in India time. */
+export const istMonth = (at: Date): string => istDay(at).slice(0, 7);
+
+/**
+ * D-84 last day of a GST month. `paused`: after the cut-off only an invoice asked for by a person
+ * (the goods leave today). `voiding`: from 23:30 nothing is invoiced; what has not left is voided.
+ */
+export const monthEnd = (
+  now: Date,
+  cutoff: string,
+): { month: string; lastDay: boolean; paused: boolean; voiding: boolean } => {
+  const day = istDay(now);
+  const lastDay = istMonth(new Date(now.getTime() + 86_400_000)) !== day.slice(0, 7);
+  const time = new Date(now.getTime() + 330 * 60_000).toISOString().slice(11, 16);
+  return {
+    month: day.slice(0, 7),
+    lastDay,
+    paused: lastDay && time >= cutoff,
+    voiding: lastDay && time >= '23:30',
+  };
 };
 
 /** What a shipment's invoice bills at gate-out: order line + packed qty. */

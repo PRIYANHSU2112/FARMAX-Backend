@@ -342,6 +342,17 @@ export const createRouteMap = (config: ServiceUrls): ProxyRoute[] => [
     // D-79 onboarding limits are per client IP (public routes).
     ...(path === '/vendor-applications' ? { forwardPeer: true } : {}),
   })),
+  // accounting-service (D-84): the general ledger (admin panel, GLOBAL).
+  {
+    prefix: '/v1/admin/accounting',
+    upstream: config.ACCOUNTING_SERVICE_URL,
+    rewritePrefix: '/admin/accounting',
+  },
+  {
+    prefix: '/v1/accounting-service/health',
+    upstream: config.ACCOUNTING_SERVICE_URL,
+    rewritePrefix: '/health',
+  },
 ];
 
 /**

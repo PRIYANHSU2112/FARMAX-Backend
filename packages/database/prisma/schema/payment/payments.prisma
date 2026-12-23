@@ -92,6 +92,7 @@ model Payment {
   @@index([orderId])
   @@index([userId, createdAt])
   @@index([status, createdAt])
+  @@index([updatedAt, id])
   @@map("payments")
 }
 

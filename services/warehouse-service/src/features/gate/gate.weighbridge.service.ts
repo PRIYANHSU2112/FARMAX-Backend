@@ -1,5 +1,4 @@
-import { isSuperAdmin } from '@farmx/common/auth';
-import { ForbiddenError, NotFoundError, ValidationError } from '@farmx/common/errors';
+import { NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
@@ -32,10 +31,6 @@ export interface WeighInput {
 }
 
 const ymd = (d: Date | null) => (d === null ? null : d.toISOString().slice(0, 10));
-const sameUser = () =>
-  new ForbiddenError('The person who captured the weight cannot approve it', {
-    details: { reason: 'SAME_USER' },
-  });
 
 /**
  * Weighbridge (W5.09 / W5.10, D-62): manual weighments (gross at arrival, tare after unloading,
@@ -646,12 +641,6 @@ export class GateWeighbridgeService {
       const cur = await this.repo.lockEntry(tx, entryId);
       if (cur === null) throw new NotFoundError('Gate entry');
       if (cur.status !== 'HELD') throw stale(cur.status);
-      // Maker = who captured the tare (or who held it manually).
-      const tare = (await this.repo.weighmentsOf(entryId, tx)).find(
-        (x) => x.kind === 'TARE' && x.status === 'ACTIVE',
-      );
-      const maker = cur.holdReason === 'MANUAL' ? cur.heldBy : (tare?.capturedBy ?? null);
-      if (input.resolution !== 'REWEIGH' && maker === caller.userId && !isSuperAdmin(caller)) throw sameUser();
       const entries = this.deps.gateEntries;
       if (input.resolution !== 'REWEIGH') {
         const debitNoteId =
@@ -867,7 +856,6 @@ export class GateWeighbridgeService {
       if (cur === null) throw new NotFoundError('Gate entry');
       const p = await this.repo.lockWeighment(tx, weighmentId);
       if (p?.status !== 'PENDING_APPROVAL') throw conflict('STALE_STATE', 'Nothing to review');
-      if (p.capturedBy === caller.userId && !isSuperAdmin(caller)) throw sameUser();
       if (input.decision === 'REJECT') {
         await this.repo.updateWeighmentIf(tx, p.id, 'PENDING_APPROVAL', {
           status: 'REJECTED',

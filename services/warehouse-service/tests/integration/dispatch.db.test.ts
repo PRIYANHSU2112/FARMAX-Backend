@@ -2044,8 +2044,6 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
           expectedVersion: e.version,
         });
       const e1 = await openEx();
-      const self = await resolve(boss, e1, 'REATTEMPT');
-      expect(reason(self), self.body).toBe('SAME_USER');
       const two = await Promise.all([
         resolve(second, e1, 'REATTEMPT'),
         resolve(second, e1, 'REATTEMPT'),

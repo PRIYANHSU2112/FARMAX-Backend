@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  FINANCE_ROLE_TEMPLATES,
   PERMISSION_CATALOG,
   PERMISSIONS,
   PERMISSION_KEYS,
@@ -66,5 +67,15 @@ describe('permission catalog (fixed permissions)', () => {
       (r.permissions as readonly string[]).includes(VENDOR_ADMIN_PERMISSION),
     );
     expect(admins.map((r) => r.key)).toEqual(['vendor_admin']);
+  });
+
+  it('D-84: the CA can only read and download; only the Managing Director role decides on a month', () => {
+    const grants = Object.fromEntries(FINANCE_ROLE_TEMPLATES.map((r) => [r.key, r.permissions]));
+    expect(grants).toEqual({
+      managing_director: ['accounting.view', 'accounting.reopen'],
+      chartered_accountant: ['accounting.view', 'accounting.export'],
+    });
+    for (const key of FINANCE_ROLE_TEMPLATES.flatMap((r) => r.permissions))
+      expect(PERMISSION_KEYS.has(key), key).toBe(true);
   });
 });

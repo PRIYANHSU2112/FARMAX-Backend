@@ -23,6 +23,7 @@ import {
   invoiceLinesHash,
   invoiceLinesOf,
   istDay,
+  istMonth,
 } from './fulfilment.rules.js';
 
 /** D-61: the invoice issued for one shipment before gate-out (null fields: flag off in dev). */
@@ -84,6 +85,7 @@ export class FulfilmentFloor {
       | 'logger'
       | 'floorService'
       | 'fulfilmentPickingRepository'
+      | 'fulfilmentHandover'
       | 'warehousesService'
     >,
   ) {}
@@ -952,6 +954,23 @@ export class FulfilmentFloor {
         throw new ConflictError(`${s.shipmentNo}: invoice cannot be issued`, { details });
       }
       const linesHash = invoiceLinesHash(lines);
+      const rules = await this.deps.fulfilmentSettings.all(s.warehouseId);
+      const refuse = (reason: string, message: string, extra: object = {}) =>
+        new ConflictError(`${s.shipmentNo}: ${message}`, {
+          details: { reason, shipmentId: s.id, shipmentNo: s.shipmentNo, ...extra },
+        });
+      // D-84: the invoice and its draft are made when the shipment is ready; the gate never issues one.
+      const ready = rules['fulfilment.invoiceAt'] === 'READY_TO_DISPATCH';
+      if (
+        ready &&
+        (s.invoiceDocNo === null ||
+          s.invoiceHash !== linesHash ||
+          s.draftInvoiceNo !== s.invoiceDocNo ||
+          s.invoiceVoidMonth !== null)
+      )
+        throw refuse('INVOICE_NOT_READY', s.invoiceError ?? 'its invoice is not ready yet', {
+          docNo: s.invoiceDocNo,
+        });
       let r: Awaited<ReturnType<typeof orderClient.issueShipmentInvoice>>;
       try {
         const shipFrom = await this.deps.warehousesService.shipFrom(s.warehouseId);
@@ -981,12 +1000,26 @@ export class FulfilmentFloor {
           },
         });
       }
+      const { docNo } = r.invoice;
+      if (ready && istMonth(new Date(r.invoice.issuedAt)) !== istMonth(new Date()))
+        throw refuse(
+          'INVOICE_OLD_MONTH',
+          `invoice ${docNo} is of an earlier month and is being replaced`,
+          { docNo },
+        );
+      if (rules['fulfilment.requireIrn'] && r.invoice.buyerGstin != null && r.invoice.irn == null)
+        throw refuse('IRN_MISSING', `enter the IRN of invoice ${docNo} first`, { docNo });
+      const ewayBillRequired = r.invoice.grandTotalPaise > config.EWAY_BILL_THRESHOLD_PAISE;
+      if (ewayBillRequired && !(await this.deps.fulfilmentHandover.hasValidEway(s.id)))
+        throw refuse('EWAY_BILL_MISSING', `enter the e-way bill of invoice ${docNo} first`, {
+          docNo,
+        });
       out.set(s.id, {
         shipmentId: s.id,
         shipmentNo: s.shipmentNo,
         linesHash,
         invoice: r.invoice,
-        ewayBillRequired: r.invoice.grandTotalPaise > config.EWAY_BILL_THRESHOLD_PAISE,
+        ewayBillRequired,
       });
     };
     let next = 0;
@@ -1034,6 +1067,20 @@ export class FulfilmentFloor {
           },
         );
     }
+    // D-84: re-checked under the row lock the month-end job takes too.
+    if (s.invoiceVoidMonth !== null)
+      throw new ConflictError(`${s.shipmentNo}: its invoice is being voided for the month end`, {
+        details: { reason: 'INVOICE_VOIDING', shipmentId },
+      });
+    if (
+      s.draftInvoiceNo !== null &&
+      (s.draftInvoiceNo !== invoice?.invoice?.docNo ||
+        s.invoiceIssuedAt === null ||
+        istMonth(s.invoiceIssuedAt) !== istMonth(new Date()))
+    )
+      throw new ConflictError(`${s.shipmentNo}: its invoice changed; depart again`, {
+        details: { reason: 'INVOICE_STALE', shipmentId, docNo: s.invoiceDocNo },
+      });
     const packed = (await this.repo.allocations(s.id, tx)).filter((a) => a.status === 'PACKED');
     await this.deps.shipmentFlow.stock(
       tx,

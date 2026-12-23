@@ -12,6 +12,7 @@ import {
 import type { ProcessingFilter, ShipmentHit } from './fulfilment.read.repository.js';
 import {
   FULFILMENT_SETTINGS,
+  settingProblem,
   type FulfilmentSettingKey,
   STAGES,
   STRIP,
@@ -1198,6 +1199,11 @@ export class FulfilmentQueries {
       throw new ValidationError(
         bad.map((k) => ({ path: `body.${k}`, message: 'unknown setting' })),
       );
+    const wrong = Object.entries(values).flatMap(([k, v]) => {
+      const message = settingProblem(k as FulfilmentSettingKey, v, scope);
+      return message === null ? [] : [{ path: `body.${k}`, message }];
+    });
+    if (wrong.length > 0) throw new ValidationError(wrong);
     if (scope !== 'GLOBAL') caller.access.require('warehouse.configure', scope);
     await this.deps.runInTransaction(async (tx) => {
       for (const [k, v] of Object.entries(values))

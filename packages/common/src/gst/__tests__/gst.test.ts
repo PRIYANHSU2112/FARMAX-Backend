@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { toGstStateCode } from '../index.js';
+import { INWARD_EWAY_NO, toGstStateCode } from '../index.js';
+
+describe('INWARD_EWAY_NO (GSTN advisory 687)', () => {
+  it('takes the old and new lengths: 12 / 14 for a bill, 10 / 11 for a consolidated one', () => {
+    const ok = [9, 10, 11, 12, 13, 14, 15].filter((n) => INWARD_EWAY_NO.test('1'.repeat(n)));
+    expect(ok).toEqual([10, 11, 12, 14]);
+    expect(INWARD_EWAY_NO.test('EWB-1234567')).toBe(false);
+  });
+});
 
 describe('toGstStateCode', () => {
   it('maps 2-letter state codes to GST codes', () => {

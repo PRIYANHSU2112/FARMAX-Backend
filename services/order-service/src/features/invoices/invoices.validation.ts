@@ -1,3 +1,4 @@
+import { feedQuery } from '@farmx/common/feeds';
 import { statsQuery } from '@farmx/common/stats';
 import Joi from 'joi';
 
@@ -29,6 +30,11 @@ export const searchSchema = {
     to: DAY,
     ...PAGE,
   }),
+};
+
+export const accountingFeedSchema = { querystring: feedQuery };
+export const accountingOneSchema = {
+  querystring: Joi.object({ no: Joi.string().trim().max(16).required() }),
 };
 
 export const retrySchema = {

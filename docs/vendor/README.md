@@ -3,6 +3,7 @@
 vendor-service owns the vendor money side. Its first feature is `settlement` (Figma W19.04, .05, .07, .08 + vendor terms + payout accounts). It owns no stock and never reads warehouse tables. Facts come from warehouse events and internal reads:
 
 - `warehouse.title_transferred.v1` / `warehouse.title_reversed.v1` → a payable per title event, priced after a read of `GET /internal/wms/title-events/:id`.
+- `shipment.status_changed.v1` (DELIVERED / FULFILLED) → payables of that shipment fall due (D-84).
 - `warehouse.vendor_charge_raised.v1` → a deduction (vendor-borne write-off, SOR storage).
 
 D-79 (2026-12-15) adds the vendor platform: one vendor identity, onboarding, agreements, licences, catalogue checks, procurement, liquidation, demand, reports, dashboard and search, plus the vendor portal routes `/v1/vendor/*`. See **D-79 vendor platform** below.
@@ -22,7 +23,15 @@ Gateway: `/v1/admin/settlements/*` → `/admin/settlements/*` (admin audience on
   - `ACCRUED` → `ON_HOLD` (with prevStatus) → back.
   - No term yet: the payable stays pending and is retried by the 15-min sweep.
   - No price or rate: `ON_HOLD` with reason `NO_PRICE` / `NO_RATE`. Release takes a manual unit price.
+- **Due date (D-84): a vendor is never paid before delivery.** A run takes a payable only when `dueAt` is set.
+  - Due at once: LOSS, and titles that pass at DELIVERY or FULFILMENT.
+  - Titles that pass at RESERVATION or DISPATCH: `dueAt` stays empty until the shipment is delivered. Then the delivered units (`delivered` in the title read) become due.
+  - Part delivery: the payable is split. `part` 0 keeps the delivered units and is due; the missing units become the next part (same `titleEventId`) and stay not due. The parts always add up to the whole, to the paisa.
+  - Missing units become due when the warehouse confirms them (15-min sweep, each looked at every 6 hours). Lost or short units stay not due until the loss flow exists (accounting step 4).
+  - Payables from before the change got `dueAt` = title time, so they behave as before.
 - **REVERSAL** payables are negative, pro-rata of the original payable. If the original is still pending, the reversal waits.
+  - Sale never due (cancelled or returned to the warehouse before delivery): sale and reversal both become `CLOSED`. No other payout pays for it.
+  - Sale due or paid: the reversal is deducted in the next run.
 - **LOSS** payables come from SOR/JIT stock lost or damaged in FarmX custody, so the vendor is still paid. Their sum per node is warehouse D-76 K5 `sorLossValue`, read over `GET /internal/settlements/loss-totals`.
 - **Deductions** (DED-):
   - Sources: event-raised (PENDING_APPROVAL), manual (DRAFT → submit), or from an approved reversal.
@@ -30,7 +39,7 @@ Gateway: `/v1/admin/settlements/*` → `/admin/settlements/*` (admin audience on
   - Applied whole in the next run: `APPROVED` → `APPLIED` with the `runId`, row-count checked.
 - **Runs** (SET-): one per vendor per IST working day.
   - Generation: the cron runs at `SETTLEMENT_CUTOFF_IST` + 1 min, or manually for a past or present day. It takes an advisory lock on vendor + day and uses the unique (vendorId, runDate).
-  - The run claims payables accrued before the cut-off plus approved deductions. Net ≤ 0 is skipped (`NET_NOT_POSITIVE`).
+  - The run claims payables that are priced and due before the cut-off, plus approved deductions. Net ≤ 0 is skipped (`NET_NOT_POSITIVE`).
   - A rejected run keeps its day: its payables go back to `ACCRUED` and join the next day's run.
 - **Approval:**
   - Approver ≠ submitter / generator.
@@ -69,8 +78,9 @@ Admin panel: `admin-panel/src/screens/defs/settlement.ts` (Finance › Vendor Pa
 ## Jobs (BullMQ queue `vendor-jobs`, IST)
 
 - `price-payable`: one per title event, jobId `price-payable_<titleEventId>`, +3 s, 3 tries with backoff.
+- `payable-due`: one per undue payable of a delivered shipment, +3 s.
 - `settlement-run`: daily at cut-off + 1 min. Generates the day's runs; never twice (lock + unique).
-- `vendor-sweeper`: every 15 min. Prices stuck `PENDING_PRICING` (attempts < 50) and runs the exposure check.
+- `vendor-sweeper`: every 15 min. Prices stuck `PENDING_PRICING` (attempts < 50), looks again at undue payables (every 6 hours each) and runs the exposure check.
 
 No per-minute polling. No HTTP inside DB transactions (the title read happens before the pricing transaction).
 
@@ -82,7 +92,8 @@ No per-minute polling. No HTTP inside DB transactions (the title read happens be
   - run generate: one run;
   - mark-paid: one payment, UTR reuse 409;
   - deduction applied once;
-  - payable created once per title event.
+  - payable created once per title event;
+  - delivery, part delivery and failed delivery against runs: no undelivered unit is ever paid.
 
 ## Deploy checklist
 

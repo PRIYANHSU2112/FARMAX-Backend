@@ -19,6 +19,8 @@ export const queueConnection = (url: string): ConnectionOptions => {
 
 export type VendorJob =
   | { name: 'price-payable'; data: { titleEventId: string } }
+  /** D-84: the shipment of an undue payable was delivered. */
+  | { name: 'payable-due'; data: { titleEventId: string } }
   /** D-79: a saga run (backstop of the in-process kick). */
   | { name: 'saga-run'; data: { sagaId: string } }
   /** D-79 P5: parse + validate a product-information file. */
@@ -37,7 +39,8 @@ export const runCron = (cutoff: string): string => {
  * Background work of vendor-service. Every job re-reads Postgres under a status guard, so a late,
  * early or double run is a no-op; Redis only schedules.
  *   price-payable     3 s after a title event   read title facts, price → ACCRUED / ON_HOLD
- *   vendor-sweeper    every 15 min              stuck PENDING_PRICING + exposure alert (once a day)
+ *   payable-due       3 s after a delivery      delivered units of an undue payable → due (D-84)
+ *   vendor-sweeper    every 15 min              stuck PENDING_PRICING, undue payables not looked at for 6 h + exposure alert (once a day)
  *                                               + P6 dispatches / PO drafts the warehouse has not taken yet
  *   settlement-run    cut-off + 1 min IST       daily run per vendor (DRAFT)
  *   saga-run          backstop after a kick     D-79 saga pass (idempotent steps)
@@ -59,21 +62,51 @@ export class JobsRuntime {
   async start(): Promise<void> {
     const { config, logger } = this.cradle;
     const connection = queueConnection(config.REDIS_QUEUE_URL);
-    this.queue = new Queue(JOBS_QUEUE, { connection, defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 } });
-    await this.queue.upsertJobScheduler('vendor-sweeper', { every: 15 * 60_000 }, { name: 'vendor-sweeper' });
-    await this.queue.upsertJobScheduler('vendor-daily', { pattern: '5 0 * * *', tz: 'Asia/Kolkata' }, { name: 'vendor-daily' });
-    await this.queue.upsertJobScheduler('vendor-monthly', { pattern: '0 6 1 * *', tz: 'Asia/Kolkata' }, { name: 'vendor-monthly' });
-    await this.queue.upsertJobScheduler('vendor-insights', { pattern: '30 2 * * *', tz: 'Asia/Kolkata' }, { name: 'vendor-insights' });
-    await this.queue.upsertJobScheduler('settlement-run', { pattern: runCron(config.SETTLEMENT_CUTOFF_IST), tz: 'Asia/Kolkata' }, { name: 'settlement-run' });
+    this.queue = new Queue(JOBS_QUEUE, {
+      connection,
+      defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 },
+    });
+    await this.queue.upsertJobScheduler(
+      'vendor-sweeper',
+      { every: 15 * 60_000 },
+      { name: 'vendor-sweeper' },
+    );
+    await this.queue.upsertJobScheduler(
+      'vendor-daily',
+      { pattern: '5 0 * * *', tz: 'Asia/Kolkata' },
+      { name: 'vendor-daily' },
+    );
+    await this.queue.upsertJobScheduler(
+      'vendor-monthly',
+      { pattern: '0 6 1 * *', tz: 'Asia/Kolkata' },
+      { name: 'vendor-monthly' },
+    );
+    await this.queue.upsertJobScheduler(
+      'vendor-insights',
+      { pattern: '30 2 * * *', tz: 'Asia/Kolkata' },
+      { name: 'vendor-insights' },
+    );
+    await this.queue.upsertJobScheduler(
+      'settlement-run',
+      { pattern: runCron(config.SETTLEMENT_CUTOFF_IST), tz: 'Asia/Kolkata' },
+      { name: 'settlement-run' },
+    );
     this.worker = new Worker(
       JOBS_QUEUE,
       async (job) => {
         const c = this.cradle;
         switch (job.name) {
           case 'price-payable':
-            return c.settlementPayables.priceByTitle((job.data as { titleEventId: string }).titleEventId);
+            return c.settlementPayables.priceByTitle(
+              (job.data as { titleEventId: string }).titleEventId,
+            );
+          case 'payable-due':
+            return c.settlementPayables.dueByTitle(
+              (job.data as { titleEventId: string }).titleEventId,
+            );
           case 'vendor-sweeper':
             await c.settlementPayables.pricingSweep();
+            await c.settlementPayables.dueSweep();
             await c.sagasService.sweep();
             await c.productInfoService.parseStuck();
             await c.purchaseOrdersService.retryDispatches();
@@ -125,7 +158,10 @@ export class JobsRuntime {
         removeOnFail: 100,
       });
     } catch (err) {
-      this.cradle.logger.warn({ err, job: job.name }, 'vendor job not scheduled; the sweeper will run it');
+      this.cradle.logger.warn(
+        { err, job: job.name },
+        'vendor job not scheduled; the sweeper will run it',
+      );
     }
   }
 

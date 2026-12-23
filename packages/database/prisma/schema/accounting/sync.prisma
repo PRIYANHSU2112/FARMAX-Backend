@@ -1,0 +1,128 @@
+// accounting-service feature: sync. What the owner services recorded, as accounting read it:
+// the register behind Sales / Purchases / Providers / GST and the read-only details, one draft per
+// shipment (sale + purchase, posted together at dispatch), how far each source was read, and the
+// list Finance works through ("Needs attention"). Filled again from the sources at any time.
+
+/// One document of the registers. Holds no bank account, phone or email: nothing to mask later.
+model AccDocument {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  /// SALES_INVOICE · CREDIT_NOTE · DELIVERY_INVOICE · SERVICE_INVOICE · AD_INVOICE · RECEIPT · REFUND ·
+  /// VENDOR_BILL · SUPPLIER_BILL · DEBIT_NOTE · EXPENSE_BILL · PROVIDER_BILL · PAYOUT · STATEMENT · TRANSFER
+  type          String   @db.VarChar(20)
+  /// Id of the record in the service that owns it.
+  refId         String   @db.VarChar(80)
+  docNo         String   @db.VarChar(40)
+  docDate       DateTime @db.Date
+  status        String   @db.VarChar(20)
+  partyId       String?  @db.Uuid
+  partyName     String?  @db.VarChar(160)
+  partyGstin    String?  @db.VarChar(15)
+  /// Our GSTIN on the document.
+  gstin         String?  @db.VarChar(15)
+  placeOfSupply String?  @db.VarChar(2)
+  /// GSTR-1 table: B2B · B2CL · B2CS · CDNR · CDNUR.
+  section       String?  @db.VarChar(8)
+  /// The document this one corrects (refId).
+  originalRef   String?  @db.VarChar(80)
+  orderId       String?  @db.Uuid
+  orderNo       String?  @db.VarChar(24)
+  shipmentId    String?  @db.Uuid
+  warehouseId   String?  @db.Uuid
+  taxablePaise  BigInt   @default(0)
+  cgstPaise     BigInt   @default(0)
+  sgstPaise     BigInt   @default(0)
+  igstPaise     BigInt   @default(0)
+  roundOffPaise BigInt   @default(0)
+  totalPaise    BigInt   @default(0)
+  lines         Json     @default("[]")
+  /// Facts of one type only (payment method, IRN, UTR …).
+  meta          Json     @default("{}")
+  /// Source key of its journal; the document is in the books once that journal exists.
+  postKey       String?  @db.VarChar(120)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([type, refId])
+  @@index([type, docDate(sort: Desc), id(sort: Desc)])
+  @@index([partyId, docDate(sort: Desc)])
+  @@index([shipmentId])
+  @@index([orderId])
+  @@index([originalRef])
+  @@index([docNo])
+  @@index([postKey])
+  @@map("acc_documents")
+}
+
+/// The sale and the purchase of one shipment, priced before it leaves. No draft, no gate-out.
+model AccDispatchDraft {
+  shipmentId   String    @id @db.Uuid
+  shipmentNo   String    @db.VarChar(40)
+  orderId      String    @db.Uuid
+  warehouseId  String    @db.Uuid
+  /// The invoice the draft belongs to: a new invoice needs a new draft.
+  invoiceNo    String    @db.VarChar(16)
+  /// READY · ERROR (no vendor rate …) · DROPPED (cancelled) · POSTED
+  status       String    @db.VarChar(8)
+  error        String?   @db.VarChar(500)
+  /// Vendor-owned lots with the quoted amounts.
+  purchases    Json      @default("[]")
+  dispatchedAt DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([status, updatedAt])
+  @@index([warehouseId, status])
+  @@map("acc_dispatch_drafts")
+}
+
+/// How far each source was read.
+model AccSyncCursor {
+  source    String    @id @db.VarChar(40)
+  cursor    String?   @db.VarChar(80)
+  lastRunAt DateTime?
+  lastOkAt  DateTime?
+  lastError String?   @db.VarChar(500)
+
+  @@map("acc_sync_cursors")
+}
+
+/// One thing Finance must look at. Jobs open and close them; a person can retry or close with a note.
+model AccIssue {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  /// POSTING (a record that would not post) · DRAFT · RATE · SOURCE · MONTH_END · PAYABLE · GST · …
+  kind       String    @db.VarChar(20)
+  refKey     String    @db.VarChar(120)
+  source     String?   @db.VarChar(40)
+  subject    String    @db.VarChar(160)
+  detail     String    @db.VarChar(500)
+  payload    Json?
+  attempts   Int       @default(1)
+  status     String    @default("OPEN") @db.VarChar(8)
+  resolvedBy String?   @db.Uuid
+  resolvedAt DateTime?
+  note       String?   @db.VarChar(500)
+  version    Int       @default(0)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@unique([kind, refKey])
+  @@index([status, id(sort: Desc)])
+  @@index([status, kind, id(sort: Desc)])
+  @@map("acc_issues")
+}
+
+/// Tax facts of every product variant (product-service owns them): Items page and GSTR-1 table 12.
+model AccItem {
+  variantId String   @id @db.Uuid
+  sku       String   @db.VarChar(40)
+  name      String   @db.VarChar(240)
+  hsn       String   @db.VarChar(8)
+  gstRateBp Int
+  uqc       String?  @db.VarChar(3)
+  active    Boolean  @default(true)
+  updatedAt DateTime @updatedAt
+
+  @@index([sku])
+  @@index([hsn])
+  @@map("acc_items")
+}

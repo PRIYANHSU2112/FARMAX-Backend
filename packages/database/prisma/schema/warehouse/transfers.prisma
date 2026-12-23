@@ -36,8 +36,8 @@ model WmsTransferDoc {
   /// Line snapshot: variant, sku, hsn, batch, qty, unit cost, value, gst rate.
   lines        Json
   ewayRequired Boolean
-  /// 12-digit NIC e-way bill number (entered from the portal; required when ewayRequired).
-  ewayNo       String?   @db.VarChar(12)
+  /// NIC e-way bill number, 12 or 14 digits (entered from the portal; required when ewayRequired).
+  ewayNo       String?   @db.VarChar(14)
   /// ISSUED · CANCELLED
   status       String    @default("ISSUED") @db.VarChar(10)
   issuedBy     String    @db.Uuid

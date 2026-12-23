@@ -7,24 +7,39 @@ import { istAt, istDay, toDateColumn } from '../../adapters/clock.js';
 import type { Caller } from '../../middleware/guards.js';
 import { SYSTEM_ACTOR } from '../audit/index.js';
 import type { Page, ReversalRow, RunRow } from './settlement.repository.js';
-import { actorOf, atVersion, conflict, found, inStatus, pageOf, plain, samePerson } from './settlement.shared.js';
+import {
+  actorOf,
+  atVersion,
+  conflict,
+  found,
+  inStatus,
+  pageOf,
+  plain,
+  samePerson,
+} from './settlement.shared.js';
 
 export interface Decide {
   expectedVersion: number;
   note?: string | null;
 }
 const PENDING = ['PENDING_APPROVAL', 'PENDING_DUAL'] as const;
-const sum = (rows: readonly { amountPaise: bigint }[]) => rows.reduce((s, r) => s + r.amountPaise, 0n);
+const sum = (rows: readonly { amountPaise: bigint }[]) =>
+  rows.reduce((s, r) => s + r.amountPaise, 0n);
 
 /**
- * Daily settlement runs, one per vendor × IST day: payables accrued by the cut-off minus approved
+ * Daily settlement runs, one per vendor × IST day: payables due by the cut-off (goods delivered, D-84) minus approved
  * deductions. DRAFT (a re-generate tops a DRAFT up) → PENDING_APPROVAL → (PENDING_DUAL at or above
  * the dual-control amount: a Super Admin) → APPROVED → PAID (manual transfer + UTR); ON_HOLD ⇄;
  * REJECTED gives payables and deductions back to the next run. Submitter ≠ approver ≠ dual
  * approver ≠ payer. Reversals of a paid run (Super Admin, ≠ raiser) become a deduction.
  */
 export class SettlementRuns {
-  constructor(private readonly deps: Pick<Cradle, 'settlementRepository' | 'runInTransaction' | 'auditService' | 'config' | 'logger'>) {}
+  constructor(
+    private readonly deps: Pick<
+      Cradle,
+      'settlementRepository' | 'runInTransaction' | 'auditService' | 'config' | 'logger'
+    >,
+  ) {}
 
   private get repo() {
     return this.deps.settlementRepository;
@@ -46,7 +61,11 @@ export class SettlementRuns {
   async get(id: string) {
     const r = found(await this.repo.run(id), 'Settlement run');
     const payment = r.status === 'PAID' ? await this.repo.paymentOf(id) : null;
-    return { ...plain(r), payment: payment === null ? null : plain(payment), history: await this.deps.auditService.history(id) };
+    return {
+      ...plain(r),
+      payment: payment === null ? null : plain(payment),
+      history: await this.deps.auditService.history(id),
+    };
   }
 
   /** The daily job at the cut-off: every vendor with something due. */
@@ -58,9 +77,11 @@ export class SettlementRuns {
   async generate(c: Caller | null, input: { day?: string; vendorId?: string }) {
     const today = istDay();
     const day = input.day ?? today;
-    if (day > today) throw new ValidationError([{ path: 'day', message: 'must not be in the future' }]);
+    if (day > today)
+      throw new ValidationError([{ path: 'day', message: 'must not be in the future' }]);
     const cutoff = istAt(day, this.deps.config.SETTLEMENT_CUTOFF_IST);
-    const vendors = input.vendorId === undefined ? await this.repo.vendorsDue(cutoff) : [input.vendorId];
+    const vendors =
+      input.vendorId === undefined ? await this.repo.vendorsDue(cutoff) : [input.vendorId];
     const runs: ReturnType<typeof plain<RunRow>>[] = [];
     const skipped: { vendorId: string; reason: string }[] = [];
     for (const vendorId of vendors) {
@@ -71,7 +92,12 @@ export class SettlementRuns {
     return { day, cutoff: cutoff.toISOString(), runs, skipped };
   }
 
-  private generateOne(c: Caller | null, vendorId: string, day: string, cutoff: Date): Promise<{ run: RunRow } | { reason: string }> {
+  private generateOne(
+    c: Caller | null,
+    vendorId: string,
+    day: string,
+    cutoff: Date,
+  ): Promise<{ run: RunRow } | { reason: string }> {
     return this.deps.runInTransaction(async (tx) => {
       // Job + manual generate of the same vendor-day queue here (unique vendorId+runDate backs it).
       await advisoryXactLock(tx, `vendor-run:${vendorId}:${day}`);
@@ -82,9 +108,11 @@ export class SettlementRuns {
       const found = await this.repo.runOf(tx, vendorId, runDate);
       // Re-read under the row lock: a submit may have moved it since.
       const existing = found === null ? null : await this.lockRun(tx, found.id);
-      if (existing !== null && existing.status !== 'DRAFT') return { reason: `RUN_${existing.status}` };
+      if (existing !== null && existing.status !== 'DRAFT')
+        return { reason: `RUN_${existing.status}` };
       const due = await this.repo.lockDue(tx, vendorId, cutoff);
-      if (due.payables.length === 0 && due.deductions.length === 0) return existing === null ? { reason: 'NOTHING_DUE' } : { run: existing };
+      if (due.payables.length === 0 && due.deductions.length === 0)
+        return existing === null ? { reason: 'NOTHING_DUE' } : { run: existing };
       const amount = sum(due.payables);
       const gst = due.payables.reduce((s, p) => s + p.gstPaise, 0n);
       const ded = sum(due.deductions);
@@ -97,10 +125,17 @@ export class SettlementRuns {
         netPaise: (existing?.netPaise ?? 0n) + amount - ded,
       };
       // shortcut: deductions above the payables wait (no partial deduction); they apply once payables cover them.
-      if (totals.netPaise <= 0n) return existing === null ? { reason: 'NET_NOT_POSITIVE' } : { run: existing };
+      if (totals.netPaise <= 0n)
+        return existing === null ? { reason: 'NET_NOT_POSITIVE' } : { run: existing };
       const run =
         existing === null
-          ? await this.repo.createRun(tx, { runNo: await this.repo.nextNo(tx, 'SET'), vendorId, runDate, generatedBy: c?.userId ?? null, ...totals })
+          ? await this.repo.createRun(tx, {
+              runNo: await this.repo.nextNo(tx, 'SET'),
+              vendorId,
+              runDate,
+              generatedBy: c?.userId ?? null,
+              ...totals,
+            })
           : await this.repo.updateRun(tx, existing.id, totals);
       await this.repo.claim(
         tx,
@@ -112,14 +147,23 @@ export class SettlementRuns {
         action: existing === null ? 'run.generate' : 'run.top_up',
         targetType: 'run',
         targetId: run.id,
-        after: { ...totals, payables: due.payables.length, deductions: due.deductions.length, cutoff: cutoff.toISOString() },
+        after: {
+          ...totals,
+          payables: due.payables.length,
+          deductions: due.deductions.length,
+          cutoff: cutoff.toISOString(),
+        },
       });
       return { run };
     });
   }
 
   submit(c: Caller, id: string, input: Decide) {
-    return this.move(c, id, input, ['DRAFT'], 'run.submit', () => ({ status: 'PENDING_APPROVAL', submittedBy: c.userId, submittedAt: new Date() }));
+    return this.move(c, id, input, ['DRAFT'], 'run.submit', () => ({
+      status: 'PENDING_APPROVAL',
+      submittedBy: c.userId,
+      submittedAt: new Date(),
+    }));
   }
 
   /**
@@ -129,47 +173,85 @@ export class SettlementRuns {
   async approve(c: Caller, id: string, input: Decide) {
     const superAdmin = await c.has('settlements.reverse');
     return this.move(c, id, input, PENDING, 'run.approve', (r) => {
-      if ([r.submittedBy, r.generatedBy, r.approvedBy].includes(c.userId) && !isSuperAdmin(c)) throw samePerson('Someone who did not prepare or approve this run must approve it');
+      if ([r.submittedBy, r.generatedBy, r.approvedBy].includes(c.userId) && !isSuperAdmin(c))
+        throw samePerson('Someone who did not prepare or approve this run must approve it');
       const now = new Date();
       if (r.status === 'PENDING_DUAL') {
-        if (!superAdmin) throw new ForbiddenError('A Super Admin gives the second approval', { details: { reason: 'DUAL_CONTROL' } });
+        if (!superAdmin)
+          throw new ForbiddenError('A Super Admin gives the second approval', {
+            details: { reason: 'DUAL_CONTROL' },
+          });
         return { status: 'APPROVED', dualBy: c.userId, dualAt: now };
       }
       const dual = r.netPaise >= BigInt(this.deps.config.SETTLEMENT_DUAL_CONTROL_PAISE);
-      return { status: dual ? 'PENDING_DUAL' : 'APPROVED', approvedBy: c.userId, approvedAt: now, decisionNote: input.note ?? null };
+      return {
+        status: dual ? 'PENDING_DUAL' : 'APPROVED',
+        approvedBy: c.userId,
+        approvedAt: now,
+        decisionNote: input.note ?? null,
+      };
     });
   }
 
   /** DRAFT / pending → REJECTED: payables back to ACCRUED and deductions back to APPROVED for the next run. */
   reject(c: Caller, id: string, input: Decide & { note: string }) {
     return this.move(c, id, input, ['DRAFT', ...PENDING], 'run.reject', async (r, tx) => {
-      if (r.submittedBy === c.userId && !isSuperAdmin(c)) throw samePerson('Someone other than the submitter must reject');
+      if (r.submittedBy === c.userId && !isSuperAdmin(c))
+        throw samePerson('Someone other than the submitter must reject');
       await this.repo.unclaim(tx, id);
-      return { status: 'REJECTED', rejectedBy: c.userId, rejectedAt: new Date(), rejectReason: input.note };
+      return {
+        status: 'REJECTED',
+        rejectedBy: c.userId,
+        rejectedAt: new Date(),
+        rejectReason: input.note,
+      };
     });
   }
 
   hold(c: Caller, id: string, input: Decide & { note: string }) {
-    return this.move(c, id, input, [...PENDING, 'APPROVED'], 'run.hold', (r) => ({ status: 'ON_HOLD', prevStatus: r.status, holdReason: input.note }));
+    return this.move(c, id, input, [...PENDING, 'APPROVED'], 'run.hold', (r) => ({
+      status: 'ON_HOLD',
+      prevStatus: r.status,
+      holdReason: input.note,
+    }));
   }
 
   release(c: Caller, id: string, input: Decide & { note: string }) {
-    return this.move(c, id, input, ['ON_HOLD'], 'run.release', (r) => ({ status: r.prevStatus ?? 'PENDING_APPROVAL', prevStatus: null, holdReason: null }));
+    return this.move(c, id, input, ['ON_HOLD'], 'run.release', (r) => ({
+      status: r.prevStatus ?? 'PENDING_APPROVAL',
+      prevStatus: null,
+      holdReason: null,
+    }));
   }
 
   /** APPROVED → PAID against the bank UTR (unique); the payer approved nothing on this run. */
-  async markPaid(c: Caller, id: string, input: { expectedVersion: number; utr: string; paidAt: string; proofKey?: string | null }) {
+  async markPaid(
+    c: Caller,
+    id: string,
+    input: { expectedVersion: number; utr: string; paidAt: string; proofKey?: string | null },
+  ) {
     const paidAt = new Date(input.paidAt);
-    if (paidAt.getTime() > Date.now() + 60_000) throw new ValidationError([{ path: 'paidAt', message: 'must not be in the future' }]);
+    if (paidAt.getTime() > Date.now() + 60_000)
+      throw new ValidationError([{ path: 'paidAt', message: 'must not be in the future' }]);
     try {
       return await this.move(c, id, input, ['APPROVED'], 'run.paid', async (r, tx) => {
-        if ([r.approvedBy, r.dualBy].includes(c.userId) && !isSuperAdmin(c)) throw samePerson('Someone who did not approve this run must record the payment');
-        await this.repo.insertPayment(tx, { runId: id, vendorId: r.vendorId, utr: input.utr.toUpperCase(), paidAt, amountPaise: r.netPaise, proofKey: input.proofKey ?? null, payerId: c.userId });
+        if ([r.approvedBy, r.dualBy].includes(c.userId) && !isSuperAdmin(c))
+          throw samePerson('Someone who did not approve this run must record the payment');
+        await this.repo.insertPayment(tx, {
+          runId: id,
+          vendorId: r.vendorId,
+          utr: input.utr.toUpperCase(),
+          paidAt,
+          amountPaise: r.netPaise,
+          proofKey: input.proofKey ?? null,
+          payerId: c.userId,
+        });
         await this.repo.settle(tx, id);
         return { status: 'PAID', paidAt };
       });
     } catch (err) {
-      if (isUniqueViolation(err)) throw conflict('UTR_USED', 'This UTR is already recorded against a payment');
+      if (isUniqueViolation(err))
+        throw conflict('UTR_USED', 'This UTR is already recorded against a payment');
       throw err;
     }
   }
@@ -177,7 +259,13 @@ export class SettlementRuns {
   // ── reversals ──
 
   async reversals(q: Page & { status?: string; runId?: string }) {
-    return pageOf(await this.repo.reversals({ status: q.status === undefined ? undefined : [q.status], runId: q.runId }, q), q.limit);
+    return pageOf(
+      await this.repo.reversals(
+        { status: q.status === undefined ? undefined : [q.status], runId: q.runId },
+        q,
+      ),
+      q.limit,
+    );
   }
 
   async reversal(id: string) {
@@ -191,7 +279,10 @@ export class SettlementRuns {
       const run = inStatus(found(await this.lockRun(tx, input.runId), 'Settlement run'), ['PAID']);
       const left = run.netPaise - (await this.repo.reversedOf(tx, run.id));
       const amount = BigInt(input.amountPaise);
-      if (amount > left) throw conflict('OVER_REVERSAL', 'More than is left to reverse on this run', { leftPaise: Number(left) });
+      if (amount > left)
+        throw conflict('OVER_REVERSAL', 'More than is left to reverse on this run', {
+          leftPaise: Number(left),
+        });
       const row = await this.repo.createReversal(tx, {
         revNo: await this.repo.nextNo(tx, 'REV'),
         runId: run.id,
@@ -200,7 +291,13 @@ export class SettlementRuns {
         reason: input.reason,
         raisedBy: c.userId,
       });
-      await this.deps.auditService.record(tx, actorOf(c), { action: 'reversal.raise', targetType: 'reversal', targetId: row.id, after: plain(row), reason: input.reason });
+      await this.deps.auditService.record(tx, actorOf(c), {
+        action: 'reversal.raise',
+        targetType: 'reversal',
+        targetId: row.id,
+        after: plain(row),
+        reason: input.reason,
+      });
       return plain(row);
     });
   }
@@ -229,12 +326,27 @@ export class SettlementRuns {
     return this.decideReversal(c, id, input, () => Promise.resolve({ status: 'REJECTED' }));
   }
 
-  private decideReversal(c: Caller, id: string, input: Decide, change: (r: ReversalRow, tx: Tx) => Promise<object>) {
+  private decideReversal(
+    c: Caller,
+    id: string,
+    input: Decide,
+    change: (r: ReversalRow, tx: Tx) => Promise<object>,
+  ) {
     return this.deps.runInTransaction(async (tx) => {
-      const lockedRow = (await this.repo.lock(tx, 'reversal', id)) ? await this.repo.reversal(id, tx) : null;
-      const r = inStatus(atVersion(lockedRow, input.expectedVersion, 'Reversal'), ['PENDING_APPROVAL']);
-      if (r.raisedBy === c.userId && !isSuperAdmin(c)) throw samePerson('Someone other than the raiser must decide');
-      const row = await this.repo.updateReversal(tx, id, { ...(await change(r, tx)), decidedBy: c.userId, decidedAt: new Date(), decisionNote: input.note ?? null });
+      const lockedRow = (await this.repo.lock(tx, 'reversal', id))
+        ? await this.repo.reversal(id, tx)
+        : null;
+      const r = inStatus(atVersion(lockedRow, input.expectedVersion, 'Reversal'), [
+        'PENDING_APPROVAL',
+      ]);
+      if (r.raisedBy === c.userId && !isSuperAdmin(c))
+        throw samePerson('Someone other than the raiser must decide');
+      const row = await this.repo.updateReversal(tx, id, {
+        ...(await change(r, tx)),
+        decidedBy: c.userId,
+        decidedAt: new Date(),
+        decisionNote: input.note ?? null,
+      });
       await this.deps.auditService.record(tx, actorOf(c), {
         action: `reversal.${row.status.toLowerCase()}`,
         targetType: 'reversal',
@@ -256,7 +368,10 @@ export class SettlementRuns {
     change: (r: RunRow, tx: Tx) => object | Promise<object>,
   ) {
     return this.deps.runInTransaction(async (tx) => {
-      const r = inStatus(atVersion(await this.lockRun(tx, id), input.expectedVersion, 'Settlement run'), from);
+      const r = inStatus(
+        atVersion(await this.lockRun(tx, id), input.expectedVersion, 'Settlement run'),
+        from,
+      );
       const row = await this.repo.updateRun(tx, id, await change(r, tx));
       await this.deps.auditService.record(tx, actorOf(c), {
         action,

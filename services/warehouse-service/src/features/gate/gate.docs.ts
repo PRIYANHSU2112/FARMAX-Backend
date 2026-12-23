@@ -110,11 +110,6 @@ const ERR = {
     message: 'This Idempotency-Key was already used with a different request',
     details: { reason: 'IDEMPOTENCY_KEY_REUSED' },
   },
-  same: {
-    summary: 'SAME_USER',
-    message: 'The person who captured the weight cannot approve it',
-    details: { reason: 'SAME_USER' },
-  },
 } as const;
 
 // ── schemas ──
@@ -313,7 +308,7 @@ const doc = Joi.object({
   id: Joi.string(),
   docType: Joi.string().example('EWAY_BILL'),
   label: Joi.string().example('E-way bill'),
-  refNo: Joi.string().allow(null).example('EWB-2026-9921'),
+  refNo: Joi.string().allow(null).example('141234567890'),
   validUntil: Joi.string().allow(null).example('2026-11-28'),
   fileName: Joi.string().allow(null),
   sizeBytes: Joi.number().integer().allow(null),
@@ -647,7 +642,7 @@ export const gateDocs = (aud: 'panel' | 'admin') => {
       status: 201,
       data: doc,
       description:
-        'Upload first: `POST /v1/upload?purpose=gate_document` (PDF / JPEG / PNG / TIFF ≤ 25 MB).',
+        'Upload first: `POST /v1/upload?purpose=gate_document` (PDF / JPEG / PNG / TIFF ≤ 25 MB). E-way bill number: 12 or 14 digits, or the consolidated one with 10 or 11.',
     }),
     removeDoc: {
       ...staffDoc(
@@ -663,7 +658,7 @@ export const gateDocs = (aud: 'panel' | 'admin') => {
     verifyDoc: w(GATE_ENTRY_AREA, 'Verify / reject / exempt a document', 'gate.operate', {
       data: doc,
       description:
-        'E-way bill: validity date required and must not have passed. Reject / exempt need a note.',
+        'E-way bill: validity date required and must not have passed; its number has 12 or 14 digits, or 10 or 11 when consolidated. Reject / exempt need a note.',
       examples: { 409: [ERR.eway, ERR.stale] },
     }),
     // entries
@@ -705,17 +700,27 @@ export const gateDocs = (aud: 'panel' | 'admin') => {
       'gate.view',
       { data: obj },
     ),
-    verifyDocuments: w(GATE_ENTRY_AREA, 'D-79 #214 Verify the vendor papers in one go', 'gate.operate', {
-      data: obj,
-      description:
-        'Every PENDING document → VERIFIED, except those in `rejected` (reason ≥ 5 chars) and an e-way bill past its date (auto-rejected). A required paper still missing or rejected BLOCKS the entry (MISSING_DOCUMENT / INVALID_DOCUMENT) when it is ARRIVED, WEIGHED_IN or APPROVED. A vendor-portal dispatch tells the vendor the result. Returns the document checklist.',
-      examples: { 409: [ERR.stale] },
-    }),
-    notifyVendor: w(GATE_ENTRY_AREA, 'D-79 #215 Ask the vendor for missing papers', 'gate.operate', {
-      data: obj,
-      description:
-        'Vendor-portal dispatch only (409 NOT_PORTAL_DISPATCH otherwise: call the vendor). The vendor gets an in-app + email notice naming the papers; the ASN is flagged awaiting documents. Audited.',
-    }),
+    verifyDocuments: w(
+      GATE_ENTRY_AREA,
+      'D-79 #214 Verify the vendor papers in one go',
+      'gate.operate',
+      {
+        data: obj,
+        description:
+          'Every PENDING document → VERIFIED, except those in `rejected` (reason ≥ 5 chars) and an e-way bill past its date (auto-rejected). A required paper still missing or rejected BLOCKS the entry (MISSING_DOCUMENT / INVALID_DOCUMENT) when it is ARRIVED, WEIGHED_IN or APPROVED. A vendor-portal dispatch tells the vendor the result. Returns the document checklist.',
+        examples: { 409: [ERR.stale] },
+      },
+    ),
+    notifyVendor: w(
+      GATE_ENTRY_AREA,
+      'D-79 #215 Ask the vendor for missing papers',
+      'gate.operate',
+      {
+        data: obj,
+        description:
+          'Vendor-portal dispatch only (409 NOT_PORTAL_DISPATCH otherwise: call the vendor). The vendor gets an in-app + email notice naming the papers; the ASN is flagged awaiting documents. Audited.',
+      },
+    ),
     approve: w(GATE_ENTRY_AREA, 'W5.06b Approve entry → inward gate pass', 'gate.approve', {
       data: obj,
       description:
@@ -851,7 +856,7 @@ export const gateDocs = (aud: 'panel' | 'admin') => {
     review: w(GATE_WEIGH_AREA, 'Approve / reject a manual weighment', 'gate.approve', {
       data: obj,
       description:
-        'Maker ≠ checker. Approval supersedes the old reading and reconciles again (a late breach voids a live outward pass and holds the truck).',
+        'The person who captured the weight may approve it. Approval supersedes the old reading and reconciles again (a late breach voids a live outward pass and holds the truck).',
     }),
     approvals: d(
       GATE_WEIGH_AREA,
@@ -944,12 +949,17 @@ export const gateDocs = (aud: 'panel' | 'admin') => {
       description:
         'Oldest first, from the audit trail (so ASNs recorded before D-78 have history too). `by` is null for a vendor / system action; `next` is the next step for the gate team.',
     }),
-    asnRemind: w(GATE_YARD_AREA, 'D-78 Send a reminder to the vendor about an ASN', 'gate.operate', {
-      data: asn,
-      description:
-        'Records the reminder (channel, message, who, when) on the ASN and its timeline. At most one per 30 minutes → 409 `REMINDER_TOO_SOON`. Delivery to the vendor (portal / e-mail) is Future: `reminder.delivery` is `NOT_AVAILABLE`.',
-      examples: { 409: [ERR.stale] },
-    }),
+    asnRemind: w(
+      GATE_YARD_AREA,
+      'D-78 Send a reminder to the vendor about an ASN',
+      'gate.operate',
+      {
+        data: asn,
+        description:
+          'Records the reminder (channel, message, who, when) on the ASN and its timeline. At most one per 30 minutes → 409 `REMINDER_TOO_SOON`. Delivery to the vendor (portal / e-mail) is Future: `reminder.delivery` is `NOT_AVAILABLE`.',
+        examples: { 409: [ERR.stale] },
+      },
+    ),
     poRemind: w(
       GATE_YARD_AREA,
       'D-78 Remind the vendor of an open PO to submit its ASN',
@@ -986,23 +996,36 @@ export const gateDocs = (aud: 'panel' | 'admin') => {
       description:
         'PO row FOR UPDATE; vendor, SKUs and open qty checked → MATCHED / UNMATCHED with issues.',
     }),
-    linkShipment: w(GATE_YARD_AREA, 'D-74 W5.12a Link the ASN to an existing shipment', 'gate.operate', {
-      data: asn,
-      description:
-        'ASN and shipment rows locked. Same warehouse and vendor; the shipment must be open and not linked to another ASN. Matching line quantities count as converted; ASN documents move to the shipment; the PO is copied when the shipment has none.',
-      examples: { 409: [ERR.stale] },
+    linkShipment: w(
+      GATE_YARD_AREA,
+      'D-74 W5.12a Link the ASN to an existing shipment',
+      'gate.operate',
+      {
+        data: asn,
+        description:
+          'ASN and shipment rows locked. Same warehouse and vendor; the shipment must be open and not linked to another ASN. Matching line quantities count as converted; ASN documents move to the shipment; the PO is copied when the shipment has none.',
+        examples: { 409: [ERR.stale] },
+      },
+    ),
+    asnDocs: d(GATE_YARD_AREA, 'D-74 W5.02 ASN documents', 'gate.view', {
+      data: Joi.array().items(doc),
     }),
-    asnDocs: d(GATE_YARD_AREA, 'D-74 W5.02 ASN documents', 'gate.view', { data: Joi.array().items(doc) }),
     asnAttachDoc: w(GATE_YARD_AREA, 'D-74 W5.02 Attach a document to an ASN', 'gate.operate', {
       status: 201,
       data: doc,
       description:
         'Upload first: `POST /v1/upload?purpose=gate_document`. New types BATCH_COA and LR_RECEIPT. The documents move to the shipment on convert / link.',
     }),
-    asnRequestDoc: w(GATE_YARD_AREA, 'D-74 W5.02 Request a document from the vendor', 'gate.operate', {
-      data: asn,
-      description: 'Sets `awaitingDocuments` and audits the request. Sending it to the vendor is Future (vendor channel).',
-    }),
+    asnRequestDoc: w(
+      GATE_YARD_AREA,
+      'D-74 W5.02 Request a document from the vendor',
+      'gate.operate',
+      {
+        data: asn,
+        description:
+          'Sets `awaitingDocuments` and audits the request. Sending it to the vendor is Future (vendor channel).',
+      },
+    ),
     convert: w(GATE_YARD_AREA, 'Create shipment from ASN (all or some lines)', 'gate.operate', {
       status: 201,
       data: obj,

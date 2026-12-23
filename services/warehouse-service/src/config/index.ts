@@ -49,6 +49,8 @@ export interface WarehouseConfig extends BaseConfig {
   NOTIFICATION_SERVICE_URL: string;
   /** D-77: vendor-service (FarmX-borne SOR / JIT loss for K5 #50, service token). */
   VENDOR_SERVICE_URL: string;
+  /** D-84: dispatch drafts. */
+  ACCOUNTING_SERVICE_URL: string;
   RABBITMQ_URL: string;
   /** Outbox relay + order event consumer (off in tests). */
   EVENTS_ENABLED: boolean;
@@ -123,6 +125,9 @@ const schema = Joi.object<WarehouseConfig>({
   VENDOR_SERVICE_URL: Joi.string()
     .uri({ scheme: ['http', 'https'] })
     .default('http://localhost:3020'),
+  ACCOUNTING_SERVICE_URL: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .default('http://localhost:3021'),
   RABBITMQ_URL: Joi.string()
     .uri({ scheme: ['amqp', 'amqps'] })
     .default('amqp://farmx:farmx@localhost:5672'),
@@ -138,7 +143,10 @@ const schema = Joi.object<WarehouseConfig>({
   SOR_STORAGE_PAISE_PER_UNIT_DAY: Joi.number().integer().min(0).max(100_000).default(0),
   WAREHOUSE_BANK_KEYS: Joi.string()
     .pattern(/^[A-Za-z0-9_-]{1,16}:[A-Za-z0-9+/]{43}=(,[A-Za-z0-9_-]{1,16}:[A-Za-z0-9+/]{43}=)*$/)
-    .messages({ 'string.pattern.base': 'WAREHOUSE_BANK_KEYS must be "kid:base64[,kid:base64]" (key = 32 bytes base64)' }),
+    .messages({
+      'string.pattern.base':
+        'WAREHOUSE_BANK_KEYS must be "kid:base64[,kid:base64]" (key = 32 bytes base64)',
+    }),
   WAREHOUSE_BANK_KID: Joi.string()
     .pattern(/^[A-Za-z0-9_-]{1,16}$/)
     .when('WAREHOUSE_BANK_KEYS', { is: Joi.exist(), then: Joi.required() }),

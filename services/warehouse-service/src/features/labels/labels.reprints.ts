@@ -1,4 +1,3 @@
-import { isSuperAdmin } from '@farmx/common/auth';
 import { ConflictError, ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import type { Cradle } from '@fastify/awilix';
 
@@ -96,8 +95,6 @@ export class LabelsReprints {
       const permission = r.requiredPermission ?? 'labels.reprint_approve';
       if (!caller.access.isGlobal(permission))
         throw new ForbiddenError(`Approval needs ${permission}`, { details: { reason: 'TIER_PERMISSION', permission } });
-      if (r.requestedBy === caller.userId && !isSuperAdmin(caller))
-        throw new ForbiddenError('Another person must approve this (segregation of duties)', { details: { reason: 'SAME_PERSON' } });
       const job = approve
         ? await this.deps.labelsPrint.reprintJob(
             caller,

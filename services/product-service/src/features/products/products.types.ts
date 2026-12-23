@@ -38,6 +38,7 @@ export interface VariantInput {
   maxOrderQty?: number | null;
   isB2cEligible?: boolean;
   weightGrams?: number | null;
+  uqc?: string | null;
   lengthMm?: number | null;
   widthMm?: number | null;
   heightMm?: number | null;
@@ -170,6 +171,7 @@ export interface VariantView extends PriceView {
   maxOrderQty: number | null;
   isB2cEligible: boolean;
   weightGrams: number | null;
+  uqc: string | null;
   lengthMm: number | null;
   widthMm: number | null;
   heightMm: number | null;

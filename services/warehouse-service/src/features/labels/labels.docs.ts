@@ -303,7 +303,7 @@ export const labelsDocs = (aud: Audience) => {
     reprintApprove: d('Approve a reprint request (makes the print job)', 'labels.reprint_approve', {
       data: reprintRequest,
       errors: [404, 409, 422],
-      description: 'Admin only. The approver holds the tier permission GLOBALLY and is never the requester (403 TIER_PERMISSION / SAME_PERSON). The print job (`printJobId`) is made in the same transaction; 409 REQUEST_CLOSED when already decided.',
+      description: 'Admin only. The approver holds the tier permission GLOBALLY (403 TIER_PERMISSION); the requester may decide their own request. The print job (`printJobId`) is made in the same transaction; 409 REQUEST_CLOSED when already decided.',
     }),
     reprintReject: d('Reject a reprint request', 'labels.reprint_approve', {
       data: reprintRequest,

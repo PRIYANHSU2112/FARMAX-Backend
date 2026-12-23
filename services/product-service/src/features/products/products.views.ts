@@ -40,6 +40,7 @@ export const toVariantView = (v: VariantRecord): VariantView => {
     heightMm: v.heightMm,
     hsnCode: v.hsnCode,
     gstRate: dec(v.gstRate, 2),
+    uqc: v.uqc,
     isDefault: v.isDefault,
     isActive: v.isActive,
     sortOrder: v.sortOrder,

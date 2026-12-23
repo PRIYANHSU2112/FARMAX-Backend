@@ -3,7 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { istAt, istDay } from '../../src/adapters/clock.js';
 import { runCron } from '../../src/adapters/jobs.js';
 import { PayeeCipher } from '../../src/adapters/payee-cipher.js';
-import { divRound, gstBpsOf, price, reverse } from '../../src/features/settlement/settlement.pricing.js';
+import {
+  divRound,
+  gstBpsOf,
+  price,
+  reverse,
+  split,
+} from '../../src/features/settlement/settlement.pricing.js';
 
 const term = (over: object) => ({
   id: 't',
@@ -24,35 +30,87 @@ describe('settlement pricing (paise)', () => {
   });
 
   it('RATE: rate × qty, GST at the SKU rate unless the term sets one', () => {
-    expect(price({ qty: 10, unitPricePaise: 10000n, skuGstBps: 500 }, term({ ratePaise: 8000n }))).toMatchObject({
+    expect(
+      price({ qty: 10, unitPricePaise: 10000n, skuGstBps: 500 }, term({ ratePaise: 8000n })),
+    ).toMatchObject({
       ok: true,
       grossPaise: 80000n,
       commissionPaise: 0n,
       gstPaise: 4000n,
       amountPaise: 84000n,
     });
-    expect(price({ qty: 1, unitPricePaise: null, skuGstBps: 500 }, term({ ratePaise: 999n, gstRateBps: 1800 }))).toMatchObject({ gstPaise: 180n, amountPaise: 1179n });
-    expect(price({ qty: 1, unitPricePaise: null, skuGstBps: 500 }, term({}))).toEqual({ ok: false, reason: 'NO_RATE' });
+    expect(
+      price(
+        { qty: 1, unitPricePaise: null, skuGstBps: 500 },
+        term({ ratePaise: 999n, gstRateBps: 1800 }),
+      ),
+    ).toMatchObject({ gstPaise: 180n, amountPaise: 1179n });
+    expect(price({ qty: 1, unitPricePaise: null, skuGstBps: 500 }, term({}))).toEqual({
+      ok: false,
+      reason: 'NO_RATE',
+    });
   });
 
   it('COMMISSION: the larger of % and min fee × qty, never above gross; no price → NO_PRICE; no term → NO_TERM', () => {
     const c = term({ basis: 'COMMISSION', commissionBps: 1000, minFeePaise: 500n });
-    expect(price({ qty: 10, unitPricePaise: 10000n, skuGstBps: 500 }, c)).toMatchObject({ commissionPaise: 10000n, gstPaise: 4500n, amountPaise: 94500n });
-    expect(price({ qty: 10, unitPricePaise: 3000n, skuGstBps: 0 }, c)).toMatchObject({ commissionPaise: 5000n, amountPaise: 25000n });
-    expect(price({ qty: 1, unitPricePaise: 100n, skuGstBps: 0 }, term({ basis: 'COMMISSION', commissionBps: 0, minFeePaise: 500n }))).toMatchObject({ commissionPaise: 100n, amountPaise: 0n });
-    expect(price({ qty: 1, unitPricePaise: null, skuGstBps: 0 }, c)).toEqual({ ok: false, reason: 'NO_PRICE' });
-    expect(price({ qty: 1, unitPricePaise: 1n, skuGstBps: 0 }, null)).toEqual({ ok: false, reason: 'NO_TERM' });
+    expect(price({ qty: 10, unitPricePaise: 10000n, skuGstBps: 500 }, c)).toMatchObject({
+      commissionPaise: 10000n,
+      gstPaise: 4500n,
+      amountPaise: 94500n,
+    });
+    expect(price({ qty: 10, unitPricePaise: 3000n, skuGstBps: 0 }, c)).toMatchObject({
+      commissionPaise: 5000n,
+      amountPaise: 25000n,
+    });
+    expect(
+      price(
+        { qty: 1, unitPricePaise: 100n, skuGstBps: 0 },
+        term({ basis: 'COMMISSION', commissionBps: 0, minFeePaise: 500n }),
+      ),
+    ).toMatchObject({ commissionPaise: 100n, amountPaise: 0n });
+    expect(price({ qty: 1, unitPricePaise: null, skuGstBps: 0 }, c)).toEqual({
+      ok: false,
+      reason: 'NO_PRICE',
+    });
+    expect(price({ qty: 1, unitPricePaise: 1n, skuGstBps: 0 }, null)).toEqual({
+      ok: false,
+      reason: 'NO_TERM',
+    });
+  });
+
+  it('a part delivery splits the money without losing a paisa', () => {
+    const p = { qty: 7, grossPaise: 233331n, commissionPaise: 23333n, gstPaise: 10500n };
+    for (let qty = 1; qty < 7; qty += 1) {
+      const { part, rest } = split(p, qty);
+      expect(part.grossPaise + rest.grossPaise).toBe(p.grossPaise);
+      expect(part.amountPaise + rest.amountPaise).toBe(
+        p.grossPaise - p.commissionPaise + p.gstPaise,
+      );
+    }
+    expect(split(p, 3).part.grossPaise).toBe(99999n);
   });
 
   it('REVERSAL takes back pro rata, negative', () => {
-    const r = reverse({ qty: 10, unitPaise: 10000n, grossPaise: 100000n, commissionPaise: 10000n, gstPaise: 4500n }, 4);
-    expect([r.grossPaise, r.commissionPaise, r.gstPaise, r.amountPaise]).toEqual([-40000n, -4000n, -1800n, -37800n]);
+    const r = reverse(
+      { qty: 10, unitPaise: 10000n, grossPaise: 100000n, commissionPaise: 10000n, gstPaise: 4500n },
+      4,
+    );
+    expect([r.grossPaise, r.commissionPaise, r.gstPaise, r.amountPaise]).toEqual([
+      -40000n,
+      -4000n,
+      -1800n,
+      -37800n,
+    ]);
   });
 });
 
 describe('vendor-service adapters', () => {
   it('runs the daily job a minute after the IST cut-off', () => {
-    expect([runCron('17:00'), runCron('23:59'), runCron('09:30')]).toEqual(['1 17 * * *', '0 0 * * *', '31 9 * * *']);
+    expect([runCron('17:00'), runCron('23:59'), runCron('09:30')]).toEqual([
+      '1 17 * * *',
+      '0 0 * * *',
+      '31 9 * * *',
+    ]);
   });
 
   it('IST days and cut-offs', () => {
@@ -66,7 +124,9 @@ describe('vendor-service adapters', () => {
     const old = new PayeeCipher(`a:${k1}`, 'a');
     const sealed = old.encrypt('123456789012');
     expect(Buffer.from(sealed.cipher).toString('latin1')).not.toContain('123456789012');
-    expect(Buffer.from(old.encrypt('123456789012').cipher).equals(Buffer.from(sealed.cipher))).toBe(false);
+    expect(Buffer.from(old.encrypt('123456789012').cipher).equals(Buffer.from(sealed.cipher))).toBe(
+      false,
+    );
     const rotated = new PayeeCipher(`a:${k1},b:${k2}`, 'b');
     expect(rotated.decrypt(sealed.cipher, sealed.kid)).toBe('123456789012');
     expect(rotated.encrypt('1').kid).toBe('b');

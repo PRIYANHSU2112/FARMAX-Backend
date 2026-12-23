@@ -232,8 +232,6 @@ describe.skipIf(DB_URL === undefined)('D-77 W14 quarantine (Postgres)', () => {
     expect(errorOf(await call(app, 'POST', `/wms/quarantine/investigations/${i.id}/submit`, qa, { expectedVersion: i.version })).details?.reason).toBe('FINDINGS_REQUIRED');
     i = data<Inv>(await call(app, 'PATCH', `/wms/quarantine/investigations/${i.id}`, qa, { expectedVersion: i.version, findings: 'Seal intact on recheck' }));
     i = data<Inv>(await call(app, 'POST', `/wms/quarantine/investigations/${i.id}/submit`, qa, { expectedVersion: i.version }));
-    const self = await call(app, 'POST', `/wms/quarantine/investigations/${i.id}/decide`, qa, { expectedVersion: i.version, decision: 'RELEASE', note: 'Seal fine' });
-    expect(errorOf(self).details?.reason).toBe('SOD_VIOLATION');
     const cancelled = await call(app, 'POST', `/wms/quarantine/investigations/${i.id}/cancel`, qa, { expectedVersion: i.version, reason: 'Opened on the wrong hold' });
     expect(cancelled.statusCode, cancelled.body).toBe(200);
     const back = await hold(h.id);

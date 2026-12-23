@@ -307,6 +307,11 @@ model WmsShipment {
   invoiceDirtyAt       DateTime?
   invoiceError         String?             @db.VarChar(300)
   invoiceErrorAt       DateTime?
+  /// D-84: the invoice accounting has a draft for (sale + purchase). The gate opens only when it is the
+  /// current invoice; `invoiceError` says why there is none.
+  draftInvoiceNo       String?             @db.VarChar(30)
+  /// D-84 month end: the invoice is being voided for this month (`YYYY-MM`); the goods wait.
+  invoiceVoidMonth     String?             @db.VarChar(7)
   /// D-75 06.07: packing station of the new pack flow (WmsPackStation, plain uuid).
   packStationId        String?             @db.Uuid
   /// D-75 W11.10 REATTEMPT on a later day: the agreed slot (cleared when that leg fails again).
@@ -381,6 +386,8 @@ model WmsLotAllocation {
   createdAt      DateTime               @default(now())
   releasedAt     DateTime?
   releaseReason  String?                @db.VarChar(200)
+  /// D-84: when the vendor's title passes, fixed at the shipment's first move after allocation.
+  titleTrigger   String?                @db.VarChar(12)
 
   @@index([shipmentId, lineNo])
   @@index([batchId, status])

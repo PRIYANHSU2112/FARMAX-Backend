@@ -1,4 +1,3 @@
-import { isSuperAdmin } from '@farmx/common/auth';
 import { AppError, ConflictError, ErrorCode, ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
@@ -28,7 +27,6 @@ const conflict = (message: string, reason: string, extra: Record<string, unknown
   new ConflictError(message, { details: { reason, ...extra } });
 const stale = (version: number) =>
   conflict('This record changed meanwhile; reload', 'VERSION_CONFLICT', { currentVersion: version });
-const sod = (message: string) => new ForbiddenError(message, { details: { reason: 'SOD_VIOLATION' } });
 
 const HOLD_LABEL: Record<string, string> = {
   ACTIVE: 'On hold',
@@ -509,8 +507,6 @@ export class QuarantineService {
     if (!caller.access.isGlobal('quality.deviation_close'))
       throw new ForbiddenError('Needs a QA approver (quality.deviation_close)');
     await this.stepInvestigation(caller, id, input.expectedVersion, ['SUBMITTED'], null, async (tx, inv, holds) => {
-      if (!isSuperAdmin(caller) && (inv.openedBy === caller.userId || inv.submittedBy === caller.userId))
-        throw sod('The person who opened or submitted the investigation cannot decide it');
       await this.repo.updateInvestigation(tx, id, {
         status: 'DECIDED',
         decision: input.decision,

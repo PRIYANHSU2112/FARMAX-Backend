@@ -256,7 +256,7 @@ export const floorDocs = (aud: Audience) => {
       data: approval,
       errors: [404, 409, 422],
       description:
-        'Maker ≠ checker (403 SOD_VIOLATION). Re-checks the bin under its lock, allocates it to the task (usedAlternate) and tells the requester (warehouse.user_notice.v1 → notification-service → `/v1/notifications/stream`).',
+        'The requester may decide their own override. Re-checks the bin under its lock, allocates it to the task (usedAlternate) and tells the requester (warehouse.user_notice.v1 → notification-service → `/v1/notifications/stream`).',
     }),
     reject: p('Reject an override', 'putaway.approve', {
       data: approval,

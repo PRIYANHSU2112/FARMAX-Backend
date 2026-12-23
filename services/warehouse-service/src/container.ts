@@ -8,6 +8,7 @@ import { type AwilixContainer, asFunction, asValue, createContainer } from 'awil
 
 import { withAfterCommit } from './adapters/after-commit.js';
 import { AuthClient } from './adapters/auth-client.js';
+import { AccountingClient } from './adapters/accounting-client.js';
 import { AccessClient, buildTokenVerifier } from './adapters/auth.js';
 import { CatalogClient } from './adapters/catalog-client.js';
 import { BankCipher } from './adapters/bank-cipher.js';
@@ -46,6 +47,7 @@ declare module '@fastify/awilix' {
     notificationClient: NotificationClient;
     /** D-77 vendor-service reads (K5 SOR / JIT loss). */
     vendorClient: VendorClient;
+    accountingClient: AccountingClient;
     tokenVerifier: TokenVerifier;
     /** Outbox relay + order event consumer (started by server.ts when EVENTS_ENABLED). */
     eventsRuntime: EventsRuntime;
@@ -80,7 +82,9 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
       .disposer(async (client) => {
         await client.quit();
       }),
-    cache: asFunction(({ redis, logger: log }: Cradle) => createCache(redis, { logger: log })).singleton(),
+    cache: asFunction(({ redis, logger: log }: Cradle) =>
+      createCache(redis, { logger: log }),
+    ).singleton(),
     accessClient: asFunction(
       (cradle: Cradle) =>
         new AccessClient({
@@ -123,6 +127,9 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     ).singleton(),
     notificationClient: asFunction(
       (cradle: Cradle) => new NotificationClient({ config: cradle.config, logger: cradle.logger }),
+    ).singleton(),
+    accountingClient: asFunction(
+      (cradle: Cradle) => new AccountingClient({ config: cradle.config, logger: cradle.logger }),
     ).singleton(),
     vendorClient: asFunction(
       (cradle: Cradle) => new VendorClient({ config: cradle.config, logger: cradle.logger }),

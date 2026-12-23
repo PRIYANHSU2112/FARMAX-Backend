@@ -107,7 +107,8 @@ model WmsComplianceReview {
 /// Partial unique (SQL only): ("subjectType", "subjectId") and ("ewbNo") WHERE "status" = 'ACTIVE'.
 model WmsEwayBill {
   id           String    @id @default(uuid(7)) @db.Uuid
-  ewbNo        String    @db.VarChar(12)
+  /// 12 digits, or 14 from 1 Jan 2027 (GSTN advisory 687).
+  ewbNo        String    @db.VarChar(14)
   /// SHIPMENT · TRANSFER · RTV
   subjectType  String    @db.VarChar(10)
   /// Shipment id · transfer document id · RTV id

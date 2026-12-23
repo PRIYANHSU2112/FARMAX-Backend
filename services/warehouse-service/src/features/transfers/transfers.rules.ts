@@ -1,4 +1,5 @@
 /** D-77 W12 / W21.08 transfer rules (pure, unit-tested). */
+import { EWAY_NO } from '../../middleware/http.js';
 
 export type DocKind = 'DC' | 'STI';
 export type Treatment = 'SAME_GSTIN' | 'INTER_GSTIN';
@@ -22,8 +23,8 @@ export const docKindFor = (
 export const ewayRequired = (valuePaise: number, thresholdPaise: number): boolean =>
   valuePaise > thresholdPaise;
 
-/** A NIC e-way bill number is 12 digits. */
-export const isEwayNo = (s: string): boolean => /^\d{12}$/.test(s);
+/** A NIC e-way bill number: 12 digits, or 14 from 1 Jan 2027. */
+export const isEwayNo = (s: string): boolean => EWAY_NO.test(s);
 
 /** GST on a stock-transfer invoice line (paise, half-up); a challan carries no tax. */
 export const lineTax = (valuePaise: number, gstRate: number | null, kind: DocKind): number =>

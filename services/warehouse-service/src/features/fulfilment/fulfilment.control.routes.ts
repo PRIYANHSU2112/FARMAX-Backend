@@ -50,6 +50,35 @@ export const controlRoutes =
       { schema: { ...V.idParams, ...routeDocs(D.invoice) }, preHandler: W },
       async (req) => ok(await invoices(req).retry(callerOf(req), p(req).id ?? '')),
     );
+    // D-84 month end: what still has to leave, and "Run now".
+    app.get(
+      '/fulfilment/month-end',
+      { schema: { ...V.monthEndQuery, ...routeDocs(D.monthEnd) }, preHandler: R },
+      async (req) => {
+        const c = callerOf(req);
+        const id = str(q(req).warehouseId);
+        if (id !== undefined) c.access.require('fulfilment.view', id);
+        const scope = c.access.scope('fulfilment.view');
+        return ok(
+          await req.diScope
+            .resolve('fulfilmentMonthEnd')
+            .pending(
+              new Date(),
+              id !== undefined ? [id] : scope === 'ALL' ? undefined : [...scope],
+            ),
+        );
+      },
+    );
+    app.post<{ Body: { warehouseId: string } }>(
+      '/fulfilment/month-end/run',
+      { schema: { ...V.monthEndRun, ...routeDocs(D.monthEndRun) }, preHandler: W },
+      async (req) => {
+        callerOf(req).access.require('fulfilment.manage', req.body.warehouseId);
+        return ok(
+          await req.diScope.resolve('fulfilmentMonthEnd').run(new Date(), req.body.warehouseId),
+        );
+      },
+    );
     app.get(
       '/fulfilment/shipments/:id/pick-plan',
       { schema: { ...V.idParams, ...routeDocs(D.pickPlan) }, preHandler: R },

@@ -90,7 +90,9 @@ export class ShipmentFlow {
       throw new ConflictError('The order is on hold', { details: { reason: 'ON_HOLD' } });
     const now = new Date();
     const stamp = STAMP[to];
-    const invoiced = !INVOICEABLE.includes(s.status) && INVOICEABLE.includes(to);
+    // D-84: READY marks it again (invoice at READY_TO_DISPATCH; the other settings find nothing to do).
+    const invoiced =
+      INVOICEABLE.includes(to) && (!INVOICEABLE.includes(s.status) || to === 'READY_TO_DISPATCH');
     await this.repo.updateShipment(tx, s.id, {
       status: to,
       ...(stamp === undefined ? {} : { [stamp]: now }),

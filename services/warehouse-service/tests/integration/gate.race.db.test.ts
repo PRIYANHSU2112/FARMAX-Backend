@@ -47,7 +47,7 @@ const eta = (mins = 60) => new Date(Date.now() + mins * 60_000).toISOString();
 const DOCS = [
   { docType: 'PURCHASE_ORDER', refNo: 'PO-1' },
   { docType: 'DELIVERY_CHALLAN', refNo: 'DC-1' },
-  { docType: 'EWAY_BILL', refNo: 'EWB-1', validUntil: '2099-12-31' },
+  { docType: 'EWAY_BILL', refNo: '14123456789', validUntil: '2099-12-31' },
 ];
 const codes = (rs: { statusCode: number }[]) => rs.map((r) => r.statusCode).sort();
 const wins = (rs: { statusCode: number }[], ok: number) =>

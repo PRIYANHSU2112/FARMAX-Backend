@@ -88,7 +88,7 @@ services/<svc>/tests/{unit,integration}     services/_template = copy for a new 
                     · notification-service :3010 · call-service :3011 · wallet-service :3012
                     · support-service :3013 · warehouse-service :3014 · quality-service :3015
                     · vet-service :3016 · search-service :3017 · logistics-service :3018
-                    · ads-service :3019 · vendor-service :3020
+                    · ads-service :3019 · vendor-service :3020 · accounting-service :3021
 infra/docker        compose.yml (+ compose.prod.yml)     docs/ · implementation-plan/
 ```
 
@@ -110,8 +110,8 @@ infra/docker        compose.yml (+ compose.prod.yml)     docs/ · implementation
 - Every non-public route uses `requireAuth` plus `requirePermission('<module>.<action>')`.
   Authorization is enforced in the backend, never only in the UI.
 - Sensitive actions need a reason, an audit row (`auditService.record`) and segregation of duties
-  (approver ≠ requester; `super_admin` is exempt via `isSuperAdmin(actor)`, D-82). Audit tables are
-  append-only (DB triggers).
+  (approver ≠ requester; `super_admin` is exempt via `isSuperAdmin(actor)`, D-82; warehouse
+  exceptions and tier-2+ only rules in D-83). Audit tables are append-only (DB triggers).
 - Never store card, bank or full Aadhaar data: gateway tokens and masked references only. One
   exception (D-67, user decision 2026-12-04): driver payout accounts are stored encrypted
   (logistics `payeeCipher`) for manual payouts, shown only to finance / releasers and audited.
@@ -186,6 +186,8 @@ API docs (all services, one page): `http://localhost:3000/api-docs` · spec: `ht
   accounts), screen → API map, jobs, deploy checklist (`VENDOR_PAYEE_KEYS`, cut-off / dual / ceiling).
   Warehouse side of D-77 (transfers, quarantine, cold chain, returns, compliance, ownership):
   `docs/warehouse/README.md`.
+- `docs/accounting/README.md`: accounting-service (D-84): ledger rules, posting, test books and Rebuild,
+  permissions, deploy checklist.
 - `docs/oms/`: approved order-management + payment-service design (D-34…D-45; admin-confirmed
   orders, recovery playbook, refund lifecycles). Build order P1 inventory → P2 payment → P3 orders → P4 admin.
 

@@ -989,9 +989,11 @@ export class StockService {
       throw new ConflictError('The adjustment is already decided', {
         details: { reason: 'ALREADY_DECIDED' },
       });
-    if (adj.requestedBy === caller.userId && !isSuperAdmin(caller))
+    // Level 2: a second person only from approval tier 2 up (approval matrix thresholds).
+    const tier = Math.max(now.tier, adj.approvalTier ?? 1);
+    if (tier >= 2 && adj.requestedBy === caller.userId && !isSuperAdmin(caller))
       throw new ForbiddenError(
-        'A second person must approve an adjustment (segregation of duties)',
+        'A second person must approve an adjustment of this size (segregation of duties)',
       );
     if (adj.version !== version)
       throw new ConflictError('The adjustment changed', {

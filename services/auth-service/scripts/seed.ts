@@ -26,6 +26,7 @@ import { closeDatabase, getDatabase } from '@farmx/database/client';
 import argon2 from 'argon2';
 
 import {
+  FINANCE_ROLE_TEMPLATES,
   PERMISSIONS,
   SUPER_ADMIN_ROLE,
   VENDOR_ROLE_TEMPLATES,
@@ -290,17 +291,21 @@ async function main(): Promise<void> {
         }
         log(`role super_admin ready (${granted.count} permission grants added)`);
 
-        // ── 2b. D-79: the four fixed vendor roles hold exactly their listed permissions ──
-        for (const template of VENDOR_ROLE_TEMPLATES) {
+        // ── 2b. Fixed roles (D-79 vendor, D-84 finance) hold exactly their listed permissions ──
+        const fixedRoles = [
+          ...VENDOR_ROLE_TEMPLATES.map((r) => ({ ...r, audience: 'VENDOR' as const })),
+          ...FINANCE_ROLE_TEMPLATES.map((r) => ({ ...r, audience: 'INTERNAL' as const })),
+        ];
+        for (const template of fixedRoles) {
           const data = {
             name: template.name,
             description: template.description,
-            audience: 'VENDOR' as const,
+            audience: template.audience,
             isSystem: true,
             mfaRequired: true,
             sessionIdleMinutes: null,
           };
-          const vendorRole = await tx.role.upsert({
+          const fixedRole = await tx.role.upsert({
             where: { key: template.key },
             create: { key: template.key, ...data },
             update: { ...data, archivedAt: null },
@@ -310,14 +315,14 @@ async function main(): Promise<void> {
             select: { id: true },
           });
           await tx.rolePermission.deleteMany({
-            where: { roleId: vendorRole.id, permissionId: { notIn: wanted.map((w) => w.id) } },
+            where: { roleId: fixedRole.id, permissionId: { notIn: wanted.map((w) => w.id) } },
           });
           await tx.rolePermission.createMany({
-            data: wanted.map((w) => ({ roleId: vendorRole.id, permissionId: w.id })),
+            data: wanted.map((w) => ({ roleId: fixedRole.id, permissionId: w.id })),
             skipDuplicates: true,
           });
         }
-        log(`vendor roles ready (${VENDOR_ROLE_TEMPLATES.length})`);
+        log(`fixed roles ready (${fixedRoles.length})`);
 
         // ── 3. Bootstrap the first Super Admin (never duplicates, never overwrites) ──
         const existing = await tx.userRole.findFirst({

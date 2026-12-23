@@ -48,6 +48,7 @@ describe('route map', () => {
         LOGISTICS_SERVICE_URL: 'http://logistics:3018',
         ADS_SERVICE_URL: 'http://ads:3019',
         VENDOR_SERVICE_URL: 'http://vendor:3020',
+        ACCOUNTING_SERVICE_URL: 'http://accounting:3021',
       }),
     ).toEqual([
       { prefix: '/v1/auth', upstream: 'http://auth:3001', rewritePrefix: '' },
@@ -330,6 +331,16 @@ describe('route map', () => {
         // D-79: onboarding rate limits are per client IP.
         ...(path === '/vendor-applications' ? { forwardPeer: true } : {}),
       })),
+      {
+        prefix: '/v1/admin/accounting',
+        upstream: 'http://accounting:3021',
+        rewritePrefix: '/admin/accounting',
+      },
+      {
+        prefix: '/v1/accounting-service/health',
+        upstream: 'http://accounting:3021',
+        rewritePrefix: '/health',
+      },
     ]);
   });
 

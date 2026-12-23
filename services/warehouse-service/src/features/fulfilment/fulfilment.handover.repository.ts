@@ -111,7 +111,7 @@ export class FulfilmentHandoverRepository {
     tx: Tx,
     shipmentId: string,
     docType: DocRow['docType'],
-    by: string,
+    by: string | null,
     reason: string,
   ): Promise<number> {
     const r = await tx.wmsShipmentDocument.updateMany({

@@ -26,13 +26,15 @@ export interface Amounts {
   gstBps: number;
 }
 
-export type Priced = ({ ok: true } & Amounts) | { ok: false; reason: 'NO_TERM' | 'NO_PRICE' | 'NO_RATE' };
+export type Priced =
+  ({ ok: true } & Amounts) | { ok: false; reason: 'NO_TERM' | 'NO_PRICE' | 'NO_RATE' };
 
 /** Half-up division of non-negative paise. */
 export const divRound = (a: bigint, b: bigint): bigint => (a * 2n + b) / (2n * b);
 
 /** "5.00" (SKU GST %) → 500 basis points. */
-export const gstBpsOf = (rate: string | null): number | null => (rate === null ? null : Math.round(Number(rate) * 100));
+export const gstBpsOf = (rate: string | null): number | null =>
+  rate === null ? null : Math.round(Number(rate) * 100);
 
 export const price = (
   i: { qty: number; unitPricePaise: bigint | null; skuGstBps: number | null },
@@ -57,12 +59,47 @@ export const price = (
   }
   const gstBps = term.gstRateBps ?? i.skuGstBps ?? 0;
   const gst = divRound((gross - commission) * BigInt(gstBps), 10_000n);
-  return { ok: true, unitPaise: unit, grossPaise: gross, commissionPaise: commission, gstPaise: gst, amountPaise: gross - commission + gst, gstBps };
+  return {
+    ok: true,
+    unitPaise: unit,
+    grossPaise: gross,
+    commissionPaise: commission,
+    gstPaise: gst,
+    amountPaise: gross - commission + gst,
+    gstBps,
+  };
+};
+
+type Money = Pick<Amounts, 'grossPaise' | 'commissionPaise' | 'gstPaise' | 'amountPaise'>;
+
+/** The money of `qty` units of a priced payable and of the units left; the two always add up to the whole. */
+export const split = (
+  p: { qty: number } & Omit<Money, 'amountPaise'>,
+  qty: number,
+): { part: Money; rest: Money } => {
+  const share = (v: bigint) => divRound(v * BigInt(qty), BigInt(p.qty));
+  const money = (grossPaise: bigint, commissionPaise: bigint, gstPaise: bigint): Money => ({
+    grossPaise,
+    commissionPaise,
+    gstPaise,
+    amountPaise: grossPaise - commissionPaise + gstPaise,
+  });
+  const [g, c, t] = [share(p.grossPaise), share(p.commissionPaise), share(p.gstPaise)];
+  return {
+    part: money(g, c, t),
+    rest: money(p.grossPaise - g, p.commissionPaise - c, p.gstPaise - t),
+  };
 };
 
 /** A REVERSAL takes back `qty` of the original payable, pro rata (negative amounts). */
 export const reverse = (
-  orig: { qty: number; unitPaise: bigint | null; grossPaise: bigint; commissionPaise: bigint; gstPaise: bigint },
+  orig: {
+    qty: number;
+    unitPaise: bigint | null;
+    grossPaise: bigint;
+    commissionPaise: bigint;
+    gstPaise: bigint;
+  },
   qty: number,
 ): Amounts => {
   const share = (v: bigint) => -divRound(v * BigInt(qty), BigInt(Math.max(orig.qty, 1)));

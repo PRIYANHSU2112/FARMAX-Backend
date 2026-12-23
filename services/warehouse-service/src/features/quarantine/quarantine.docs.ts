@@ -200,7 +200,7 @@ export const quarantineDocs = (aud: 'panel' | 'admin') => {
     investigationDecide: d('W14.07 QA decision', 'quality.deviation_close (GLOBAL)', {
       data: any,
       errors: [404, 409, 422],
-      description: `SUBMITTED → DECIDED: RELEASE / RTV / DISPOSAL; its hold → DISPOSITION_PENDING. The opener / submitter cannot decide (403 SOD_VIOLATION). ${VERSIONED}`,
+      description: `SUBMITTED → DECIDED: RELEASE / RTV / DISPOSAL; its hold → DISPOSITION_PENDING. The opener / submitter may decide. ${VERSIONED}`,
     }),
     investigationCancel: d('Cancel an investigation', 'quality.hold_create', {
       data: any,
@@ -222,11 +222,11 @@ export const quarantineDocs = (aud: 'panel' | 'admin') => {
     writeOffs: d('W14.09 Write-offs', 'quality.view', { paginated: true, data: Joi.array().items(writeOff) }),
     writeOff: d('W14.09 Write-off detail', 'quality.view', { data: writeOff, errors: [404] }),
     writeOffSubmit: wo('Submit a write-off', 'quality.hold_create', `DRAFT → PENDING_QA; fixes the WRITE_OFF approval tier (units, ₹). ${VERSIONED}`),
-    writeOffQa: wo('QA approval of a write-off', 'quality.deviation_close (GLOBAL)', `PENDING_QA → PENDING_FINANCE; not the maker (403 SOD_VIOLATION). ${VERSIONED}`),
+    writeOffQa: wo('QA approval of a write-off', 'quality.deviation_close (GLOBAL)', `PENDING_QA → PENDING_FINANCE (the maker may approve). ${VERSIONED}`),
     writeOffFinance: wo(
       'Finance approval of a write-off',
       'WRITE_OFF tier (GLOBAL)',
-      `PENDING_FINANCE → APPROVED; a third person (not the maker, not the QA approver). ${VERSIONED}`,
+      `PENDING_FINANCE → APPROVED (the maker or the QA approver may approve). ${VERSIONED}`,
     ),
     writeOffReject: wo('Reject a write-off', 'quality.deviation_close / WRITE_OFF tier (GLOBAL)', `PENDING_QA / PENDING_FINANCE → REJECTED; a hold disposition is free again. ${VERSIONED}`),
     writeOffCancel: wo('Cancel a draft write-off', 'quality.hold_create', `DRAFT → CANCELLED. ${VERSIONED}`),
@@ -240,7 +240,7 @@ export const quarantineDocs = (aud: 'panel' | 'admin') => {
     vendorReturnApprove: rtv(
       'Approve a return to vendor',
       'receiving.debit_note_approve (GLOBAL)',
-      `DRAFT → APPROVED and a debit-note draft at cost (DN-). Not the maker (403 SOD_VIOLATION). ${VERSIONED}`,
+      `DRAFT → APPROVED and a debit-note draft at cost (DN-). The maker may approve unless the DEBIT_NOTE approval tier (units / ₹ value) is 2 or higher (then 403 SOD_VIOLATION; Super Admin exempt). ${VERSIONED}`,
     ),
     vendorReturnDispatch: rtv(
       'Dispatch a return to vendor',

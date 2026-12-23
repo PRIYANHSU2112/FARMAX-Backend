@@ -8,7 +8,14 @@ import { emitVendorEvent } from '../../adapters/events.js';
 import type { Caller } from '../../middleware/guards.js';
 import { SYSTEM_ACTOR } from '../audit/index.js';
 import type { PayeeRow } from './settlement.repository.js';
-import { actorOf, assertVendor, conflict, found, inStatus, samePerson } from './settlement.shared.js';
+import {
+  actorOf,
+  assertVendor,
+  conflict,
+  found,
+  inStatus,
+  samePerson,
+} from './settlement.shared.js';
 
 export interface PayeeInput {
   expectedVersion?: number;
@@ -45,7 +52,17 @@ const KPI_TTL_SECONDS = 30;
  */
 export class SettlementPayees {
   constructor(
-    private readonly deps: Pick<Cradle, 'settlementRepository' | 'runInTransaction' | 'auditService' | 'payeeCipher' | 'warehouseClient' | 'redis' | 'config' | 'logger'>,
+    private readonly deps: Pick<
+      Cradle,
+      | 'settlementRepository'
+      | 'runInTransaction'
+      | 'auditService'
+      | 'payeeCipher'
+      | 'warehouseClient'
+      | 'redis'
+      | 'config'
+      | 'logger'
+    >,
   ) {}
 
   private get repo() {
@@ -56,7 +73,19 @@ export class SettlementPayees {
   async get(vendorId: string) {
     const p = await this.repo.payee(vendorId);
     if (p !== null) return masked(p);
-    return { vendorId, configured: false, accountName: null, accountMasked: null, last4: null, ifsc: null, bankName: null, proofKey: null, updatedBy: null, version: 0, updatedAt: null };
+    return {
+      vendorId,
+      configured: false,
+      accountName: null,
+      accountMasked: null,
+      last4: null,
+      ifsc: null,
+      bankName: null,
+      proofKey: null,
+      updatedBy: null,
+      version: 0,
+      updatedAt: null,
+    };
   }
 
   async put(c: Caller, vendorId: string, input: PayeeInput) {
@@ -67,8 +96,14 @@ export class SettlementPayees {
       const exists = await this.repo.lock(tx, 'payee', vendorId);
       const before = exists ? await this.repo.payee(vendorId, tx) : null;
       if (before !== null && before.version !== input.expectedVersion)
-        throw conflict('VERSION_CONFLICT', 'Changed by someone else; reload and try again', { currentVersion: before.version });
-      if (await this.repo.runInFlight(tx, vendorId)) throw conflict('RUN_IN_FLIGHT', 'A run of this vendor awaits approval or payment; finish or hold it first');
+        throw conflict('VERSION_CONFLICT', 'Changed by someone else; reload and try again', {
+          currentVersion: before.version,
+        });
+      if (await this.repo.runInFlight(tx, vendorId))
+        throw conflict(
+          'RUN_IN_FLIGHT',
+          'A run of this vendor awaits approval or payment; finish or hold it first',
+        );
       const row = await this.repo.upsertPayee(tx, vendorId, {
         accountName: input.accountName,
         accountCipher: cipher,
@@ -94,12 +129,18 @@ export class SettlementPayees {
   /** The full account for paying an APPROVED run; refused to its approvers; audited. */
   async forRun(c: Caller, runId: string) {
     const run = inStatus(found(await this.repo.run(runId), 'Settlement run'), ['APPROVED']);
-    if ([run.approvedBy, run.dualBy].includes(c.userId) && !isSuperAdmin(c)) throw samePerson('An approver of this run cannot read the bank account');
+    if ([run.approvedBy, run.dualBy].includes(c.userId) && !isSuperAdmin(c))
+      throw samePerson('An approver of this run cannot read the bank account');
     const p = await this.repo.payee(run.vendorId);
     if (p === null) throw new NotFoundError('Payee');
     const accountNumber = this.deps.payeeCipher.decrypt(p.accountCipher, p.kid);
     await this.deps.runInTransaction((tx) =>
-      this.deps.auditService.record(tx, actorOf(c), { action: 'payee.read', targetType: 'payee', targetId: run.vendorId, after: { runId, runNo: run.runNo } }),
+      this.deps.auditService.record(tx, actorOf(c), {
+        action: 'payee.read',
+        targetType: 'payee',
+        targetId: run.vendorId,
+        after: { runId, runNo: run.runNo },
+      }),
     );
     return { runId, runNo: run.runNo, netPaise: Number(run.netPaise), ...masked(p), accountNumber };
   }
@@ -108,18 +149,24 @@ export class SettlementPayees {
   async kpis() {
     const { redis, logger } = this.deps;
     const cached = await redis.get(vendorKeys.kpis()).catch(() => null);
-    if (cached !== null) return JSON.parse(cached) as Awaited<ReturnType<SettlementPayees['computeKpis']>>;
+    if (cached !== null)
+      return JSON.parse(cached) as Awaited<ReturnType<SettlementPayees['computeKpis']>>;
     const k = await this.computeKpis();
-    await redis.set(vendorKeys.kpis(), JSON.stringify(k), 'EX', KPI_TTL_SECONDS).catch((err: unknown) => {
-      logger.warn({ err }, 'kpi cache unavailable');
-    });
+    await redis
+      .set(vendorKeys.kpis(), JSON.stringify(k), 'EX', KPI_TTL_SECONDS)
+      .catch((err: unknown) => {
+        logger.warn({ err }, 'kpi cache unavailable');
+      });
     return k;
   }
 
   private async computeKpis() {
     const today = istDay();
     const from30 = istDay(new Date(Date.now() - 29 * 86_400_000));
-    const [k, same] = await Promise.all([this.repo.kpis(istAt(today, '00:00')), this.repo.sameDay(from30, today)]);
+    const [k, same] = await Promise.all([
+      this.repo.kpis(istAt(today, '00:00')),
+      this.repo.sameDay(from30, today),
+    ]);
     const exposure = k.accrued + k.inRun;
     const ceiling = BigInt(this.deps.config.SETTLEMENT_EXPOSURE_CEILING_PAISE);
     return {
@@ -127,6 +174,7 @@ export class SettlementPayees {
       pendingPricing: k.pendingPricing,
       payablesOnHold: k.onHold,
       accruedPaise: Number(k.accrued),
+      notDuePaise: Number(k.notDue),
       inRunPaise: Number(k.inRun),
       vendorsDue: k.vendors,
       runsAwaitingApproval: k.awaitingApproval,
@@ -152,12 +200,23 @@ export class SettlementPayees {
     const day = istDay();
     return this.deps.runInTransaction(async (tx) => {
       await this.repo.alertLock(tx);
-      if (await this.deps.auditService.exists(tx, `exposure:${day}`, 'exposure.alert')) return false;
-      await this.deps.auditService.record(tx, SYSTEM_ACTOR, { action: 'exposure.alert', targetType: 'exposure', targetId: `exposure:${day}`, after: { exposurePaise: k.exposurePaise, ceilingPaise: k.exposureCeilingPaise } });
+      if (await this.deps.auditService.exists(tx, `exposure:${day}`, 'exposure.alert'))
+        return false;
+      await this.deps.auditService.record(tx, SYSTEM_ACTOR, {
+        action: 'exposure.alert',
+        targetType: 'exposure',
+        targetId: `exposure:${day}`,
+        after: { exposurePaise: k.exposurePaise, ceilingPaise: k.exposureCeilingPaise },
+      });
       await emitVendorEvent(
         tx,
         'settlement.exposure_alert.v1',
-        { day, exposurePaise: String(k.exposurePaise), ceilingPaise: String(k.exposureCeilingPaise), vendors: k.vendorsDue },
+        {
+          day,
+          exposurePaise: String(k.exposurePaise),
+          ceilingPaise: String(k.exposureCeilingPaise),
+          vendors: k.vendorsDue,
+        },
         `exposure:${day}`,
       );
       return true;

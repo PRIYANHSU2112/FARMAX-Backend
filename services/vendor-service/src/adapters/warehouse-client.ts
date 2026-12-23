@@ -24,6 +24,8 @@ export interface TitleFacts {
   reversesId: string | null;
   refNo: string;
   occurredAt: string;
+  /** Units of a title that passed before delivery and reached the buyer since; null = none yet. */
+  delivered?: { qty: number; at: string } | null;
   sku: string | null;
   productName: string | null;
   gstRate: string | null;

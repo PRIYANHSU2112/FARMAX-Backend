@@ -2,6 +2,7 @@ import { ADMIN_PRODUCTS_TAG, PRODUCT_DOCS } from './products.docs.js';
 import { AUTH_ADMIN } from '../../docs/shared.js';
 import { approvalSlaDocs } from '@farmx/common/metrics';
 import { type StatsRange, statsQuery } from '@farmx/common/stats';
+import { type FeedQuery, feedPage, feedPosition, feedQuery } from '@farmx/common/feeds';
 import { splitIds } from '@farmx/common/lookup';
 import { internalAuth } from '@farmx/common/middleware';
 import { ok } from '@farmx/common/response';
@@ -300,6 +301,19 @@ export const productsInternalRoutes: FastifyPluginAsync = async (app) => {
     '/cards',
     { schema: { hide: true, ...productIdsSchema }, preHandler: guard },
     (req) => c(req).internalCards(req),
+  );
+  // D-84 accounting-service: HSN, GST rate and unit code of every variant, in change order.
+  app.get<{ Querystring: FeedQuery }>(
+    '/accounting',
+    { schema: { hide: true, querystring: feedQuery }, preHandler: guard, logLevel: 'warn' },
+    async (req) =>
+      ok(
+        feedPage(
+          await req.diScope
+            .resolve('productsRepository')
+            .accounting(feedPosition(req.query.after), req.query.limit),
+        ),
+      ),
   );
   // D-66 search-service hydration: products / diseases in one REPEATABLE READ snapshot.
   app.get<{ Querystring: SearchDocsQuery }>(

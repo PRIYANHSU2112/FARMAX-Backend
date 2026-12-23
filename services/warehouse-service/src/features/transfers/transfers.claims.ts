@@ -1,4 +1,3 @@
-import { isSuperAdmin } from '@farmx/common/auth';
 import { AppError, ConflictError, ErrorCode, ForbiddenError, NotFoundError } from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
@@ -305,10 +304,6 @@ export class TransferClaims {
       if (c.version !== expectedVersion)
         throw new ConflictError('The claim changed meanwhile; reload', {
           details: { reason: 'VERSION_CONFLICT', currentVersion: c.version },
-        });
-      if (kind === 'approve' && !isSuperAdmin(caller) && (c.createdBy === caller.userId || c.submittedBy === caller.userId))
-        throw new ForbiddenError('The person who raised or submitted the claim cannot decide it', {
-          details: { reason: 'SOD_VIOLATION' },
         });
       const action = await run(tx, c, t);
       await this.deps.auditService.record(tx, actorOf(caller), {

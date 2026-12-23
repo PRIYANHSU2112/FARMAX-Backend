@@ -76,6 +76,10 @@ export const EXPORT_MAX_DAYS = 31;
 export const pdfObjectKey = (fy: string, docNo: string) =>
   `invoices/${fy}/${docNo.replaceAll('/', '-')}.pdf`;
 
+/** `YYYY-MM` in India time. */
+const istMonth = (at: Date): string =>
+  new Date(at.getTime() + 330 * 60_000).toISOString().slice(0, 7);
+
 const fileName = (docNo: string) => `${docNo.replaceAll('/', '-')}.pdf`;
 
 const withTimeout = <T>(p: Promise<T>, ms: number, what: string): Promise<T> =>
@@ -370,6 +374,27 @@ export class InvoicesService {
       voided.push(active.docNo);
     }
     return voided;
+  }
+
+  /** D-84 month end (see `OrdersService.voidShipmentInvoice`). */
+  async voidUndispatched(
+    tx: Tx,
+    orderId: string,
+    shipmentId: string,
+    input: { month: string; reason: string; by: string | null },
+  ): Promise<{ voidedDocNo: string; creditNoteNo: string } | null> {
+    const month = istMonth(new Date());
+    if (month !== input.month)
+      throw new ConflictError(
+        `It is ${month} already; nothing is dated in ${input.month} any more`,
+        {
+          details: { reason: 'WRONG_MONTH', month },
+        },
+      );
+    const active = await this.deps.invoicesRepository.activeInvoice(tx, orderId, shipmentId);
+    if (active === null) return null;
+    const note = await this.voidInTx(tx, active, input.reason, input.by);
+    return { voidedDocNo: active.docNo, creditNoteNo: note.docNo };
   }
 
   private async voidInTx(tx: Tx, active: ActiveInvoice, reason: string, by: string | null) {

@@ -83,6 +83,9 @@ export interface ShipmentInvoice {
   linesHash: string;
   replayed: boolean;
   voidedDocNo: string | null;
+  /** D-84: buyer GSTIN (B2B) and the IRN once it is entered. */
+  buyerGstin?: string | null;
+  irn?: string | null;
 }
 
 /** Internal calls to order-service (service token). `null` = unavailable (callers retry later). */
@@ -177,6 +180,42 @@ export class OrderClient {
           details: { reason: 'INVOICE_UNAVAILABLE' },
         });
     }
+  }
+
+  /**
+   * D-84 month end: void the invoice of goods that have not left, dated in `month`. null = nothing was
+   * active (an earlier try worked). Refused (WRONG_MONTH, ALREADY_DISPATCHED, INVOICE_LOCKED) → conflict.
+   */
+  async voidShipmentInvoice(
+    orderId: string,
+    shipmentId: string,
+    body: { month: string; reason: string },
+  ): Promise<
+    { ok: true; voidedDocNo: string | null } | { ok: false; reason: string; message: string }
+  > {
+    const r = await this.send(
+      'POST',
+      `/internal/orders/${orderId}/shipments/${shipmentId}/invoice/void`,
+      body,
+      5_000,
+    );
+    if (r.kind === 'ok')
+      return {
+        ok: true,
+        voidedDocNo: (r.body as { data: { voidedDocNo: string } | null }).data?.voidedDocNo ?? null,
+      };
+    if (r.kind === 'error' && r.status === 409) {
+      const e = (r.body as { error?: { message?: string; details?: { reason?: string } } } | null)
+        ?.error;
+      return {
+        ok: false,
+        reason: e?.details?.reason ?? 'REFUSED',
+        message: e?.message ?? 'Void refused',
+      };
+    }
+    throw new AppError(ErrorCode.SERVICE_UNAVAILABLE, 'Invoice service unavailable', 503, {
+      details: { reason: 'INVOICE_UNAVAILABLE' },
+    });
   }
 
   /** D-61 warehouse print: the active invoice PDF of a shipment; null when none is issued yet. */

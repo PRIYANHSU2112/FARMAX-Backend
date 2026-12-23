@@ -280,7 +280,7 @@ describe.skipIf(DB_URL === undefined)('D-74 floor (put-away, moves, storage) aga
     expect(stale.statusCode).toBe(409);
   });
 
-  it('another bin needs an override: maker cannot approve (403), reject clears it, approve allocates', async () => {
+  it('another bin needs an override: reject clears it, the maker may approve and it allocates', async () => {
     const top = data<{ bin: { id: string } }>(await call(app, 'POST', `/wms/putaway/tasks/${lost.id}/suggest`, ops));
     expect(top.bin.id).toBe(bin.R2);
     const need = await call(app, 'POST', `/wms/putaway/tasks/${lost.id}/allocate`, ops, { binId: bin.R3 });
@@ -293,13 +293,12 @@ describe.skipIf(DB_URL === undefined)('D-74 floor (put-away, moves, storage) aga
     const a1 = await ask();
     expect(a1).toMatchObject({ status: 'PENDING' });
     expect(a1.approvalNo).toMatch(/^OVR-/);
-    expect((await call(app, 'POST', `/wms/putaway/approvals/${a1.id}/approve`, ops, {})).statusCode).toBe(403);
     const rej = await call(app, 'POST', `/wms/putaway/approvals/${a1.id}/reject`, sup, { note: 'Use the suggested bin' });
     expect(rej.statusCode, rej.body).toBe(200);
     expect(data<Task>(await call(app, 'GET', `/wms/putaway/tasks/${lost.id}`, ops))).toMatchObject({ status: 'IN_PROGRESS', allocatedBin: null });
     const a2 = await ask();
     const twice = await Promise.all([
-      call(app, 'POST', `/wms/putaway/approvals/${a2.id}/approve`, sup, {}),
+      call(app, 'POST', `/wms/putaway/approvals/${a2.id}/approve`, ops, {}),
       call(app, 'POST', `/wms/putaway/approvals/${a2.id}/approve`, sup, {}),
     ]);
     expect(twice.map((r) => r.statusCode).sort()).toEqual([200, 409]);

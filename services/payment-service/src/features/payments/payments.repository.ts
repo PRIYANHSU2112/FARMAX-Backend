@@ -1,4 +1,5 @@
 import { PAYMENT_STATUSES } from './payments.validation.js';
+import { FEED_ORDER, type FeedPosition, feedWhere } from '@farmx/common/feeds';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, isUniqueViolation, toPage, withPrismaErrors } from '@farmx/database';
 import type { Prisma } from '@farmx/database/client';
@@ -32,6 +33,33 @@ export class PaymentsRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-84 accounting feed: money that came in (every purpose), in change order. No instrument data. */
+  captures(after: FeedPosition, limit: number) {
+    return this.db.payment.findMany({
+      where: { AND: [feedWhere(after), { capturedPaise: { gt: 0 } }] },
+      orderBy: FEED_ORDER,
+      take: limit,
+      select: {
+        id: true,
+        paymentNo: true,
+        purpose: true,
+        orderId: true,
+        orderNo: true,
+        referenceId: true,
+        referenceType: true,
+        userId: true,
+        capturedPaise: true,
+        refundedPaise: true,
+        status: true,
+        provider: true,
+        providerPaymentId: true,
+        method: true,
+        capturedAt: true,
+        updatedAt: true,
+      },
+    });
   }
 
   /**

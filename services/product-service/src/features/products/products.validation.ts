@@ -1,3 +1,4 @@
+import { UQC_CODES } from '@farmx/common/gst';
 import { lookupIds } from '@farmx/common/lookup';
 import Joi from 'joi';
 
@@ -65,6 +66,9 @@ const variantFields = {
   heightMm: MM,
   hsnCode: HSN.allow(null),
   gstRate: GST.allow(null),
+  uqc: Joi.string()
+    .valid(...UQC_CODES)
+    .allow(null),
   isActive: Joi.boolean(),
   sortOrder: Joi.number().integer().min(0).max(1_000_000),
 };

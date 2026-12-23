@@ -70,6 +70,7 @@ export const CACHE_VERSIONS = {
   logistics: 'v1',
   ads: 'v1',
   vendor: 'v1',
+  accounting: 'v1',
 } as const;
 
 const authKeyspace = createKeyspace({ service: 'auth', version: CACHE_VERSIONS.auth });
@@ -590,4 +591,19 @@ export const vendorKeys = {
     vendorKeyspace.key('idem', userId, routeId, key),
   /** Settlement KPIs (JSON). TTL 30 s. */
   kpis: () => vendorKeyspace.key('kpis'),
+};
+
+const accountingKeyspace = createKeyspace({
+  service: 'accounting',
+  version: CACHE_VERSIONS.accounting,
+});
+
+/** accounting-service: the books live in Postgres; Redis only holds limits and the idempotency store. */
+export const accountingKeys = {
+  keyspace: accountingKeyspace,
+  rateLimit: (action: string, userId: string) =>
+    accountingKeyspace.key('rl', action, 'user', userId),
+  /** Stored response of an idempotent write, per user + route + Idempotency-Key. TTL 24 h. */
+  idempotency: (userId: string, routeId: string, key: string) =>
+    accountingKeyspace.key('idem', userId, routeId, key),
 };

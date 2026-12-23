@@ -100,6 +100,7 @@ model TaxDocument {
   @@index([issuedAt, id])
   @@index([docType, status])
   @@index([originalDocId])
+  @@index([updatedAt, id])
   @@map("tax_documents")
 }
 

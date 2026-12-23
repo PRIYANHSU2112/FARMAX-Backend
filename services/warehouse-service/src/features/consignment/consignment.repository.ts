@@ -34,6 +34,8 @@ export interface TitleAllocation {
   unitPricePaise: bigint;
   ruleId: string | null;
   titleTrigger: string;
+  sku: string | null;
+  gstRate: string | null;
 }
 
 export interface SorDueRow {
@@ -77,7 +79,12 @@ export class ConsignmentRepository {
           ...(f.status === undefined ? {} : { status: { in: f.status } }),
           ...(after === null
             ? {}
-            : { OR: [{ createdAt: { lt: after.at } }, { createdAt: after.at, id: { lt: after.id } }] }),
+            : {
+                OR: [
+                  { createdAt: { lt: after.at } },
+                  { createdAt: after.at, id: { lt: after.id } },
+                ],
+              }),
         },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: limit + 1,
@@ -95,7 +102,11 @@ export class ConsignmentRepository {
   }
 
   /** The ACTIVE rule of a vendor × SKU, locked (activation swaps it). */
-  async lockActiveRule(tx: Tx, vendorId: string, variantId: string): Promise<OwnershipRuleRow | null> {
+  async lockActiveRule(
+    tx: Tx,
+    vendorId: string,
+    variantId: string,
+  ): Promise<OwnershipRuleRow | null> {
     const [r] = await tx.$queryRaw<{ id: string }[]>`
       SELECT "id" FROM "warehouse_ownership_rules"
       WHERE "vendorId" = ${vendorId}::uuid AND "variantId" = ${variantId}::uuid AND "status" = 'ACTIVE'
@@ -108,7 +119,10 @@ export class ConsignmentRepository {
   }
 
   updateRule(tx: Tx, id: string, data: Prisma.WmsOwnershipRuleUncheckedUpdateInput) {
-    return tx.wmsOwnershipRule.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
+    return tx.wmsOwnershipRule.update({
+      where: { id },
+      data: { ...data, version: { increment: 1 } },
+    });
   }
 
   /** Activation mirrors the model into the vendor SKU row (receipt default). */
@@ -125,22 +139,49 @@ export class ConsignmentRepository {
    * Vendor-owned allocations of a shipment (not released) with the line quantities and the
    * ACTIVE ownership rule; empty for FarmX stock (the common case: one indexed query).
    */
-  titleAllocations(tx: Tx, shipmentId: string): Promise<TitleAllocation[]> {
-    return tx.$queryRaw<TitleAllocation[]>`
+  titleAllocations(tx: Tx | undefined, shipmentId: string): Promise<TitleAllocation[]> {
+    return (tx ?? this.db).$queryRaw<TitleAllocation[]>`
       SELECT a."id" AS "allocationId", a."lineNo", l."orderLineNo", a."warehouseId", a."variantId", a."batchId",
         p."ownerType"::text AS "ownerType", COALESCE(p."vendorId", b."vendorId") AS "vendorId",
         a."qty", a."pickedQty", l."dispatchedQty", l."deliveredQty",
         ROUND(l."unitPrice" * 100)::bigint AS "unitPricePaise",
-        r."id" AS "ruleId", COALESCE(r."titleTrigger", 'FULFILMENT') AS "titleTrigger"
+        r."id" AS "ruleId", COALESCE(a."titleTrigger", r."titleTrigger", 'FULFILMENT') AS "titleTrigger",
+        v."sku", v."gstRate"::text AS "gstRate"
       FROM "warehouse_lot_allocations" a
       JOIN "warehouse_stock_positions" p ON p."id" = a."positionId"
       JOIN "warehouse_batches" b ON b."id" = a."batchId"
       JOIN "warehouse_shipment_lines" l ON l."shipmentId" = a."shipmentId" AND l."lineNo" = a."lineNo"
       LEFT JOIN "warehouse_ownership_rules" r ON r."status" = 'ACTIVE'
         AND r."vendorId" = COALESCE(p."vendorId", b."vendorId") AND r."variantId" = a."variantId"
+      LEFT JOIN "warehouse_variant_projection" v ON v."variantId" = a."variantId"
       WHERE a."shipmentId" = ${shipmentId}::uuid AND a."status" <> 'RELEASED'
         AND p."ownerType" <> 'FARMX' AND COALESCE(p."vendorId", b."vendorId") IS NOT NULL
       ORDER BY a."lineNo", a."createdAt", a."id"`;
+  }
+
+  /**
+   * D-84: fixes when title passes on every vendor-owned lot not fixed yet: the active rule, else
+   * dispatch for lots allocated from the cut-over on, else the old default. A later change of the rule
+   * or of the setting never moves goods that are already on their way.
+   */
+  async freezeTriggers(tx: Tx, shipmentId: string, cutoverAt: string | null): Promise<void> {
+    await tx.$executeRaw`
+      UPDATE "warehouse_lot_allocations" a SET "titleTrigger" = COALESCE(
+        (SELECT r."titleTrigger" FROM "warehouse_ownership_rules" r WHERE r."status" = 'ACTIVE'
+          AND r."vendorId" = COALESCE(p."vendorId", b."vendorId") AND r."variantId" = a."variantId" LIMIT 1),
+        CASE WHEN a."createdAt" >= ${cutoverAt === null ? null : new Date(cutoverAt)}::timestamp THEN 'DISPATCH' ELSE 'FULFILMENT' END)
+      FROM "warehouse_stock_positions" p, "warehouse_batches" b
+      WHERE p."id" = a."positionId" AND b."id" = a."batchId" AND a."shipmentId" = ${shipmentId}::uuid
+        AND a."titleTrigger" IS NULL AND a."status" <> 'RELEASED'
+        AND p."ownerType" <> 'FARMX' AND COALESCE(p."vendorId", b."vendorId") IS NOT NULL`;
+  }
+
+  /** When a shipment was delivered (null = not yet). */
+  async deliveredAt(shipmentId: string): Promise<Date | null> {
+    const [r] = await this.db.$queryRaw<{ at: Date | null }[]>`
+      SELECT COALESCE("deliveredAt", "fulfilledAt") AS "at" FROM "warehouse_shipments"
+      WHERE "id" = ${shipmentId}::uuid AND "status" IN ('DELIVERED', 'FULFILLED')`;
+    return r?.at ?? null;
   }
 
   /** Insert-once (unique source × key); returns the ids actually written (replays write nothing). */
@@ -155,7 +196,11 @@ export class ConsignmentRepository {
   }
 
   /** TRANSFER events of a shipment (optionally one SKU × batch) with what is still un-reversed, newest first. */
-  async openTransfers(tx: Tx, shipmentId: string, f: { variantId: string; batchId: string } | null = null) {
+  async openTransfers(
+    tx: Tx,
+    shipmentId: string,
+    f: { variantId: string; batchId: string } | null = null,
+  ) {
     // Lock first, then read in a new statement (fresh snapshot): two returns of one shipment
     // received at once never reverse the same units twice.
     await tx.$queryRaw`SELECT 1 FROM "warehouse_title_events"
@@ -180,7 +225,14 @@ export class ConsignmentRepository {
 
   titleEvents(
     scope: WarehouseScope,
-    f: { vendorId?: string; kind?: string; warehouseId?: string; from?: Date; to?: Date; reviewed?: boolean },
+    f: {
+      vendorId?: string;
+      kind?: string;
+      warehouseId?: string;
+      from?: Date;
+      to?: Date;
+      reviewed?: boolean;
+    },
     limit: number,
     after: { at: Date; id: string } | null,
   ): Promise<TitleEventRow[]> {
@@ -197,10 +249,20 @@ export class ConsignmentRepository {
           ...(f.reviewed === undefined ? {} : { reviewedAt: f.reviewed ? { not: null } : null }),
           ...(f.from === undefined && f.to === undefined
             ? {}
-            : { occurredAt: { ...(f.from === undefined ? {} : { gte: f.from }), ...(f.to === undefined ? {} : { lt: f.to }) } }),
+            : {
+                occurredAt: {
+                  ...(f.from === undefined ? {} : { gte: f.from }),
+                  ...(f.to === undefined ? {} : { lt: f.to }),
+                },
+              }),
           ...(after === null
             ? {}
-            : { OR: [{ occurredAt: { lt: after.at } }, { occurredAt: after.at, id: { lt: after.id } }] }),
+            : {
+                OR: [
+                  { occurredAt: { lt: after.at } },
+                  { occurredAt: after.at, id: { lt: after.id } },
+                ],
+              }),
         },
         orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
         take: limit + 1,
@@ -216,7 +278,9 @@ export class ConsignmentRepository {
   }
 
   async vendorFacts(id: string) {
-    const [r] = await this.db.$queryRaw<{ id: string; code: string; name: string; gstin: string | null; status: string }[]>`
+    const [r] = await this.db.$queryRaw<
+      { id: string; code: string; name: string; gstin: string | null; status: string }[]
+    >`
       SELECT "id", "code", "name", "gstin", "status"::text AS "status" FROM "warehouse_vendors" WHERE "id" = ${id}::uuid`;
     return r ?? null;
   }
@@ -228,7 +292,8 @@ export class ConsignmentRepository {
   titlesOf(f: { shipmentId?: string; batchId?: string }): Promise<TitleEventRow[]> {
     return withPrismaErrors(() =>
       this.db.wmsTitleEvent.findMany({
-        where: f.shipmentId !== undefined ? { shipmentId: f.shipmentId } : { batchId: f.batchId ?? '' },
+        where:
+          f.shipmentId !== undefined ? { shipmentId: f.shipmentId } : { batchId: f.batchId ?? '' },
         orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
         take: 200,
       }),
@@ -301,7 +366,13 @@ export class ConsignmentRepository {
     if (keys.length === 0) return [];
     return withPrismaErrors(() =>
       this.db.wmsSorFlag.findMany({
-        where: { OR: keys.map((k) => ({ warehouseId: k.warehouseId, batchId: k.batchId, vendorId: k.vendorId })) },
+        where: {
+          OR: keys.map((k) => ({
+            warehouseId: k.warehouseId,
+            batchId: k.batchId,
+            vendorId: k.vendorId,
+          })),
+        },
       }),
     );
   }

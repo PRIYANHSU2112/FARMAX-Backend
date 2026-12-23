@@ -228,7 +228,7 @@ export class ReceivingClaims {
       null,
       async (tx, x) => {
         const t = await this.tierOf('RECEIVING_VARIANCE', x, tx);
-        this.checker(caller, [x.createdBy, x.submittedBy], t.permission);
+        this.checker(caller, [x.createdBy, x.submittedBy], t.permission, t.tier);
         if (!approve && (note ?? '').trim().length < 5)
           throw new ValidationError([{ path: 'body.note', message: 'say why (≥ 5 characters)' }]);
         await this.repo.updateVariance(
@@ -598,7 +598,7 @@ export class ReceivingClaims {
           { units: d.lines.reduce((s, l) => s + l.qty, 0), pct: null, value: Number(d.total) },
           tx,
         );
-        this.checker(caller, [d.createdBy, d.submittedBy], t.permission);
+        this.checker(caller, [d.createdBy, d.submittedBy], t.permission, t.tier);
         if (!approve && (note ?? '').trim().length < 5)
           throw new ValidationError([{ path: 'body.note', message: 'say why (≥ 5 characters)' }]);
         await this.repo.updateDebitNote(
@@ -829,7 +829,7 @@ export class ReceivingClaims {
       if (d === null) throw new NotFoundError('Disposal');
       if (d.status !== 'PENDING')
         throw conflict('ALREADY_DECIDED', `The disposal is ${d.status.toLowerCase()}`);
-      this.checker(caller, [d.createdBy], d.requiredPermission ?? 'inventory.write_off');
+      this.checker(caller, [d.createdBy], d.requiredPermission ?? 'inventory.write_off', d.approvalTier ?? 1);
       if (!approve && (note ?? '').trim().length < 5)
         throw new ValidationError([{ path: 'body.note', message: 'say why (≥ 5 characters)' }]);
       if (approve)
@@ -884,13 +884,13 @@ export class ReceivingClaims {
 
   // ── helpers ──
 
-  /** Approver holds the tier permission GLOBALLY and is not the maker (segregation of duties). */
-  private checker(caller: Caller, makers: readonly (string | null)[], permission: string) {
+  /** Approver holds the tier permission GLOBALLY; from tier 2 up also not the maker (Level 2 SoD). */
+  private checker(caller: Caller, makers: readonly (string | null)[], permission: string, tier: number) {
     if (!caller.access.isGlobal(permission))
       throw new ForbiddenError(`Approval needs ${permission}`, {
         details: { reason: 'TIER_PERMISSION', permission },
       });
-    if (makers.includes(caller.userId) && !isSuperAdmin(caller))
+    if (tier >= 2 && makers.includes(caller.userId) && !isSuperAdmin(caller))
       throw new ForbiddenError('Another person must approve this (segregation of duties)', {
         details: { reason: 'SAME_PERSON' },
       });

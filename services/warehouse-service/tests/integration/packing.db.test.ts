@@ -403,8 +403,8 @@ describe.skipIf(DB_URL === undefined)('D-75 P3 packing against Postgres', () => 
     expect(rq).toMatchObject({ status: 'OPEN' });
     expect(rq.requestNo).toMatch(/^RQ-/);
     const R = (id: string, action: string) => `/wms/fulfilment/pack-materials/requests/${id}/${action}`;
-    expect(reason(await call(app, 'POST', R(rq.id, 'approve'), admin, { expectedVersion: rq.version }))).toBe('SAME_USER');
-    const approved = await call(app, 'POST', R(rq.id, 'approve'), sup, { expectedVersion: rq.version });
+    // No maker-checker on pack-material requests (2026-12-22): the requester approves.
+    const approved = await call(app, 'POST', R(rq.id, 'approve'), admin, { expectedVersion: rq.version });
     expect(data<Req>(approved)).toMatchObject({ status: 'APPROVED' });
 
     const before = await ledgerMatches(M.tape);

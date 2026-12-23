@@ -1,3 +1,4 @@
+import { FEED_ORDER, type FeedPosition, feedWhere } from '@farmx/common/feeds';
 import type { SlaRow } from '@farmx/common/metrics';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, isUniqueViolation, toPage, withPrismaErrors } from '@farmx/database';
@@ -12,6 +13,45 @@ export class RefundsRepository {
 
   constructor({ db }: Pick<Cradle, 'db'>) {
     this.db = db;
+  }
+
+  /** D-84 accounting feed: refunds that reached the buyer, with how the money had come in. */
+  async processed(after: FeedPosition, limit: number) {
+    const rows = await this.db.refund.findMany({
+      where: { AND: [feedWhere(after), { status: 'PROCESSED' }] },
+      orderBy: FEED_ORDER,
+      take: limit,
+      select: {
+        id: true,
+        refundNo: true,
+        paymentId: true,
+        orderId: true,
+        referenceId: true,
+        referenceType: true,
+        sourceRef: true,
+        amountPaise: true,
+        reason: true,
+        providerRefundId: true,
+        processedAt: true,
+        updatedAt: true,
+      },
+    });
+    const payments = new Map(
+      (
+        await this.db.payment.findMany({
+          where: { id: { in: rows.map((r) => r.paymentId) } },
+          select: {
+            id: true,
+            provider: true,
+            purpose: true,
+            userId: true,
+            orderNo: true,
+            paymentNo: true,
+          },
+        })
+      ).map((p) => [p.id, p]),
+    );
+    return rows.map((r) => ({ ...r, payment: payments.get(r.paymentId) ?? null }));
   }
 
   /** D-76 #74: refunds that waited for approval (entered = raised, decided = approved). */

@@ -380,13 +380,13 @@ export const packingDocs = (aud: 'panel' | 'admin') => {
     requestApprove: d('06.33 approve a restock', 'fulfilment.supervise', {
       data: request,
       errors: [404, 409],
-      description: `OPEN → APPROVED. The requester cannot approve (409 SAME_USER). ${VERSIONED}`,
+      description: `OPEN → APPROVED (the requester may approve their own request). ${VERSIONED}`,
       requestExample: { expectedVersion: 0 },
     }),
     requestReject: d('06.33 reject a restock', 'fulfilment.supervise', {
       data: request,
       errors: [404, 409, 422],
-      description: `OPEN → REJECTED with a reason; not by the requester (409 SAME_USER). ${VERSIONED}`,
+      description: `OPEN → REJECTED with a reason. ${VERSIONED}`,
       requestExample: { expectedVersion: 0, reason: 'Enough wrap at the depot' },
     }),
     requestReceive: d('06.33 receive a restock', 'fulfilment.supervise', {

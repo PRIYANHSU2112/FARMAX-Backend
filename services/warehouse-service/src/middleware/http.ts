@@ -5,6 +5,9 @@ import Joi from 'joi';
 export const ID = Joi.string().guid({ version: ['uuidv7', 'uuidv4'] });
 export const REASON = Joi.string().trim().min(5).max(500);
 export const VERSION = Joi.number().integer().min(0);
+/** NIC e-way bill number: 12 digits, 14 from 1 Jan 2027 (GSTN advisory 687); both stay valid. */
+export const EWAY_NO = /^(\d{12}|\d{14})$/;
+export const EWAY_NO_TEXT = 'must be the 12 or 14-digit e-way bill number';
 export const PAGE = {
   cursor: ID,
   limit: Joi.number().integer().min(1).max(MAX_PAGE_LIMIT).default(DEFAULT_PAGE_LIMIT),

@@ -780,6 +780,29 @@ export class OrdersService {
   }
 
   /**
+   * D-84 month end: voids the invoice of a shipment that has not left, by a full credit note dated
+   * now. `month` (IST) is the month the caller works for: a call that arrives after midnight is
+   * refused, so nothing lands in the next GST month unnoticed. Idempotent (nothing active = null).
+   */
+  voidShipmentInvoice(
+    orderId: string,
+    shipmentId: string,
+    input: { month: string; reason: string; by: string | null },
+  ): Promise<{ voidedDocNo: string; creditNoteNo: string } | null> {
+    return this.deps.runInTransaction(async (tx) => {
+      const { ordersRepository, invoicesService } = this.deps;
+      if ((await ordersRepository.lock(tx, orderId)) === null) throw new NotFoundError('Order');
+      const order = await ordersRepository.find(orderId, tx);
+      const states = (order?.shipmentStates ?? {}) as ShipmentStates;
+      if (LEFT_WAREHOUSE.has(states[shipmentId]?.status ?? ''))
+        throw new ConflictError('The shipment has left; its invoice cannot change', {
+          details: { reason: 'ALREADY_DISPATCHED' },
+        });
+      return invoicesService.voidUndispatched(tx, orderId, shipmentId, input);
+    });
+  }
+
+  /**
    * Safety net for missed `shipment.status_changed.v1` events (invoice-reconcile job): voids the
    * invoices of shipments recorded as CANCELLED on recently changed orders. Idempotent.
    */

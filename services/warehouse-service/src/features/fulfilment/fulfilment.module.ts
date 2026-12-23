@@ -27,6 +27,7 @@ import { FulfilmentSync } from './fulfilment.sync.js';
 import { FulfilmentControl } from './fulfilment.control.js';
 import { FulfilmentControlRepository } from './fulfilment.control.repository.js';
 import { FulfilmentInvoices } from './fulfilment.invoices.js';
+import { FulfilmentMonthEnd } from './fulfilment.month-end.js';
 import { FulfilmentPicking } from './fulfilment.picking.js';
 import { FulfilmentPickingRepository } from './fulfilment.picking.repository.js';
 import { FulfilmentWaves } from './fulfilment.waves.js';
@@ -61,6 +62,7 @@ declare module '@fastify/awilix' {
     fulfilmentControlRepository: FulfilmentControlRepository;
     fulfilmentControl: FulfilmentControl;
     fulfilmentInvoices: FulfilmentInvoices;
+    fulfilmentMonthEnd: FulfilmentMonthEnd;
     fulfilmentPickingRepository: FulfilmentPickingRepository;
     fulfilmentPicking: FulfilmentPicking;
     fulfilmentWaves: FulfilmentWaves;
@@ -99,6 +101,7 @@ export const fulfilmentModule = defineModule({
       fulfilmentControlRepository: asClass(FulfilmentControlRepository).singleton(),
       fulfilmentControl: asClass(FulfilmentControl).singleton(),
       fulfilmentInvoices: asClass(FulfilmentInvoices).singleton(),
+      fulfilmentMonthEnd: asClass(FulfilmentMonthEnd).singleton(),
       fulfilmentPickingRepository: asClass(FulfilmentPickingRepository).singleton(),
       fulfilmentPicking: asClass(FulfilmentPicking).singleton(),
       fulfilmentWaves: asClass(FulfilmentWaves).singleton(),

@@ -6,8 +6,14 @@ import {
   addWorkingMinutes,
 } from '../../src/features/calendar/calendar.rules.js';
 import { localDate, localMidnight } from '../../src/middleware/time.js';
+import { deliveredShares } from '../../src/features/consignment/consignment.titles.js';
 import { valueOne } from '../../src/features/valuation/valuation.service.js';
-import { borneBy, daysTo, ladderTier, spread } from '../../src/features/quarantine/quarantine.rules.js';
+import {
+  borneBy,
+  daysTo,
+  ladderTier,
+  spread,
+} from '../../src/features/quarantine/quarantine.rules.js';
 import {
   docKindFor,
   ewayRequired,
@@ -19,15 +25,18 @@ import {
 } from '../../src/features/transfers/transfers.rules.js';
 
 const TZ = 'Asia/Kolkata';
-const cal = (days: [string, WorkCalendar['days'] extends ReadonlyMap<string, infer W> ? W : never][] = []): WorkCalendar => ({
+const cal = (
+  days: [string, WorkCalendar['days'] extends ReadonlyMap<string, infer W> ? W : never][] = [],
+): WorkCalendar => ({
   timeZone: TZ,
   week: DEFAULT_WEEK,
   days: new Map(days),
 });
 const due = (startIst: string, mins: number, c = cal()) => {
   const start = new Date(`${startIst}+05:30`);
-  return addWorkingMinutes(start, mins, c, localDate(start, TZ), (ymd) => localMidnight(ymd, TZ))
-    .toISOString();
+  return addWorkingMinutes(start, mins, c, localDate(start, TZ), (ymd) =>
+    localMidnight(ymd, TZ),
+  ).toISOString();
 };
 const ist = (s: string) => new Date(`${s}+05:30`).toISOString();
 
@@ -49,34 +58,65 @@ describe('D-77 SLA working minutes (Mon–Sat 09:30–18:30 IST)', () => {
   });
   it('a limited-hours day counts only its window', () => {
     expect(
-      due('2026-12-14T17:00:00', 180, cal([['2026-12-15', { opensAt: '10:00', closesAt: '11:00' }]])),
+      due(
+        '2026-12-14T17:00:00',
+        180,
+        cal([['2026-12-15', { opensAt: '10:00', closesAt: '11:00' }]]),
+      ),
     ).toBe(ist('2026-12-16T10:00:00'));
   });
 });
 
 describe('D-77 W12 transfer rules', () => {
   it('same GSTIN → challan, different → stock-transfer invoice, missing → none', () => {
-    expect(docKindFor('37AAAAA0000A1Z5', '37AAAAA0000A1Z5')).toEqual({ kind: 'DC', treatment: 'SAME_GSTIN' });
-    expect(docKindFor('37AAAAA0000A1Z5', '29AAAAA0000A1Z5')).toEqual({ kind: 'STI', treatment: 'INTER_GSTIN' });
+    expect(docKindFor('37AAAAA0000A1Z5', '37AAAAA0000A1Z5')).toEqual({
+      kind: 'DC',
+      treatment: 'SAME_GSTIN',
+    });
+    expect(docKindFor('37AAAAA0000A1Z5', '29AAAAA0000A1Z5')).toEqual({
+      kind: 'STI',
+      treatment: 'INTER_GSTIN',
+    });
     expect(docKindFor(null, '29AAAAA0000A1Z5')).toBeNull();
   });
-  it('e-way above the threshold only; 12-digit number; tax on STI only', () => {
+  it('e-way above the threshold only; 12 or 14-digit number; tax on STI only', () => {
     expect(ewayRequired(5_000_000, 5_000_000)).toBe(false);
     expect(ewayRequired(5_000_001, 5_000_000)).toBe(true);
     expect(isEwayNo('123456789012')).toBe(true);
-    expect(isEwayNo('12345678901')).toBe(false);
+    expect(isEwayNo('12345678901234')).toBe(true);
+    for (const bad of ['12345678901', '1234567890123', '123456789012345', '12345678901a'])
+      expect(isEwayNo(bad)).toBe(false);
     expect(lineTax(10_000, 18, 'STI')).toBe(1_800);
     expect(lineTax(10_000, 18, 'DC')).toBe(0);
     expect(lineTax(333, 5, 'STI')).toBe(17);
   });
   it('suggestion: top up to target, never below the source minimum, none above the reorder point', () => {
-    const lane = { sourceMinQty: 50, destReorderPoint: 20, destTargetQty: 60, ruleType: 'REORDER_POINT' as const, coverDays: 14 };
-    expect(suggestQty(lane, { destAvailable: 10, inbound: 5, sourceAvailable: 200, issued30: 0 })).toEqual({ targetQty: 60, qty: 45 });
-    expect(suggestQty(lane, { destAvailable: 10, inbound: 0, sourceAvailable: 70, issued30: 0 }).qty).toBe(20);
-    expect(suggestQty(lane, { destAvailable: 21, inbound: 0, sourceAvailable: 500, issued30: 0 }).qty).toBe(0);
-    expect(suggestQty(lane, { destAvailable: 0, inbound: 0, sourceAvailable: 40, issued30: 0 }).qty).toBe(0);
+    const lane = {
+      sourceMinQty: 50,
+      destReorderPoint: 20,
+      destTargetQty: 60,
+      ruleType: 'REORDER_POINT' as const,
+      coverDays: 14,
+    };
+    expect(
+      suggestQty(lane, { destAvailable: 10, inbound: 5, sourceAvailable: 200, issued30: 0 }),
+    ).toEqual({ targetQty: 60, qty: 45 });
+    expect(
+      suggestQty(lane, { destAvailable: 10, inbound: 0, sourceAvailable: 70, issued30: 0 }).qty,
+    ).toBe(20);
+    expect(
+      suggestQty(lane, { destAvailable: 21, inbound: 0, sourceAvailable: 500, issued30: 0 }).qty,
+    ).toBe(0);
+    expect(
+      suggestQty(lane, { destAvailable: 0, inbound: 0, sourceAvailable: 40, issued30: 0 }).qty,
+    ).toBe(0);
     // Demand: 30-day issues 150 → 5 / day × 14 = 70 > target 60.
-    expect(suggestQty({ ...lane, ruleType: 'DEMAND' }, { destAvailable: 0, inbound: 0, sourceAvailable: 500, issued30: 150 })).toEqual({ targetQty: 70, qty: 70 });
+    expect(
+      suggestQty(
+        { ...lane, ruleType: 'DEMAND' },
+        { destAvailable: 0, inbound: 0, sourceAvailable: 500, issued30: 150 },
+      ),
+    ).toEqual({ targetQty: 70, qty: 70 });
   });
   it('IST day and open quantity', () => {
     expect(istDay(new Date('2026-12-10T19:00:00Z'))).toBe('2026-12-11');
@@ -138,12 +178,58 @@ describe('D-77 W21.09 valueOne (WAC periodic + FIFO, paise)', () => {
   });
 
   it('later run: previous WAC × previous qty rolls into the month receipts', () => {
-    const r = valueOne(20, [nov, { ...dec, valuePaise: 3000n }], start, { qty: 10, wacUnitPaise: 100n }, null);
-    expect(r).toMatchObject({ wacUnitPaise: 200n, wacValuePaise: 4000n, fifoValuePaise: 4000n, costBasis: 'WAC' });
+    const r = valueOne(
+      20,
+      [nov, { ...dec, valuePaise: 3000n }],
+      start,
+      { qty: 10, wacUnitPaise: 100n },
+      null,
+    );
+    expect(r).toMatchObject({
+      wacUnitPaise: 200n,
+      wacValuePaise: 4000n,
+      fifoValuePaise: 4000n,
+      costBasis: 'WAC',
+    });
   });
 
   it('no receipt: last PO price; nothing at all: NOT costed', () => {
-    expect(valueOne(4, [], start, null, 250n)).toMatchObject({ wacUnitPaise: 250n, wacValuePaise: 1000n, fifoValuePaise: 1000n, costBasis: 'PO_PRICE', basisMissingQty: 0 });
-    expect(valueOne(4, [], start, null, null)).toMatchObject({ wacUnitPaise: null, wacValuePaise: null, fifoValuePaise: null, costBasis: 'NONE', basisMissingQty: 4 });
+    expect(valueOne(4, [], start, null, 250n)).toMatchObject({
+      wacUnitPaise: 250n,
+      wacValuePaise: 1000n,
+      fifoValuePaise: 1000n,
+      costBasis: 'PO_PRICE',
+      basisMissingQty: 0,
+    });
+    expect(valueOne(4, [], start, null, null)).toMatchObject({
+      wacUnitPaise: null,
+      wacValuePaise: null,
+      fifoValuePaise: null,
+      costBasis: 'NONE',
+      basisMissingQty: 4,
+    });
+  });
+});
+
+describe('D-84 delivered units per allocation', () => {
+  const row = (allocationId: string, lineNo: number, pickedQty: number, deliveredQty: number) => ({
+    allocationId,
+    lineNo,
+    pickedQty,
+    deliveredQty,
+  });
+  it("hands a line's delivered units to its lots in order, never more than were delivered", () => {
+    const shares = deliveredShares([
+      row('a', 1, 4, 6),
+      row('b', 1, 4, 6),
+      row('c', 2, 5, 0),
+      row('d', 3, 2, 9),
+    ]);
+    expect([...shares]).toEqual([
+      ['a', 4],
+      ['b', 2],
+      ['c', 0],
+      ['d', 2],
+    ]);
   });
 });

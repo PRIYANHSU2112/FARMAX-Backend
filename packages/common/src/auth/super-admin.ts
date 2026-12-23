@@ -13,3 +13,11 @@ const isRoleList = (s: unknown): s is readonly string[] => Array.isArray(s);
  */
 export const isSuperAdmin = (subject?: RoleHolder | readonly string[] | null): boolean =>
   (isRoleList(subject) ? subject : subject?.roles)?.includes(SUPER_ADMIN_ROLE) === true;
+
+/**
+ * Fixed finance roles (seeded by auth-service `db:seed`). Reopening a locked month needs the
+ * Managing Director role ITSELF: Super Admin holds the permission but not the role.
+ */
+export const MANAGING_DIRECTOR_ROLE = 'managing_director';
+/** Read-only login: every accounting write refuses it. */
+export const CHARTERED_ACCOUNTANT_ROLE = 'chartered_accountant';

@@ -1,0 +1,213 @@
+// accounting-service features: accounts, parties, ledger, periods, settings (tables acc_*).
+// Double entry in integer paise. The database keeps the books right by itself (migration SQL):
+// journals balance at COMMIT, posted rows never change, a LOCKED month takes no entry, balances are
+// written by a trigger, LIVE books cannot be cleared.
+
+enum AccAccountType {
+  ASSET
+  LIABILITY
+  EQUITY
+  INCOME
+  EXPENSE
+}
+
+/// Chart of accounts. Rows with a systemKey are seeded and used by the posting code.
+model AccAccount {
+  id            String         @id @default(uuid(7)) @db.Uuid
+  code          String         @unique @db.VarChar(10)
+  name          String         @unique @db.VarChar(80)
+  type          AccAccountType
+  /// Heading under which the statements show it
+  groupName     String         @db.VarChar(60)
+  /// Fixed name the posting code uses; null = added by finance
+  systemKey     String?        @unique @db.VarChar(40)
+  /// Every line must name a party of this type (VENDOR · SUPPLIER · PROVIDER · DRIVER)
+  partyType     String?        @db.VarChar(10)
+  /// Every line must name a GSTIN (GST is kept per registration)
+  gstinRequired Boolean        @default(false)
+  description   String?        @db.VarChar(300)
+  active        Boolean        @default(true)
+  version       Int            @default(0)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  lines    AccJournalLine[]
+  balances AccBalance[]
+
+  @@map("acc_accounts")
+}
+
+/// Who an entry is about: a vendor, supplier, vet, driver … (one row per owner-service record).
+model AccParty {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  /// VENDOR · SUPPLIER · PROVIDER · DRIVER · CUSTOMER · OTHER
+  type         String   @db.VarChar(10)
+  /// Id in the owning service; null = typed in by finance
+  refId        String?  @db.Uuid
+  name         String   @db.VarChar(160)
+  gstin        String?  @db.VarChar(15)
+  /// Related party (e.g. Interferon Labs): its transactions have their own report
+  relatedParty Boolean  @default(false)
+  active       Boolean  @default(true)
+  version      Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  lines    AccJournalLine[]
+  balances AccPartyBalance[]
+
+  @@unique([type, refId])
+  @@index([type, name, id])
+  @@map("acc_parties")
+}
+
+/// One posted entry (append-only; a mistake is corrected by a reversing entry).
+model AccJournal {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  journalNo  String   @unique @db.VarChar(24)
+  /// Accounting day (IST)
+  entryDate  DateTime @db.Date
+  /// YYYY-MM of entryDate
+  period     String   @db.VarChar(7)
+  /// MANUAL · OPENING (platform events from step 2)
+  sourceType String   @db.VarChar(20)
+  /// One fact posts once
+  sourceKey  String   @unique @db.VarChar(120)
+  sourceNo   String?  @db.VarChar(40)
+  narration  String   @db.VarChar(500)
+  totalPaise BigInt
+  postedBy   String?  @db.Uuid
+  createdAt  DateTime @default(now())
+
+  lines AccJournalLine[]
+
+  @@index([entryDate(sort: Desc), id(sort: Desc)])
+  @@index([sourceType, entryDate(sort: Desc), id(sort: Desc)])
+  @@map("acc_journals")
+}
+
+model AccJournalLine {
+  id          BigInt   @id @default(autoincrement())
+  journalId   String   @db.Uuid
+  lineNo      Int
+  accountId   String   @db.Uuid
+  /// Same as the journal's (ledger index); checked by the trigger
+  entryDate   DateTime @db.Date
+  debitPaise  BigInt   @default(0)
+  creditPaise BigInt   @default(0)
+  partyId     String?  @db.Uuid
+  gstin       String?  @db.VarChar(15)
+  warehouseId String?  @db.Uuid
+  note        String?  @db.VarChar(200)
+
+  journal AccJournal @relation(fields: [journalId], references: [id], onDelete: Restrict)
+  account AccAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  party   AccParty?  @relation(fields: [partyId], references: [id], onDelete: Restrict)
+
+  @@unique([journalId, lineNo])
+  @@index([accountId, entryDate, id])
+  @@index([partyId, entryDate, id])
+  @@map("acc_journal_lines")
+}
+
+/// Debits and credits per account × month × GSTIN ('' = none). Written only by the lines trigger.
+model AccBalance {
+  accountId   String @db.Uuid
+  period      String @db.VarChar(7)
+  gstin       String @default("") @db.VarChar(15)
+  debitPaise  BigInt
+  creditPaise BigInt
+
+  account AccAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@id([accountId, period, gstin])
+  @@map("acc_balances")
+}
+
+/// The same per party × account × month. Written only by the lines trigger.
+model AccPartyBalance {
+  partyId     String @db.Uuid
+  accountId   String @db.Uuid
+  period      String @db.VarChar(7)
+  debitPaise  BigInt
+  creditPaise BigInt
+
+  party AccParty @relation(fields: [partyId], references: [id], onDelete: Restrict)
+
+  @@id([partyId, accountId, period])
+  @@map("acc_party_balances")
+}
+
+/// Accounting months. A row appears with the month's first entry.
+model AccPeriod {
+  period   String    @id @db.VarChar(7)
+  /// OPEN · LOCKED
+  status   String    @default("OPEN") @db.VarChar(8)
+  lockedBy String?   @db.Uuid
+  lockedAt DateTime?
+  version  Int       @default(0)
+
+  @@map("acc_periods")
+}
+
+/// Finance asks, the Managing Director decides.
+model AccReopenRequest {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  period       String    @db.VarChar(7)
+  reason       String    @db.VarChar(500)
+  /// PENDING · APPROVED · REJECTED
+  status       String    @default("PENDING") @db.VarChar(10)
+  requestedBy  String    @db.Uuid
+  decidedBy    String?   @db.Uuid
+  decidedAt    DateTime?
+  decisionNote String?   @db.VarChar(500)
+  version      Int       @default(0)
+  createdAt    DateTime  @default(now())
+
+  @@index([status, id(sort: Desc)])
+  @@map("acc_reopen_requests")
+}
+
+/// One row (id 1). TEST books can be cleared and posted again; LIVE books cannot, and never go back.
+model AccSettings {
+  id             Int       @id @default(1)
+  /// TEST · LIVE
+  ledgerMode     String    @default("TEST") @db.VarChar(4)
+  /// First day of the live books (first day of a month)
+  booksStartDate DateTime? @db.Date
+  rebuiltAt      DateTime?
+  rebuiltBy      String?   @db.Uuid
+  version        Int       @default(0)
+  updatedAt      DateTime  @updatedAt
+
+  @@map("acc_settings")
+}
+
+/// Continuous numbers per kind and financial year.
+model AccSequence {
+  kind String @db.VarChar(4)
+  fy   String @db.VarChar(4)
+  next Int
+
+  @@id([kind, fy])
+  @@map("acc_sequences")
+}
+
+/// Append-only (trigger).
+model AccAuditLog {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  actorUserId String?  @db.Uuid
+  action      String   @db.VarChar(60)
+  targetType  String   @db.VarChar(20)
+  targetId    String   @db.VarChar(60)
+  before      Json?
+  after       Json?
+  reason      String?  @db.VarChar(500)
+  ip          String?  @db.VarChar(64)
+  requestId   String?  @db.VarChar(64)
+  createdAt   DateTime @default(now())
+
+  @@index([targetId, createdAt])
+  @@index([targetType, id(sort: Desc)])
+  @@map("acc_audit_log")
+}

@@ -9,8 +9,19 @@ import { ADMIN_ORDERS_TAG, ordersModule } from '../features/orders/index.js';
 import { ADMIN_STATS_TAG, statsModule } from '../features/stats/index.js';
 import { ADMIN_STORAGE_TAG, storageModule } from '../features/storage/index.js';
 import { ADMIN_RULES_TAG, storageRulesModule } from '../features/storage-rules/index.js';
-import { ADMIN_TEAM_TAG, TEAM_WORK_AREA, teamModule, teamWorkAdminModule, teamWorkModule } from '../features/team/index.js';
-import { ACCOUNTING_AREA, accountingAdminModule, accountingModule } from '../features/accounting/index.js';
+import {
+  ADMIN_TEAM_TAG,
+  TEAM_WORK_AREA,
+  teamModule,
+  teamWorkAdminModule,
+  teamWorkModule,
+} from '../features/team/index.js';
+import {
+  ACCOUNTING_AREA,
+  accountingAdminModule,
+  accountingInternalModule,
+  accountingModule,
+} from '../features/accounting/index.js';
 import { WMS_PORTAL_TAG, portalModule, portalPanelModule } from '../features/portal/index.js';
 import { ADMIN_SERVICE_AREAS_TAG, serviceAreasModule } from '../features/service-areas/index.js';
 import {
@@ -29,13 +40,41 @@ import {
   stockInternalModule,
   stockModule,
 } from '../features/stock/index.js';
-import { RESTOCK_AREA, restockAdminModule, restockInternalModule, restockModule } from '../features/restock/index.js';
-import { QUARANTINE_AREA, quarantineAdminModule, quarantineModule } from '../features/quarantine/index.js';
-import { COLDCHAIN_AREA, IOT_TAG, coldchainAdminModule, coldchainModule, iotColdchainModule } from '../features/coldchain/index.js';
+import {
+  RESTOCK_AREA,
+  restockAdminModule,
+  restockInternalModule,
+  restockModule,
+} from '../features/restock/index.js';
+import {
+  QUARANTINE_AREA,
+  quarantineAdminModule,
+  quarantineModule,
+} from '../features/quarantine/index.js';
+import {
+  COLDCHAIN_AREA,
+  IOT_TAG,
+  coldchainAdminModule,
+  coldchainModule,
+  iotColdchainModule,
+} from '../features/coldchain/index.js';
 import { RETURNS_AREA, returnsAdminModule, returnsModule } from '../features/returns/index.js';
-import { TRANSFERS_AREA, transfersAdminModule, transfersModule } from '../features/transfers/index.js';
-import { CONSIGNMENT_AREA, consignmentAdminModule, consignmentInternalModule, consignmentModule } from '../features/consignment/index.js';
-import { VALUATION_AREA, valuationAdminModule, valuationModule } from '../features/valuation/index.js';
+import {
+  TRANSFERS_AREA,
+  transfersAdminModule,
+  transfersModule,
+} from '../features/transfers/index.js';
+import {
+  CONSIGNMENT_AREA,
+  consignmentAdminModule,
+  consignmentInternalModule,
+  consignmentModule,
+} from '../features/consignment/index.js';
+import {
+  VALUATION_AREA,
+  valuationAdminModule,
+  valuationModule,
+} from '../features/valuation/index.js';
 import {
   EXCEPTIONS_AREA,
   FLOOR_AREA,
@@ -106,8 +145,20 @@ import {
   floorSetupModule,
 } from '../features/floor/index.js';
 import { COUNTS_AREA, countsAdminModule, countsModule } from '../features/counts/index.js';
-import { ALERTS_AREA, DASHBOARD_AREA, dashboardAdminModule, dashboardModule } from '../features/dashboard/index.js';
-import { VENDOR_DAMAGE_AREA, VENDOR_STOCK_TAG, vendorDamageAdminModule, vendorDamageModule, vendorStockInternalModule, vendorStockModule } from '../features/vendorstock/index.js';
+import {
+  ALERTS_AREA,
+  DASHBOARD_AREA,
+  dashboardAdminModule,
+  dashboardModule,
+} from '../features/dashboard/index.js';
+import {
+  VENDOR_DAMAGE_AREA,
+  VENDOR_STOCK_TAG,
+  vendorDamageAdminModule,
+  vendorDamageModule,
+  vendorStockInternalModule,
+  vendorStockModule,
+} from '../features/vendorstock/index.js';
 import { wmsTag } from '../docs/shared.js';
 
 /**
@@ -189,6 +240,7 @@ export const features: readonly ServiceModule[] = [
   teamWorkAdminModule,
   accountingModule,
   accountingAdminModule,
+  accountingInternalModule,
   dashboardModule,
   dashboardAdminModule,
   vendorStockModule,
@@ -214,7 +266,10 @@ export const createDocsOptions = (config: WarehouseConfig): DocsOptions => ({
       description: 'Districts and PIN codes each warehouse serves, by priority (W2.04).',
     },
     { name: ADMIN_STORAGE_TAG, description: 'Zones, racks and bins with capacity (W2.05).' },
-    { name: ADMIN_STRATEGY_TAG, description: 'D-74 W8 put-away strategy of a warehouse (02.98–02.102).' },
+    {
+      name: ADMIN_STRATEGY_TAG,
+      description: 'D-74 W8 put-away strategy of a warehouse (02.98–02.102).',
+    },
     {
       name: ADMIN_TEAM_TAG,
       description: 'Invite-only warehouse staff, work areas, documents (W2.06).',
@@ -225,7 +280,8 @@ export const createDocsOptions = (config: WarehouseConfig): DocsOptions => ({
     },
     {
       name: ADMIN_RULES_TAG,
-      description: 'Storage compatibility rules (W2.08), enforced by the D-74 bin validator (put-away, replenishment, bin transfer, stock moves).',
+      description:
+        'Storage compatibility rules (W2.08), enforced by the D-74 bin validator (put-away, replenishment, bin transfer, stock moves).',
     },
     { name: ADMIN_CALENDAR_TAG, description: 'Working hours, shifts, holidays, cut-offs (W2.09).' },
     {
@@ -281,7 +337,8 @@ export const createDocsOptions = (config: WarehouseConfig): DocsOptions => ({
       },
       {
         name: wmsTag(aud, MOVES_AREA),
-        description: 'D-74 W8: replenishment (RP-, min-max; auto-raised for PICK_FACE bins) and bin-to-bin transfers (BT-) of released stock.',
+        description:
+          'D-74 W8: replenishment (RP-, min-max; auto-raised for PICK_FACE bins) and bin-to-bin transfers (BT-) of released stock.',
       },
       {
         name: wmsTag(aud, DASHBOARD_AREA),
@@ -290,11 +347,13 @@ export const createDocsOptions = (config: WarehouseConfig): DocsOptions => ({
       },
       {
         name: wmsTag(aud, ALERTS_AREA),
-        description: 'D-74 W1 01.09: alerts raised / auto-resolved by the 5-minute sweep (stock, expiry, delays, exceptions, gate blocks, counts); acknowledge, tab counts, CSV.',
+        description:
+          'D-74 W1 01.09: alerts raised / auto-resolved by the 5-minute sweep (stock, expiry, delays, exceptions, gate blocks, counts); acknowledge, tab counts, CSV.',
       },
       {
         name: wmsTag(aud, ACCOUNTING_AREA),
-        description: 'D-78 D5: supplier invoice per posted GRN (N46 capture, matched to GRN units and PO rates), ledger + detail (N44, N45), finance verify / approve & post / reject (N47–N49).',
+        description:
+          'D-78 D5: supplier invoice per posted GRN (N46 capture, matched to GRN units and PO rates), ledger + detail (N44, N45), finance verify / approve & post / reject (N47–N49).',
       },
       {
         name: wmsTag(aud, TEAM_WORK_AREA),
@@ -308,7 +367,8 @@ export const createDocsOptions = (config: WarehouseConfig): DocsOptions => ({
       },
       {
         name: wmsTag(aud, STORAGE_FLOOR_AREA),
-        description: 'D-74 W8: storage grid, bin details / history / capacity (computed from stock), capacity edit and bin exceptions.',
+        description:
+          'D-74 W8: storage grid, bin details / history / capacity (computed from stock), capacity edit and bin exceptions.',
       },
     ]),
     {

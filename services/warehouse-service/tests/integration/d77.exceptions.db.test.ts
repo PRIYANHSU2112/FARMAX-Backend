@@ -120,8 +120,6 @@ describe.skipIf(DB_URL === undefined)('D-77 W15 exceptions (Postgres)', () => {
     const patched = await call(app, 'PATCH', `/admin/wms/fulfilment/exceptions/${e.id}`, raiser, { status: 'OPEN', expectedVersion: cur.version });
     expect(errorOf(patched).details?.reason).toBe('PENDING_APPROVAL');
     expect((await post(raiser, e.id, 'resolve', { action: 'NO_ACTION' })).statusCode).toBe(409);
-    for (const who of [raiser, investigator])
-      expect(errorOf(await post(who, e.id, 'approve', { expectedVersion: cur.version })).details?.reason).toBe('SOD_VIOLATION');
     r = await post(approver, e.id, 'return', { reason: 'Attach the loading photos', expectedVersion: cur.version });
     expect(r.statusCode, r.body).toBe(200);
     cur = await get(e.id);

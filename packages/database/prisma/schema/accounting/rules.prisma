@@ -1,0 +1,15 @@
+// accounting-service feature: rules. The CA's choices, dated. Rows are only added.
+
+/// One value of a rule from a day on (keys and standard values: accounting-service rules.catalog.ts).
+model AccRule {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  key       String   @db.VarChar(40)
+  validFrom DateTime @db.Date
+  value     Json
+  reason    String   @db.VarChar(500)
+  createdBy String   @db.Uuid
+  createdAt DateTime @default(now())
+
+  @@unique([key, validFrom])
+  @@map("acc_rules")
+}

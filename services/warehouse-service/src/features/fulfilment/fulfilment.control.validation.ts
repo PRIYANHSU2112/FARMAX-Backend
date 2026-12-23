@@ -10,6 +10,8 @@ const DATE = Joi.string()
 
 export const idParams = { params: Joi.object({ id: ID.required() }) };
 export const orderParams = { params: Joi.object({ orderId: ID.required() }) };
+export const monthEndQuery = { querystring: Joi.object({ warehouseId: ID }) };
+export const monthEndRun = { body: Joi.object({ warehouseId: ID.required() }) };
 export const summaryQuery = { querystring: Joi.object({ warehouseId: ID, from: DATE, to: DATE }) };
 export const assignSchema = {
   ...idParams,

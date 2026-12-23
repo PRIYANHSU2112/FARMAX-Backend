@@ -1,5 +1,10 @@
 import { isSuperAdmin } from '@farmx/common/auth';
-import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@farmx/common/errors';
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from '@farmx/common/errors';
 import { isUniqueViolation } from '@farmx/database';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
@@ -7,6 +12,7 @@ import type { Cradle } from '@fastify/awilix';
 import type { Caller } from '../../middleware/guards.js';
 import { type Paging, decodeCursor, encodeCursor, toPageResult } from '../../middleware/paging.js';
 import type { OwnershipRuleRow, TitleEventRow } from './consignment.repository.js';
+import { deliveredShares } from './consignment.titles.js';
 
 const conflict = (reason: string, message: string, details: Record<string, unknown> = {}) =>
   new ConflictError(message, { details: { reason, ...details } });
@@ -61,7 +67,13 @@ export class ConsignmentService {
   constructor(
     private readonly deps: Pick<
       Cradle,
-      'consignmentRepository' | 'stockRepository' | 'stockService' | 'stockVendors' | 'fulfilmentRepository' | 'auditService' | 'runInTransaction'
+      | 'consignmentRepository'
+      | 'stockRepository'
+      | 'stockService'
+      | 'stockVendors'
+      | 'fulfilmentRepository'
+      | 'auditService'
+      | 'runInTransaction'
     >,
   ) {}
 
@@ -94,7 +106,9 @@ export class ConsignmentService {
     ]);
     const issues = [
       ...(vendor === null ? [{ path: 'body.vendorId', message: 'unknown vendor' }] : []),
-      ...(known.some((v) => v.variantId === input.variantId) ? [] : [{ path: 'body.variantId', message: 'unknown SKU' }]),
+      ...(known.some((v) => v.variantId === input.variantId)
+        ? []
+        : [{ path: 'body.variantId', message: 'unknown SKU' }]),
     ];
     if (issues.length > 0) throw new ValidationError(issues);
     try {
@@ -116,67 +130,113 @@ export class ConsignmentService {
       return await this.rule(id);
     } catch (err) {
       if (isUniqueViolation(err))
-        throw conflict('DRAFT_EXISTS', 'This vendor and SKU already have a draft or pending rule; finish or reject it first');
+        throw conflict(
+          'DRAFT_EXISTS',
+          'This vendor and SKU already have a draft or pending rule; finish or reject it first',
+        );
       throw err;
     }
   }
 
-  async updateRule(caller: Caller, id: string, input: Partial<OwnershipRuleInput> & { expectedVersion: number }) {
+  async updateRule(
+    caller: Caller,
+    id: string,
+    input: Partial<OwnershipRuleInput> & { expectedVersion: number },
+  ) {
     this.requireMaker(caller);
-    await this.step(caller, id, input.expectedVersion, ['DRAFT'], 'ownership_rule.updated', null, async (tx) => {
-      await this.repo.updateRule(tx, id, {
-        ...(input.model === undefined ? {} : { model: input.model }),
-        ...(input.titleTrigger === undefined ? {} : { titleTrigger: input.titleTrigger }),
-        ...(input.returnWindowDays === undefined ? {} : { returnWindowDays: input.returnWindowDays }),
-        ...(input.note === undefined ? {} : { note: input.note }),
-      });
-    });
+    await this.step(
+      caller,
+      id,
+      input.expectedVersion,
+      ['DRAFT'],
+      'ownership_rule.updated',
+      null,
+      async (tx) => {
+        await this.repo.updateRule(tx, id, {
+          ...(input.model === undefined ? {} : { model: input.model }),
+          ...(input.titleTrigger === undefined ? {} : { titleTrigger: input.titleTrigger }),
+          ...(input.returnWindowDays === undefined
+            ? {}
+            : { returnWindowDays: input.returnWindowDays }),
+          ...(input.note === undefined ? {} : { note: input.note }),
+        });
+      },
+    );
     return this.rule(id);
   }
 
   async submitRule(caller: Caller, id: string, expectedVersion: number) {
     this.requireMaker(caller);
-    await this.step(caller, id, expectedVersion, ['DRAFT'], 'ownership_rule.submitted', null, (tx) =>
-      this.repo.updateRule(tx, id, { status: 'PENDING_APPROVAL', submittedAt: new Date() }),
+    await this.step(
+      caller,
+      id,
+      expectedVersion,
+      ['DRAFT'],
+      'ownership_rule.submitted',
+      null,
+      (tx) => this.repo.updateRule(tx, id, { status: 'PENDING_APPROVAL', submittedAt: new Date() }),
     );
     return this.rule(id);
   }
 
   /** Checker ≠ maker; the ACTIVE version is superseded and the model mirrored, all in one tx. */
-  async approveRule(caller: Caller, id: string, input: { expectedVersion: number; note?: string | null }) {
+  async approveRule(
+    caller: Caller,
+    id: string,
+    input: { expectedVersion: number; note?: string | null },
+  ) {
     this.requireChecker(caller);
-    await this.step(caller, id, input.expectedVersion, ['PENDING_APPROVAL'], 'ownership_rule.approved', null, async (tx, r) => {
-      if (r.makerId === caller.userId && !isSuperAdmin(caller))
-        throw new ForbiddenError('Another person must approve the rule you drafted (segregation of duties)');
-      const now = new Date();
-      const current = await this.repo.lockActiveRule(tx, r.vendorId, r.variantId);
-      if (current !== null) {
-        await this.repo.updateRule(tx, current.id, { status: 'SUPERSEDED', supersededAt: now });
-        await this.audit(tx, caller, 'ownership_rule.superseded', current.id, current, { by: r.ruleNo });
-      }
-      await this.repo.updateRule(tx, id, {
-        status: 'ACTIVE',
-        effectiveFrom: now,
-        decidedBy: caller.userId,
-        decidedAt: now,
-        decisionNote: input.note ?? null,
-      });
-      await this.repo.mirrorModel(tx, r.vendorId, r.variantId, r.model);
-      // D-79: the vendor may supply a new SKU now → product-service supply projection.
-      await this.deps.stockVendors.emitSupply(tx, r.vendorId);
-    });
+    await this.step(
+      caller,
+      id,
+      input.expectedVersion,
+      ['PENDING_APPROVAL'],
+      'ownership_rule.approved',
+      null,
+      async (tx, r) => {
+        if (r.makerId === caller.userId && !isSuperAdmin(caller))
+          throw new ForbiddenError(
+            'Another person must approve the rule you drafted (segregation of duties)',
+          );
+        const now = new Date();
+        const current = await this.repo.lockActiveRule(tx, r.vendorId, r.variantId);
+        if (current !== null) {
+          await this.repo.updateRule(tx, current.id, { status: 'SUPERSEDED', supersededAt: now });
+          await this.audit(tx, caller, 'ownership_rule.superseded', current.id, current, {
+            by: r.ruleNo,
+          });
+        }
+        await this.repo.updateRule(tx, id, {
+          status: 'ACTIVE',
+          effectiveFrom: now,
+          decidedBy: caller.userId,
+          decidedAt: now,
+          decisionNote: input.note ?? null,
+        });
+        await this.repo.mirrorModel(tx, r.vendorId, r.variantId, r.model);
+        // D-79: the vendor may supply a new SKU now → product-service supply projection.
+        await this.deps.stockVendors.emitSupply(tx, r.vendorId);
+      },
+    );
     return this.rule(id);
   }
 
   async rejectRule(caller: Caller, id: string, input: { expectedVersion: number; reason: string }) {
     this.requireChecker(caller);
-    await this.step(caller, id, input.expectedVersion, ['DRAFT', 'PENDING_APPROVAL'], 'ownership_rule.rejected', input.reason, (tx) =>
-      this.repo.updateRule(tx, id, {
-        status: 'REJECTED',
-        decidedBy: caller.userId,
-        decidedAt: new Date(),
-        decisionNote: input.reason,
-      }),
+    await this.step(
+      caller,
+      id,
+      input.expectedVersion,
+      ['DRAFT', 'PENDING_APPROVAL'],
+      'ownership_rule.rejected',
+      input.reason,
+      (tx) =>
+        this.repo.updateRule(tx, id, {
+          status: 'REJECTED',
+          decidedBy: caller.userId,
+          decidedAt: new Date(),
+          decisionNote: input.reason,
+        }),
     );
     return this.rule(id);
   }
@@ -185,7 +245,14 @@ export class ConsignmentService {
 
   async titleEvents(
     caller: Caller,
-    f: { vendorId?: string; kind?: string; warehouseId?: string; from?: string; to?: string; reviewed?: boolean },
+    f: {
+      vendorId?: string;
+      kind?: string;
+      warehouseId?: string;
+      from?: string;
+      to?: string;
+      reviewed?: boolean;
+    },
     p: Paging,
   ) {
     if (f.warehouseId !== undefined) caller.access.require('inventory.view', f.warehouseId);
@@ -197,7 +264,10 @@ export class ConsignmentService {
         warehouseId: f.warehouseId,
         reviewed: f.reviewed,
         from: f.from === undefined ? undefined : new Date(`${f.from}T00:00:00+05:30`),
-        to: f.to === undefined ? undefined : new Date(new Date(`${f.to}T00:00:00+05:30`).getTime() + 86_400_000),
+        to:
+          f.to === undefined
+            ? undefined
+            : new Date(new Date(`${f.to}T00:00:00+05:30`).getTime() + 86_400_000),
       },
       p.limit,
       afterOf(p.cursor),
@@ -210,7 +280,10 @@ export class ConsignmentService {
   async timeline(caller: Caller, f: { shipmentId?: string; batchId?: string }) {
     const all = await this.repo.titlesOf(f);
     // A batch can sit in several warehouses: show only the events of warehouses the caller sees.
-    const events = f.shipmentId !== undefined ? all : all.filter((e) => caller.access.can('inventory.view', e.warehouseId));
+    const events =
+      f.shipmentId !== undefined
+        ? all
+        : all.filter((e) => caller.access.can('inventory.view', e.warehouseId));
     const steps: { step: string; at: Date | null; ref: string | null; qty: number | null }[] = [];
     if (f.shipmentId !== undefined) {
       const s = await this.deps.fulfilmentRepository.shipment(f.shipmentId);
@@ -226,24 +299,53 @@ export class ConsignmentService {
       ] as const)
         if (at !== null) steps.push({ step, at, ref: s.shipmentNo, qty: null });
     }
-    for (const e of events) steps.push({ step: `TITLE_${e.kind}`, at: e.occurredAt, ref: e.refNo, qty: e.qty });
+    for (const e of events)
+      steps.push({ step: `TITLE_${e.kind}`, at: e.occurredAt, ref: e.refNo, qty: e.qty });
     steps.sort((a, b) => (a.at?.getTime() ?? 0) - (b.at?.getTime() ?? 0));
-    return { shipmentId: f.shipmentId ?? null, batchId: f.batchId ?? null, steps, events: events.map(titleView) };
+    return {
+      shipmentId: f.shipmentId ?? null,
+      batchId: f.batchId ?? null,
+      steps,
+      events: events.map(titleView),
+    };
   }
 
   /** vendor-service read (internal route): the raw event + SKU facts, money as integer paise strings. */
   async internalTitle(id: string) {
     const t = await this.repo.titleEvent(id);
     if (t === null) throw new NotFoundError('Title event');
-    const v = await this.repo.variantFacts(t.variantId);
+    const [v, delivered] = await Promise.all([
+      this.repo.variantFacts(t.variantId),
+      this.deliveredOf(t),
+    ]);
     return {
       ...t,
+      delivered,
       unitPricePaise: t.unitPricePaise?.toString() ?? null,
       listPricePaise: t.listPricePaise?.toString() ?? null,
       sku: v?.sku ?? null,
       productName: v?.name ?? null,
       gstRate: v?.gstRate ?? null,
     };
+  }
+
+  /**
+   * D-84: units of a title that passed before delivery and have reached the buyer since (null = none
+   * yet). vendor-service pays only these.
+   */
+  private async deliveredOf(t: TitleEventRow): Promise<{ qty: number; at: Date } | null> {
+    if (
+      t.kind !== 'TRANSFER' ||
+      t.shipmentId === null ||
+      !['RESERVATION', 'DISPATCH'].includes(t.titleTrigger ?? '')
+    )
+      return null;
+    const at = await this.repo.deliveredAt(t.shipmentId);
+    if (at === null) return null;
+    const qty =
+      deliveredShares(await this.repo.titleAllocations(undefined, t.shipmentId)).get(t.sourceId) ??
+      0;
+    return { qty: Math.min(qty, t.qty), at };
   }
 
   /** vendor-service read: vendor name / GSTIN for statements. */
@@ -266,27 +368,51 @@ export class ConsignmentService {
 
   async ownershipReview(caller: Caller, input: { warehouseId?: string; remarks: string }) {
     if (input.warehouseId === undefined) {
-      if (!caller.access.isGlobal('vendors.manage')) throw new ForbiddenError('A network-wide review needs GLOBAL vendors.manage');
+      if (!caller.access.isGlobal('vendors.manage'))
+        throw new ForbiddenError('A network-wide review needs GLOBAL vendors.manage');
     } else caller.access.require('vendors.manage', input.warehouseId);
-    return this.repo.addOwnershipReview({ warehouseId: input.warehouseId ?? null, remarks: input.remarks, reviewedBy: caller.userId });
+    return this.repo.addOwnershipReview({
+      warehouseId: input.warehouseId ?? null,
+      remarks: input.remarks,
+      reviewedBy: caller.userId,
+    });
   }
 
   /** D-79 P7 vendor portal / storage charges: SOR lots of every warehouse (the caller is checked by the route). */
-  sorLots(f: { vendorId?: string; warehouseId?: string; dueWithinDays: number }, limit: number, after: [string, string, string, string] | null) {
+  sorLots(
+    f: { vendorId?: string; warehouseId?: string; dueWithinDays: number },
+    limit: number,
+    after: [string, string, string, string] | null,
+  ) {
     return this.repo.sorDue('ALL', f, limit, after);
   }
 
   /** D-79 P8 day-180 lots for vendor-service: the lots with the return drafted by the daily job. */
-  async sorLotsWithReturns(f: { vendorId?: string; warehouseId?: string; dueWithinDays: number }, limit: number, after: [string, string, string, string] | null) {
+  async sorLotsWithReturns(
+    f: { vendorId?: string; warehouseId?: string; dueWithinDays: number },
+    limit: number,
+    after: [string, string, string, string] | null,
+  ) {
     const rows = await this.repo.sorDue('ALL', f, limit, after);
     const flags = await this.repo.flags(rows.slice(0, limit));
     return rows.map((r) => ({
       ...r,
-      rtvId: flags.find((x) => x.kind === 'RTV' && x.warehouseId === r.warehouseId && x.batchId === r.batchId && x.vendorId === r.vendorId)?.rtvId ?? null,
+      rtvId:
+        flags.find(
+          (x) =>
+            x.kind === 'RTV' &&
+            x.warehouseId === r.warehouseId &&
+            x.batchId === r.batchId &&
+            x.vendorId === r.vendorId,
+        )?.rtvId ?? null,
     }));
   }
 
-  async sorDue(caller: Caller, f: { vendorId?: string; warehouseId?: string; dueWithin?: number }, p: Paging) {
+  async sorDue(
+    caller: Caller,
+    f: { vendorId?: string; warehouseId?: string; dueWithin?: number },
+    p: Paging,
+  ) {
     if (f.warehouseId !== undefined) caller.access.require('inventory.view', f.warehouseId);
     const c = decodeCursor(p.cursor) as [string, string, string, string] | null;
     const rows = await this.repo.sorDue(
@@ -301,7 +427,10 @@ export class ConsignmentService {
     const last = page.at(-1);
     return {
       items: page.map((r) => {
-        const mine = flags.filter((x) => x.warehouseId === r.warehouseId && x.batchId === r.batchId && x.vendorId === r.vendorId);
+        const mine = flags.filter(
+          (x) =>
+            x.warehouseId === r.warehouseId && x.batchId === r.batchId && x.vendorId === r.vendorId,
+        );
         const daysLeft = Math.round((r.dueOn.getTime() - today) / 86_400_000);
         return {
           ...r,
@@ -313,7 +442,12 @@ export class ConsignmentService {
       }),
       nextCursor:
         rows.length > p.limit && last !== undefined
-          ? encodeCursor([last.dueOn.toISOString().slice(0, 10), last.batchId, last.vendorId, last.warehouseId])
+          ? encodeCursor([
+              last.dueOn.toISOString().slice(0, 10),
+              last.batchId,
+              last.vendorId,
+              last.warehouseId,
+            ])
           : null,
       limit: p.limit,
     };
@@ -326,7 +460,9 @@ export class ConsignmentService {
 
   private requireChecker(caller: Caller) {
     if (!caller.access.isGlobal('vendors.approve'))
-      throw new ForbiddenError('Ownership rule decisions need the GLOBAL vendors.approve permission');
+      throw new ForbiddenError(
+        'Ownership rule decisions need the GLOBAL vendors.approve permission',
+      );
   }
 
   private async step(
@@ -342,14 +478,24 @@ export class ConsignmentService {
       const r = await this.repo.lockRule(tx, id);
       if (r === null) throw new NotFoundError('Ownership rule');
       if (r.version !== expectedVersion)
-        throw conflict('VERSION_CONFLICT', 'The rule changed; reload it', { currentVersion: r.version });
+        throw conflict('VERSION_CONFLICT', 'The rule changed; reload it', {
+          currentVersion: r.version,
+        });
       if (!from.includes(r.status)) throw conflict('INVALID_STATE', `The rule is ${r.status}`);
       await fn(tx, r);
       await this.audit(tx, caller, action, id, { status: r.status }, null, reason);
     });
   }
 
-  private audit(tx: Tx, caller: Caller, action: string, id: string, before: unknown, after: unknown, reason: string | null = null) {
+  private audit(
+    tx: Tx,
+    caller: Caller,
+    action: string,
+    id: string,
+    before: unknown,
+    after: unknown,
+    reason: string | null = null,
+  ) {
     return this.deps.auditService.record(tx, actorOf(caller), {
       action,
       targetType: 'ownership_rule',

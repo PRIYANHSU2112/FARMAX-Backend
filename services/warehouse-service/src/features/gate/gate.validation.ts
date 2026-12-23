@@ -1,3 +1,4 @@
+import { INWARD_EWAY_NO, INWARD_EWAY_NO_TEXT } from '@farmx/common/gst';
 import Joi from 'joi';
 
 import { ID, REASON, RES_CODE, VERSION } from '../../middleware/http.js';
@@ -10,6 +11,16 @@ const DATE = Joi.string()
   .pattern(/^\d{4}-\d{2}-\d{2}$/)
   .messages({ 'string.pattern.base': 'must be a date YYYY-MM-DD' });
 const ISO = Joi.string().isoDate();
+/** Printed in groups of four, so spaces are dropped. */
+const INWARD_EWAY = Joi.string()
+  .replace(/\s+/g, '')
+  .pattern(INWARD_EWAY_NO)
+  .messages({ 'string.pattern.base': INWARD_EWAY_NO_TEXT });
+const DOC_REF = Joi.string()
+  .trim()
+  .max(60)
+  .allow(null, '')
+  .when('docType', { is: 'EWAY_BILL', then: INWARD_EWAY });
 const REG = Joi.string()
   .trim()
   .min(4)
@@ -149,7 +160,7 @@ const DOCS = Joi.array()
     Joi.object({
       docType: DOC_TYPE.required(),
       receipt: RECEIPT.allow(null),
-      refNo: Joi.string().trim().max(60).allow(null, ''),
+      refNo: DOC_REF,
       validUntil: DATE.allow(null),
       note: NOTE,
     }),
@@ -223,7 +234,7 @@ export const attachDocSchema = {
   body: Joi.object({
     docType: DOC_TYPE.required(),
     receipt: RECEIPT.allow(null),
-    refNo: Joi.string().trim().max(60).allow(null, ''),
+    refNo: DOC_REF,
     validUntil: DATE.allow(null),
     note: NOTE,
   }).or('receipt', 'refNo'),
@@ -327,7 +338,7 @@ export const approveSchema = {
     remarks: NOTE,
     driverVerified: Joi.boolean(),
     ewayBill: Joi.object({
-      refNo: Joi.string().trim().min(4).max(60).required(),
+      refNo: INWARD_EWAY.required(),
       validUntil: DATE.required(),
     }).allow(null),
   }),
@@ -439,7 +450,12 @@ export const holdSchema = {
       .allow(null),
   }),
 };
-export const OVERRIDE_REASONS = ['SENSOR_UNAVAILABLE', 'SCALE_ERROR', 'CORRECTION', 'OTHER'] as const;
+export const OVERRIDE_REASONS = [
+  'SENSOR_UNAVAILABLE',
+  'SCALE_ERROR',
+  'CORRECTION',
+  'OTHER',
+] as const;
 export const resolveSchema = {
   ...idParam,
   body: Joi.object({
@@ -494,15 +510,26 @@ export const bookSchema = {
     unloadMinutes: Joi.number().integer().min(5).max(720).allow(null),
     storageClass: Joi.string().valid('AMB', 'AMB_CTL', 'CC_REF', 'CC_FRZ', 'HAZ').allow(null),
     priority: Joi.string().valid('HIGH', 'NORMAL', 'LOW').allow(null),
-  }).custom((v: { restockRequestId?: string | null; asnId?: string | null; inboundShipmentId?: string | null }, h) =>
-    (v.restockRequestId ?? v.asnId ?? v.inboundShipmentId ?? null) === null
-      ? h.message({ custom: 'link a PO (restockRequestId), an ASN or a shipment' })
-      : v,
+  }).custom(
+    (
+      v: {
+        restockRequestId?: string | null;
+        asnId?: string | null;
+        inboundShipmentId?: string | null;
+      },
+      h,
+    ) =>
+      (v.restockRequestId ?? v.asnId ?? v.inboundShipmentId ?? null) === null
+        ? h.message({ custom: 'link a PO (restockRequestId), an ASN or a shipment' })
+        : v,
   ),
 };
 export const apptQuery = { ...idParam, querystring: Joi.object(wh) };
 export const apptListQuery = {
-  querystring: Joi.object({ ...wh, date: DATE, from: DATE, to: DATE, ...PAGED }).oxor('date', 'from'),
+  querystring: Joi.object({ ...wh, date: DATE, from: DATE, to: DATE, ...PAGED }).oxor(
+    'date',
+    'from',
+  ),
 };
 export const rescheduleSchema = {
   ...idParam,

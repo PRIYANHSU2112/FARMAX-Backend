@@ -51,6 +51,7 @@ export class VendorReturns {
       | 'config'
       | 'fulfilmentExceptions'
       | 'ewayBills'
+      | 'approvalsService'
     >,
   ) {}
 
@@ -167,8 +168,14 @@ export class VendorReturns {
   async approve(caller: Caller, id: string, input: { expectedVersion: number; note?: string | null }) {
     if (!caller.access.isGlobal(APPROVE)) throw new ForbiddenError(`Needs a debit-note approver (${APPROVE})`);
     await this.step(caller, id, input.expectedVersion, ['DRAFT'], null, async (tx, r) => {
-      if (r.createdBy === caller.userId && !isSuperAdmin(caller))
-        throw new ForbiddenError('The maker of the return cannot approve it', { details: { reason: 'SOD_VIOLATION' } });
+      // Level 2: a second person only from DEBIT_NOTE tier 2 up (the RTV raises a debit note).
+      const { tier } = await this.deps.approvalsService.evaluate(
+        'DEBIT_NOTE',
+        { units: r.lines.reduce((s, l) => s + l.qty, 0), pct: null, value: Number(r.valuePaise) / 100 },
+        tx,
+      );
+      if (tier >= 2 && r.createdBy === caller.userId && !isSuperAdmin(caller))
+        throw new ForbiddenError('The maker of the return cannot approve one of this size', { details: { reason: 'SOD_VIOLATION' } });
       const perSku = new Map<string, { qty: number; paise: bigint }>();
       for (const l of r.lines) {
         const x = perSku.get(l.variantId) ?? { qty: 0, paise: l.unitCostPaise };

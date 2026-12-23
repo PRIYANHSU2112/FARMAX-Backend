@@ -2,6 +2,7 @@ import { defineModule } from '@farmx/common/server';
 import { asClass } from 'awilix';
 
 import { AccountingRepository } from './accounting.repository.js';
+import { accountingInternalRoutes } from './accounting.internal.routes.js';
 import { accountingRoutes } from './accounting.routes.js';
 import { AccountingService } from './accounting.service.js';
 
@@ -30,4 +31,11 @@ export const accountingAdminModule = defineModule({
   name: 'accounting-admin',
   prefix: '/admin/wms',
   routes: accountingRoutes('admin'),
+});
+
+/** D-84 accounting-service: feeds and the month-end list (service token). */
+export const accountingInternalModule = defineModule({
+  name: 'accounting-internal',
+  prefix: '/internal/wms/accounting',
+  routes: accountingInternalRoutes,
 });

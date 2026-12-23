@@ -1,5 +1,6 @@
 import { approvalSlaDocs } from '@farmx/common/metrics';
 import { type StatsRange, statsQuery } from '@farmx/common/stats';
+import { type FeedQuery, feedPage, feedPosition, feedQuery } from '@farmx/common/feeds';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { RouteDocs } from '@farmx/common/server';
@@ -217,6 +218,19 @@ export const refundsAdminRoutes: FastifyPluginAsync = async (app) => {
 export const refundsInternalRoutes: FastifyPluginAsync = async (app) => {
   const guard = internalGuard(app);
   if (guard === null) return;
+  // D-84 accounting-service: refunds that reached the buyer, in change order.
+  app.get<{ Querystring: FeedQuery }>(
+    '/accounting',
+    { schema: { hide: true, querystring: feedQuery }, onRequest: [guard] },
+    async (req) =>
+      ok(
+        feedPage(
+          await req.diScope
+            .resolve('refundsRepository')
+            .processed(feedPosition(req.query.after), req.query.limit),
+        ),
+      ),
+  );
   app.post<{ Params: IdParams; Body: { reason: string } }>(
     '/:id/close',
     {

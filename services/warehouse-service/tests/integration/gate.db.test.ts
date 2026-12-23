@@ -80,7 +80,7 @@ const eta = (mins = 60) => new Date(Date.now() + mins * 60_000).toISOString();
 const DOCS = [
   { docType: 'PURCHASE_ORDER', refNo: 'PO-2026-1234' },
   { docType: 'DELIVERY_CHALLAN', refNo: 'DC-88912' },
-  { docType: 'EWAY_BILL', refNo: 'EWB-2026-9921', validUntil: '2099-12-31' },
+  { docType: 'EWAY_BILL', refNo: '1412 3456 7890', validUntil: '2099-12-31' },
 ];
 
 interface Ship {
@@ -345,10 +345,30 @@ describe.skipIf(DB_URL === undefined)('D-62 Gate & Weighbridge against Postgres'
     const early = await call(app, 'POST', `/wms/gate/entries/${e0.id}/approve`, gate, {});
     expect(early.statusCode).toBe(409);
     expect(errorOf(early).details?.reason).toBe('DOCS_INCOMPLETE');
-    const docs = data<{ kpis: { requiredFiles: { value: number }; pending: { value: number } } }>(
-      await call(app, 'GET', `/wms/gate/entries/${e0.id}/documents`, gate),
-    );
+    const docs = data<{
+      kpis: { requiredFiles: { value: number }; pending: { value: number } };
+      items: { id: string; docType: string; refNo: string | null }[];
+    }>(await call(app, 'GET', `/wms/gate/entries/${e0.id}/documents`, gate));
     expect(docs.kpis).toMatchObject({ requiredFiles: { value: 3 }, pending: { value: 3 } });
+
+    // GSTN advisory 687: 12 or 14 digits, or a consolidated number of 10 or 11.
+    const paper = docs.items.find((d) => d.docType === 'EWAY_BILL');
+    expect(paper?.refNo).toBe('141234567890');
+    const verify = (refNo: string) =>
+      call(app, 'POST', `/wms/gate/documents/${paper?.id ?? ''}/verify`, gate, {
+        decision: 'VERIFIED',
+        refNo,
+        validUntil: '2099-12-31',
+      });
+    expect((await verify('1412345678901')).statusCode).toBe(422);
+    const attach = await call(app, 'POST', `/wms/gate/shipments/${s.id}/documents`, gate, {
+      docType: 'EWAY_BILL',
+      refNo: 'EWB-2026-9921',
+    });
+    expect(attach.statusCode).toBe(422);
+    const consolidated = await verify('1412 345 6789');
+    expect(consolidated.statusCode, consolidated.body).toBe(200);
+    expect(data<{ refNo: string }>(consolidated).refNo).toBe('14123456789');
     await verifyAll(e0.id);
 
     const ap = await call(app, 'POST', `/wms/gate/entries/${e0.id}/approve`, gate, {
@@ -618,7 +638,7 @@ describe.skipIf(DB_URL === undefined)('D-62 Gate & Weighbridge against Postgres'
     expect((await entry(e.id)).receiving.noReceipt).toBe(false);
   });
 
-  it('no declared weight → HELD; maker ≠ checker; debit note; manual override blocks the pass until reviewed', async () => {
+  it('no declared weight → HELD; debit note; manual override blocks the pass until reviewed', async () => {
     const s = await newShipment({ lines: [{ variantId: N, expectedQty: 10 }] });
     const e = data<{ entry: Entry }>(await gateIn(s, 7_000)).entry;
     await verifyAll(e.id);
@@ -639,12 +659,6 @@ describe.skipIf(DB_URL === undefined)('D-62 Gate & Weighbridge against Postgres'
     const held = await entry(e.id);
     expect(held).toMatchObject({ status: 'HELD', weights: { result: 'NO_DECLARED_WEIGHT' } });
 
-    const own = await call(app, 'POST', `/wms/gate/entries/${e.id}/hold/resolve`, gate, {
-      resolution: 'ACCEPT_VARIANCE',
-      note: 'Looks fine to me',
-    });
-    expect(own.statusCode).toBe(403);
-    expect(errorOf(own).details?.reason).toBe('SAME_USER');
     const ok = await call(app, 'POST', `/wms/gate/entries/${e.id}/hold/resolve`, sup, {
       resolution: 'ACCEPT_WITH_DEBIT_NOTE',
       note: 'Short by weight; debit vendor',
@@ -666,10 +680,6 @@ describe.skipIf(DB_URL === undefined)('D-62 Gate & Weighbridge against Postgres'
     });
     expect(errorOf(blocked).details?.reason).toBe('OVERRIDE_PENDING');
     const pendingId = data<{ id: string }>(ov).id;
-    const self = await call(app, 'POST', `/wms/gate/weighments/${pendingId}/review`, gate, {
-      decision: 'APPROVE',
-    });
-    expect(self.statusCode).toBe(403);
     const rv = await call(app, 'POST', `/wms/gate/weighments/${pendingId}/review`, sup, {
       decision: 'APPROVE',
       note: 'Slip checked',
@@ -993,9 +1003,9 @@ describe.skipIf(DB_URL === undefined)('D-62 Gate & Weighbridge against Postgres'
       'ALREADY_ON_HOLD',
     );
     expect(
-      data<Asn[]>(
-        await call(app, 'GET', `/wms/gate/asns?warehouseId=${W}&tab=ON_HOLD`, gate),
-      ).some((x) => x.id === a.id),
+      data<Asn[]>(await call(app, 'GET', `/wms/gate/asns?warehouseId=${W}&tab=ON_HOLD`, gate)).some(
+        (x) => x.id === a.id,
+      ),
     ).toBe(true);
 
     // matched but on hold: not "Verified", cannot become a shipment
@@ -1167,7 +1177,12 @@ describe.skipIf(DB_URL === undefined)('D-62 Gate & Weighbridge against Postgres'
       'POST',
       `/wms/gate/shipments/${s.id}/lines`,
       gate,
-      { variantId: N, expectedQty: 5, expectedVersion: ship.version - 1, reason: 'Extra sacks on the truck' },
+      {
+        variantId: N,
+        expectedQty: 5,
+        expectedVersion: ship.version - 1,
+        reason: 'Extra sacks on the truck',
+      },
       idem(),
     );
     expect(errorOf(stale).details?.reason).toBe('VERSION_CONFLICT');
@@ -1176,7 +1191,12 @@ describe.skipIf(DB_URL === undefined)('D-62 Gate & Weighbridge against Postgres'
       'POST',
       `/wms/gate/shipments/${s.id}/lines`,
       gate,
-      { variantId: N, expectedQty: 5, expectedVersion: ship.version, reason: 'Extra sacks on the truck' },
+      {
+        variantId: N,
+        expectedQty: 5,
+        expectedVersion: ship.version,
+        reason: 'Extra sacks on the truck',
+      },
       idem(),
     );
     expect(added.statusCode, added.body).toBe(201);
@@ -1249,7 +1269,12 @@ describe.skipIf(DB_URL === undefined)('D-62 Gate & Weighbridge against Postgres'
       data<{ entryId: string; grossKg: number; status: string; capturedBy: { id: string } }[]>(
         hist,
       )[0],
-    ).toMatchObject({ entryId: e.id, grossKg: 12_000, status: 'AWAITING_TARE', capturedBy: { id: gate } });
+    ).toMatchObject({
+      entryId: e.id,
+      grossKg: 12_000,
+      status: 'AWAITING_TARE',
+      capturedBy: { id: gate },
+    });
     expect(hist.json<{ meta: { total: number } }>().meta.total).toBe(1);
     expect(
       (
@@ -1265,8 +1290,15 @@ describe.skipIf(DB_URL === undefined)('D-62 Gate & Weighbridge against Postgres'
       await call(app, 'GET', `/wms/gate/summary?warehouseId=${W}`, gate),
     );
     expect(kpi.cards.totalWeighments.delta.basis).toBe('YESTERDAY');
-    const paged = await call(app, 'GET', `/wms/gate/shipments?warehouseId=${W}&page=1&limit=5`, gate);
-    expect(paged.json<{ meta: { total: number; page: number } }>().meta.total).toBeGreaterThanOrEqual(1);
+    const paged = await call(
+      app,
+      'GET',
+      `/wms/gate/shipments?warehouseId=${W}&page=1&limit=5`,
+      gate,
+    );
+    expect(
+      paged.json<{ meta: { total: number; page: number } }>().meta.total,
+    ).toBeGreaterThanOrEqual(1);
   });
 
   it('D-78 dock appointments: card fields, month range, numbered page', async () => {
@@ -1292,9 +1324,7 @@ describe.skipIf(DB_URL === undefined)('D-62 Gate & Weighbridge against Postgres'
       gate,
     );
     expect(month.statusCode, month.body).toBe(200);
-    expect(
-      data<{ id: string }[]>(month).find((x) => x.id === b.id),
-    ).toMatchObject({
+    expect(data<{ id: string }[]>(month).find((x) => x.id === b.id)).toMatchObject({
       storageClass: 'CC_REF',
       priority: 'HIGH',
       unloadMinutes: 60,

@@ -38,7 +38,11 @@ model VndTerm {
 /// One payable per warehouse title event (TRANSFER pays, REVERSAL takes back, LOSS pays).
 model VndPayable {
   id              String    @id @default(uuid(7)) @db.Uuid
-  titleEventId    String    @unique @db.Uuid
+  titleEventId    String    @db.Uuid
+  /// D-84: 0 = the title event's payable; 1, 2 … = units split off because they were not delivered yet
+  part            Int       @default(0)
+  /// D-84: what the title passed for (allocation / write-off …): the key of its quote and its journal.
+  sourceId        String?   @db.Uuid
   /// TRANSFER · REVERSAL · LOSS
   kind            String    @db.VarChar(10)
   vendorId        String    @db.Uuid
@@ -46,11 +50,12 @@ model VndPayable {
   variantId       String?   @db.Uuid
   batchId         String?   @db.Uuid
   orderId         String?   @db.Uuid
+  shipmentId      String?   @db.Uuid
   refNo           String?   @db.VarChar(40)
   /// REVERSAL: the title event it takes back
   reversesTitleId String?   @db.Uuid
   qty             Int       @default(0)
-  /// PENDING_PRICING · ACCRUED · ON_HOLD · IN_RUN · SETTLED
+  /// PENDING_PRICING · ACCRUED · ON_HOLD · IN_RUN · SETTLED · CLOSED (sale and its reversal, never paid)
   status          String    @default("PENDING_PRICING") @db.VarChar(16)
   prevStatus      String?   @db.VarChar(16)
   holdReason      String?   @db.VarChar(500)
@@ -66,6 +71,8 @@ model VndPayable {
   amountPaise     BigInt    @default(0)
   occurredAt      DateTime?
   accruedAt       DateTime?
+  /// D-84: when it may be paid (delivery, or a loss FarmX bears); null = goods not delivered yet, no run takes it
+  dueAt           DateTime?
   runId           String?   @db.Uuid
   attempts        Int       @default(0)
   lastError       String?   @db.VarChar(300)
@@ -73,7 +80,9 @@ model VndPayable {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
+  @@unique([titleEventId, part])
   @@index([vendorId, status, accruedAt, id])
+  @@index([shipmentId])
   /// D-79 tax-invoice check and vendor statements: sales of one vendor by date
   @@index([vendorId, occurredAt])
   /// D-79 P7 consignment view: settled units per batch
@@ -83,7 +92,30 @@ model VndPayable {
   @@index([status, createdAt])
   @@index([runId])
   @@index([createdAt(sort: Desc), id])
+  @@index([updatedAt, id])
   @@map("vendor_payables")
+}
+
+/// D-84: what a lot will cost, fixed when its shipment is ready to leave. The payable of its title
+/// uses it, so the purchase in the books and the vendor's payable are always the same amount.
+model VndQuote {
+  allocationId    String   @id @db.Uuid
+  vendorId        String   @db.Uuid
+  variantId       String   @db.Uuid
+  qty             Int
+  unitPricePaise  BigInt?
+  termId          String   @db.Uuid
+  basis           String   @db.VarChar(12)
+  unitPaise       BigInt?
+  grossPaise      BigInt
+  commissionPaise BigInt
+  gstPaise        BigInt
+  amountPaise     BigInt
+  gstBps          Int
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@map("vendor_quotes")
 }
 
 /// Money taken off a vendor's next run (vendor-borne write-off, storage, debit note, reversal …).

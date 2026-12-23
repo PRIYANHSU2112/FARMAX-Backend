@@ -75,8 +75,49 @@ export const gstinCheckChar = (first14: string): string => {
   return CHARS.charAt((36 - (sum % 36)) % 36);
 };
 
+/**
+ * E-way bill number a truck brings in: its own (EWB-01, 12 digits, 14 from 1 Jan 2027) or the
+ * consolidated one of a truck with several (EWB-02, 10 digits, 11 from 1 Jan 2027). GSTN advisory
+ * 687: the old numbers stay valid, so every length is accepted.
+ */
+export const INWARD_EWAY_NO = /^(\d{10,12}|\d{14})$/;
+export const INWARD_EWAY_NO_TEXT =
+  'must be the e-way bill number (12 or 14 digits) or the consolidated one (10 or 11 digits)';
+
 /** D-77: format, a GST state code and the checksum (warehouse GSTINs). */
 export const isValidGstin = (gstin: string): boolean =>
   GSTIN.test(gstin) &&
   GST_CODES.has(gstin.slice(0, 2)) &&
   gstinCheckChar(gstin.slice(0, 14)) === gstin.charAt(14);
+
+/** GST unit codes (UQC) for goods sold by the pack, weight or volume, as GSTR-1 table 12 wants them. */
+export const UQC_CODES = [
+  'BAG',
+  'BDL',
+  'BOU',
+  'BOX',
+  'BTL',
+  'BUN',
+  'CAN',
+  'CTN',
+  'DOZ',
+  'DRM',
+  'GMS',
+  'KGS',
+  'KLR',
+  'MLT',
+  'MTR',
+  'MTS',
+  'NOS',
+  'OTH',
+  'PAC',
+  'PCS',
+  'PRS',
+  'QTL',
+  'ROL',
+  'SET',
+  'TBS',
+  'TON',
+  'TUB',
+  'UNT',
+] as const;

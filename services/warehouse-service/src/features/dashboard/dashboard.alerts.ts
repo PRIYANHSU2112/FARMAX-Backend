@@ -6,12 +6,20 @@ import type { Caller } from '../../middleware/guards.js';
 import { csvCell, decodeCursor, encodeCursor } from '../../middleware/paging.js';
 import { istRange } from '../../middleware/range.js';
 import type { AlertRow } from './dashboard.repository.js';
-import { ALERT_TYPES, type AlertCandidate, type AlertSource, type AlertStatus, type AlertType } from './dashboard.types.js';
+import {
+  ALERT_TYPES,
+  type AlertCandidate,
+  type AlertSource,
+  type AlertStatus,
+  type AlertType,
+} from './dashboard.types.js';
 
 const KEY = 'inventory.view';
 const EXPORT_CAP = 50_000;
 
-const deepLink = (a: Pick<AlertRow, 'actionKind' | 'actionRefId' | 'warehouseId'>): string | null => {
+const deepLink = (
+  a: Pick<AlertRow, 'actionKind' | 'actionRefId' | 'warehouseId'>,
+): string | null => {
   const id = a.actionRefId ?? '';
   switch (a.actionKind) {
     case 'RESTOCK_PREFILL':
@@ -57,6 +65,7 @@ export class DashboardAlerts {
       | 'stockRollups'
       | 'fulfilmentJobs'
       | 'fulfilmentInvoices'
+      | 'fulfilmentMonthEnd'
       | 'gateJobs'
       | 'countsService'
       | 'fulfilmentPackingSetup'
@@ -74,6 +83,7 @@ export class DashboardAlerts {
       ...this.deps.stockRollups.alertSources(),
       ...this.deps.fulfilmentJobs.alertSources(),
       ...this.deps.fulfilmentInvoices.alertSources(),
+      ...this.deps.fulfilmentMonthEnd.alertSources(),
       ...this.deps.gateJobs.alertSources(),
       ...this.deps.countsService.alertSources(),
       ...this.deps.fulfilmentPackingSetup.alertSources(),
@@ -91,7 +101,10 @@ export class DashboardAlerts {
       const src = sources[i];
       if (src === undefined) return;
       if (r.status === 'rejected') {
-        this.deps.logger.warn({ err: r.reason as unknown, types: src.types }, 'alert source failed; its alerts stay as they are');
+        this.deps.logger.warn(
+          { err: r.reason as unknown, types: src.types },
+          'alert source failed; its alerts stay as they are',
+        );
         return;
       }
       covered.push(...src.types);
@@ -122,7 +135,16 @@ export class DashboardAlerts {
 
   async list(
     caller: Caller,
-    f: { warehouseId?: string; status?: string; type?: string; severity?: string; from?: string; to?: string; cursor?: string; limit: number },
+    f: {
+      warehouseId?: string;
+      status?: string;
+      type?: string;
+      severity?: string;
+      from?: string;
+      to?: string;
+      cursor?: string;
+      limit: number;
+    },
   ) {
     if (f.warehouseId !== undefined) caller.access.require(KEY, f.warehouseId);
     const statuses = (f.status?.split(',') ?? ['OPEN', 'ACKNOWLEDGED']) as AlertStatus[];
@@ -142,7 +164,10 @@ export class DashboardAlerts {
     const last = page.at(-1);
     return {
       items: await this.views(page),
-      nextCursor: rows.length > f.limit && last !== undefined ? encodeCursor([last.raisedAt.toISOString(), last.id]) : null,
+      nextCursor:
+        rows.length > f.limit && last !== undefined
+          ? encodeCursor([last.raisedAt.toISOString(), last.id])
+          : null,
       limit: f.limit,
     };
   }
@@ -150,12 +175,18 @@ export class DashboardAlerts {
   async counts(caller: Caller, warehouseId?: string) {
     if (warehouseId !== undefined) caller.access.require(KEY, warehouseId);
     const rows = await this.repo.counts(caller.access.scope(KEY), warehouseId);
-    const sum = (f: (r: (typeof rows)[number]) => boolean) => rows.filter(f).reduce((a, r) => a + r.n, 0);
+    const sum = (f: (r: (typeof rows)[number]) => boolean) =>
+      rows.filter(f).reduce((a, r) => a + r.n, 0);
     return {
       total: sum(() => true),
-      byStatus: { OPEN: sum((r) => r.status === 'OPEN'), ACKNOWLEDGED: sum((r) => r.status === 'ACKNOWLEDGED') },
+      byStatus: {
+        OPEN: sum((r) => r.status === 'OPEN'),
+        ACKNOWLEDGED: sum((r) => r.status === 'ACKNOWLEDGED'),
+      },
       byType: Object.fromEntries(ALERT_TYPES.map((t) => [t, sum((r) => r.type === t)])),
-      bySeverity: Object.fromEntries(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].map((s) => [s, sum((r) => r.severity === s)])),
+      bySeverity: Object.fromEntries(
+        ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].map((s) => [s, sum((r) => r.severity === s)]),
+      ),
     };
   }
 
@@ -165,44 +196,90 @@ export class DashboardAlerts {
     caller.access.require('inventory.exception_raise', a.warehouseId);
     await this.deps.runInTransaction(async (tx) => {
       if (await this.repo.acknowledge(tx, id, caller.userId))
-        await this.deps.auditService.record(tx, { userId: caller.userId, ip: caller.ip, requestId: caller.requestId }, {
-          action: 'alert.acknowledged',
-          targetType: 'alert',
-          targetId: id,
-          after: { type: a.type, dedupeKey: a.dedupeKey },
-        });
+        await this.deps.auditService.record(
+          tx,
+          { userId: caller.userId, ip: caller.ip, requestId: caller.requestId },
+          {
+            action: 'alert.acknowledged',
+            targetType: 'alert',
+            targetId: id,
+            after: { type: a.type, dedupeKey: a.dedupeKey },
+          },
+        );
     });
     const [view] = await this.views([(await this.repo.get(id)) ?? a]);
     return view;
   }
 
-  async *exportCsv(caller: Caller, f: { warehouseId?: string; status?: string; type?: string; severity?: string; from?: string; to?: string }) {
+  async *exportCsv(
+    caller: Caller,
+    f: {
+      warehouseId?: string;
+      status?: string;
+      type?: string;
+      severity?: string;
+      from?: string;
+      to?: string;
+    },
+  ) {
     yield 'Raised at,Warehouse,Type,Severity,Subject,Detail,Status,Acknowledged at,Resolved at\n';
     let cursor: string | undefined;
     let n = 0;
     do {
-      const page = await this.list(caller, { ...f, limit: 100, ...(cursor === undefined ? {} : { cursor }) });
+      const page = await this.list(caller, {
+        ...f,
+        limit: 100,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
       for (const a of page.items)
-        yield [a.raisedAt, a.warehouse.code, a.type, a.severity, a.subject.label, a.detail, a.status, a.acknowledgedAt, a.resolvedAt].map(csvCell).join(',') + '\n';
+        yield [
+          a.raisedAt,
+          a.warehouse.code,
+          a.type,
+          a.severity,
+          a.subject.label,
+          a.detail,
+          a.status,
+          a.acknowledgedAt,
+          a.resolvedAt,
+        ]
+          .map(csvCell)
+          .join(',') + '\n';
       n += page.items.length;
       cursor = page.nextCursor ?? undefined;
     } while (cursor !== undefined && n < EXPORT_CAP);
   }
 
   private async views(rows: readonly AlertRow[]) {
-    const whs = new Map((await this.deps.warehousesService.findMany([...new Set(rows.map((r) => r.warehouseId))])).map((w) => [w.id, w]));
+    const whs = new Map(
+      (
+        await this.deps.warehousesService.findMany([...new Set(rows.map((r) => r.warehouseId))])
+      ).map((w) => [w.id, w]),
+    );
     return rows.map((a) => ({
       id: a.id,
       type: a.type,
       severity: a.severity,
       subject: { kind: a.subjectKind, id: a.subjectId, label: a.subjectLabel },
       detail: a.detail,
-      warehouse: { id: a.warehouseId, code: whs.get(a.warehouseId)?.code ?? null, name: whs.get(a.warehouseId)?.name ?? null },
+      warehouse: {
+        id: a.warehouseId,
+        code: whs.get(a.warehouseId)?.code ?? null,
+        name: whs.get(a.warehouseId)?.name ?? null,
+      },
       raisedAt: a.raisedAt.toISOString(),
       status: a.status,
       acknowledgedAt: a.acknowledgedAt?.toISOString() ?? null,
       resolvedAt: a.resolvedAt?.toISOString() ?? null,
-      action: a.actionKind === null ? null : { label: a.actionLabel, kind: a.actionKind, refId: a.actionRefId, deepLink: deepLink(a) },
+      action:
+        a.actionKind === null
+          ? null
+          : {
+              label: a.actionLabel,
+              kind: a.actionKind,
+              refId: a.actionRefId,
+              deepLink: deepLink(a),
+            },
     }));
   }
 }

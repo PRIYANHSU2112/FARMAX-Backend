@@ -63,7 +63,7 @@ export const handoverDocs = (aud: 'panel' | 'admin') => {
       data: documents,
       errors: [404, 409, 422],
       description:
-        'Entered by hand (the NIC / GSP feed is Future). E-way bill: 12 digits + `validUntil` in the future (the checklist also needs it valid past departure + route transit time). A new entry of the same type replaces the ACTIVE one (cancelled with "Replaced"). `receipt` = photo / PDF upload (`purpose=wms_document`). Any status from ALLOCATED to DELIVERY_FAILED (409 INVALID_STATE). Optional `Idempotency-Key`.',
+        'Entered by hand (the NIC / GSP feed is Future). E-way bill: 12 or 14 digits + `validUntil` in the future (the checklist also needs it valid past departure + route transit time). A new entry of the same type replaces the ACTIVE one (cancelled with "Replaced"). `receipt` = photo / PDF upload (`purpose=wms_document`). Any status from ALLOCATED to DELIVERY_FAILED (409 INVALID_STATE). Optional `Idempotency-Key`.',
       requestExample: {
         docType: 'EWAY_BILL',
         refNo: '331004567890',

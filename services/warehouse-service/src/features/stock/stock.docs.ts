@@ -240,7 +240,7 @@ export const stockDocs = (aud: 'panel' | 'admin') => {
       status: 201,
       data: adjustment,
       errors: [404, 409, 422],
-      description: `D-74: every adjustment waits for a second person (PENDING_APPROVAL, never auto-applied). The approval matrix (subject STOCK_ADJUSTMENT: units, % of the position, ₹ value at selling price else MRP) picks \`requiredPermission\` (a GLOBAL admin key). Send manual \`lines\`, or \`cycleCountId\` (+ optional \`countLineIds\`) to turn a count in VARIANCE into the adjustment (count → PENDING_APPROVAL); a count applies deltas (counted − snapshot) to the current position on approval. ${IDEM}`,
+      description: `D-74: every adjustment waits for approval (PENDING_APPROVAL, never auto-applied); a second person only from approval tier 2 up. The approval matrix (subject STOCK_ADJUSTMENT: units, % of the position, ₹ value at selling price else MRP) picks \`requiredPermission\` (a GLOBAL admin key). Send manual \`lines\`, or \`cycleCountId\` (+ optional \`countLineIds\`) to turn a count in VARIANCE into the adjustment (count → PENDING_APPROVAL); a count applies deltas (counted − snapshot) to the current position on approval. ${IDEM}`,
     }),
     adjustments: d(STOCK_AREA, 'Adjustments', 'inventory.view', {
       paginated: true,
@@ -249,7 +249,7 @@ export const stockDocs = (aud: 'panel' | 'admin') => {
     approveAdjustment: d(STOCK_AREA, 'Approve adjustment', 'inventory.adjust', {
       data: adjustment,
       errors: [404, 409, 422],
-      description: `The approver must not be the requester and needs the tier's \`requiredPermission\` (re-checked now: a raised matrix needs the higher admin). A count adjustment that would take a position below zero → 409 \`COUNT_STALE\` (recount); approving completes the count and unfreezes its bins. ${IF_VERSION}`,
+      description: `The approver needs the tier's \`requiredPermission\`; from tier 2 up the approver must not be the requester (403; Super Admin exempt) (re-checked now: a raised matrix needs the higher admin). A count adjustment that would take a position below zero → 409 \`COUNT_STALE\` (recount); approving completes the count and unfreezes its bins. ${IF_VERSION}`,
     }),
     approvalPreview: d(
       STOCK_AREA,

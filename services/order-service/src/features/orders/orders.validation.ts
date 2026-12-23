@@ -265,6 +265,18 @@ export const shipmentInvoiceSchema = {
   }),
 };
 
+/** D-84 month end: void only, and only while it is still that GST month. */
+export const shipmentVoidSchema = {
+  params: Joi.object({ id: ID.required(), shipmentId: ID.required() }),
+  body: Joi.object({
+    month: Joi.string()
+      .pattern(/^\d{4}-(0[1-9]|1[0-2])$/)
+      .required(),
+    reason: Joi.string().trim().min(5).max(300).required(),
+    by: ID.allow(null).default(null),
+  }),
+};
+
 export const shipmentPdfSchema = {
   params: Joi.object({ id: ID.required(), shipmentId: ID.required() }),
 };

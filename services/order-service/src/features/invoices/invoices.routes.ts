@@ -2,6 +2,7 @@ import type { StatsRange } from '@farmx/common/stats';
 import { Readable } from 'node:stream';
 
 import { AppError, NotFoundError, UnauthorizedError } from '@farmx/common/errors';
+import { type FeedQuery, feedPage, feedPosition } from '@farmx/common/feeds';
 import { internalAuth } from '@farmx/common/middleware';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
@@ -15,6 +16,8 @@ import type { EInvoiceRow } from './invoices.repository.js';
 import type { DownloadResult } from './invoices.service.js';
 import type { InvoiceSearch } from './invoices.types.js';
 import {
+  accountingFeedSchema,
+  accountingOneSchema,
   docParams,
   einvoiceCancelSchema,
   einvoiceListSchema,
@@ -107,9 +110,14 @@ const money = (p: bigint | number) => fromPaise(Number(p));
 /** Mounted at `/admin/invoices` (gateway: `/v1/admin/invoices`). INTERNAL staff + MFA + permission. */
 export const invoicesAdminRoutes: FastifyPluginAsync = async (app) => {
   // D-77 W20.02 e-invoices (static paths win over /:id).
-  app.get<{ Querystring: { status?: EInvoiceRow['status']; q?: string; cursor?: string; limit: number } }>(
+  app.get<{
+    Querystring: { status?: EInvoiceRow['status']; q?: string; cursor?: string; limit: number };
+  }>(
     '/einvoices',
-    { schema: { ...einvoiceListSchema, ...routeDocs(ADMIN_DOCS.einvoices) }, preHandler: admin('invoices.view') },
+    {
+      schema: { ...einvoiceListSchema, ...routeDocs(ADMIN_DOCS.einvoices) },
+      preHandler: admin('invoices.view'),
+    },
     async (req) => paginated(await einv(req).list(req.query)),
   );
   app.get(
@@ -119,22 +127,36 @@ export const invoicesAdminRoutes: FastifyPluginAsync = async (app) => {
   );
   app.get<{ Params: { id: string } }>(
     '/einvoices/:id',
-    { schema: { ...docParams, ...routeDocs(ADMIN_DOCS.einvoice) }, preHandler: admin('invoices.view') },
+    {
+      schema: { ...docParams, ...routeDocs(ADMIN_DOCS.einvoice) },
+      preHandler: admin('invoices.view'),
+    },
     async (req) => ok(await einv(req).get(req.params.id)),
   );
   app.post<{ Params: { id: string }; Body: { expectedVersion: number } }>(
     '/einvoices/:id/submit',
-    { schema: { ...einvoiceVersionSchema, ...routeDocs(ADMIN_DOCS.einvoiceSubmit) }, preHandler: write('invoices.manage') },
-    async (req) => ok(await einv(req).submit(actorOf(req), req.params.id, req.body.expectedVersion)),
+    {
+      schema: { ...einvoiceVersionSchema, ...routeDocs(ADMIN_DOCS.einvoiceSubmit) },
+      preHandler: write('invoices.manage'),
+    },
+    async (req) =>
+      ok(await einv(req).submit(actorOf(req), req.params.id, req.body.expectedVersion)),
   );
   app.post<{ Params: { id: string }; Body: { expectedVersion: number } }>(
     '/einvoices/:id/retry',
-    { schema: { ...einvoiceVersionSchema, ...routeDocs(ADMIN_DOCS.einvoiceRetry) }, preHandler: write('invoices.manage') },
-    async (req) => ok(await einv(req).submit(actorOf(req), req.params.id, req.body.expectedVersion, true)),
+    {
+      schema: { ...einvoiceVersionSchema, ...routeDocs(ADMIN_DOCS.einvoiceRetry) },
+      preHandler: write('invoices.manage'),
+    },
+    async (req) =>
+      ok(await einv(req).submit(actorOf(req), req.params.id, req.body.expectedVersion, true)),
   );
   app.post<{ Params: { id: string }; Body: { expectedVersion: number; reason: string } }>(
     '/einvoices/:id/cancel',
-    { schema: { ...einvoiceCancelSchema, ...routeDocs(ADMIN_DOCS.einvoiceCancel) }, preHandler: write('invoices.manage') },
+    {
+      schema: { ...einvoiceCancelSchema, ...routeDocs(ADMIN_DOCS.einvoiceCancel) },
+      preHandler: write('invoices.manage'),
+    },
     async (req) => ok(await einv(req).cancel(actorOf(req), req.params.id, req.body)),
   );
   app.get<{ Querystring: InvoiceSearch }>(
@@ -279,6 +301,44 @@ export const invoicesInternalRoutes: FastifyPluginAsync = async (app) => {
         status: d.status,
         shipmentId: d.shipmentId,
       });
+    },
+  );
+  // D-84 accounting-service: every tax document with its lines, in change order; one by number.
+  app.get<{ Querystring: FeedQuery }>(
+    '/accounting',
+    { schema: { hide: true, ...accountingFeedSchema }, onRequest: [internalAuth(token)] },
+    async (req) =>
+      ok(
+        feedPage(
+          await req.diScope
+            .resolve('invoicesRepository')
+            .accounting({ after: feedPosition(req.query.after), limit: req.query.limit }),
+        ),
+      ),
+  );
+  app.get<{ Querystring: { no: string } }>(
+    '/accounting/one',
+    { schema: { hide: true, ...accountingOneSchema }, onRequest: [internalAuth(token)] },
+    async (req) => {
+      const [d] = await req.diScope
+        .resolve('invoicesRepository')
+        .accounting({ docNo: req.query.no });
+      if (d === undefined) throw new NotFoundError('Invoice');
+      return ok(feedPage([d]).items[0]);
+    },
+  );
+  app.get<{ Params: { id: string } }>(
+    '/accounting/:id/file',
+    { schema: { hide: true, ...docParams }, onRequest: [internalAuth(token)] },
+    async (req) => {
+      const t = await req.diScope.resolve('invoicesRepository').downloadTarget(req.params.id);
+      if (t === null) throw new NotFoundError('Document');
+      const f = await req.diScope.resolve('invoicesService').downloadOf(t);
+      return ok(
+        f.kind === 'URL'
+          ? { url: f.url, expiresAt: f.expiresAt }
+          : { fileName: f.fileName, mime: 'application/pdf', base64: f.file.toString('base64') },
+      );
     },
   );
 };

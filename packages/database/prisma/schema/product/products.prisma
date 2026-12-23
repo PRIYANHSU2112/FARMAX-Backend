@@ -300,6 +300,8 @@ model ProductVariant {
   heightMm        Int?
   hsnCode         String?   @db.VarChar(8)
   gstRate         Decimal?  @db.Decimal(5, 2)
+  /// D-84: GST unit code (UQC) one sellable pack is counted in (GSTR-1 table 12); null = not set.
+  uqc             String?   @db.VarChar(3)
   /// Exactly one live default per product (service invariant + partial unique index).
   isDefault       Boolean   @default(false)
   isActive        Boolean   @default(true)
@@ -321,6 +323,8 @@ model ProductVariant {
   nodeAvailability VariantNodeAvailability[]
 
   @@index([productId, sortOrder])
+  /// D-84 accounting feed
+  @@index([updatedAt, id])
   @@map("product_variants")
 }
 

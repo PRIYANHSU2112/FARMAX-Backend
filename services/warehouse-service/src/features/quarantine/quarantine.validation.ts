@@ -1,6 +1,6 @@
 import Joi from 'joi';
 
-import { ID, REASON, VERSION } from '../../middleware/http.js';
+import { EWAY_NO, EWAY_NO_TEXT, ID, REASON, VERSION } from '../../middleware/http.js';
 import { DISPOSITIONS, HOLD_REASONS, WRITE_OFF_REASONS } from './quarantine.rules.js';
 
 const LIMIT = Joi.number().integer().min(1).max(100).default(20);
@@ -13,8 +13,14 @@ const PAGE = { limit: LIMIT, cursor: CURSOR };
 
 export const idParam = { params: Joi.object({ id: ID.required() }) };
 const versioned = { ...idParam, body: Joi.object({ expectedVersion: VERSION.required() }) };
-const withReason = { ...idParam, body: Joi.object({ expectedVersion: VERSION.required(), reason: REASON.required() }) };
-const withNote = { ...idParam, body: Joi.object({ expectedVersion: VERSION.required(), note: NOTE }) };
+const withReason = {
+  ...idParam,
+  body: Joi.object({ expectedVersion: VERSION.required(), reason: REASON.required() }),
+};
+const withNote = {
+  ...idParam,
+  body: Joi.object({ expectedVersion: VERSION.required(), note: NOTE }),
+};
 
 export const kpisQuery = { querystring: Joi.object({ warehouseId: ID }) };
 
@@ -22,7 +28,14 @@ export const kpisQuery = { querystring: Joi.object({ warehouseId: ID }) };
 export const holdsQuery = {
   querystring: Joi.object({
     warehouseId: ID,
-    status: Joi.string().valid('OPEN', 'ACTIVE', 'UNDER_INVESTIGATION', 'DISPOSITION_PENDING', 'CLOSED', 'CANCELLED'),
+    status: Joi.string().valid(
+      'OPEN',
+      'ACTIVE',
+      'UNDER_INVESTIGATION',
+      'DISPOSITION_PENDING',
+      'CLOSED',
+      'CANCELLED',
+    ),
     reasonCode: Joi.string().valid(...HOLD_REASONS),
     batchId: ID,
     q: Joi.string().trim().max(40),
@@ -35,7 +48,9 @@ export const holdCreate = {
     batchId: ID.required(),
     binId: ID.allow(null),
     qty: QTY.description('Default: all available units of the batch (in the bin)'),
-    reasonCode: Joi.string().valid(...HOLD_REASONS).required(),
+    reasonCode: Joi.string()
+      .valid(...HOLD_REASONS)
+      .required(),
     notes: REASON.required(),
     evidenceKeys: EVIDENCE,
   }),
@@ -45,13 +60,17 @@ export const holdCancel = withReason;
 export const holdDisposition = {
   ...idParam,
   body: Joi.object({
-    type: Joi.string().valid(...DISPOSITIONS).required(),
+    type: Joi.string()
+      .valid(...DISPOSITIONS)
+      .required(),
     expectedVersion: VERSION.required(),
     reason: REASON.required(),
     reasonCode: Joi.string()
       .valid(...WRITE_OFF_REASONS)
       .when('type', { is: 'DISPOSAL', then: Joi.required(), otherwise: Joi.forbidden() })
-      .description('DISPOSAL: decides who pays (vendor for EXPIRY / AGEING / VENDOR_CAUSED on SOR / JIT stock)'),
+      .description(
+        'DISPOSAL: decides who pays (vendor for EXPIRY / AGEING / VENDOR_CAUSED on SOR / JIT stock)',
+      ),
     unitCostPaise: PAISE.when('type', { is: 'DISPOSAL', otherwise: Joi.forbidden() }).description(
       'Only when the SKU has no purchase price here (flagged as manual)',
     ),
@@ -93,7 +112,9 @@ export const investigationDecide = {
   ...idParam,
   body: Joi.object({
     expectedVersion: VERSION.required(),
-    decision: Joi.string().valid(...DISPOSITIONS).required(),
+    decision: Joi.string()
+      .valid(...DISPOSITIONS)
+      .required(),
     note: REASON.required(),
   }),
 };
@@ -124,7 +145,9 @@ export const dispositionCreate = {
       .valid(...WRITE_OFF_REASONS)
       .when('type', { is: 'DISPOSAL', then: Joi.required(), otherwise: Joi.forbidden() }),
     unitCostPaise: PAISE.when('type', { is: 'DISPOSAL', otherwise: Joi.forbidden() }),
-    vendorId: ID.when('type', { is: 'RTV', otherwise: Joi.forbidden() }).description('Default: the vendor of the stock'),
+    vendorId: ID.when('type', { is: 'RTV', otherwise: Joi.forbidden() }).description(
+      'Default: the vendor of the stock',
+    ),
     evidenceKeys: EVIDENCE,
   }),
 };
@@ -133,7 +156,15 @@ export const dispositionCreate = {
 export const writeOffsQuery = {
   querystring: Joi.object({
     warehouseId: ID,
-    status: Joi.string().valid('DRAFT', 'PENDING_QA', 'PENDING_FINANCE', 'APPROVED', 'POSTED', 'REJECTED', 'CANCELLED'),
+    status: Joi.string().valid(
+      'DRAFT',
+      'PENDING_QA',
+      'PENDING_FINANCE',
+      'APPROVED',
+      'POSTED',
+      'REJECTED',
+      'CANCELLED',
+    ),
     source: Joi.string().valid('HOLD', 'EXPIRY', 'DAMAGE'),
     batchId: ID,
     ...PAGE,
@@ -146,7 +177,11 @@ export const writeOffCertificate = {
   ...idParam,
   body: Joi.object({
     expectedVersion: VERSION.required(),
-    receipt: Joi.string().trim().max(4000).required().description('Upload receipt of the destruction certificate (purpose wms_document)'),
+    receipt: Joi.string()
+      .trim()
+      .max(4000)
+      .required()
+      .description('Upload receipt of the destruction certificate (purpose wms_document)'),
   }),
 };
 
@@ -166,16 +201,21 @@ export const vendorReturnDispatch = {
   body: Joi.object({
     expectedVersion: VERSION.required(),
     ewayNo: Joi.string()
-      .pattern(/^\d{12}$/)
+      .pattern(EWAY_NO)
       .allow(null)
-      .messages({ 'string.pattern.base': 'must be the 12-digit e-way bill number' }),
+      .messages({ 'string.pattern.base': EWAY_NO_TEXT }),
   }),
 };
 export const vendorReturnClose = {
   ...idParam,
   body: Joi.object({
     expectedVersion: VERSION.required(),
-    vendorRef: Joi.string().trim().min(2).max(60).required().description('Vendor acknowledgement / credit note number'),
+    vendorRef: Joi.string()
+      .trim()
+      .min(2)
+      .max(60)
+      .required()
+      .description('Vendor acknowledgement / credit note number'),
     note: NOTE,
   }),
 };

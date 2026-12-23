@@ -1,0 +1,31 @@
+// accounting-service feature: vouchers. Entries people make: manual journals and opening balances.
+// Nothing reaches the ledger before a SECOND person approves (Super Admin included). A rebuild of
+// the test books posts the APPROVED ones again.
+
+model AccVoucher {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  voucherNo    String    @unique @db.VarChar(24)
+  /// MANUAL · OPENING
+  kind         String    @db.VarChar(8)
+  /// OPENING: always the books start date
+  entryDate    DateTime  @db.Date
+  narration    String    @db.VarChar(500)
+  /// [{ accountId, debitPaise, creditPaise, partyId, gstin, warehouseId, note }]
+  lines        Json
+  totalPaise   BigInt
+  /// PENDING_APPROVAL · APPROVED · REJECTED · CANCELLED
+  status       String    @default("PENDING_APPROVAL") @db.VarChar(16)
+  /// The approved voucher this one takes back
+  reversesId   String?   @db.Uuid
+  makerId      String    @db.Uuid
+  decidedBy    String?   @db.Uuid
+  decidedAt    DateTime?
+  decisionNote String?   @db.VarChar(500)
+  version      Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([kind, status, id(sort: Desc)])
+  @@index([kind, id(sort: Desc)])
+  @@map("acc_vouchers")
+}

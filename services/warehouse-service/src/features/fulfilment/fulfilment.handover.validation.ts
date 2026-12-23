@@ -1,6 +1,6 @@
 import Joi from 'joi';
 
-import { ID, REASON } from '../../middleware/http.js';
+import { EWAY_NO, EWAY_NO_TEXT, ID, REASON } from '../../middleware/http.js';
 
 const ISO = Joi.string().isoDate();
 const RECEIPT = Joi.string().trim().min(20).max(4000);
@@ -8,7 +8,7 @@ const RECEIPT = Joi.string().trim().min(20).max(4000);
 export const idParams = { params: Joi.object({ id: ID.required() }) };
 export const docParams = { params: Joi.object({ id: ID.required(), docId: ID.required() }) };
 
-/** W11.05: e-way bill (12 digits + validity) or LR copy, with an optional photo / PDF receipt. */
+/** W11.05: e-way bill (12 or 14 digits + validity) or LR copy, with an optional photo / PDF receipt. */
 export const addDocument = {
   ...idParams,
   body: Joi.object({
@@ -19,9 +19,7 @@ export const addDocument = {
       .max(40)
       .when('docType', {
         is: 'EWAY_BILL',
-        then: Joi.string()
-          .pattern(/^\d{12}$/)
-          .message('an e-way bill number has 12 digits'),
+        then: Joi.string().pattern(EWAY_NO).message(EWAY_NO_TEXT),
         otherwise: Joi.string().pattern(/^[A-Za-z0-9/-]{3,40}$/),
       })
       .required(),

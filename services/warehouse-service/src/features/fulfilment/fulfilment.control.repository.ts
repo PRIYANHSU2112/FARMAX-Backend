@@ -28,8 +28,10 @@ const CANDIDATE = {
   invoiceDocNo: true,
   invoiceHash: true,
   invoiceError: true,
+  draftInvoiceNo: true,
+  invoiceVoidMonth: true,
   lines: {
-    select: { orderLineNo: true, qty: true, cancelledQty: true },
+    select: { orderLineNo: true, qty: true, cancelledQty: true, packedQty: true },
     orderBy: { lineNo: 'asc' },
   },
 } satisfies Prisma.WmsShipmentSelect;
@@ -116,6 +118,50 @@ export class FulfilmentControlRepository {
           AND s."invoiceError" IS NULL AND s."status" IN ${INVOICEABLE_SQL}
           AND NOT ${SHORTAGE_OPEN('s')}
         GROUP BY s."orderId" ORDER BY min(s."invoiceDirtyAt") LIMIT ${limit}`,
+    );
+  }
+
+  /**
+   * D-84: invoiced shipments still in the warehouse: all of them (month end), or the ones whose
+   * invoice belongs to an earlier month / is being voided.
+   */
+  undispatchedInvoices(f: { warehouseIds?: readonly string[]; before?: Date }, limit: number) {
+    return withPrismaErrors(() =>
+      this.db.wmsShipment.findMany({
+        where: {
+          invoiceDocNo: { not: null },
+          status: { in: [...INVOICEABLE] },
+          ...(f.warehouseIds === undefined ? {} : { warehouseId: { in: [...f.warehouseIds] } }),
+          ...(f.before === undefined
+            ? {}
+            : { OR: [{ invoiceIssuedAt: { lt: f.before } }, { invoiceVoidMonth: { not: null } }] }),
+        },
+        select: {
+          id: true,
+          shipmentNo: true,
+          orderId: true,
+          warehouseId: true,
+          invoiceDocNo: true,
+          invoiceIssuedAt: true,
+        },
+        orderBy: { id: 'asc' },
+        take: limit,
+      }),
+    );
+  }
+
+  /** D-84: READY shipments above the e-way limit without a valid e-way bill. */
+  ewayMissing(thresholdPaise: number, limit: number) {
+    return withPrismaErrors(
+      () => this.db.$queryRaw<
+        { id: string; shipmentNo: string; warehouseId: string; invoiceDocNo: string | null }[]
+      >`
+        SELECT s."id"::text AS id, s."shipmentNo", s."warehouseId"::text AS "warehouseId", s."invoiceDocNo"
+        FROM "warehouse_shipments" s
+        WHERE s."status" = 'READY_TO_DISPATCH' AND ROUND(s."value" * 100) > ${thresholdPaise}
+          AND NOT EXISTS (SELECT 1 FROM "warehouse_shipment_documents" d WHERE d."shipmentId" = s."id"
+            AND d."docType" = 'EWAY_BILL' AND d."status" = 'ACTIVE' AND d."validUntil" > now())
+        LIMIT ${limit}`,
     );
   }
 

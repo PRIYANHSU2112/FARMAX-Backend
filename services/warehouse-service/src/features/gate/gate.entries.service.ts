@@ -1,4 +1,5 @@
 import { ConflictError, NotFoundError, ValidationError } from '@farmx/common/errors';
+import { INWARD_EWAY_NO, INWARD_EWAY_NO_TEXT } from '@farmx/common/gst';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
@@ -167,10 +168,7 @@ export class GateEntriesService {
     const today = this.support.today({ timezone: 'Asia/Kolkata' }).date;
     return {
       documents: docs.map((d) => docView(d, today)),
-      driver:
-        e === null
-          ? null
-          : { name: e.driverName, phoneMasked: maskMobile(e.driverMobile) },
+      driver: e === null ? null : { name: e.driverName, phoneMasked: maskMobile(e.driverMobile) },
       dock:
         e === null
           ? null
@@ -678,12 +676,15 @@ export class GateEntriesService {
     const rejected = new Map((input.rejected ?? []).map((r) => [r.docId, r.note]));
     const unknown = [...rejected.keys()].filter((d) => !docs.some((x) => x.id === d));
     if (unknown.length > 0)
-      throw new ValidationError([{ path: 'body.rejected', message: 'name documents of this entry' }]);
+      throw new ValidationError([
+        { path: 'body.rejected', message: 'name documents of this entry' },
+      ]);
     const today = this.support.today(w).date;
     for (const d of docs) {
       if (d.status !== 'PENDING') continue;
       const expired = d.docType === 'EWAY_BILL' && (ymd(d.validUntil) ?? today) < today;
-      const note = rejected.get(d.id) ?? (expired ? `E-way bill expired on ${ymd(d.validUntil) ?? ''}` : null);
+      const note =
+        rejected.get(d.id) ?? (expired ? `E-way bill expired on ${ymd(d.validUntil) ?? ''}` : null);
       await this.verifyDocument(
         caller,
         d.id,
@@ -707,7 +708,11 @@ export class GateEntriesService {
   }
 
   /** D-79 P6 #215: ask the vendor for missing papers (vendor-portal dispatch only; audited). */
-  async notifyVendor(caller: Caller, id: string, input: { docTypes: VendorDocType[]; note: string }) {
+  async notifyVendor(
+    caller: Caller,
+    id: string,
+    input: { docTypes: VendorDocType[]; note: string },
+  ) {
     const { e } = await this.load(caller, id, 'gate.operate');
     const sent = await this.tellVendor(caller, e.shipmentId, {
       missing: input.docTypes.map((t) => GATE_DOC_OF[t]),
@@ -715,7 +720,10 @@ export class GateEntriesService {
       notify: true,
     });
     if (!sent)
-      throw conflict('NOT_PORTAL_DISPATCH', 'This truck is not a vendor-portal dispatch: call the vendor');
+      throw conflict(
+        'NOT_PORTAL_DISPATCH',
+        'This truck is not a vendor-portal dispatch: call the vendor',
+      );
     await this.support.bump(e.warehouseId);
     return { notified: true, docTypes: input.docTypes, at: new Date().toISOString() };
   }
@@ -745,7 +753,13 @@ export class GateEntriesService {
             const t = d.asnId === asnId && d.uploadedBy === null ? vendorDocOf(d.docType) : null;
             return t === null || d.status === 'PENDING'
               ? []
-              : [{ docType: t, status: d.status === 'REJECTED' ? ('REJECTED' as const) : ('ACCEPTED' as const), note: d.note }];
+              : [
+                  {
+                    docType: t,
+                    status: d.status === 'REJECTED' ? ('REJECTED' as const) : ('ACCEPTED' as const),
+                    note: d.note,
+                  },
+                ];
           }),
           missing: o.missing.flatMap((t) => vendorDocOf(t) ?? []),
           note: o.note,
@@ -793,7 +807,13 @@ export class GateEntriesService {
         throw conflict('STALE_STATE', 'The shipment is closed');
       const validUntil =
         input.validUntil === undefined ? ymd(d.validUntil) : (input.validUntil ?? null);
+      const refNo =
+        d.docType === 'EWAY_BILL' && typeof input.refNo === 'string'
+          ? input.refNo.replace(/\s+/g, '')
+          : input.refNo;
       if (input.decision === 'VERIFIED' && d.docType === 'EWAY_BILL') {
+        if ((refNo ?? '') !== '' && !INWARD_EWAY_NO.test(refNo ?? ''))
+          throw new ValidationError([{ path: 'body.refNo', message: INWARD_EWAY_NO_TEXT }]);
         if (validUntil === null)
           throw new ValidationError([
             { path: 'body.validUntil', message: 'is required for an e-way bill' },
@@ -803,7 +823,7 @@ export class GateEntriesService {
       }
       const updated = await this.repo.updateDocument(tx, docId, {
         status: input.decision,
-        ...(input.refNo === undefined ? {} : { refNo: input.refNo }),
+        ...(refNo === undefined ? {} : { refNo }),
         validUntil: validUntil === null ? null : new Date(`${validUntil}T00:00:00.000Z`),
         expired: false,
         note: input.note ?? d.note,

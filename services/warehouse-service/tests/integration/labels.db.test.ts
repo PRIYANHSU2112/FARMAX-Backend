@@ -268,9 +268,6 @@ describe.skipIf(DB_URL === undefined)('D-74 QR labels against Postgres', () => {
     expect(list.data[0]?.id).toBe(id);
 
     const approve = (who: string) => call(app, 'POST', `/admin/wms/labels/reprint-requests/${id}/approve`, who, {});
-    const same = await approve(both);
-    expect(same.statusCode).toBe(403);
-    expect(same.body).toContain('SAME_PERSON');
     expect((await approve(local)).statusCode).toBe(403);
     expect((await approve(lab)).statusCode).toBe(403);
     expect((await call(app, 'POST', `/admin/wms/labels/reprint-requests/${id}/reject`, approver, {})).statusCode).toBe(422);

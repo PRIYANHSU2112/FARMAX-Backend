@@ -48,7 +48,7 @@ export const exceptionFlowDocs = (aud: 'panel' | 'admin') => {
     approve: d('W15.05 Approve resolution', 'inventory.exception_approve', {
       data: any,
       errors: [404, 409, 422],
-      description: `PENDING_APPROVAL → RESOLVED. The approver is neither the raiser nor the investigator (403 SOD_VIOLATION). Moves no stock (adjustments stay Super Admin, BL-16). ${VERSIONED}`,
+      description: `PENDING_APPROVAL → RESOLVED (the raiser or investigator may approve). Moves no stock (adjustments stay Super Admin, BL-16). ${VERSIONED}`,
     }),
     sendBack: d('W15.05 Return for rework', 'inventory.exception_approve', {
       data: any,

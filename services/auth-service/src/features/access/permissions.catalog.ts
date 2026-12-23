@@ -16,6 +16,8 @@
  *  - scopes: scopes the permission may be granted with. GLOBAL is always implied for super_admin.
  */
 
+import { CHARTERED_ACCOUNTANT_ROLE, MANAGING_DIRECTOR_ROLE } from '@farmx/common/auth';
+
 export type PermissionScope = 'GLOBAL' | 'WAREHOUSE' | 'REGION' | 'VENDOR' | 'OWN';
 
 export interface PermissionDefinition {
@@ -497,8 +499,46 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
   {
     // D-78 D5: supplier invoice per GRN. Warehouse captures (inventory.receive); finance verifies and posts.
     module: 'accounting',
-    label: 'Supplier invoices (accounting)',
+    label: 'Accounting',
     permissions: [
+      // D-84 general ledger (accounting-service).
+      {
+        key: 'accounting.view',
+        description: 'View accounts, journals, the general ledger and reports',
+        scopes: G,
+      },
+      {
+        key: 'accounting.manage',
+        description: 'Manage accounts and parties; make manual journals and opening balances',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'accounting.approve',
+        description: 'Approve or reject entries someone else made',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'accounting.close',
+        description:
+          'Lock months, ask to reopen one, change accounting settings, rebuild the test books',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'accounting.reopen',
+        description:
+          'Decide on reopening a locked month (works only with the Managing Director role)',
+        sensitive: true,
+        scopes: G,
+      },
+      {
+        key: 'accounting.export',
+        description: 'Download accounting reports and the CA pack',
+        sensitive: true,
+        scopes: G,
+      },
       {
         key: 'accounting.verify',
         description: 'Verify or reject supplier invoices against the GRN',
@@ -1579,6 +1619,26 @@ export const VENDOR_ROLE_TEMPLATES = [
     name: 'Vendor Field Executive',
     description: 'Field app: own leads, visits, slots and assisted orders.',
     permissions: ['vendor_leads.view', 'vendor_leads.field'],
+  },
+] as const;
+
+/**
+ * D-84: fixed INTERNAL finance roles, seeded by `db:seed` like the vendor ones. Their keys carry
+ * rules of their own in accounting-service: only the Managing Director reopens a month, and the
+ * Chartered Accountant is refused on every write.
+ */
+export const FINANCE_ROLE_TEMPLATES = [
+  {
+    key: MANAGING_DIRECTOR_ROLE,
+    name: 'Managing Director',
+    description: 'Reads the books and decides on reopening a locked month.',
+    permissions: ['accounting.view', 'accounting.reopen'],
+  },
+  {
+    key: CHARTERED_ACCOUNTANT_ROLE,
+    name: 'Chartered Accountant',
+    description: 'Read-only login for the outside accountant: books, reports and downloads.',
+    permissions: ['accounting.view', 'accounting.export'],
   },
 ] as const;
 

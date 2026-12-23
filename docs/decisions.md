@@ -929,6 +929,39 @@ status = 'ACTIVE'` (credits always land, even when FROZEN), and the posting chai
 - **Deviations from the plan (phases 4–8):** cycle orders are created at Pay, not 3 days ahead by a job; one pack size per Rx line; a post-confirm return is seen only as `order.cancelled` (there is no return event yet); PDFs are rendered on request from immutable snapshots instead of stored; OTP-style masked call and video stay as planned (VOICE mock in dev, off in prod; VIDEO Future). Future / null until a source exists: vet reply time, consignment number, product images in the order context, shed history, follow-up reminders, cycle delivery notes, WhatsApp.
 - **Deviations from the plan text:** no VET role is seeded (auth seeds only `super_admin`; roles are made in the admin panel, and doctors get `vet.consult` there); permissions, settings, the realtime outbox and the doc-number counters arrive with the phases that first use them (no placeholder code). Migration `20261226100000_vet_service_flocks` is applied to the local DB (5433) only, not Neon.
 
+### D-84 · Accounting module: own ledger, no purchased API (user, 2026-12-23)
+
+**Decision (user, 2026-12-23, plan rev 6):** FarmX builds its own accounting inside the admin panel, following
+the client's _FarmX Accounting System_ PDF. Nothing is purchased: vendor payout, IRN and e-way bills stay manual.
+
+- **Service:** accounting-service :3021, the only writer of the ledger (`docs/accounting/README.md`).
+- **Exception to D-82:** accounting entries are never approved by their maker, **Super Admin included**
+  (also a database check). Reopening a locked month needs the Managing Director role itself.
+- **Test books first:** the ledger is a test until the accountant has checked one real month. Until then the
+  accountant's present books stay the legal books. LIVE is one-way.
+- **Fixed roles:** `managing_director` and `chartered_accountant` come from `db:seed`.
+- **E-way bill numbers:** 12 or 14 digits everywhere, because GSTN moves to 14 on 1 January 2027. The gate and
+  the vendor's delivery papers also take a consolidated number (EWB-02): 10 digits, 11 from that day.
+- **Vendor paid only after delivery (first part of step 2):** a payable enters a payout run only once it is due.
+  It is due at delivery, for the delivered units (`docs/vendor/README.md`). The default title trigger is unchanged.
+- **Stops:** STOP A after step 1 (written answers of the accountant and the client), STOP B before go-live.
+
+### D-83 · Warehouse: maker-checker removed or made conditional (user, 2026-12-22)
+
+**Decision (user, 2026-12-22):**
+
+- **No maker ≠ checker (any role):** quarantine investigation decision, quarantine write-off (QA,
+  finance and reject; no "third person" either), transfer claims, weighbridge weight approval and hold
+  resolve, putaway override, label reprint, pack-material (packing setup) requests, fulfilment
+  exceptions (delivery-failure decision and W15 approval). The permission checks stay.
+- **Level 2, conditional:** stock adjustments, receiving claims (variance, debit note, disposal) and
+  RTV need the supervisor / tier permission; a second person only when the Approval Matrix tier is
+  2 or higher (RTV uses the DEBIT_NOTE subject with its units and value). Super Admin stays exempt (D-82).
+- Default tiers unchanged: only STOCK_ADJUSTMENT has a tier 2 (50 units / 5 % / ₹50,000); an admin adds
+  tier 2 to RECEIVING_VARIANCE / DEBIT_NOTE in Approval Rules to switch the second person on there.
+- Everything else (GRN approve, short-pick resolve, POD override, status-rule proposals, restock,
+  compliance, consignment, cold chain, valuation, accounting, gate material pass) keeps maker ≠ checker.
+
 ### D-83 · Admin sets the selling price in product-service (user, 2026-12-22)
 
 - **Problem:** `pricing.price_changed.v1` had consumers but no producer, so a new product never got a selling price and could not be bought.

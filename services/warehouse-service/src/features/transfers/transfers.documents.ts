@@ -65,7 +65,11 @@ export class TransferDocuments {
     const t = await this.deps.restockRepository.transfer(transferId);
     if (t === null) throw new NotFoundError('Transfer');
     caller.access.require('inventory.transfer', t.sourceWarehouseId);
-    const whs = new Map((await this.deps.warehousesService.findMany([t.sourceWarehouseId, t.destWarehouseId])).map((w) => [w.id, w]));
+    const whs = new Map(
+      (await this.deps.warehousesService.findMany([t.sourceWarehouseId, t.destWarehouseId])).map(
+        (w) => [w.id, w],
+      ),
+    );
     const src = whs.get(t.sourceWarehouseId);
     const dst = whs.get(t.destWarehouseId);
     const sg = src?.gstin ?? null;
@@ -76,13 +80,20 @@ export class TransferDocuments {
         missing: [src, dst].filter((w) => (w?.gstin ?? null) === null).map((w) => w?.code ?? null),
       });
     const k = kind.kind;
-    const lines = (await this.lines(t)).map((l) => ({ ...l, taxPaise: lineTax(l.valuePaise, l.gstRate, k) }));
+    const lines = (await this.lines(t)).map((l) => ({
+      ...l,
+      taxPaise: lineTax(l.valuePaise, l.gstRate, k),
+    }));
     const id = await this.deps.runInTransaction(async (tx) => {
       const locked = await this.deps.restockRepository.lockTransfer(tx, transferId);
       if (locked === null) throw new NotFoundError('Transfer');
       if (locked.status !== 'READY' || locked.departedAt !== null)
-        throw conflict('INVALID_STATE', 'Documents are issued after scan-out, before the truck leaves');
-      if (locked.version !== t.version) throw conflict('VERSION_CONFLICT', 'The transfer changed meanwhile; reload');
+        throw conflict(
+          'INVALID_STATE',
+          'Documents are issued after scan-out, before the truck leaves',
+        );
+      if (locked.version !== t.version)
+        throw conflict('VERSION_CONFLICT', 'The transfer changed meanwhile; reload');
       await this.deps.fulfilmentExceptions.assertNoComplianceFlag('TRANSFER', transferId, tx);
       if ((await this.repo.docs(transferId, tx)).some((d) => d.status === 'ISSUED'))
         throw conflict('DOC_EXISTS', 'Cancel the issued document first');
@@ -100,7 +111,10 @@ export class TransferDocuments {
         valuePaise: BigInt(valuePaise),
         taxPaise: BigInt(taxPaise),
         lines: lines,
-        ewayRequired: ewayRequired(valuePaise + taxPaise, this.deps.config.EWAY_BILL_THRESHOLD_PAISE),
+        ewayRequired: ewayRequired(
+          valuePaise + taxPaise,
+          this.deps.config.EWAY_BILL_THRESHOLD_PAISE,
+        ),
         issuedBy: caller.userId,
       });
       await this.deps.auditService.record(tx, actorOf(caller), {
@@ -120,7 +134,8 @@ export class TransferDocuments {
     caller.access.require('inventory.transfer', t.sourceWarehouseId);
     await this.deps.runInTransaction(async (tx) => {
       const locked = await this.deps.restockRepository.lockTransfer(tx, transferId);
-      if (locked?.departedAt !== null) throw conflict('INVALID_STATE', 'The truck has left; the document stays');
+      if (locked?.departedAt !== null)
+        throw conflict('INVALID_STATE', 'The truck has left; the document stays');
       const d = await this.repo.doc(docId, tx);
       if (d?.transferId !== transferId) throw new NotFoundError('Document');
       if (!(await this.repo.cancelDoc(tx, docId, caller.userId, reason)))
@@ -137,10 +152,15 @@ export class TransferDocuments {
     return this.view(await this.mustDoc(transferId, docId));
   }
 
-  /** The 12-digit e-way bill number, once (a wrong number = cancel the document and re-issue). */
+  /** The e-way bill number, once (a wrong number = cancel the document and re-issue). */
   async setEway(caller: Caller, transferId: string, docId: string, ewayNo: string) {
     if (!isEwayNo(ewayNo))
-      throw new AppError(ErrorCode.VALIDATION_ERROR, 'An e-way bill number has 12 digits', 422, { details: { reason: 'EWAY_FORMAT' } });
+      throw new AppError(
+        ErrorCode.VALIDATION_ERROR,
+        'An e-way bill number has 12 or 14 digits',
+        422,
+        { details: { reason: 'EWAY_FORMAT' } },
+      );
     const t = await this.deps.restockRepository.transfer(transferId);
     if (t === null) throw new NotFoundError('Transfer');
     caller.access.require('inventory.transfer', t.sourceWarehouseId);
@@ -148,7 +168,10 @@ export class TransferDocuments {
       const d = await this.repo.doc(docId, tx);
       if (d?.transferId !== transferId) throw new NotFoundError('Document');
       if (!(await this.repo.setEway(tx, docId, ewayNo)))
-        throw conflict('EWAY_SET', 'The e-way bill number is already entered (or the document is cancelled)');
+        throw conflict(
+          'EWAY_SET',
+          'The e-way bill number is already entered (or the document is cancelled)',
+        );
       await this.deps.ewayBills.recordInTx(tx, caller.userId, {
         subjectType: 'TRANSFER',
         subjectId: docId,
@@ -170,7 +193,11 @@ export class TransferDocuments {
   async pdf(caller: Caller, transferId: string, docId: string) {
     const t = await this.visible(caller, transferId);
     const d = await this.mustDoc(transferId, docId);
-    const whs = new Map((await this.deps.warehousesService.findMany([t.sourceWarehouseId, t.destWarehouseId])).map((w) => [w.id, w]));
+    const whs = new Map(
+      (await this.deps.warehousesService.findMany([t.sourceWarehouseId, t.destWarehouseId])).map(
+        (w) => [w.id, w],
+      ),
+    );
     const lines = d.lines as unknown as DocLine[];
     const sti = d.kind === 'STI';
     return {
@@ -182,7 +209,12 @@ export class TransferDocuments {
         facts: [
           ['From', `${whs.get(t.sourceWarehouseId)?.name ?? '—'} · GSTIN ${d.sourceGstin}`],
           ['To', `${whs.get(t.destWarehouseId)?.name ?? '—'} · GSTIN ${d.destGstin}`],
-          ['Treatment', sti ? 'Supply between distinct persons (different GSTIN)' : 'Movement within one GSTIN (not a supply)'],
+          [
+            'Treatment',
+            sti
+              ? 'Supply between distinct persons (different GSTIN)'
+              : 'Movement within one GSTIN (not a supply)',
+          ],
           ['E-way bill', d.ewayNo ?? (d.ewayRequired ? 'Required — not entered' : 'Not required')],
           ['Issued', d.issuedAt.toISOString().slice(0, 10)],
         ],
@@ -195,12 +227,22 @@ export class TransferDocuments {
           { label: 'Value ₹', width: 70, align: 'right' },
           { label: 'GST ₹', width: 60, align: 'right' },
         ],
-        rows: lines.map((l) => [l.sku, l.name, l.hsnCode, l.batchNo, l.qty, rupees(l.valuePaise), sti ? rupees(l.taxPaise) : '—']),
+        rows: lines.map((l) => [
+          l.sku,
+          l.name,
+          l.hsnCode,
+          l.batchNo,
+          l.qty,
+          rupees(l.valuePaise),
+          sti ? rupees(l.taxPaise) : '—',
+        ]),
         totals: [
           ['Value', `₹${rupees(Number(d.valuePaise))}`],
           ...(sti ? ([['GST', `₹${rupees(Number(d.taxPaise))}`]] as [string, string][]) : []),
         ],
-        footer: sti ? 'Value basis (Rule 28) pending CA sign-off.' : 'Goods sent for own use between branches; not a sale.',
+        footer: sti
+          ? 'Value basis (Rule 28) pending CA sign-off.'
+          : 'Goods sent for own use between branches; not a sale.',
         at: d.issuedAt,
       }),
     };
@@ -208,7 +250,9 @@ export class TransferDocuments {
 
   // ── helpers ──
 
-  private async lines(t: NonNullable<Awaited<ReturnType<Cradle['restockRepository']['transfer']>>>): Promise<DocLine[]> {
+  private async lines(
+    t: NonNullable<Awaited<ReturnType<Cradle['restockRepository']['transfer']>>>,
+  ): Promise<DocLine[]> {
     const live = t.lines.filter((l) => l.qty > 0);
     const ids = [...new Set(live.map((l) => l.variantId))];
     const [variants, costs, batches] = await Promise.all([
@@ -220,12 +264,15 @@ export class TransferDocuments {
     const missing: string[] = [];
     const out = live.map((l): DocLine => {
       const p = v.get(l.variantId);
-      const po = costs.get(`${t.sourceWarehouseId}:${l.variantId}`) ?? costs.get(`${t.destWarehouseId}:${l.variantId}`);
+      const po =
+        costs.get(`${t.sourceWarehouseId}:${l.variantId}`) ??
+        costs.get(`${t.destWarehouseId}:${l.variantId}`);
       const unit = po ?? p?.mrp?.toString() ?? null;
       if (unit === null) missing.push(p?.sku ?? l.variantId);
       const unitPaise = Math.round(Number(unit ?? 0) * 100);
       const valuePaise = unitPaise * l.qty;
-      const gstRate = p?.gstRate === null || p?.gstRate === undefined ? null : Number(p.gstRate.toString());
+      const gstRate =
+        p?.gstRate === null || p?.gstRate === undefined ? null : Number(p.gstRate.toString());
       return {
         lineNo: l.lineNo,
         variantId: l.variantId,
@@ -242,16 +289,22 @@ export class TransferDocuments {
       };
     });
     if (missing.length > 0)
-      throw new AppError(ErrorCode.VALIDATION_ERROR, `No purchase price or MRP for ${missing.join(', ')}`, 422, {
-        details: { reason: 'COST_MISSING', skus: missing },
-      });
+      throw new AppError(
+        ErrorCode.VALIDATION_ERROR,
+        `No purchase price or MRP for ${missing.join(', ')}`,
+        422,
+        {
+          details: { reason: 'COST_MISSING', skus: missing },
+        },
+      );
     return out;
   }
 
   private async visible(caller: Caller, transferId: string) {
     const t = await this.deps.restockRepository.transfer(transferId);
     if (t === null) throw new NotFoundError('Transfer');
-    if (!caller.access.can('inventory.view', t.sourceWarehouseId)) caller.access.require('inventory.view', t.destWarehouseId);
+    if (!caller.access.can('inventory.view', t.sourceWarehouseId))
+      caller.access.require('inventory.view', t.destWarehouseId);
     return t;
   }
 

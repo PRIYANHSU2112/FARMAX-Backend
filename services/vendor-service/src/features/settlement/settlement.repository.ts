@@ -1,3 +1,4 @@
+import { FEED_ORDER, type FeedPosition, feedWhere } from '@farmx/common/feeds';
 import { type Tx, advisoryXactLock, cursorArgs } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
@@ -31,7 +32,8 @@ const TABLES = {
   invoice: 'vendor_tax_invoices',
 } as const;
 
-const statusIn = (s: readonly string[] | undefined) => (s === undefined ? {} : { status: { in: [...s] } });
+const statusIn = (s: readonly string[] | undefined) =>
+  s === undefined ? {} : { status: { in: [...s] } };
 
 /** The only place that touches the vendor_* tables. Unique violations reach the services (they name them). Lists are keyset on the time-ordered UUID v7 id. */
 export class SettlementRepository {
@@ -64,7 +66,10 @@ export class SettlementRepository {
 
   terms(f: { vendorId?: string; status?: string[] }, p: Page) {
     return this.db.vndTerm.findMany({
-      where: { ...(f.vendorId === undefined ? {} : { vendorId: f.vendorId }), ...statusIn(f.status) },
+      where: {
+        ...(f.vendorId === undefined ? {} : { vendorId: f.vendorId }),
+        ...statusIn(f.status),
+      },
       orderBy: { id: 'desc' },
       ...cursorArgs(p),
     });
@@ -81,9 +86,44 @@ export class SettlementRepository {
   /** The term in force for a SKU: its own, else the vendor's ALL term. */
   async termFor(vendorId: string, variantId: string | null, tx?: Tx): Promise<TermRow | null> {
     const rows = await (tx ?? this.db).vndTerm.findMany({
-      where: { vendorId, status: 'ACTIVE', scopeKey: { in: variantId === null ? ['ALL'] : [variantId, 'ALL'] } },
+      where: {
+        vendorId,
+        status: 'ACTIVE',
+        scopeKey: { in: variantId === null ? ['ALL'] : [variantId, 'ALL'] },
+      },
     });
     return rows.find((r) => r.scopeKey !== 'ALL') ?? rows[0] ?? null;
+  }
+
+  /** The term in force per vendor × variant: the variant's own, else the vendor-wide one. */
+  async termsOf(pairs: readonly { vendorId: string; variantId: string }[]) {
+    const terms = await this.db.vndTerm.findMany({
+      where: {
+        status: 'ACTIVE',
+        vendorId: { in: [...new Set(pairs.map((p) => p.vendorId))] },
+        scopeKey: { in: ['ALL', ...new Set(pairs.map((p) => p.variantId))] },
+      },
+      select: {
+        vendorId: true,
+        scopeKey: true,
+        termNo: true,
+        basis: true,
+        ratePaise: true,
+        commissionBps: true,
+        gstRateBps: true,
+      },
+    });
+    const by = new Map(terms.map((t) => [`${t.vendorId}:${t.scopeKey}`, t]));
+    return pairs.map((p) => {
+      const t = by.get(`${p.vendorId}:${p.variantId}`) ?? by.get(`${p.vendorId}:ALL`);
+      return {
+        ...p,
+        term:
+          t === undefined
+            ? null
+            : { ...t, ratePaise: t.ratePaise === null ? null : Number(t.ratePaise) },
+      };
+    });
   }
 
   createTerm(tx: Tx, data: Prisma.VndTermUncheckedCreateInput) {
@@ -101,12 +141,16 @@ export class SettlementRepository {
     return (await tx.vndPayable.createMany({ data: [data], skipDuplicates: true })).count === 1;
   }
 
-  payables(f: { vendorId?: string; status?: string[]; kind?: string; runId?: string }, p: Page) {
+  payables(
+    f: { vendorId?: string; status?: string[]; kind?: string; runId?: string; due?: boolean },
+    p: Page,
+  ) {
     return this.db.vndPayable.findMany({
       where: {
         ...(f.vendorId === undefined ? {} : { vendorId: f.vendorId }),
         ...(f.kind === undefined ? {} : { kind: f.kind }),
         ...(f.runId === undefined ? {} : { runId: f.runId }),
+        ...(f.due === undefined ? {} : { dueAt: f.due ? { not: null } : null }),
         ...statusIn(f.status),
       },
       orderBy: { id: 'desc' },
@@ -119,7 +163,104 @@ export class SettlementRepository {
   }
 
   payableByTitle(titleEventId: string, tx?: Tx) {
-    return (tx ?? this.db).vndPayable.findUnique({ where: { titleEventId } });
+    return (tx ?? this.db).vndPayable.findUnique({
+      where: { titleEventId_part: { titleEventId, part: 0 } },
+    });
+  }
+
+  /** The payable of a title event and the undelivered units split off it (D-84). */
+  payableParts(titleEventId: string, tx?: Tx) {
+    return (tx ?? this.db).vndPayable.findMany({
+      where: { titleEventId },
+      orderBy: { part: 'asc' },
+    });
+  }
+
+  /** Row locks on every part of a title event (id order). */
+  async lockTitle(tx: Tx, titleEventId: string): Promise<void> {
+    await tx.$queryRaw`SELECT 1 FROM "vendor_payables" WHERE "titleEventId" = ${titleEventId}::uuid ORDER BY "id" FOR UPDATE`;
+  }
+
+  /** The units left of a split payable: same facts, status and hold as the row they come from, not due. */
+  async insertRest(
+    tx: Tx,
+    p: PayableRow,
+    rest: Pick<PayableRow, 'qty' | 'grossPaise' | 'commissionPaise' | 'gstPaise' | 'amountPaise'>,
+  ): Promise<void> {
+    const own = { id: undefined, version: undefined, createdAt: undefined, updatedAt: undefined };
+    await tx.vndPayable.create({
+      data: {
+        ...p,
+        ...own,
+        ...rest,
+        part: p.part + 1,
+        dueAt: null,
+        basisSnapshot: p.basisSnapshot ?? Prisma.DbNull,
+      },
+    });
+  }
+
+  // ── D-84 accounting: quotes + feed ──
+
+  quote(allocationId: string, tx?: Tx) {
+    return (tx ?? this.db).vndQuote.findUnique({ where: { allocationId } });
+  }
+
+  async putQuote(
+    tx: Tx,
+    { allocationId, ...q }: Prisma.VndQuoteUncheckedCreateInput,
+  ): Promise<void> {
+    await tx.vndQuote.upsert({
+      where: { allocationId },
+      create: { allocationId, ...q },
+      update: q,
+    });
+  }
+
+  /** Priced payables in change order, with the amounts of the whole title event (all its parts). */
+  async accounting(after: FeedPosition, limit: number) {
+    const rows = await this.db.vndPayable.findMany({
+      where: { AND: [feedWhere(after), { accruedAt: { not: null } }] },
+      orderBy: FEED_ORDER,
+      take: limit,
+      omit: { basisSnapshot: true, lastError: true },
+    });
+    const whole = await this.db.vndPayable.groupBy({
+      by: ['titleEventId'],
+      where: { titleEventId: { in: rows.map((r) => r.titleEventId) } },
+      _sum: {
+        qty: true,
+        grossPaise: true,
+        commissionPaise: true,
+        gstPaise: true,
+        amountPaise: true,
+      },
+    });
+    const by = new Map(whole.map((w) => [w.titleEventId, w._sum]));
+    return rows.map((r) => ({ ...r, title: by.get(r.titleEventId) ?? null }));
+  }
+
+  /** Undue payables: of one shipment, or the ones nobody looked at since `before` (the sweep). */
+  undue(f: { shipmentId: string } | { before: Date }, limit: number, tx?: Tx) {
+    return (tx ?? this.db).vndPayable.findMany({
+      where: {
+        dueAt: null,
+        accruedAt: { not: null },
+        status: { in: ['ACCRUED', 'ON_HOLD'] },
+        ...('shipmentId' in f ? { shipmentId: f.shipmentId } : { updatedAt: { lt: f.before } }),
+      },
+      orderBy: { updatedAt: 'asc' },
+      take: limit,
+      select: { titleEventId: true },
+    });
+  }
+
+  /** Looked at and still undue: to the back of the sweep's queue (no new version). */
+  async touchUndue(titleEventId: string): Promise<void> {
+    await this.db.vndPayable.updateMany({
+      where: { titleEventId, dueAt: null },
+      data: { updatedAt: new Date() },
+    });
   }
 
   updatePayable(tx: Tx, id: string, data: Prisma.VndPayableUncheckedUpdateInput) {
@@ -129,7 +270,11 @@ export class SettlementRepository {
   /** Payables still waiting for a price (lost pricing job, missing term, warehouse down). */
   pricingDue(limit: number) {
     return this.db.vndPayable.findMany({
-      where: { status: 'PENDING_PRICING', attempts: { lt: 50 }, updatedAt: { lt: new Date(Date.now() - 60_000) } },
+      where: {
+        status: 'PENDING_PRICING',
+        attempts: { lt: 50 },
+        updatedAt: { lt: new Date(Date.now() - 60_000) },
+      },
       orderBy: { createdAt: 'asc' },
       take: limit,
       select: { id: true },
@@ -160,7 +305,9 @@ export class SettlementRepository {
   }
 
   deductionBySource(kind: string, sourceRef: string, tx?: Tx) {
-    return (tx ?? this.db).vndDeduction.findUnique({ where: { kind_sourceRef: { kind, sourceRef } } });
+    return (tx ?? this.db).vndDeduction.findUnique({
+      where: { kind_sourceRef: { kind, sourceRef } },
+    });
   }
 
   createDeduction(tx: Tx, data: Prisma.VndDeductionUncheckedCreateInput) {
@@ -178,7 +325,9 @@ export class SettlementRepository {
       where: {
         ...(f.vendorId === undefined ? {} : { vendorId: f.vendorId }),
         ...statusIn(f.status),
-        ...(f.from === undefined && f.to === undefined ? {} : { runDate: { gte: f.from, lte: f.to } }),
+        ...(f.from === undefined && f.to === undefined
+          ? {}
+          : { runDate: { gte: f.from, lte: f.to } }),
       },
       orderBy: { id: 'desc' },
       ...cursorArgs(p),
@@ -201,19 +350,19 @@ export class SettlementRepository {
     return tx.vndRun.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
   }
 
-  /** Vendors with money ready for a run: payables accrued by the cut-off or approved deductions. */
+  /** Vendors with money ready for a run: payables due by the cut-off (goods delivered, D-84) or approved deductions. */
   async vendorsDue(cutoff: Date): Promise<string[]> {
     const rows = await this.db.$queryRaw<{ vendorId: string }[]>`
-      SELECT "vendorId" FROM "vendor_payables" WHERE "status" = 'ACCRUED' AND "accruedAt" <= ${cutoff}
+      SELECT "vendorId" FROM "vendor_payables" WHERE "status" = 'ACCRUED' AND "accruedAt" <= ${cutoff} AND "dueAt" <= ${cutoff}
       UNION SELECT "vendorId" FROM "vendor_deductions" WHERE "status" = 'APPROVED'`;
     return rows.map((r) => r.vendorId);
   }
 
-  /** Locks what a run would take (payables accrued by the cut-off, approved deductions) and sums it. */
+  /** Locks what a run would take: payables priced and due by the cut-off (never undelivered goods), approved deductions. */
   async lockDue(tx: Tx, vendorId: string, cutoff: Date) {
     const payables = await tx.$queryRaw<{ id: string; amountPaise: bigint; gstPaise: bigint }[]>`
       SELECT "id", "amountPaise", "gstPaise" FROM "vendor_payables"
-      WHERE "vendorId" = ${vendorId}::uuid AND "status" = 'ACCRUED' AND "accruedAt" <= ${cutoff}
+      WHERE "vendorId" = ${vendorId}::uuid AND "status" = 'ACCRUED' AND "accruedAt" <= ${cutoff} AND "dueAt" <= ${cutoff}
       ORDER BY "id" FOR UPDATE`;
     const deductions = await tx.$queryRaw<{ id: string; amountPaise: bigint }[]>`
       SELECT "id", "amountPaise" FROM "vendor_deductions"
@@ -223,7 +372,10 @@ export class SettlementRepository {
 
   async claim(tx: Tx, runId: string, payableIds: string[], deductionIds: string[]): Promise<void> {
     const now = new Date();
-    await tx.vndPayable.updateMany({ where: { id: { in: payableIds }, status: 'ACCRUED' }, data: { status: 'IN_RUN', runId, version: { increment: 1 } } });
+    await tx.vndPayable.updateMany({
+      where: { id: { in: payableIds }, status: 'ACCRUED' },
+      data: { status: 'IN_RUN', runId, version: { increment: 1 } },
+    });
     await tx.vndDeduction.updateMany({
       where: { id: { in: deductionIds }, status: 'APPROVED' },
       data: { status: 'APPLIED', runId, appliedAt: now, version: { increment: 1 } },
@@ -232,12 +384,21 @@ export class SettlementRepository {
 
   /** A rejected run gives its payables and deductions back for the next run. */
   async unclaim(tx: Tx, runId: string): Promise<void> {
-    await tx.vndPayable.updateMany({ where: { runId, status: 'IN_RUN' }, data: { status: 'ACCRUED', runId: null, version: { increment: 1 } } });
-    await tx.vndDeduction.updateMany({ where: { runId, status: 'APPLIED' }, data: { status: 'APPROVED', runId: null, appliedAt: null, version: { increment: 1 } } });
+    await tx.vndPayable.updateMany({
+      where: { runId, status: 'IN_RUN' },
+      data: { status: 'ACCRUED', runId: null, version: { increment: 1 } },
+    });
+    await tx.vndDeduction.updateMany({
+      where: { runId, status: 'APPLIED' },
+      data: { status: 'APPROVED', runId: null, appliedAt: null, version: { increment: 1 } },
+    });
   }
 
   async settle(tx: Tx, runId: string): Promise<void> {
-    await tx.vndPayable.updateMany({ where: { runId, status: 'IN_RUN' }, data: { status: 'SETTLED', version: { increment: 1 } } });
+    await tx.vndPayable.updateMany({
+      where: { runId, status: 'IN_RUN' },
+      data: { status: 'SETTLED', version: { increment: 1 } },
+    });
   }
 
   insertPayment(tx: Tx, data: Prisma.VndPaymentUncheckedCreateInput) {
@@ -264,7 +425,10 @@ export class SettlementRepository {
 
   /** Approved + pending reversals of a run (cap: never more than was paid). */
   async reversedOf(tx: Tx, runId: string): Promise<bigint> {
-    const r = await tx.vndReversal.aggregate({ where: { runId, status: { in: ['PENDING_APPROVAL', 'APPROVED'] } }, _sum: { amountPaise: true } });
+    const r = await tx.vndReversal.aggregate({
+      where: { runId, status: { in: ['PENDING_APPROVAL', 'APPROVED'] } },
+      _sum: { amountPaise: true },
+    });
     return r._sum.amountPaise ?? 0n;
   }
 
@@ -282,7 +446,16 @@ export class SettlementRepository {
     return this.db.vndStatement.findMany({
       where: f.vendorId === undefined ? {} : { vendorId: f.vendorId },
       orderBy: { id: 'desc' },
-      select: { id: true, stmtNo: true, vendorId: true, fromDay: true, toDay: true, totals: true, createdBy: true, createdAt: true },
+      select: {
+        id: true,
+        stmtNo: true,
+        vendorId: true,
+        fromDay: true,
+        toDay: true,
+        totals: true,
+        createdBy: true,
+        createdAt: true,
+      },
       ...cursorArgs(p),
     });
   }
@@ -299,12 +472,24 @@ export class SettlementRepository {
   async ledger(vendorId: string, from: Date, to: Date) {
     const [payables, deductions, payments] = await Promise.all([
       this.db.vndPayable.findMany({
-        where: { vendorId, accruedAt: { gte: from, lt: to }, status: { in: ['ACCRUED', 'ON_HOLD', 'IN_RUN', 'SETTLED'] } },
+        where: {
+          vendorId,
+          accruedAt: { gte: from, lt: to },
+          status: { in: ['ACCRUED', 'ON_HOLD', 'IN_RUN', 'SETTLED', 'CLOSED'] },
+        },
         orderBy: { accruedAt: 'asc' },
         take: 5_000,
       }),
-      this.db.vndDeduction.findMany({ where: { vendorId, appliedAt: { gte: from, lt: to } }, orderBy: { appliedAt: 'asc' }, take: 5_000 }),
-      this.db.vndPayment.findMany({ where: { vendorId, paidAt: { gte: from, lt: to } }, orderBy: { paidAt: 'asc' }, take: 1_000 }),
+      this.db.vndDeduction.findMany({
+        where: { vendorId, appliedAt: { gte: from, lt: to } },
+        orderBy: { appliedAt: 'asc' },
+        take: 5_000,
+      }),
+      this.db.vndPayment.findMany({
+        where: { vendorId, paidAt: { gte: from, lt: to } },
+        orderBy: { paidAt: 'asc' },
+        take: 1_000,
+      }),
     ]);
     return { payables, deductions, payments };
   }
@@ -315,7 +500,11 @@ export class SettlementRepository {
     return (tx ?? this.db).vndPayee.findUnique({ where: { vendorId } });
   }
 
-  upsertPayee(tx: Tx, vendorId: string, data: Omit<Prisma.VndPayeeUncheckedCreateInput, 'vendorId'>) {
+  upsertPayee(
+    tx: Tx,
+    vendorId: string,
+    data: Omit<Prisma.VndPayeeUncheckedCreateInput, 'vendorId'>,
+  ) {
     return tx.vndPayee.upsert({
       where: { vendorId },
       create: { ...data, vendorId },
@@ -326,7 +515,10 @@ export class SettlementRepository {
   /** A run awaiting approval or payment (payee changes wait for it). */
   async runInFlight(tx: Tx, vendorId: string): Promise<boolean> {
     const r = await tx.vndRun.findFirst({
-      where: { vendorId, status: { in: ['PENDING_APPROVAL', 'PENDING_DUAL', 'APPROVED', 'ON_HOLD'] } },
+      where: {
+        vendorId,
+        status: { in: ['PENDING_APPROVAL', 'PENDING_DUAL', 'APPROVED', 'ON_HOLD'] },
+      },
       select: { id: true },
     });
     return r !== null;
@@ -345,6 +537,7 @@ export class SettlementRepository {
         pendingPricing: number;
         onHold: number;
         accrued: bigint;
+        notDue: bigint;
         inRun: bigint;
         vendors: number;
         awaitingApproval: number;
@@ -359,6 +552,7 @@ export class SettlementRepository {
         (SELECT count(*) FROM "vendor_payables" WHERE "status" = 'PENDING_PRICING')::int AS "pendingPricing",
         (SELECT count(*) FROM "vendor_payables" WHERE "status" = 'ON_HOLD')::int AS "onHold",
         (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payables" WHERE "status" = 'ACCRUED')::bigint AS "accrued",
+        (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payables" WHERE "status" = 'ACCRUED' AND "dueAt" IS NULL)::bigint AS "notDue",
         (SELECT COALESCE(sum("netPaise"), 0) FROM "vendor_runs" WHERE "status" IN ('DRAFT', 'PENDING_APPROVAL', 'PENDING_DUAL', 'APPROVED', 'ON_HOLD'))::bigint AS "inRun",
         (SELECT count(DISTINCT "vendorId") FROM "vendor_payables" WHERE "status" IN ('ACCRUED', 'IN_RUN'))::int AS "vendors",
         (SELECT count(*) FROM "vendor_runs" WHERE "status" = 'PENDING_APPROVAL')::int AS "awaitingApproval",
@@ -380,12 +574,12 @@ export class SettlementRepository {
     return r ?? { paid: 0, sameDay: 0 };
   }
 
-  /** #48: mean hours from the title event (confirmed fulfilment) to the payout, payouts in [gte, lt). */
+  /** #48: mean hours from the due date (delivery) to the payout, payouts in [gte, lt). */
   async lag(gte: Date, lt: Date) {
     const [r] = await this.db.$queryRaw<{ hours: number | null; n: number }[]>`
-      SELECT round(avg(EXTRACT(EPOCH FROM (r."paidAt" - p."occurredAt")) / 3600)::numeric, 1)::float AS "hours", count(*)::int AS "n"
+      SELECT round(avg(EXTRACT(EPOCH FROM (r."paidAt" - p."dueAt")) / 3600)::numeric, 1)::float AS "hours", count(*)::int AS "n"
       FROM "vendor_payables" p JOIN "vendor_runs" r ON r."id" = p."runId"
-      WHERE p."status" = 'SETTLED' AND p."kind" <> 'REVERSAL' AND p."occurredAt" IS NOT NULL
+      WHERE p."status" = 'SETTLED' AND p."kind" <> 'REVERSAL' AND p."dueAt" IS NOT NULL
         AND r."paidAt" >= ${gte} AND r."paidAt" < ${lt}`;
     return r ?? { hours: null, n: 0 };
   }
@@ -420,21 +614,45 @@ export class SettlementRepository {
 
   /** #79: money of one vendor in one round trip (settled / reversed / deducted since `monthStart`). */
   async vendorSummary(vendorId: string, monthStart: Date) {
-    const [r] = await this.db.$queryRaw<{ settled: bigint; unclaimed: bigint; scheduled: bigint; inTransit: bigint; reversals: bigint; deductions: bigint }[]>`
+    const [r] = await this.db.$queryRaw<
+      {
+        settled: bigint;
+        unclaimed: bigint;
+        notDue: bigint;
+        scheduled: bigint;
+        inTransit: bigint;
+        reversals: bigint;
+        deductions: bigint;
+      }[]
+    >`
       SELECT
         (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payments" WHERE "vendorId" = ${vendorId}::uuid AND "paidAt" >= ${monthStart})::bigint AS "settled",
         (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payables" WHERE "vendorId" = ${vendorId}::uuid AND "status" IN ('ACCRUED', 'ON_HOLD'))::bigint AS "unclaimed",
+        (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payables" WHERE "vendorId" = ${vendorId}::uuid AND "status" IN ('ACCRUED', 'ON_HOLD') AND "dueAt" IS NULL)::bigint AS "notDue",
         (SELECT COALESCE(sum("netPaise"), 0) FROM "vendor_runs" WHERE "vendorId" = ${vendorId}::uuid AND "status" IN ('DRAFT', 'PENDING_APPROVAL', 'PENDING_DUAL', 'ON_HOLD'))::bigint AS "scheduled",
         (SELECT COALESCE(sum("netPaise"), 0) FROM "vendor_runs" WHERE "vendorId" = ${vendorId}::uuid AND "status" = 'APPROVED')::bigint AS "inTransit",
         (SELECT COALESCE(-sum("amountPaise"), 0) FROM "vendor_payables" WHERE "vendorId" = ${vendorId}::uuid AND "kind" = 'REVERSAL' AND "occurredAt" >= ${monthStart})::bigint AS "reversals",
         (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_deductions" WHERE "vendorId" = ${vendorId}::uuid AND "status" = 'APPLIED' AND "appliedAt" >= ${monthStart})::bigint AS "deductions"`;
-    return r ?? { settled: 0n, unclaimed: 0n, scheduled: 0n, inTransit: 0n, reversals: 0n, deductions: 0n };
+    return (
+      r ?? {
+        settled: 0n,
+        unclaimed: 0n,
+        notDue: 0n,
+        scheduled: 0n,
+        inTransit: 0n,
+        reversals: 0n,
+        deductions: 0n,
+      }
+    );
   }
 
   /** The next run to be paid (approved or on its way to approval), oldest first. */
   nextRun(vendorId: string) {
     return this.db.vndRun.findFirst({
-      where: { vendorId, status: { in: ['DRAFT', 'PENDING_APPROVAL', 'PENDING_DUAL', 'APPROVED'] } },
+      where: {
+        vendorId,
+        status: { in: ['DRAFT', 'PENDING_APPROVAL', 'PENDING_DUAL', 'APPROVED'] },
+      },
       orderBy: { runDate: 'asc' },
       select: { runDate: true, netPaise: true, status: true },
     });
@@ -451,7 +669,10 @@ export class SettlementRepository {
 
   paymentsOf(runIds: readonly string[]) {
     if (runIds.length === 0) return Promise.resolve([]);
-    return this.db.vndPayment.findMany({ where: { runId: { in: [...runIds] } }, select: { runId: true, utr: true, paidAt: true } });
+    return this.db.vndPayment.findMany({
+      where: { runId: { in: [...runIds] } },
+      select: { runId: true, utr: true, paidAt: true },
+    });
   }
 
   /**
@@ -461,14 +682,24 @@ export class SettlementRepository {
    */
   async monthLedger(vendorId: string, start: Date, end: Date) {
     const [totals, byProduct] = await Promise.all([
-      this.db.$queryRaw<{ before: bigint; sales: bigint; reversals: bigint; dedBefore: bigint; deductions: bigint; paidBefore: bigint; payouts: bigint }[]>`
+      this.db.$queryRaw<
+        {
+          before: bigint;
+          sales: bigint;
+          reversals: bigint;
+          dedBefore: bigint;
+          deductions: bigint;
+          paidBefore: bigint;
+          payouts: bigint;
+        }[]
+      >`
         SELECT
           (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payables" WHERE "vendorId" = ${vendorId}::uuid
-             AND "status" IN ('ACCRUED', 'ON_HOLD', 'IN_RUN', 'SETTLED') AND "accruedAt" < ${start})::bigint AS "before",
+             AND "status" IN ('ACCRUED', 'ON_HOLD', 'IN_RUN', 'SETTLED', 'CLOSED') AND "accruedAt" < ${start})::bigint AS "before",
           (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payables" WHERE "vendorId" = ${vendorId}::uuid
-             AND "status" IN ('ACCRUED', 'ON_HOLD', 'IN_RUN', 'SETTLED') AND "kind" <> 'REVERSAL' AND "accruedAt" >= ${start} AND "accruedAt" < ${end})::bigint AS "sales",
+             AND "status" IN ('ACCRUED', 'ON_HOLD', 'IN_RUN', 'SETTLED', 'CLOSED') AND "kind" <> 'REVERSAL' AND "accruedAt" >= ${start} AND "accruedAt" < ${end})::bigint AS "sales",
           (SELECT COALESCE(-sum("amountPaise"), 0) FROM "vendor_payables" WHERE "vendorId" = ${vendorId}::uuid
-             AND "status" IN ('ACCRUED', 'ON_HOLD', 'IN_RUN', 'SETTLED') AND "kind" = 'REVERSAL' AND "accruedAt" >= ${start} AND "accruedAt" < ${end})::bigint AS "reversals",
+             AND "status" IN ('ACCRUED', 'ON_HOLD', 'IN_RUN', 'SETTLED', 'CLOSED') AND "kind" = 'REVERSAL' AND "accruedAt" >= ${start} AND "accruedAt" < ${end})::bigint AS "reversals",
           (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_deductions" WHERE "vendorId" = ${vendorId}::uuid AND "status" = 'APPLIED' AND "appliedAt" < ${start})::bigint AS "dedBefore",
           (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_deductions" WHERE "vendorId" = ${vendorId}::uuid AND "status" = 'APPLIED' AND "appliedAt" >= ${start} AND "appliedAt" < ${end})::bigint AS "deductions",
           (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payments" WHERE "vendorId" = ${vendorId}::uuid AND "paidAt" < ${start})::bigint AS "paidBefore",
@@ -476,7 +707,7 @@ export class SettlementRepository {
       this.db.$queryRaw<{ product: string | null; sales: bigint }[]>`
         SELECT "basisSnapshot"->'facts'->>'productName' AS "product", sum("amountPaise")::bigint AS "sales"
         FROM "vendor_payables" WHERE "vendorId" = ${vendorId}::uuid AND "kind" <> 'REVERSAL'
-          AND "status" IN ('ACCRUED', 'ON_HOLD', 'IN_RUN', 'SETTLED') AND "accruedAt" >= ${start} AND "accruedAt" < ${end}
+          AND "status" IN ('ACCRUED', 'ON_HOLD', 'IN_RUN', 'SETTLED', 'CLOSED') AND "accruedAt" >= ${start} AND "accruedAt" < ${end}
         GROUP BY 1 ORDER BY 2 DESC LIMIT 20`,
     ]);
     return { totals: totals[0], byProduct };
@@ -485,9 +716,23 @@ export class SettlementRepository {
   /** #83: approved / applied deductions of one vendor raised in [start, end). */
   vendorDeductions(vendorId: string, start: Date, end: Date) {
     return this.db.vndDeduction.findMany({
-      where: { vendorId, status: { in: ['APPROVED', 'APPLIED'] }, createdAt: { gte: start, lt: end } },
+      where: {
+        vendorId,
+        status: { in: ['APPROVED', 'APPLIED'] },
+        createdAt: { gte: start, lt: end },
+      },
       orderBy: { createdAt: 'desc' },
-      select: { id: true, dedNo: true, kind: true, sourceNo: true, amountPaise: true, reason: true, status: true, createdAt: true, appliedAt: true },
+      select: {
+        id: true,
+        dedNo: true,
+        kind: true,
+        sourceNo: true,
+        amountPaise: true,
+        reason: true,
+        status: true,
+        createdAt: true,
+        appliedAt: true,
+      },
       take: 500,
     });
   }
@@ -500,14 +745,25 @@ export class SettlementRepository {
   // ── D-79 vendor tax invoices ──
 
   /** P4 scorecard: invoices uploaded in [from, to) by status. */
-  async invoiceStatusCounts(vendorId: string, from: Date, to: Date): Promise<Record<string, number>> {
-    const rows = await this.db.vndTaxInvoice.groupBy({ by: ['status'], where: { vendorId, createdAt: { gte: from, lt: to } }, _count: { _all: true } });
+  async invoiceStatusCounts(
+    vendorId: string,
+    from: Date,
+    to: Date,
+  ): Promise<Record<string, number>> {
+    const rows = await this.db.vndTaxInvoice.groupBy({
+      by: ['status'],
+      where: { vendorId, createdAt: { gte: from, lt: to } },
+      _count: { _all: true },
+    });
     return Object.fromEntries(rows.map((r) => [r.status, r._count._all]));
   }
 
   invoices(f: { vendorId?: string; status?: string[] }, p: Page) {
     return this.db.vndTaxInvoice.findMany({
-      where: { ...(f.vendorId === undefined ? {} : { vendorId: f.vendorId }), ...statusIn(f.status) },
+      where: {
+        ...(f.vendorId === undefined ? {} : { vendorId: f.vendorId }),
+        ...statusIn(f.status),
+      },
       orderBy: { id: 'desc' },
       ...cursorArgs(p),
     });
@@ -577,7 +833,10 @@ export class SettlementRepository {
 
   runNos(ids: readonly string[]) {
     if (ids.length === 0) return Promise.resolve([]);
-    return this.db.vndRun.findMany({ where: { id: { in: [...ids] } }, select: { id: true, runNo: true } });
+    return this.db.vndRun.findMany({
+      where: { id: { in: [...ids] } },
+      select: { id: true, runNo: true },
+    });
   }
 
   async heldRunCount(tx: Tx, vendorId: string): Promise<number> {

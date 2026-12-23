@@ -1,7 +1,6 @@
-import { isSuperAdmin } from '@farmx/common/auth';
 import type { StatsRange } from '@farmx/common/stats';
 import { type ApprovalSla, approvalSlaOf } from '@farmx/common/metrics';
-import { ForbiddenError, NotFoundError } from '@farmx/common/errors';
+import { NotFoundError } from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
@@ -747,10 +746,6 @@ export class FloorPutaway {
     if (a0 === null || !caller.access.can('inventory.view', a0.warehouseId))
       throw new NotFoundError('Approval');
     caller.access.require('putaway.approve', a0.warehouseId);
-    if (a0.requestedBy === caller.userId && !isSuperAdmin(caller))
-      throw new ForbiddenError('The requester cannot decide their own override', {
-        details: { reason: 'SOD_VIOLATION' },
-      });
     await this.deps.runInTransaction(async (tx) => {
       const a = await this.repo.lockApproval(tx, id);
       if (a === null) throw new NotFoundError('Approval');

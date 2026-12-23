@@ -15,7 +15,7 @@ import { emitWarehouseEvent } from '../../adapters/events.js';
 import type { WarehouseScope } from '../../middleware/access.js';
 import type { Caller } from '../../middleware/guards.js';
 import type { AlertCandidate, AlertSource } from '../dashboard/index.js';
-import type { FlowActor } from './fulfilment.flow.js';
+import { type FlowActor, SYSTEM_ACTOR } from './fulfilment.flow.js';
 import type {
   DocRow,
   LinkRow,
@@ -242,6 +242,28 @@ export class FulfilmentHandover {
       await this.audit(tx, caller, 'shipment.document_cancelled', s.id, { docId }, reason);
     });
     return this.deps.fulfilmentInvoices.documents(caller, shipmentId);
+  }
+
+  /** D-84 gate check: an ACTIVE e-way bill that is still valid. */
+  async hasValidEway(shipmentId: string): Promise<boolean> {
+    const docs = (await this.activeDocs([shipmentId])).get(shipmentId) ?? [];
+    const now = new Date();
+    return docs.some(
+      (d) => d.docType === 'EWAY_BILL' && d.validUntil !== null && d.validUntil > now,
+    );
+  }
+
+  /** D-84: the invoice changed, so its e-way bill is no longer valid for these goods. */
+  async dropEwayInTx(tx: Tx, s: ShipmentRow, reason: string): Promise<void> {
+    if ((await this.repo.cancelActive(tx, s.id, 'EWAY_BILL', null, reason)) === 0) return;
+    await this.deps.ewayBills.cancelForSubjectInTx(tx, null, 'SHIPMENT', s.id, reason);
+    await this.deps.shipmentFlow.note(
+      tx,
+      s,
+      'DOCUMENT_CANCELLED',
+      SYSTEM_ACTOR,
+      `E-way bill: ${reason}`,
+    );
   }
 
   /** ACTIVE documents per shipment (dispatch checklist). */

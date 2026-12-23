@@ -66,6 +66,7 @@ const heartbeatKey = (job: string) => `warehouse:job:${job}:lastSuccess`;
  *   stock-nightly            daily 01:00 IST  movement-daily (today + yesterday) + velocity / ABC
  *   alerts-sweep             every 5 min   raise / auto-resolve WmsAlert rows; D-75 recovery of
  *                                          lost post-release / invoice jobs; D-77 overdue exceptions → level 1
+ *   month-end                every 5 min   D-84: undispatched invoices voided from 23:30 on the last day
  *   D-77 W21.08:
  *   replenishment-run        daily 02:45 IST  one transfer suggestion per active lane that needs stock
  *   D-77 W10:
@@ -117,6 +118,8 @@ export class JobsRuntime {
       'gate-pii-retention': { pattern: '0 21 * * *', staleAfterSec: 26 * 3600 },
       'stock-nightly': { pattern: '30 19 * * *', staleAfterSec: 26 * 3600 },
       'alerts-sweep': { every: 300_000, staleAfterSec: 1800 },
+      // D-84: invoices of goods that have not left, voided at 23:30 on the last day (or after, as the fallback).
+      'month-end': { every: 300_000, staleAfterSec: 1800 },
       // D-77 W21.08: transfer suggestions per active lane (after the gate PII job).
       'replenishment-run': { pattern: '15 21 * * *', staleAfterSec: 26 * 3600 },
       // D-77 W10: missed excursion escalations + sensors gone silent.
@@ -153,10 +156,14 @@ export class JobsRuntime {
         def.every !== undefined ? { every: def.every } : { pattern: def.pattern ?? '0 0 * * *' },
         { name },
       );
-    this.worker = new Worker(JOBS_QUEUE, (job) => this.run(job.name, job.data as Record<string, unknown>), {
-      connection,
-      concurrency: 1,
-    });
+    this.worker = new Worker(
+      JOBS_QUEUE,
+      (job) => this.run(job.name, job.data as Record<string, unknown>),
+      {
+        connection,
+        concurrency: 1,
+      },
+    );
     this.worker.on('completed', (job) => {
       void this.cradle.redis
         .set(heartbeatKey(job.name), new Date().toISOString())
@@ -194,7 +201,11 @@ export class JobsRuntime {
    * when this process runs no queue (JOBS_ENABLED off, tests): nothing runs in the background then
    * (like every other warehouse job) — the caller never waits for it, and tests call the runners.
    */
-  async enqueueFulfilment(name: string, data: Record<string, unknown>, jobId: string): Promise<boolean> {
+  async enqueueFulfilment(
+    name: string,
+    data: Record<string, unknown>,
+    jobId: string,
+  ): Promise<boolean> {
     if (this.fq === undefined) return false;
     await this.fq.add(name, data, { jobId });
     return true;
@@ -204,7 +215,12 @@ export class JobsRuntime {
    * D-74: one-off job with data (label jobs over 500 labels). Own retry policy (3 attempts, 5 s
    * base backoff); false when this process runs no queue (JOBS_ENABLED off) so the caller runs it.
    */
-  async enqueue(name: string, data: Record<string, unknown>, jobId: string, delayMs = 0): Promise<boolean> {
+  async enqueue(
+    name: string,
+    data: Record<string, unknown>,
+    jobId: string,
+    delayMs = 0,
+  ): Promise<boolean> {
     if (this.queue === undefined) return false;
     await this.queue.add(name, data, {
       jobId,
@@ -221,7 +237,11 @@ export class JobsRuntime {
       case 'shipment-released':
         return c.fulfilmentControl.onReleased(String(data.shipmentId));
       case 'invoice-order':
-        return c.fulfilmentInvoices.runOrder(String(data.orderId), attempt);
+        return c.fulfilmentInvoices.runOrder(
+          String(data.orderId),
+          attempt,
+          typeof data.leavesToday === 'string' ? data.leavesToday : undefined,
+        );
       case 'label-job':
         return c.labelsService.runJob(String(data.jobId));
       case 'count-schedule':
@@ -237,8 +257,13 @@ export class JobsRuntime {
           c.fulfilmentExceptionFlow.sweepEscalations(),
         ]);
         for (const r of recovered)
-          if (r.status === 'rejected') c.logger.warn({ err: r.reason as unknown }, 'fulfilment recovery failed');
+          if (r.status === 'rejected')
+            c.logger.warn({ err: r.reason as unknown }, 'fulfilment recovery failed');
         return c.dashboardAlerts.sweep();
+      }
+      case 'month-end': {
+        const r = await c.fulfilmentMonthEnd.run();
+        return { voided: r.voided, failed: r.failed.length };
       }
       case 'stock-nightly':
         // D-76: stock-outs + vendor facts after the movement / velocity rebuild (one at a time).
@@ -252,7 +277,9 @@ export class JobsRuntime {
       case 'valuation-monthly':
         return c.valuationService.monthly();
       case 'cold-escalate':
-        return c.coldExcursions.escalate(String(data.excursionId)).then((next) => c.coldExcursions.schedule(next));
+        return c.coldExcursions
+          .escalate(String(data.excursionId))
+          .then((next) => c.coldExcursions.schedule(next));
       case 'replenish-scan':
         return c.floorService.replenishScan(String(data.warehouseId));
       case 'refresh-stats':

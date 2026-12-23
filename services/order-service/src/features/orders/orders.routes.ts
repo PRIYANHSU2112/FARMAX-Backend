@@ -34,6 +34,7 @@ import {
   quoteSchema,
   shipmentInvoiceSchema,
   shipmentPdfSchema,
+  shipmentVoidSchema,
   rxLineCancelSchema,
   searchDocsSchema,
   statusesSchema,
@@ -261,6 +262,8 @@ export const ordersInternalRoutes: FastifyPluginAsync = async (app) => {
         },
         by,
       );
+      // D-84 gate: a B2B invoice may need its IRN before the goods leave.
+      const tax = await req.diScope.resolve('invoicesRepository').irnFacts(d.id);
       return ok({
         docId: d.id,
         docNo: d.docNo,
@@ -271,8 +274,20 @@ export const ordersInternalRoutes: FastifyPluginAsync = async (app) => {
         linesHash: d.linesHash ?? ours,
         replayed: d.replayed,
         voidedDocNo: d.voidedDocNo ?? null,
+        buyerGstin: tax?.buyerGstin ?? null,
+        irn: tax?.irn ?? null,
       });
     },
+  );
+  // D-84 month end: void only (the warehouse issues a new invoice when the goods leave).
+  app.post<{
+    Params: { id: string; shipmentId: string };
+    Body: { month: string; reason: string; by: string | null };
+  }>(
+    '/:id/shipments/:shipmentId/invoice/void',
+    { schema: { hide: true, ...shipmentVoidSchema }, onRequest: [guard] },
+    async (req) =>
+      ok(await svc(req).voidShipmentInvoice(req.params.id, req.params.shipmentId, req.body)),
   );
   // D-61 warehouse print: the active invoice PDF of one shipment (the warehouse checked scope).
   app.get<{ Params: { id: string; shipmentId: string } }>(

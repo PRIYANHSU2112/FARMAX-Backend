@@ -1,3 +1,4 @@
+import { UQC_CODES } from '@farmx/common/gst';
 import { countsSchema } from '@farmx/common/stats';
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
@@ -65,6 +66,10 @@ const variant = Joi.object({
       'D-79: LICENCE_UNCOVERED (no licensed supplier and no stock) or STAFF; null = listed',
     ),
   weightGrams: Joi.number().integer().allow(null),
+  uqc: Joi.string()
+    .valid(...UQC_CODES)
+    .allow(null)
+    .description('GST unit code of one sellable pack (GSTR-1); null = not set'),
   lengthMm: Joi.number().integer().allow(null),
   widthMm: Joi.number().integer().allow(null),
   heightMm: Joi.number().integer().allow(null),

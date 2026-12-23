@@ -1,3 +1,4 @@
+import { FEED_ORDER, type FeedPosition, feedWhere } from '@farmx/common/feeds';
 import { ConflictError } from '@farmx/common/errors';
 import type { Paginated } from '@farmx/common/types';
 import { type Tx, cursorArgs, toPage, withPrismaErrors } from '@farmx/database';
@@ -277,6 +278,30 @@ export class InvoicesRepository {
 
   /** Id of the active invoice of a shipment (warehouse print), outside any transaction. */
   /** D-74 warehouse search: exact document number (unique index). */
+  /** D-84 accounting feed: documents with their lines, in change order; or one document by number. */
+  async accounting(q: { after: FeedPosition; limit: number } | { docNo: string }) {
+    const where: Prisma.TaxDocumentWhereInput =
+      'docNo' in q ? { docNo: q.docNo } : feedWhere(q.after);
+    const rows = await this.db.taxDocument.findMany({
+      where,
+      orderBy: FEED_ORDER,
+      take: 'limit' in q ? q.limit : 1,
+      omit: { signedQr: true, snapshotSha256: true, amountInWords: true, pdfError: true },
+      include: { lines: { orderBy: { lineNo: 'asc' }, omit: { documentId: true, orderId: true } } },
+    });
+    return rows.map(({ snapshot, ...d }) => ({
+      ...d,
+      buyerName: (snapshot as { buyer?: { name?: string } } | null)?.buyer?.name ?? null,
+    }));
+  }
+
+  irnFacts(id: string) {
+    return this.db.taxDocument.findUnique({
+      where: { id },
+      select: { buyerGstin: true, irn: true },
+    });
+  }
+
   lookupByNo(docNo: string) {
     return this.db.taxDocument.findUnique({
       where: { docNo },

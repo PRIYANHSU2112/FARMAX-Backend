@@ -160,7 +160,7 @@ const disposal = Joi.object({
 const FLOW =
   'D-74 W6 (decision 1): CN at unload puts stock in custody (accepted → QC_HOLD, pending GRN; damaged → QUARANTINED, rejected unposted); the GRN after inspection, documents and variance approval posts accounting stock. Release before the GRN → 409 GRN_PENDING.';
 const MATRIX =
-  'Admin only, tiered by the approval matrix (`/admin/wms/approval-rules`); the approver holds the tier permission GLOBALLY and is never the maker (403 SAME_PERSON / TIER_PERMISSION).';
+  'Admin only, tiered by the approval matrix (`/admin/wms/approval-rules`); the approver holds the tier permission GLOBALLY (403 TIER_PERMISSION) and, from tier 2 up, is not the maker (403 SAME_PERSON; Super Admin exempt).';
 
 export const receivingDocs = (aud: Audience) => {
   const d = (area: string, summary: string, perm: string, o: Parameters<typeof wmsDoc>[4] = {}) =>

@@ -20,7 +20,8 @@
     "./stats": "./src/stats/index.ts",
     "./metrics": "./src/metrics/index.ts",
     "./lookup": "./src/lookup/index.ts",
-    "./time": "./src/time/index.ts"
+    "./time": "./src/time/index.ts",
+    "./feeds": "./src/feeds/index.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

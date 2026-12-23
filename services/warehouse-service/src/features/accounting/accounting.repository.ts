@@ -1,11 +1,15 @@
+import { FEED_ORDER, type FeedPosition, feedWhere } from '@farmx/common/feeds';
 import { type Tx, withPrismaErrors } from '@farmx/database';
-import type { Prisma } from '@farmx/database/client';
+import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
 import type { InvoiceStatus } from './accounting.types.js';
 
 export type InvoiceRecord = Prisma.WmsSupplierInvoiceGetPayload<object>;
-export type InvoiceInsert = Omit<Prisma.WmsSupplierInvoiceUncheckedCreateInput, 'id' | 'createdAt' | 'updatedAt'>;
+export type InvoiceInsert = Omit<
+  Prisma.WmsSupplierInvoiceUncheckedCreateInput,
+  'id' | 'createdAt' | 'updatedAt'
+>;
 export type InvoiceChange = Prisma.WmsSupplierInvoiceUncheckedUpdateManyInput;
 
 export interface InvoiceFilter {
@@ -42,7 +46,12 @@ export class AccountingRepository {
     const where = whereOf(f);
     return withPrismaErrors(() =>
       Promise.all([
-        this.db.wmsSupplierInvoice.findMany({ where, orderBy: [{ capturedAt: 'desc' }, { id: 'desc' }], skip, take }),
+        this.db.wmsSupplierInvoice.findMany({
+          where,
+          orderBy: [{ capturedAt: 'desc' }, { id: 'desc' }],
+          skip,
+          take,
+        }),
         this.db.wmsSupplierInvoice.count({ where }),
       ]),
     );
@@ -65,7 +74,9 @@ export class AccountingRepository {
   }
 
   byKey(key: string): Promise<InvoiceRecord | null> {
-    return withPrismaErrors(() => this.db.wmsSupplierInvoice.findUnique({ where: { createKey: key } }));
+    return withPrismaErrors(() =>
+      this.db.wmsSupplierInvoice.findUnique({ where: { createKey: key } }),
+    );
   }
 
   /** Row lock: serialises capture / resubmission of one receiving. */
@@ -77,7 +88,12 @@ export class AccountingRepository {
   }
 
   /** Another live (non-rejected) invoice of the vendor with this number. */
-  async numberTaken(tx: Tx, vendorId: string, invoiceNo: string, exceptId?: string): Promise<boolean> {
+  async numberTaken(
+    tx: Tx,
+    vendorId: string,
+    invoiceNo: string,
+    exceptId?: string,
+  ): Promise<boolean> {
     const hit = await tx.wmsSupplierInvoice.findFirst({
       where: {
         vendorId,
@@ -120,5 +136,55 @@ export class AccountingRepository {
         },
       }),
     );
+  }
+
+  // ── D-84 feeds for accounting-service ──
+
+  /** Shipments that left the warehouse; `updatedAt` is the moment they left. */
+  async dispatches(after: FeedPosition, limit: number) {
+    const rows = await this.db.wmsShipment.findMany({
+      where: {
+        OR: [{ dispatchedAt: { gt: after.at } }, { dispatchedAt: after.at, id: { gt: after.id } }],
+      },
+      orderBy: [{ dispatchedAt: 'asc' }, { id: 'asc' }],
+      take: limit,
+      select: {
+        id: true,
+        shipmentNo: true,
+        orderId: true,
+        warehouseId: true,
+        status: true,
+        invoiceDocNo: true,
+        draftInvoiceNo: true,
+        dispatchedAt: true,
+      },
+    });
+    return rows.map((s) => ({ ...s, updatedAt: s.dispatchedAt ?? after.at }));
+  }
+
+  /** Which vendor supplies which SKU, with the vendor-owned units in stock (all, or of these SKUs). */
+  vendorSkus(variantIds?: readonly string[]) {
+    return this.db.$queryRaw<
+      { vendorId: string; vendorName: string; variantId: string; sku: string | null; qty: number }[]
+    >`
+      SELECT x."vendorId", v."name" AS "vendorName", x."variantId", p."sku", x.qty FROM (
+        SELECT "vendorId", "variantId", SUM(qty)::int AS qty FROM (
+          SELECT "vendorId", "variantId", "available" + "reserved" + "picked" + "packed" + "qcHold" AS qty
+          FROM "warehouse_stock_positions" WHERE "vendorId" IS NOT NULL AND "ownerType" <> 'FARMX'
+          UNION ALL SELECT "vendorId", "variantId", 0 FROM "warehouse_vendor_variants" WHERE "ownershipModel" <> 'FARMX'
+        ) s GROUP BY 1, 2
+      ) x JOIN "warehouse_vendors" v ON v."id" = x."vendorId"
+      LEFT JOIN "warehouse_variant_projection" p ON p."variantId" = x."variantId"
+      WHERE ${variantIds === undefined ? Prisma.sql`x.qty > 0` : Prisma.sql`x."variantId" = ANY(${[...variantIds]}::uuid[])`}
+      ORDER BY v."name" LIMIT 5000`;
+  }
+
+  vendorMaster(after: FeedPosition, limit: number) {
+    return this.db.wmsVendor.findMany({
+      where: feedWhere(after),
+      orderBy: FEED_ORDER,
+      take: limit,
+      select: { id: true, code: true, name: true, gstin: true, status: true, updatedAt: true },
+    });
   }
 }

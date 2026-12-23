@@ -144,6 +144,13 @@ export const createDocsSources = (config: GatewayConfig): DocsSource[] => [
     summary:
       'Vendor settlement (D-77): vendor terms, payables from title events, deductions, daily settlement runs with maker-checker and dual control, manual payouts with UTR, reversals, statements',
   },
+  {
+    service: 'accounting-service',
+    baseUrl: config.ACCOUNTING_SERVICE_URL,
+    publicPrefix: '/v1',
+    summary:
+      'Accounting (D-84): chart of accounts, parties, journals, general ledger, manual journals and opening balances with a second approver, month lock and reopening, test books and Rebuild',
+  },
 ];
 
 /**

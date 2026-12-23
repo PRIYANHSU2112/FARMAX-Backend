@@ -200,7 +200,7 @@ model WmsVendorReturn {
   qty          Int
   valuePaise   BigInt
   debitNoteId  String?               @db.Uuid
-  ewayNo       String?               @db.VarChar(12)
+  ewayNo       String?               @db.VarChar(14)
   /// Vendor acknowledgement / credit reference at close.
   vendorRef    String?               @db.VarChar(60)
   createdBy    String                @db.Uuid

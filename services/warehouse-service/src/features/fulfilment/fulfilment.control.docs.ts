@@ -92,7 +92,7 @@ export const documents = Joi.object({
   }),
   invoice: Joi.object({
     status: Joi.string().valid('PENDING', 'ISSUED', 'UPDATING', 'FAILED', 'NOT_ISSUED'),
-    invoiceAt: Joi.string().valid('CONFIRMATION', 'GATE_OUT'),
+    invoiceAt: Joi.string().valid('CONFIRMATION', 'READY_TO_DISPATCH', 'GATE_OUT'),
     docNo: Joi.string().allow(null).example('FX/2627/000123'),
     issuedAt: Joi.string().allow(null),
     replacedDocNo: Joi.string().allow(null),
@@ -100,6 +100,14 @@ export const documents = Joi.object({
     errorAt: Joi.string().allow(null),
     pdfPath: Joi.string().allow(null),
     canRetry: Joi.boolean(),
+  }),
+  draft: Joi.object({
+    status: Joi.string()
+      .valid('NOT_USED', 'NOT_READY', 'PENDING', 'READY', 'FAILED')
+      .description(
+        'Sale + purchase draft of accounting; without READY the gate refuses the goods.',
+      ),
+    error: Joi.string().allow(null).example('No vendor rate for VAC-IBD-1000'),
   }),
   deliveryNote: Joi.object({
     status: Joi.string().example('AVAILABLE'),
@@ -175,11 +183,58 @@ export const controlDocs = (aud: 'panel' | 'admin') => {
       description:
         'Prepaid payment block (receipt link = Future). Invoice status from the shipment cache (no call to order-service): PENDING (being issued at confirmation), ISSUED, UPDATING (lines changed; credit note + new invoice on the way), FAILED (`error`; retry), NOT_ISSUED (gate-out warehouses / not yet allocated). Delivery note = NOT_AVAILABLE until P3. E-way bill required above `thresholdPaise` (shipment value); reference entry is P4.',
     }),
-    invoice: d('Issue / retry the confirmation invoice', 'fulfilment.manage', {
+    invoice: d('Issue / retry the invoice and its draft', 'fulfilment.manage', {
       data: documents,
       errors: [404, 409],
       description:
-        'Clears `invoiceError` and queues the order’s invoice job (runs in the background; idempotent — order-service replays the same lines). 409 INVALID_STATE outside ALLOCATED → READY_TO_DISPATCH; 409 INVOICE_AT_GATE_OUT when the warehouse invoices at gate-out. Audited.',
+        'Clears `invoiceError` and queues the order’s invoice job (runs in the background; idempotent — order-service replays the same lines). After the month-end cut-off it also means "leaves today". 409 INVALID_STATE outside ALLOCATED → READY_TO_DISPATCH (only READY_TO_DISPATCH when the warehouse invoices there); 409 INVOICE_AT_GATE_OUT when the warehouse invoices at gate-out. Audited.',
+    }),
+    monthEnd: d('Month end: invoiced shipments still here', 'fulfilment.view', {
+      data: Joi.array().items(
+        Joi.object({
+          warehouseId: Joi.string(),
+          month: Joi.string().example('2026-12'),
+          lastDay: Joi.boolean(),
+          paused: Joi.boolean().description(
+            'After the cut-off only an invoice asked for by a person.',
+          ),
+          voiding: Joi.boolean().description('From 23:30: what has not left is voided.'),
+          cutoff: Joi.string().example('20:00'),
+          shipments: Joi.array().items(
+            Joi.object({
+              id: Joi.string(),
+              shipmentNo: Joi.string(),
+              orderId: Joi.string(),
+              warehouseId: Joi.string(),
+              invoiceDocNo: Joi.string(),
+              invoiceIssuedAt: Joi.string(),
+              invoiceMonth: Joi.string().allow(null).example('2026-12'),
+              late: Joi.boolean().description(
+                'Its month is over: credit note and new invoice fall in this month.',
+              ),
+            }),
+          ),
+        }),
+      ),
+      errors: [404],
+      description:
+        'D-84, warehouses that invoice at READY_TO_DISPATCH. On the last day of a month: every invoiced shipment that has not left. On other days: only invoices of an earlier month that are not voided yet.',
+    }),
+    monthEndRun: d('Month end: run now', 'fulfilment.manage', {
+      data: Joi.object({
+        voided: Joi.number().integer(),
+        failed: Joi.array().items(
+          Joi.object({
+            shipmentId: Joi.string(),
+            shipmentNo: Joi.string(),
+            warehouseId: Joi.string(),
+            error: Joi.string(),
+          }),
+        ),
+      }),
+      errors: [404, 422],
+      description:
+        'The job that runs every 5 minutes, at once for one warehouse. From 23:30 on the last day it voids every undispatched invoice; at any other time only invoices of an earlier month. Safe to repeat.',
     }),
     pickPlan: d('05.07 auto pick plan', 'fulfilment.view', {
       data: plan,

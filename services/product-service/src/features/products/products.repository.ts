@@ -1,3 +1,4 @@
+import { FEED_ORDER, type FeedPosition, feedWhere } from '@farmx/common/feeds';
 import type { SlaRow } from '@farmx/common/metrics';
 import { toCounts } from '@farmx/common/stats';
 import type { Paginated } from '@farmx/common/types';
@@ -34,6 +35,7 @@ export const VARIANT_SELECT = {
   maxOrderQty: true,
   isB2cEligible: true,
   weightGrams: true,
+  uqc: true,
   lengthMm: true,
   widthMm: true,
   heightMm: true,
@@ -1250,6 +1252,35 @@ export class ProductsRepository {
     );
   }
 
+  /** D-84 accounting feed: every variant with its tax facts, in change order. */
+  async accounting(after: FeedPosition, limit: number) {
+    const rows = await this.db.productVariant.findMany({
+      where: feedWhere(after),
+      orderBy: FEED_ORDER,
+      take: limit,
+      select: {
+        id: true,
+        productId: true,
+        sku: true,
+        name: true,
+        hsnCode: true,
+        gstRate: true,
+        uqc: true,
+        isActive: true,
+        deletedAt: true,
+        updatedAt: true,
+        product: { select: { name: true, hsnCode: true, gstRate: true } },
+      },
+    });
+    return rows.map(({ product, ...v }) => ({
+      ...v,
+      name: `${product.name} ${v.name}`,
+      hsnCode: v.hsnCode ?? product.hsnCode,
+      gstRateBp: Math.round(Number(v.gstRate ?? product.gstRate) * 100),
+      active: v.isActive && v.deletedAt === null,
+    }));
+  }
+
   // ── Mapping helpers ──
 
   private ingredientData(ing: IngredientInput, index: number) {
@@ -1281,6 +1312,7 @@ export class ProductsRepository {
       heightMm: v.heightMm ?? null,
       hsnCode: v.hsnCode ?? null,
       gstRate: v.gstRate ?? null,
+      uqc: v.uqc ?? null,
       isDefault: v.isDefault === true,
       isActive: v.isActive ?? true,
       sortOrder: v.sortOrder ?? index * 10,

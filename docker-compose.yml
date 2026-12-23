@@ -50,6 +50,7 @@ x-env: &env
   LOGISTICS_SERVICE_URL: http://logistics-service:3018
   ADS_SERVICE_URL: http://ads-service:3019
   VENDOR_SERVICE_URL: http://vendor-service:3020
+  ACCOUNTING_SERVICE_URL: http://accounting-service:3021
   # Top APIs on admin System Monitoring (D-68); unreachable = "not available" (profile off).
   PROMETHEUS_URL: http://prometheus:9090
 
@@ -325,6 +326,20 @@ services:
       NODE_OPTIONS: --max-old-space-size=256
     depends_on: *deps
 
+  # D-84 accounting (general ledger). Same limits as vendor-service (22nd service).
+  accounting-service:
+    <<: *app
+    container_name: farmx-accounting-service
+    build: { context: ., dockerfile: Dockerfile, args: { SERVICE_NAME: accounting-service } }
+    mem_limit: 384m
+    environment:
+      <<: *env
+      PORT: 3021
+      ACCOUNTING_SERVICE_PORT: 3021
+      DB_POOL_SIZE: 5
+      NODE_OPTIONS: --max-old-space-size=256
+    depends_on: *deps
+
   # ── Public API Gateway (host port ${HOST_PORT:-3090} → 3000) ──
   # depends_on = "started", not "healthy": one broken service must not take the whole API down.
   api-gateway:
@@ -354,6 +369,7 @@ services:
       - logistics-service
       - ads-service
       - vendor-service
+      - accounting-service
 
   # ── Monitoring (profile: monitoring; D-68) ──
   # Read-only Docker API for Alloy and cAdvisor (GET only, no exec / create / delete), so neither
