@@ -136,6 +136,10 @@ profiles, such as farm profiles, belong to future services.
 - **Roles:** admins create roles at runtime. Only `super_admin` is seeded.
 - **Super-admin-only keys:** keys such as `roles.assign` and `inventory.adjust` are marked
   `assignable=false`, so they can be held only by `super_admin`.
+- **Requesting an adjustment (2026-12-23):** `inventory.adjust_request` is assignable, also at one
+  warehouse. It only lets a role request a stock adjustment on the warehouse panel route
+  (`POST /v1/wms/stock/adjustments`). Approve, reject, the owner fix and the admin route keep
+  `inventory.adjust` / `inventory.adjust_major`. A deploy needs `db:seed` to add the key to the DB.
 - **Why:** routes check stable keys, while the business can shape roles without a deploy.
 
 ### D-13 · Short access tokens, rotating refresh tokens, Redis revocation

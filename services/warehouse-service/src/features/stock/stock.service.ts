@@ -821,7 +821,13 @@ export class StockService {
   // ── Adjustments (D-74 §12: always maker-checker; the approval matrix picks the admin tier) ──
 
   async adjust(caller: Caller, input: AdjustmentInput, idempotencyKey: string) {
-    await this.lazy.warehousesService.requireVisible(caller, input.warehouseId, 'inventory.adjust');
+    await this.lazy.warehousesService.requireVisible(
+      caller,
+      input.warehouseId,
+      caller.access.can('inventory.adjust', input.warehouseId)
+        ? 'inventory.adjust'
+        : 'inventory.adjust_request',
+    );
     const prior = await this.repo.adjustmentByKey(idempotencyKey);
     if (prior !== null) return this.adjustmentView(prior.id);
     const countId = input.cycleCountId ?? null;

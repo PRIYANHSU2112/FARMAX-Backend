@@ -52,6 +52,12 @@ describe('permission catalog (fixed permissions)', () => {
     expect(permission?.assignable).toBe(false);
   });
 
+  it('lets roles request a stock adjustment, at one warehouse too, without the approving key', () => {
+    const request = PERMISSIONS.find((p) => p.key === 'inventory.adjust_request');
+    expect(request?.assignable).toBe(true);
+    expect(request?.allowedScopes).toEqual(['GLOBAL', 'REGION', 'WAREHOUSE']);
+  });
+
   it('keeps sort order unique and stable', () => {
     const orders = PERMISSIONS.map((p) => p.sortOrder);
     expect(new Set(orders).size).toBe(orders.length);

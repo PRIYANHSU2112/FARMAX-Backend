@@ -29,6 +29,8 @@ export const WAREHOUSE_PERMISSIONS = new Set([
   'inventory.exception_raise',
   // D-77 W15: resolution approval (≠ raiser / investigator)
   'inventory.exception_approve',
+  // Request only (warehouse panel); deciding stays with inventory.adjust / adjust_major.
+  'inventory.adjust_request',
   'inventory.adjust',
   'inventory.quarantine_release',
   'inventory.write_off',
@@ -270,16 +272,28 @@ const resolveVendor =
     if (user === null) throw new UnauthorizedError();
     const grants = await request.diScope.resolve('accessClient').grants(user.id);
     const header = request.headers[VENDOR_ID_HEADER];
-    const vendorId = resolveVendorScope(grants.vendors ?? {}, permission, typeof header === 'string' ? header : undefined);
+    const vendorId = resolveVendorScope(
+      grants.vendors ?? {},
+      permission,
+      typeof header === 'string' ? header : undefined,
+    );
     let hit = LINKED.get(vendorId);
     if (hit === undefined || Date.now() - hit.at > 30_000) {
-      hit = { status: await request.diScope.resolve('vendorStockService').vendorStatus(vendorId), at: Date.now() };
+      hit = {
+        status: await request.diScope.resolve('vendorStockService').vendorStatus(vendorId),
+        at: Date.now(),
+      };
       if (LINKED.size > 5_000) LINKED.clear();
       LINKED.set(vendorId, hit);
     }
     if (hit.status === null)
-      throw new ForbiddenError('Your company is not set up as a FarmX vendor yet', { details: { reason: 'VENDOR_NOT_LINKED' } });
-    if (hit.status === 'INACTIVE') throw new ForbiddenError('This vendor account is closed', { details: { reason: 'VENDOR_INACTIVE' } });
+      throw new ForbiddenError('Your company is not set up as a FarmX vendor yet', {
+        details: { reason: 'VENDOR_NOT_LINKED' },
+      });
+    if (hit.status === 'INACTIVE')
+      throw new ForbiddenError('This vendor account is closed', {
+        details: { reason: 'VENDOR_INACTIVE' },
+      });
     VENDOR_OF.set(request, vendorId);
   };
 
@@ -287,13 +301,18 @@ const resolveVendor =
 export const vendorRead = (permission: string) => [requireVendorUser, resolveVendor(permission)];
 
 /** Vendor writes: the same + 60 writes / minute per user. */
-export const vendorWrite = (permission: string) => [requireVendorUser, resolveVendor(permission), rateLimit('vendor-write', 60, 60)];
+export const vendorWrite = (permission: string) => [
+  requireVendorUser,
+  resolveVendor(permission),
+  rateLimit('vendor-write', 60, 60),
+];
 
 /** Any signed-in vendor portal user (shared reference data: the node list). */
 export const vendorUser = [requireVendorUser];
 
 export const vendorCallerOf = (request: FastifyRequest) => {
   const vendorId = VENDOR_OF.get(request);
-  if (vendorId === undefined || request.user === null) throw new Error('vendorCallerOf: route is missing the vendor guard');
+  if (vendorId === undefined || request.user === null)
+    throw new Error('vendorCallerOf: route is missing the vendor guard');
   return { userId: request.user.id, vendorId, ip: request.ip, requestId: request.id };
 };
