@@ -14,6 +14,8 @@ import { DB_URL, buildTestApp } from './harness.js';
  */
 const day = (n: number) => new Date(Date.now() + 19_800_000 + n * 86_400_000).toISOString().slice(0, 10);
 
+const PROMOTION = randomUUID();
+
 class FakeUpstreams {
   readonly calls: { method: string; path: string; body?: object }[] = [];
   readonly batches = new Map<string, object[]>();
@@ -30,7 +32,7 @@ class FakeUpstreams {
       this.refuseNext = null;
       return Promise.reject(r);
     }
-    if (method === 'PUT') return Promise.resolve({ id: `promo-${path.split('/').at(-1) ?? ''}` } as T);
+    if (method === 'PUT') return Promise.resolve({ id: PROMOTION } as T);
     if (path.endsWith('/usage')) return Promise.resolve([] as T);
     return Promise.resolve({} as T);
   }
@@ -115,7 +117,7 @@ describe.skipIf(DB_URL === undefined)('liquidation (D-79 P8)', () => {
     const before = await liq().programme(vendorId, made.programmeId);
     const approved = await liq().approve(staffCaller('liquidation.approve'), made.programmeId, { expectedVersion: before.version });
     expect(approved.state).toBe('LIVE');
-    expect(approved.promotionId).toBe(`promo-liq:${made.programmeId}`);
+    expect(approved.promotionId).toBe(PROMOTION);
     const put = up.calls.find((c) => c.method === 'PUT' && c.path.endsWith(`liq:${made.programmeId}`));
     expect(put?.body).toMatchObject({ activate: true, promotion: { benefitType: 'PERCENTAGE', percentage: 20, maxDiscountAmount: 800 } });
     expect((await liq().pauseResume(vc, made.programmeId, 'PAUSED')).state).toBe('PAUSED');
@@ -162,6 +164,19 @@ describe.skipIf(DB_URL === undefined)('liquidation (D-79 P8)', () => {
     await expect(d180().execute(approver, q.decisionId, { documentNo: 'RTV-2612-0001', expectedVersion: approved.version })).rejects.toMatchObject({ statusCode: 403 });
     const done = await d180().execute(staffCaller('liquidation.approve'), q.decisionId, { documentNo: 'RTV-2612-0001', expectedVersion: approved.version });
     expect(done).toMatchObject({ status: 'EXECUTED', documentNo: 'RTV-2612-0001' });
-    await expect(d180().decide(vc, lotKey, { choice: 'EXTEND' })).rejects.toMatchObject({ statusCode: 409 });
+    await expect(d180().decide(vc, lotKey, { choice: 'DESTROY' })).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it('day-180: no extension beyond six months; an old extension can only be replaced', async () => {
+    const vendorId = randomUUID();
+    const lotKey = `${randomUUID()}:${randomUUID()}`;
+    const [batchId = '', warehouseId = ''] = lotKey.split(':');
+    const variantId = randomUUID();
+    up.lots.set(vendorId, [{ lotKey, batchId, warehouseId, node: 'Tanuku', variantId, sku: 'SKU-1', item: 'ND vaccine', batch: 'B-1', units: 12, value: '1200.00', receivedAt: day(-175), challanDate: day(-176), returnBy: day(-6), dueOn: day(4), rtvId: null }]);
+    expect((await d180().detail(vendorId, lotKey)).options.map((o) => o.choice)).toEqual(['RETURN', 'DESTROY']);
+    const old = await app.diContainer.cradle.db.vndDay180Decision.create({ data: { vendorId, lotKey, batchId, warehouseId, variantId, units: 12, choice: 'EXTEND', extendDays: 30, status: 'SUBMITTED', requestedBy: randomUUID() } });
+    await expect(d180().decideStaff(staffCaller('liquidation.approve'), old.id, true, { expectedVersion: old.version })).rejects.toMatchObject({ statusCode: 409, details: { reason: 'NO_EXTENSION' } });
+    await app.diContainer.cradle.db.vndDay180Decision.update({ where: { id: old.id }, data: { status: 'APPROVED' } });
+    expect(await d180().decide(vendorCaller(vendorId), lotKey, { choice: 'RETURN' })).toMatchObject({ decision: 'RETURN', decisionStatus: 'SUBMITTED', challanDate: day(-176) });
   });
 });

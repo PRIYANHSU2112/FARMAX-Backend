@@ -2,6 +2,7 @@ import { withPrismaErrors } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 import type { WarehouseScope } from '../../middleware/access.js';
+import { SOR_ALERT_BEFORE, SOR_MAX_DAYS, SOR_RETURN_BEFORE } from './stock.rules.js';
 
 /** Totals of the 9 status columns (+ near expiry / unknown expiry on the summary). */
 export interface Totals {
@@ -779,8 +780,9 @@ export class StockReadRepository {
         count(DISTINCT p."variantId")::int AS "activeSkus", sum(${P})::int AS units,
         COALESCE(sum(${P} * ${Prisma.raw(PRICE)}), 0)::text AS value,
         COALESCE(sum(${P}) FILTER (WHERE p."firstReceivedAt" < (now() AT TIME ZONE 'UTC') - interval '60 days'), 0)::int AS "ageingOver60",
-        COALESCE(sum(${P}) FILTER (WHERE p."firstReceivedAt" < (now() AT TIME ZONE 'UTC') - make_interval(days => COALESCE(r."returnWindowDays", 180))), 0)::int AS "returnDue",
-        COALESCE(sum(${P}) FILTER (WHERE p."firstReceivedAt" < (now() AT TIME ZONE 'UTC') - make_interval(days => COALESCE(r."returnWindowDays", 180) - 30)), 0)::int AS "dueWithin30"
+        -- D-84: counted from the vendor's challan; "due" = the day the goods have to be on their way back
+        COALESCE(sum(${P}) FILTER (WHERE p."challanDate" + LEAST(COALESCE(r."returnWindowDays", ${SOR_MAX_DAYS}::int), ${SOR_MAX_DAYS}::int) - ${SOR_RETURN_BEFORE}::int <= (now() AT TIME ZONE 'Asia/Kolkata')::date), 0)::int AS "returnDue",
+        COALESCE(sum(${P}) FILTER (WHERE p."challanDate" + LEAST(COALESCE(r."returnWindowDays", ${SOR_MAX_DAYS}::int), ${SOR_MAX_DAYS}::int) - ${SOR_ALERT_BEFORE}::int <= (now() AT TIME ZONE 'Asia/Kolkata')::date), 0)::int AS "dueWithin30"
       FROM "warehouse_stock_positions" p
       JOIN "warehouse_batches" b ON b."id" = p."batchId"
       LEFT JOIN "warehouse_vendors" wv ON wv."id" = COALESCE(p."vendorId", b."vendorId")

@@ -64,7 +64,7 @@ export class LiquidationRepository {
 
   /** Serialises ladder edits of one vendor × category (advisory lock until commit). */
   async lockCategory(tx: Tx, vendorId: string, categoryId: string): Promise<void> {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`liq-ladder:${vendorId}:${categoryId}`}))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`liq-ladder:${vendorId}:${categoryId}`}))`;
   }
 
   withdrawPending(tx: Tx, vendorId: string, categoryId: string) {
@@ -148,7 +148,7 @@ export class LiquidationRepository {
 
   /** Serialises decisions on one lot (advisory lock until commit, so two first submits never race). */
   async lockDecisionByLot(tx: Tx, vendorId: string, lotKey: string): Promise<Day180Row | null> {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`d180:${vendorId}:${lotKey}`}))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`d180:${vendorId}:${lotKey}`}))`;
     return tx.vndDay180Decision.findUnique({ where: { vendorId_lotKey: { vendorId, lotKey } } });
   }
 

@@ -102,7 +102,46 @@ model LgxEarningStatement {
   @@unique([driverId, date])
   @@index([status, date])
   @@index([warehouseId, date])
+  /// D-84: accounting-service reads the approved statements in change order.
+  @@index([updatedAt, id])
   @@map("logistics_earning_statements")
+}
+
+/// D-84: one payment of a statement. Money the bank sends back keeps its row (`returnStatus`
+/// RETURNED) and the statement is paid again under a new reference.
+model LgxStatementPayment {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  statementId     String    @db.Uuid
+  driverId        String    @db.Uuid
+  warehouseId     String?   @db.Uuid
+  attempt         Int
+  amountPaise     Int
+  /// Bank reference (UTR).
+  utr             String?   @db.VarChar(40)
+  /// BANK_TRANSFER · UPI · RAZORPAYX
+  method          String    @db.VarChar(16)
+  paidAt          DateTime
+  /// null = RazorpayX.
+  paidBy          String?   @db.Uuid
+  payoutId        String?   @db.Uuid
+  bankAccountId   String?   @db.Uuid
+  note            String?   @db.VarChar(300)
+  /// REQUESTED (reported, a second person decides) · RETURNED · REJECTED (the driver did get it)
+  returnStatus    String?   @db.VarChar(10)
+  returnedOn      DateTime? @db.Date
+  returnReference String?   @db.VarChar(40)
+  returnReason    String?   @db.VarChar(300)
+  returnProofKey  String?   @db.VarChar(300)
+  returnBy        String?   @db.Uuid
+  returnAt        DateTime?
+  decidedBy       String?   @db.Uuid
+  decidedAt       DateTime?
+  decisionNote    String?   @db.VarChar(300)
+  createdAt       DateTime  @default(now())
+
+  @@unique([statementId, attempt])
+  @@index([returnStatus, returnAt(sort: Desc)])
+  @@map("logistics_statement_payments")
 }
 
 model LgxStatementAdjustment {

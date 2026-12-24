@@ -27,7 +27,7 @@ describe('accounting Swagger', async () => {
   );
 
   it('has every accounting route', () => {
-    expect(ops.filter((o) => o.at.includes(' /admin/accounting/'))).toHaveLength(47);
+    expect(ops.filter((o) => o.at.includes(' /admin/accounting/'))).toHaveLength(73);
   });
 
   it('each operation has a declared tag, a summary and a 2xx answer with a schema', () => {

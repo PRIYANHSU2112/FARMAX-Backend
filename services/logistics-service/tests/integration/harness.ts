@@ -27,14 +27,19 @@ export const DB_URL = process.env.LOGISTICS_IT_DATABASE_URL;
 
 const users = new Map<string, { user: AuthUser; grants: Grants }>();
 
-const register = (userType: string, grants: Grants, id = randomUUID()): string => {
+const register = (
+  userType: string,
+  grants: Grants,
+  roles: string[] = [],
+  id = randomUUID(),
+): string => {
   users.set(id, {
     user: {
       id,
       sessionId: 's',
       jti: 'j',
       userType,
-      roles: [],
+      roles,
       scope: 'full',
       expiresAt: 0,
     } as unknown as AuthUser,
@@ -43,9 +48,12 @@ const register = (userType: string, grants: Grants, id = randomUUID()): string =
   return id;
 };
 
-/** Staff with GLOBAL keys and optional per-warehouse keys. */
-export const staff = (permissions: string[], warehouses: Record<string, string[]> = {}) =>
-  register('INTERNAL', { permissions, warehouses });
+/** Staff with GLOBAL keys and optional per-warehouse keys (and token roles, e.g. `super_admin`). */
+export const staff = (
+  permissions: string[],
+  warehouses: Record<string, string[]> = {},
+  roles: string[] = [],
+) => register('INTERNAL', { permissions, warehouses }, roles);
 
 /** A driver-app login (link it with a `dispatch.driver_changed.v1` snapshot). */
 export const driverLogin = () => register('LOGISTICS_PARTNER', { permissions: [], warehouses: {} });

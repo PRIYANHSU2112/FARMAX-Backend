@@ -180,19 +180,30 @@ export class BookingsRepository {
     this.db = db;
   }
   /** D-79 #109: bookings of one advertiser that depend on a licence now (waiting, scheduled, live, paused), per category. */
-  async liveByCategory(advertiserId: string, categoryIds: readonly string[]): Promise<Map<string, number>> {
+  async liveByCategory(
+    advertiserId: string,
+    categoryIds: readonly string[],
+  ): Promise<Map<string, number>> {
     const rows = await this.db.adBooking.groupBy({
       by: ['categoryId'],
       where: {
         advertiserId,
         categoryId: { in: [...categoryIds] },
-        status: { in: ['PENDING_AUTHORIZATION', 'PENDING_VALIDATION', 'PENDING_CLINICAL', 'SCHEDULED', 'LIVE', 'PAUSED'] },
+        status: {
+          in: [
+            'PENDING_AUTHORIZATION',
+            'PENDING_VALIDATION',
+            'PENDING_CLINICAL',
+            'SCHEDULED',
+            'LIVE',
+            'PAUSED',
+          ],
+        },
       },
       _count: { _all: true },
     });
     return new Map(rows.map((r) => [r.categoryId ?? '', r._count._all]));
   }
-
 
   /**
    * D-76 #74: one review gate, from the timeline: entered = a move INTO the gate's status in the
@@ -460,6 +471,11 @@ export class BookingsRepository {
     await tx.adBookingDay.update({ where: { bookingId_day: { bookingId, day } }, data });
   }
 
+  /** The accounting feed reads bookings by `updatedAt`: tell it that a day was closed (D-84). */
+  async touch(tx: Tx, id: string): Promise<void> {
+    await tx.adBooking.updateMany({ where: { id }, data: { updatedAt: new Date() } });
+  }
+
   /** HELD past the hold (partial index ad_bookings_hold_open_idx). */
   async heldExpired(before: Date, limit: number): Promise<string[]> {
     const rows = await this.db.adBooking.findMany({
@@ -518,11 +534,16 @@ export class BookingsRepository {
 
   /** D-79 P10 vendor home: bookings serving now. */
   liveCount(advertiserId: string): Promise<number> {
-    return withPrismaErrors(() => this.db.adBooking.count({ where: { advertiserId, status: 'LIVE' } }));
+    return withPrismaErrors(() =>
+      this.db.adBooking.count({ where: { advertiserId, status: 'LIVE' } }),
+    );
   }
 
   /** D-79 P10 vendor search: own campaigns whose name starts with the text (≤ 5). */
-  searchCampaigns(advertiserId: string, q: string): Promise<{ id: string; name: string; objective: string; createdAt: Date }[]> {
+  searchCampaigns(
+    advertiserId: string,
+    q: string,
+  ): Promise<{ id: string; name: string; objective: string; createdAt: Date }[]> {
     return withPrismaErrors(() =>
       this.db.adCampaign.findMany({
         where: { advertiserId, name: { startsWith: q, mode: 'insensitive' } },

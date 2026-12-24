@@ -261,6 +261,12 @@ export class ProfilesService {
     return this.repo.scope(id);
   }
 
+  /** D-84: whom FarmX calls before it trusts a new payout account; null = no profile. */
+  async contact(id: string) {
+    const p = await this.repo.find(id);
+    return p === null ? null : { name: p.contactName, phone: p.phone, email: p.email };
+  }
+
   async require(id: string, tx?: Tx): Promise<ProfileRow> {
     const p = await this.repo.find(id, tx);
     if (p === null) throw new NotFoundError('Vendor');

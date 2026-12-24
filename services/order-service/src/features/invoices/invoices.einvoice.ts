@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { ConflictError, NotFoundError } from '@farmx/common/errors';
+import { ConflictError, NotFoundError, ValidationError } from '@farmx/common/errors';
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
@@ -14,7 +14,7 @@ const STALE_MS = 5 * 60_000;
 /** IRP rule: an IRN can be cancelled within 24 hours of generation. */
 const CANCEL_WINDOW_MS = 24 * 3_600_000;
 
-interface Irn {
+export interface EnteredIrn {
   irn: string;
   ackNo: string;
   ackDate: Date;
@@ -25,7 +25,7 @@ interface Irn {
  * Deterministic stand-in for the IRP (dev / tests only; refused in prod by config). The IRN is the
  * NIC formula (SHA-256 of GSTIN + FY + document type + number); the QR payload is marked MOCK.
  */
-const mockIrp = (d: { sellerGstin: string; fy: string; docType: string; docNo: string }, total: bigint): Irn => {
+const mockIrp = (d: { sellerGstin: string; fy: string; docType: string; docNo: string }, total: bigint): EnteredIrn => {
   const irn = createHash('sha256').update(`${d.sellerGstin}${d.fy}${d.docType === 'CREDIT_NOTE' ? 'CRN' : 'INV'}${d.docNo}`).digest('hex');
   return {
     irn,
@@ -33,6 +33,16 @@ const mockIrp = (d: { sellerGstin: string; fy: string; docType: string; docNo: s
     ackDate: new Date(),
     signedQr: Buffer.from(JSON.stringify({ mock: true, irn, docNo: d.docNo, total: total.toString() })).toString('base64url'),
   };
+};
+
+/** What the signed QR (a JWT whose `data` is JSON text) says; null when it is not readable. */
+const readQr = (text: string): Partial<Record<'SellerGstin' | 'DocNo' | 'Irn', string>> | null => {
+  try {
+    const payload = JSON.parse(Buffer.from(text.split('.')[1] ?? '', 'base64url').toString()) as { data: string };
+    return JSON.parse(payload.data) as Partial<Record<'SellerGstin' | 'DocNo' | 'Irn', string>>;
+  } catch {
+    return null;
+  }
 };
 
 const view = (e: EInvoiceRow) => ({
@@ -118,7 +128,7 @@ export class EInvoices {
     });
     const doc = await this.repo.irnOf(id);
     if (doc === null) throw new NotFoundError('E-invoice');
-    let irn: Irn;
+    let irn: EnteredIrn;
     try {
       irn = mockIrp(doc, claimed.total);
     } catch (err) {
@@ -138,6 +148,62 @@ export class EInvoices {
       await this.audit(tx, actor, 'einvoice.generated', id, 'PENDING', 'GENERATED');
     });
     return this.get(id);
+  }
+
+  /** D-84: staff uploaded the document on the portal themselves and type in the answer. */
+  async enter(actor: Actor, id: string, expectedVersion: number, irn: EnteredIrn) {
+    const doc = await this.repo.irnOf(id);
+    if (doc === null) throw new NotFoundError('E-invoice');
+    const issue = (path: string, message: string) => new ValidationError([{ path, message }]);
+    const qr = readQr(irn.signedQr);
+    if (qr === null) throw issue('signedQr', 'This is not the text of a signed QR code');
+    if (qr.DocNo !== doc.docNo || qr.SellerGstin !== doc.sellerGstin || qr.Irn?.toLowerCase() !== irn.irn)
+      throw conflict('QR_MISMATCH', `The QR code is of ${qr.DocNo ?? 'another document'}, not of ${doc.docNo} with this IRN`);
+    if (irn.ackDate.getTime() > Date.now() + 5 * 60_000) throw issue('ackDate', 'The date is in the future');
+    await this.deps.runInTransaction(async (tx) => {
+      const e = await this.locked(tx, id, expectedVersion);
+      const lost = e.status === 'PENDING' && e.updatedAt.getTime() < Date.now() - STALE_MS;
+      if (e.status !== 'DRAFT' && e.status !== 'FAILED' && !lost)
+        throw conflict('INVALID_STATE', `The e-invoice is ${e.status}`);
+      // The portal gives a time without our seconds: a day of slack.
+      if (irn.ackDate.getTime() < e.issuedAt.getTime() - 24 * 3_600_000)
+        throw issue('ackDate', 'The date is before the invoice');
+      await this.repo.moveEInvoice(tx, id, { status: e.status }, {
+        status: 'GENERATED',
+        attempts: e.attempts + 1,
+        submittedBy: actor.userId,
+        generatedAt: irn.ackDate,
+        lastError: null,
+      });
+      await this.repo.setIrn(tx, id, irn);
+      await this.audit(tx, actor, 'einvoice.entered', id, e.status, 'GENERATED');
+    });
+    return this.get(id);
+  }
+
+  /** The IRN of a shipment's active invoice (warehouse documents page); null = no invoice. */
+  async ofShipment(orderId: string, shipmentId: string) {
+    const id = await this.repo.activeInvoiceId(orderId, shipmentId);
+    const doc = id === null ? null : await this.repo.irnOf(id);
+    return doc === null
+      ? null
+      : {
+          docNo: doc.docNo,
+          buyerGstin: doc.buyerGstin,
+          irn: doc.irn,
+          ackNo: doc.ackNo,
+          ackDate: doc.ackDate,
+        };
+  }
+
+  /** The warehouse types in the IRN of a shipment's active invoice. The same IRN again changes nothing. */
+  async enterForShipment(actor: Actor, orderId: string, shipmentId: string, irn: EnteredIrn) {
+    const id = await this.repo.activeInvoiceId(orderId, shipmentId);
+    const e = id === null ? null : await this.repo.einvoice(id);
+    if (id === null || e === null)
+      throw new NotFoundError('E-invoice', { details: { reason: id === null ? 'NO_INVOICE' : 'NOT_B2B' } });
+    if ((await this.repo.irnOf(id))?.irn !== irn.irn) await this.enter(actor, id, e.version, irn);
+    return this.ofShipment(orderId, shipmentId);
   }
 
   /** IRN cancel: within 24 h of generation, with a reason. The tax document itself stays. */

@@ -41,13 +41,20 @@ const addressLines = (a: Record<string, unknown>): string[] =>
     [a.state, a.pinCode].filter((v) => typeof v === 'string' && v !== '').join(' '),
   ].filter((l) => l !== '');
 
+const TITLE: Record<InvoiceView['kind'], string> = {
+  INVOICE: 'TAX INVOICE',
+  CREDIT_NOTE: 'CREDIT NOTE',
+  RECEIPT_VOUCHER: 'RECEIPT VOUCHER',
+  REFUND_VOUCHER: 'REFUND VOUCHER',
+};
+
 export function renderAdInvoicePdf(
   doc: InvoiceView,
   seller: Seller,
   originalNumber: string | null,
 ): Promise<Buffer> {
   const at = new Date(doc.issuedAt);
-  const title = doc.kind === 'INVOICE' ? 'TAX INVOICE' : 'CREDIT NOTE';
+  const title = TITLE[doc.kind];
   const pdf = new PDFDocument({
     size: 'A4',
     margin: M,
@@ -149,6 +156,13 @@ export function renderAdInvoicePdf(
     row('SGST 9%', money(doc.sgst));
   } else row('IGST 18%', money(doc.igst));
   row('Total', money(doc.total), true);
+  if (doc.gstPaidBefore !== '0.00')
+    row(
+      doc.kind === 'INVOICE'
+        ? 'GST already paid on ad wallet top-ups'
+        : 'GST back in the ad wallet as already paid',
+      money(doc.gstPaidBefore),
+    );
   pdf.moveDown(0.5);
   pdf.font('body').fontSize(8).fillColor(MUTED);
   pdf.text(`Amount in words: ${amountInWords(BigInt(doc.totalPaise))}`, M, pdf.y, { width: WIDTH });

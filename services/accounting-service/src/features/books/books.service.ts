@@ -4,7 +4,8 @@ import { type Tx, isUniqueViolation } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
 import type { Caller } from '../../middleware/guards.js';
-import { fromDateColumn, istDay, monthOf, toDateColumn } from '../../shared/clock.js';
+import { firstOfNext, fromDateColumn, istDay, monthOf, toDateColumn } from '../../shared/clock.js';
+import type { VoucherRow } from '../vouchers/index.js';
 import {
   actorOf,
   atVersion,
@@ -27,10 +28,6 @@ export interface Decide {
   note?: string | null;
 }
 
-/** The first day of the month after `YYYY-MM`. */
-const nextMonth = (period: string): Date =>
-  new Date(Date.UTC(Number(period.slice(0, 4)), Number(period.slice(5, 7)), 1));
-
 /** Settings, Rebuild of the test books, and the lock on finished months. */
 export class BooksService {
   constructor(
@@ -41,6 +38,8 @@ export class BooksService {
       | 'ledgerService'
       | 'vouchersRepository'
       | 'vouchersService'
+      | 'openingService'
+      | 'paymentsService'
       | 'runInTransaction'
       | 'auditRepository'
       | 'syncService'
@@ -97,6 +96,16 @@ export class BooksService {
     return { ...(await this.settings()), journals };
   }
 
+  /**
+   * The test books begin with these balances (just approved): everything is posted again, without what
+   * they hold. Returns their entry; the caller reads the sources again after COMMIT.
+   */
+  async openIn(tx: Tx, c: Caller, v: VoucherRow) {
+    await this.deps.openingService.assertCurrent(tx, v);
+    await this.rebuildIn(tx, c, `Opening balances ${v.voucherNo} approved`);
+    return this.deps.ledgerRepository.bySourceKeys(tx, [`voucher:${v.id}`]);
+  }
+
   /** Approved opening balances are taken out of the test books by a second person; the books are rebuilt without them. */
   async withdrawOpening(c: Caller, id: string, input: { expectedVersion: number; note: string }) {
     await this.deps.runInTransaction(async (tx) => {
@@ -135,7 +144,7 @@ export class BooksService {
     return this.deps.vouchersService.get(id);
   }
 
-  /** Vouchers post here; the records of the other services follow in the background, read from the start. */
+  /** Vouchers and payments post here; the records of the other services follow in the background, read from the start. */
   private async rebuildIn(tx: Tx, c: Caller, reason: string): Promise<number> {
     const s = await this.repo.lockSettings(tx);
     this.assertTest(s.ledgerMode, 'The live books can never be cleared');
@@ -143,6 +152,9 @@ export class BooksService {
       journals: await this.repo.journalCount(tx),
       lockedThrough: await this.deps.ledgerRepository.lockedThrough(tx),
     };
+    // What approved opening balances hold stays out from here on; without them all is posted again.
+    const { startsOn } = await this.deps.ledgerRepository.gate(tx);
+    await this.deps.ledgerRepository.keepOpened(tx, startsOn);
     await this.deps.ledgerRepository.clear(tx);
     await this.deps.syncService.resetIn(tx);
     await this.repo.closePendingReopens(
@@ -153,9 +165,10 @@ export class BooksService {
       tx,
       await this.deps.vouchersService.approvedEntries(tx),
     );
+    const journals = posted.length + (await this.deps.paymentsService.repost(tx));
     await this.repo.updateSettings(tx, { rebuiltAt: new Date(), rebuiltBy: c.userId });
-    await this.audit(tx, c, 'books.rebuild', before, { journals: posted.length }, reason);
-    return posted.length;
+    await this.audit(tx, c, 'books.rebuild', before, { journals, startsOn }, reason);
+    return journals;
   }
 
   private assertTest(mode: string, message: string): void {
@@ -211,7 +224,7 @@ export class BooksService {
       const earlier = await this.repo.openBefore(tx, period);
       if (earlier !== null) throw conflict('EARLIER_MONTH_OPEN', `Lock ${earlier.period} first`);
       const waiting = await this.deps.vouchersRepository.pending(
-        { from: toDateColumn(`${period}-01`), to: nextMonth(period) },
+        { from: toDateColumn(`${period}-01`), to: toDateColumn(firstOfNext(period)) },
         tx,
       );
       if (waiting > 0)

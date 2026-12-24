@@ -99,9 +99,9 @@ describe('OpenAPI spec (merged by the gateway)', () => {
         expect(Object.keys(op.responses ?? {}).some((c) => c.startsWith('2')), `${m} ${p}`).toBe(true);
       }
     expect(paths).toContain('/iot/coldchain/readings');
-    // D-77 W17 returns (both audiences): 9 routes each, + D-78 kpis and analytics.
+    // D-84 adds 6 loss case routes. D-77 W17 returns (both audiences): 9 routes each, + D-78 kpis and analytics.
     const ret = Object.entries(spec.paths).filter(([p]) => /^\/(admin\/)?wms\/returns/.test(p));
-    expect(ret.flatMap(([, ops]) => Object.keys(ops)).length).toBe(22);
+    expect(ret.flatMap(([, ops]) => Object.keys(ops)).length).toBe(34);
     for (const [p, ops] of ret)
       for (const [m, op] of Object.entries(ops)) {
         expect(op.summary, `${m} ${p}`).toBeTruthy();

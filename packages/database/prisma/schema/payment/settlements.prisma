@@ -1,0 +1,71 @@
+// payment-service feature: settlements (D-84). What the gateway paid into the FarmX bank account and
+// for which payments and refunds, as the gateway reports it. accounting-service posts the charges and
+// lists what does not match. Money is integer PAISE.
+
+enum SettlementStatus {
+  /// On its way to the bank.
+  CREATED
+  PROCESSED
+  FAILED
+}
+
+model PaymentSettlement {
+  id                   String           @id @default(uuid(7)) @db.Uuid
+  provider             PaymentProvider
+  /// setl_…
+  providerSettlementId String           @unique @db.VarChar(64)
+  status               SettlementStatus
+  /// What the gateway says it paid; the lines must add up to it.
+  amountPaise          BigInt
+  utr                  String?          @db.VarChar(40)
+  settledAt            DateTime
+  /// Sums of the lines: refunds are minus, other = disputes and adjustments (either way).
+  paymentsPaise        BigInt           @default(0)
+  paymentsCount        Int              @default(0)
+  refundsPaise         BigInt           @default(0)
+  refundsCount         Int              @default(0)
+  otherPaise           BigInt           @default(0)
+  otherCount           Int              @default(0)
+  /// Gateway charges without GST, and the GST on them.
+  feePaise             BigInt           @default(0)
+  taxPaise             BigInt           @default(0)
+  /// API · FILE (report uploaded by finance)
+  source               String           @db.VarChar(4)
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+
+  lines PaymentSettlementLine[]
+
+  @@index([updatedAt, id])
+  @@index([settledAt, id])
+  @@map("payment_settlements")
+}
+
+model PaymentSettlementLine {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  settlementId  String   @db.Uuid
+  /// pay_… · rfnd_… · adj_…
+  entityId      String   @db.VarChar(64)
+  /// payment · refund · adjustment …
+  type          String   @db.VarChar(20)
+  /// + came from the customer, − went back.
+  grossPaise    BigInt
+  feePaise      BigInt
+  taxPaise      BigInt
+  /// What it added to the bank transfer: gross − fee − tax.
+  netPaise      BigInt
+  happenedAt    DateTime
+  method        String?  @db.VarChar(20)
+  description   String?  @db.VarChar(300)
+  disputeId     String?  @db.VarChar(64)
+  /// Our payment or refund; empty = we do not know it.
+  refId         String?  @db.Uuid
+  /// Its amount in our records (refund: minus).
+  expectedPaise BigInt?
+
+  settlement PaymentSettlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
+
+  @@unique([settlementId, entityId])
+  @@index([entityId])
+  @@map("payment_settlement_lines")
+}

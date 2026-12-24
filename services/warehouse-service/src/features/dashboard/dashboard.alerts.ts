@@ -110,9 +110,17 @@ export class DashboardAlerts {
       covered.push(...src.types);
       for (const c of r.value) live.set(c.dedupeKey, c);
     });
+    // Several sources may share a type: one of them failed = none of its alerts may be resolved.
+    const failed = new Set(
+      results.flatMap((r, i) => (r.status === 'rejected' ? (sources[i]?.types ?? []) : [])),
+    );
     return this.deps.runInTransaction(async (tx) => {
       const raised = await this.repo.raise(tx, [...live.values()]);
-      const resolved = await this.repo.resolveMissing(tx, covered, [...live.keys()]);
+      const resolved = await this.repo.resolveMissing(
+        tx,
+        covered.filter((t) => !failed.has(t)),
+        [...live.keys()],
+      );
       for (const a of raised.filter((x) => x.severity === 'HIGH' || x.severity === 'CRITICAL'))
         await emitWarehouseEvent(
           tx,

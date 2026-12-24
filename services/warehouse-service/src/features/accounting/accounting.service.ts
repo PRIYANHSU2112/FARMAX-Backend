@@ -1,5 +1,6 @@
 import { isSuperAdmin } from '@farmx/common/auth';
 import { ConflictError, NotFoundError, ValidationError } from '@farmx/common/errors';
+import type { FeedPosition } from '@farmx/common/feeds';
 import type { Cradle } from '@fastify/awilix';
 
 import type { Caller } from '../../middleware/guards.js';
@@ -50,11 +51,33 @@ export class AccountingService {
       | 'accountingRepository'
       | 'receivingService'
       | 'stockService'
+      | 'valuationService'
       | 'mediaClient'
       | 'auditService'
       | 'runInTransaction'
     >,
   ) {}
+
+  /** D-84: lost and claimed units with their cost and GST rate, for the books. */
+  async stockLosses(p: FeedPosition, limit: number) {
+    const rows = await this.deps.accountingRepository.stockLosses(p, limit);
+    const variantIds = [...new Set(rows.flatMap((r) => r.lines.map((l) => l.variantId)))];
+    const [costs, variants] = await Promise.all([
+      this.deps.valuationService.unitCosts([...new Set(rows.map((r) => r.costAt))], variantIds),
+      this.deps.stockService.projection(variantIds),
+    ]);
+    const v = new Map(variants.map((x) => [x.variantId, x]));
+    return rows.map((r) => ({
+      ...r,
+      lines: r.lines.map((l) => ({
+        ...l,
+        sku: v.get(l.variantId)?.sku ?? null,
+        gstRateBp: Math.round(Number(v.get(l.variantId)?.gstRate ?? 0) * 100),
+        // A product never bought has no cost: nothing to book.
+        unitCostPaise: l.unitCostPaise ?? Math.round(Number(costs.get(`${r.costAt}:${l.variantId}`)?.rupees ?? 0) * 100),
+      })),
+    }));
+  }
 
   /** N46: capture (or re-capture after a rejection). Idempotency-Key replays return the same invoice. */
   async capture(caller: Caller, receivingId: string, key: string, input: CaptureInput) {

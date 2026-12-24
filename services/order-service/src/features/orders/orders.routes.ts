@@ -8,7 +8,7 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
 import { rateLimit, requireAuth } from '../../middleware/guards.js';
 import { idempotencyKeyOf } from '../../middleware/http.js';
-import { type ShipmentRequest, linesHash } from '../invoices/index.js';
+import { type EnteredIrn, type ShipmentRequest, linesHash } from '../invoices/index.js';
 import { fromPaise } from '../pricing/index.js';
 import { ORDER_DOCS, ORDERS_TAG } from './orders.docs.js';
 import { ledgerDocs } from './orders.ledger.docs.js';
@@ -33,6 +33,7 @@ import {
   orderIdSchema,
   quoteSchema,
   shipmentInvoiceSchema,
+  shipmentIrnSchema,
   shipmentPdfSchema,
   shipmentVoidSchema,
   rxLineCancelSchema,
@@ -288,6 +289,26 @@ export const ordersInternalRoutes: FastifyPluginAsync = async (app) => {
     { schema: { hide: true, ...shipmentVoidSchema }, onRequest: [guard] },
     async (req) =>
       ok(await svc(req).voidShipmentInvoice(req.params.id, req.params.shipmentId, req.body)),
+  );
+  // D-84 IRN of the active invoice: read (documents page) and typed in by the warehouse.
+  app.get<{ Params: { id: string; shipmentId: string } }>(
+    '/:id/shipments/:shipmentId/invoice/irn',
+    { schema: { hide: true, ...shipmentPdfSchema }, onRequest: [guard] },
+    async (req) =>
+      ok(await req.diScope.resolve('eInvoices').ofShipment(req.params.id, req.params.shipmentId)),
+  );
+  app.post<{ Params: { id: string; shipmentId: string }; Body: EnteredIrn & { by: string } }>(
+    '/:id/shipments/:shipmentId/invoice/irn',
+    { schema: { hide: true, ...shipmentIrnSchema }, onRequest: [guard] },
+    async (req) => {
+      const { by, ...irn } = req.body;
+      const actor = { userId: by, ip: req.ip, requestId: req.id };
+      return ok(
+        await req.diScope
+          .resolve('eInvoices')
+          .enterForShipment(actor, req.params.id, req.params.shipmentId, irn),
+      );
+    },
   );
   // D-61 warehouse print: the active invoice PDF of one shipment (the warehouse checked scope).
   app.get<{ Params: { id: string; shipmentId: string } }>(

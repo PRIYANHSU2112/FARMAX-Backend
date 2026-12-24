@@ -382,6 +382,10 @@ describe.skipIf(DB_URL === undefined)('D-61 invoices: dispatch saga, credit note
         pdfSha256: null,
         snapshot: forged,
         snapshotSha256: row.snapshotSha256,
+        irn: null,
+        ackNo: null,
+        ackDate: null,
+        signedQr: null,
       }),
     ).rejects.toMatchObject({ statusCode: 500 });
   });

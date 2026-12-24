@@ -7,6 +7,7 @@ import { emitAdsEvent } from '../../adapters/events.js';
 import { rupees } from '../../adapters/money.js';
 import type { VendorActor } from '../../middleware/guards.js';
 import type { PricedCode } from '../placements/index.js';
+import { taxTaken } from '../wallet/index.js';
 import {
   CREDIT_DOWN_MINUTES,
   type Downtime,
@@ -15,7 +16,7 @@ import {
   downtime,
   istMidnight,
 } from './bookings.downtime.js';
-import { moneyOf, priceDays, refundParts } from './bookings.pricing.js';
+import { gstOf, payingMoney, priceDays, refundParts } from './bookings.pricing.js';
 import type { AdBookingStatus, BookingRow, DayRow, Prisma } from './bookings.repository.js';
 import { RELEASE_BEFORE_MS, toBookingView } from './bookings.service.js';
 import type { BookingView } from './bookings.types.js';
@@ -181,6 +182,7 @@ export class BookingsLifecycle {
         recognisedPaise: credited || totalNet === 0n ? 0n : (net(row) * b.taxablePaise) / totalNet,
         ...(credited && row.creditedAt === null ? { creditedAt: new Date() } : {}),
       });
+      await repo.touch(tx, id);
       await this.deps.trackingService.rollup(tx, id, day);
       if (b.endDate === null || fromDateColumn(b.endDate) !== day || b.status === 'SCHEDULED')
         return null;
@@ -442,9 +444,10 @@ export class BookingsLifecycle {
               launchPartnerUntil: advertiser.launchPartnerUntil,
             });
       const wallet = await walletService.lock(tx, b.advertiserId);
-      const money = moneyOf(
+      const money = payingMoney(
         [...kept, ...priced],
-        wallet.bonusPaise,
+        wallet,
+        'WALLET',
         advertiser.stateCode,
         this.deps.config.SELLER_STATE_CODE,
       );
@@ -452,11 +455,13 @@ export class BookingsLifecycle {
         throw conflict('Top up the ad wallet to pay for the new days', 'TOP_UP_NEEDED', {
           needed: rupees(money.totalPaise - wallet.cashPaise),
         });
+      const taxPaid = taxTaken(wallet, money.totalPaise, gstOf(money));
       await walletService.post(tx, b.advertiserId, [
         {
           bucket: 'CASH',
           kind: 'BOOKING',
           amountPaise: -money.totalPaise,
+          taxPaise: -taxPaid,
           entryKey: `pay:${b.id}:dates`,
           bookingId: b.id,
           reason: 'DATE_CHANGE',
@@ -493,6 +498,7 @@ export class BookingsLifecycle {
         b,
         advertiser,
         money,
+        taxPaid,
         next.length,
         vendor.userId,
       );

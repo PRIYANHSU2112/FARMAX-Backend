@@ -111,7 +111,7 @@ export const vendorStockDocs = {
   ),
   unsold: v(
     'Six-month unsold (SOR)',
-    '#89 every SOR lot of the vendor still on hand, soonest return date first: received date, age, window, day-150 alert date, day-180 return date, units, value and storage accrued after the window + 15-day grace (₹ per unit-day from settings; storageRateSet false = no rate yet).',
+    '#89 every SOR lot of the vendor still on hand, soonest return date first: challan date (day 0), received date, age, window, day-150 alert date, day-170 return date (`returnBy`), day-180 limit, units, value and storage accrued after the window + 15-day grace (₹ per unit-day from settings; storageRateSet false = no rate yet).',
     VIEW,
     { paginated: true },
   ),

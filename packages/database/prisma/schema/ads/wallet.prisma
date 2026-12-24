@@ -27,6 +27,8 @@ model AdWallet {
   advertiserId String    @id @db.Uuid
   cashPaise    BigInt    @default(0)
   bonusPaise   BigInt    @default(0)
+  /// D-84: the part of the cash that is GST already paid on a top-up (receipt vouchers).
+  taxPaidPaise BigInt    @default(0)
   /// Set when the advertiser closes: later credits are refused (money goes back to source).
   closedAt     DateTime?
   version      Int       @default(0)
@@ -45,6 +47,8 @@ model AdWalletEntry {
   amountPaise     BigInt
   cashAfterPaise  BigInt
   bonusAfterPaise BigInt
+  /// CASH: GST already paid inside the amount (signed like it).
+  taxPaise        BigInt            @default(0)
   /// One movement per key (`topup:<paymentId>`, `booking:<id>:pay` …): a replay is a no-op.
   entryKey        String            @unique @db.VarChar(120)
   bookingId       String?           @db.Uuid
@@ -110,6 +114,8 @@ model AdPayment {
   @@index([bookingId, status])
   /// Closure check.
   @@index([advertiserId, status])
+  /// Accounting feed (D-84).
+  @@index([capturedAt, id])
   @@map("ad_payments")
 }
 
@@ -143,5 +149,7 @@ model AdSourceRefund {
 
   @@index([advertiserId, status])
   @@index([paymentId])
+  /// Accounting feed (D-84).
+  @@index([settledAt, id])
   @@map("ad_source_refunds")
 }

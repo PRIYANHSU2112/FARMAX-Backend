@@ -7,6 +7,7 @@ import { INTERNAL_TOKEN_HEADER } from '@farmx/common/middleware';
 import {
   DB_URL,
   INTERNAL_TOKEN,
+  accounting,
   appLogins,
   buildTestApp,
   call,
@@ -589,9 +590,31 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
     expect(down.statusCode).toBe(503);
     expect(await shipmentStatus()).toBe('READY_TO_DISPATCH');
 
-    // 3. Issued → departs; the invoice billed exactly the packed lines (shared hash vector).
+    // 3. D-84: above the e-way limit nothing leaves without a valid e-way bill, on an old trip too.
     orderService.invoiceAnswer = null;
+    orderService.invoicePaise = 6_000_000;
+    const noEway = await depart();
+    expect([noEway.statusCode, errorOf(noEway).details?.reason]).toEqual([
+      409,
+      'EWAY_BILL_MISSING',
+    ]);
+    expect(await shipmentStatus()).toBe('READY_TO_DISPATCH');
+    const eway = await call(
+      app,
+      'POST',
+      `/wms/fulfilment/shipments/${s1.shipmentId}/documents`,
+      admin,
+      {
+        docType: 'EWAY_BILL',
+        refNo: '12345678901234',
+        validUntil: new Date(Date.now() + 86_400_000).toISOString(),
+      },
+      { 'idempotency-key': randomUUID() },
+    );
+    expect(eway.statusCode, eway.body).toBe(201);
+    // Issued → departs; the invoice billed exactly the packed lines (shared hash vector).
     const ok = await depart();
+    orderService.invoicePaise = 4_000_000;
     expect(ok.statusCode, ok.body).toBe(200);
     const out = data<{
       status: string;
@@ -2248,6 +2271,246 @@ describe.skipIf(DB_URL === undefined)('D-57b dispatch against Postgres', () => {
         ),
       ).toBe('422');
     });
+    describe('D-84: invoice when the shipment is ready', () => {
+      const setting = (values: object) =>
+        call(app, 'PUT', `/admin/wms/fulfilment/settings?scope=${W}`, admin, values);
+      const invoiceJob = (orderId: string, attempt = 3) =>
+        app.diContainer.resolve('fulfilmentInvoices').runOrder(orderId, attempt);
+      const papers = async (shipmentId: string) =>
+        data<{
+          invoice: {
+            status: string;
+            docNo: string | null;
+            error: string | null;
+            canRetry: boolean;
+          };
+          draft: { status: string; error: string | null };
+          einvoice: { status: string; irn: string | null };
+          block: { reason: string; message: string } | null;
+          ewayBill: { docId: string | null; status: string };
+        }>(await call(app, 'GET', shipment(shipmentId, '/documents'), boss));
+      const listed = async (shipmentId: string) =>
+        data<{ shipmentId: string; blockReason: string | null; invoiceNo: string | null }[]>(
+          await call(
+            app,
+            'GET',
+            `/wms/fulfilment/processing?warehouseId=${W}&stage=ready&limit=100`,
+            boss,
+          ),
+        ).find((x) => x.shipmentId === shipmentId);
+      const addEway = (shipmentId: string) =>
+        call(
+          app,
+          'POST',
+          shipment(shipmentId, '/documents'),
+          boss,
+          {
+            docType: 'EWAY_BILL',
+            refNo: '123456789012',
+            validUntil: new Date(Date.now() + 86_400_000).toISOString(),
+          },
+          idem(),
+        );
+      /** Checklist, scan and driver for a new-flow trip: everything but the departure. */
+      const readyTrip = async (shipmentId: string) => {
+        const t = created([await newTrip([shipmentId])]);
+        await legacyTrip(t);
+        return t;
+      };
+      const departs = (t: string) => call(app, 'POST', trip(t, '/depart'), boss, {});
+      const monthEnd = () => app.diContainer.resolve('fulfilmentMonthEnd');
+      /** 23:40 IST on the last day of this month. */
+      const lastEvening = () => {
+        const ist = new Date(Date.now() + 330 * 60_000);
+        return new Date(
+          Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth() + 1, 0, 23, 40) - 330 * 60_000,
+        );
+      };
+
+      beforeAll(async () => {
+        const put = await setting({ 'fulfilment.invoiceAt': 'READY_TO_DISPATCH' });
+        expect(put.statusCode, put.body).toBe(200);
+      });
+      afterAll(async () => {
+        accounting.refusal = null;
+        orderService.invoiceExtra = {};
+        orderService.invoicePaise = 4_000_000;
+        await setting({
+          'fulfilment.invoiceAt': 'CONFIRMATION',
+          'fulfilment.requireIrn': false,
+        });
+      });
+
+      it('no invoice before the goods are packed; then invoice + draft; no vendor rate keeps it here', async () => {
+        const packing = await toPacking(2);
+        await invoiceJob(packing.orderId);
+        expect((await papers(packing.shipmentId)).invoice).toMatchObject({
+          status: 'NOT_ISSUED',
+          docNo: null,
+        });
+        await finish(packing.shipmentId, [{ packageType: 'BAG', count: 2 }]);
+        expect((await papers(packing.shipmentId)).invoice.status).toBe('PENDING');
+
+        accounting.refusal = 'DP: no vendor rate';
+        await expect(invoiceJob(packing.orderId, 1)).rejects.toMatchObject({
+          details: { reason: 'INVOICE_RETRY' },
+        });
+        await invoiceJob(packing.orderId);
+        const failed = await papers(packing.shipmentId);
+        expect(failed.invoice).toMatchObject({ status: 'ISSUED', canRetry: true });
+        expect(failed.draft).toEqual({ status: 'FAILED', error: 'DP: no vendor rate' });
+        expect(failed.block).toEqual({ reason: 'DRAFT_FAILED', message: 'DP: no vendor rate' });
+        expect(await listed(packing.shipmentId)).toMatchObject({
+          blockReason: 'DP: no vendor rate',
+          invoiceNo: failed.invoice.docNo,
+        });
+        const t = await readyTrip(packing.shipmentId);
+        expect(reason(await departs(t))).toBe('INVOICE_NOT_READY');
+
+        accounting.refusal = null;
+        expect(
+          (await call(app, 'POST', shipment(packing.shipmentId, '/invoice'), boss)).statusCode,
+        ).toBe(200);
+        await invoiceJob(packing.orderId);
+        const fine = await papers(packing.shipmentId);
+        expect(fine.draft).toEqual({ status: 'READY', error: null });
+        expect(fine.block).toBeNull();
+        expect(fine.einvoice.status).toBe('NOT_REQUIRED');
+        expect((await listed(packing.shipmentId))?.blockReason).toBeNull();
+        expect(accounting.drafts.at(-1)).toMatchObject({
+          shipmentId: packing.shipmentId,
+          invoiceNo: fine.invoice.docNo,
+        });
+        const left = await departs(t);
+        expect(left.statusCode, left.body).toBe(200);
+      });
+
+      it('courier handover: e-way bill above the limit, IRN for a business buyer when switched on', async () => {
+        const s = await readyShipment(1);
+        orderService.invoicePaise = 6_000_000;
+        orderService.invoiceExtra = { buyerGstin: '37AABCG1234F1Z5', irn: null };
+        await setting({ 'fulfilment.requireIrn': true });
+        await invoiceJob(s.orderId);
+        const carrier = data<{ id: string }>(
+          await call(app, 'POST', '/wms/dispatch/carriers', boss, {
+            name: `Ready courier ${TAG}`,
+            type: 'COURIER',
+          }),
+        );
+        const booked = data<{ id: string }>(
+          await call(
+            app,
+            'POST',
+            '/wms/dispatch/courier-consignments',
+            boss,
+            { shipmentId: s.shipmentId, carrierId: carrier.id, awbNo: `AWBR${TAG}` },
+            idem(),
+          ),
+        );
+        const no = (await row(s.shipmentId))?.shipmentNo ?? '';
+        const hand = () =>
+          call(app, 'POST', `/wms/dispatch/courier-consignments/${booked.id}/handover`, boss, {
+            codes: [`${no}-01`],
+          });
+        expect(reason(await hand())).toBe('IRN_MISSING');
+        const waiting = await papers(s.shipmentId);
+        expect(waiting.block?.reason).toBe('IRN_MISSING');
+        expect(waiting.einvoice.status).toBe('NOT_ENTERED');
+        expect(waiting.ewayBill.status).toBe('NOT_ENTERED'); // the invoice total decides
+        const irn = {
+          irn: 'a'.repeat(64),
+          ackNo: '112610012345678',
+          ackDate: new Date().toISOString(),
+          signedQr: 'x'.repeat(120),
+        };
+        const enter = (body: object, user = boss) =>
+          call(app, 'POST', shipment(s.shipmentId, '/irn'), user, body);
+        expect((await enter({ ...irn, irn: '12' })).statusCode).toBe(422);
+        const looker = staff([], { [W]: ['fulfilment.view'] });
+        expect((await enter(irn, looker)).statusCode).toBe(403);
+        const entered = await enter(irn);
+        expect(entered.statusCode, entered.body).toBe(200);
+        expect((await papers(s.shipmentId)).block?.reason).toBe('EWAY_BILL_MISSING');
+        expect((await papers(s.shipmentId)).einvoice).toMatchObject({
+          status: 'ENTERED',
+          irn: irn.irn,
+        });
+        expect(reason(await hand())).toBe('EWAY_BILL_MISSING');
+        expect((await addEway(s.shipmentId)).statusCode).toBe(201);
+        expect((await papers(s.shipmentId)).block).toBeNull();
+        const ok = await hand();
+        expect(ok.statusCode, ok.body).toBe(200);
+        expect(await status(s.shipmentId)).toBe('DISPATCHED');
+        orderService.invoiceExtra = {};
+        orderService.invoicePaise = 4_000_000;
+        await setting({ 'fulfilment.requireIrn': false });
+      });
+
+      it('month end: what has not left is voided for its month, gets new papers, and cannot leave in between', async () => {
+        const s = await readyShipment(1);
+        const gone = await readyShipment(1);
+        await invoiceJob(s.orderId);
+        await invoiceJob(gone.orderId);
+        await addEway(s.shipmentId);
+        const first = (await papers(s.shipmentId)).invoice.docNo;
+        const goneTrip = await readyTrip(gone.shipmentId);
+        expect((await departs(goneTrip)).statusCode).toBe(200);
+
+        // Not the last evening: nothing to do.
+        expect((await monthEnd().run(new Date(), W)).voided).toBe(0);
+        const at = lastEvening();
+        const mine = (await monthEnd().pending(at, [W]))[0]?.shipments.map((x) => x.id);
+        expect(mine).toContain(s.shipmentId);
+        expect(mine).not.toContain(gone.shipmentId);
+
+        // order-service down: reported, the shipment is held, the next run repairs it.
+        orderService.voidAnswer = 'UNAVAILABLE';
+        const down = await monthEnd().run(at, W);
+        expect(down.failed.map((f) => f.shipmentId)).toContain(s.shipmentId);
+        const t = await readyTrip(s.shipmentId);
+        expect(reason(await departs(t))).toBe('INVOICE_NOT_READY');
+        orderService.voidAnswer = null;
+
+        const runs = await Promise.all([monthEnd().run(at, W), monthEnd().run(at, W)]);
+        expect(runs.flatMap((r) => r.failed)).toEqual([]);
+        const month = at.toISOString().slice(0, 7);
+        expect(orderService.voids.filter((v) => v.shipmentId === s.shipmentId)).toEqual(
+          expect.arrayContaining([{ shipmentId: s.shipmentId, month }]),
+        );
+        const between = await papers(s.shipmentId);
+        expect(between.invoice.docNo).toBeNull();
+        expect(between.ewayBill.docId).toBeNull();
+        expect(reason(await departs(t))).toBe('INVOICE_NOT_READY');
+
+        // After midnight the job issues again: a new number, a new draft, and it may leave.
+        await invoiceJob(s.orderId);
+        const after = await papers(s.shipmentId);
+        expect(after.invoice.docNo).not.toBe(first);
+        expect(after.draft.status).toBe('READY');
+        expect((await departs(t)).statusCode).toBe(200);
+      });
+
+      it('settings: bad cut-off or a title cut-over in the past are refused; warehouse staff see month end', async () => {
+        expect((await setting({ 'fulfilment.monthEndCutoff': '25:00' })).statusCode).toBe(422);
+        expect((await setting({ 'fulfilment.invoiceAt': 'SOMETIME' })).statusCode).toBe(422);
+        const past = await call(app, 'PUT', '/admin/wms/fulfilment/settings', admin, {
+          'fulfilment.titleCutoverAt': '2026-01-01T00:00:00.000Z',
+        });
+        expect(past.statusCode).toBe(422);
+        const screen = await call(app, 'GET', `/wms/fulfilment/month-end?warehouseId=${W}`, boss);
+        expect(screen.statusCode, screen.body).toBe(200);
+        const outsider = staff([], { [randomUUID()]: ['fulfilment.view'] });
+        const other = await call(
+          app,
+          'GET',
+          `/wms/fulfilment/month-end?warehouseId=${W}`,
+          outsider,
+        );
+        // Another warehouse's staff cannot even tell that this one exists.
+        expect(other.statusCode).toBe(404);
+      });
+    });
+
     describe('D-75 P5: fleet (W18)', () => {
       /** Delivers without an OTP (deliver-override) for the closure test. */
       const ops = staff([...OPS, 'logistics.delivery_override']);

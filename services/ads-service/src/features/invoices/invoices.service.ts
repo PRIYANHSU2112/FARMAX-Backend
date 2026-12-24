@@ -5,6 +5,7 @@ import type { Cradle } from '@fastify/awilix';
 
 import { istDay } from '../../adapters/clock.js';
 import { rupees } from '../../adapters/money.js';
+import type { AdvertiserView } from '../advertisers/index.js';
 import type { Actor } from '../audit/index.js';
 import { renderAdInvoicePdf } from './invoices.pdf.js';
 import type { InvoiceRow, Prisma } from './invoices.repository.js';
@@ -17,6 +18,15 @@ export interface Buyer {
   address: Record<string, unknown>;
 }
 
+export const buyerOf = (
+  a: Pick<AdvertiserView, 'legalName' | 'gstin' | 'stateCode' | 'billingAddress'>,
+): Buyer => ({
+  legalName: a.legalName,
+  gstin: a.gstin,
+  stateCode: a.stateCode,
+  address: a.billingAddress as unknown as Record<string, unknown>,
+});
+
 export interface InvoiceLine {
   label: string;
   quantity: number;
@@ -26,12 +36,17 @@ export interface InvoiceLine {
 export interface InvoiceView {
   id: string;
   number: string;
-  kind: 'INVOICE' | 'CREDIT_NOTE';
+  kind: InvoiceRow['kind'];
   fy: string;
   advertiserId: string;
-  bookingId: string;
+  /** null on vouchers. */
+  bookingId: string | null;
   /** CREDIT_NOTE: the invoice it lowers. */
   invoiceId: string | null;
+  /** RECEIPT_VOUCHER: the top-up. */
+  paymentId: string | null;
+  /** REFUND_VOUCHER: the wallet refund. */
+  adjustmentId: string | null;
   issuedAt: string;
   buyer: Buyer;
   placeOfSupply: string;
@@ -45,6 +60,8 @@ export interface InvoiceView {
   igst: string;
   total: string;
   totalPaise: number;
+  /** GST that top-ups already paid: used by an INVOICE, given back by a CREDIT_NOTE. */
+  gstPaidBefore: string;
   credited: string;
   reason: string | null;
 }
@@ -66,8 +83,15 @@ const REGISTER_HEAD = [
   'SGST',
   'IGST',
   'Total',
+  'GST paid on top-up',
   'Reason',
 ];
+const KIND_LABEL: Record<InvoiceRow['kind'], string> = {
+  INVOICE: 'Invoice',
+  CREDIT_NOTE: 'Credit note',
+  RECEIPT_VOUCHER: 'Receipt voucher',
+  REFUND_VOUCHER: 'Refund voucher',
+};
 /** CSV cell: quoted when needed; text starting like a formula is defused (CSV injection). */
 const csvCell = (v: string): string => {
   const safe = /^[=+\-@\t\r]/.test(v) && !/^-?\d+(\.\d+)?$/.test(v) ? `'${v}` : v;
@@ -82,6 +106,8 @@ const toView = (r: InvoiceRow): InvoiceView => ({
   advertiserId: r.advertiserId,
   bookingId: r.bookingId,
   invoiceId: r.invoiceId,
+  paymentId: r.paymentId,
+  adjustmentId: r.adjustmentId,
   issuedAt: r.issuedAt.toISOString(),
   buyer: r.buyer as unknown as Buyer,
   placeOfSupply: r.placeOfSupply,
@@ -95,6 +121,7 @@ const toView = (r: InvoiceRow): InvoiceView => ({
   igst: rupees(r.igstPaise),
   total: rupees(r.totalPaise),
   totalPaise: Number(r.totalPaise),
+  gstPaidBefore: rupees(r.advanceTaxPaise),
   credited: rupees(r.creditedPaise),
   reason: r.reason,
 });
@@ -114,10 +141,14 @@ export interface TaxParts {
   igstPaise: bigint;
 }
 
+/** Tax parts plus the GST that top-ups already paid (D-84). */
+export type BilledParts = TaxParts & { advanceTaxPaise: bigint };
+
 /**
  * GST documents of ad bookings (SAC 998365): the tax invoice at payment capture (a top-up is a
- * deposit, no invoice) and a credit note whenever an invoiced value goes down. Numbers are gapless
- * per financial year: ADV/2026-27/000123 and ADC/2026-27/000007.
+ * deposit, no invoice) and a credit note whenever an invoiced value goes down. When the rate card
+ * takes GST at the top-up (D-84): a receipt voucher then, a refund voucher when it is paid back.
+ * Numbers are gapless per series and financial year: ADV/2026-27/000123, ADC/…, ADR/…, ADF/….
  */
 export class InvoicesService {
   constructor(
@@ -132,7 +163,7 @@ export class InvoicesService {
     return this.deps.invoicesRepository;
   }
 
-  private async number(tx: Tx, series: 'ADV' | 'ADC', fy: string): Promise<string> {
+  private async number(tx: Tx, series: 'ADV' | 'ADC' | 'ADR' | 'ADF', fy: string): Promise<string> {
     const n = await this.deps.invoicesRepository.nextNumber(tx, series, fy);
     return `${series}/${fy}/${String(n).padStart(6, '0')}`;
   }
@@ -147,6 +178,8 @@ export class InvoicesService {
       subtotalPaise: bigint;
       discountPaise: bigint;
       parts: TaxParts;
+      /** GST of it that top-ups already paid. */
+      advanceTaxPaise: bigint;
       createdBy: string | null;
     },
   ): Promise<{ id: string; number: string }> {
@@ -168,18 +201,67 @@ export class InvoicesService {
       discountPaise: input.discountPaise,
       ...parts,
       totalPaise: parts.taxablePaise + parts.cgstPaise + parts.sgstPaise + parts.igstPaise,
+      advanceTaxPaise: input.advanceTaxPaise,
+      createdBy: input.createdBy,
+    });
+    return { id: row.id, number: row.number };
+  }
+
+  /** GST on a top-up, or its return with money paid back out of the wallet (D-84). */
+  async issueVoucher(
+    tx: Tx,
+    input: {
+      of: { paymentId: string } | { adjustmentId: string };
+      advertiserId: string;
+      buyer: Buyer;
+      /** With the GST inside. */
+      amountPaise: bigint;
+      taxPaise: bigint;
+      createdBy: string | null;
+    },
+  ): Promise<{ id: string; number: string }> {
+    const receipt = 'paymentId' in input.of;
+    const issuedAt = new Date();
+    const fy = fyOf(issuedAt);
+    const seller = this.deps.config.SELLER_STATE_CODE;
+    const half = input.buyer.stateCode === seller ? input.taxPaise / 2n : 0n;
+    const taxable = input.amountPaise - input.taxPaise;
+    const row = await this.deps.invoicesRepository.create(tx, {
+      number: await this.number(tx, receipt ? 'ADR' : 'ADF', fy),
+      kind: receipt ? 'RECEIPT_VOUCHER' : 'REFUND_VOUCHER',
+      fy,
+      advertiserId: input.advertiserId,
+      ...input.of,
+      issuedAt,
+      buyer: input.buyer as unknown as Prisma.InputJsonObject,
+      placeOfSupply: input.buyer.stateCode,
+      sellerStateCode: seller,
+      lines: [
+        {
+          label: receipt ? 'Advance for advertising: ad wallet top-up' : 'Advance paid back',
+          quantity: 1,
+          amountPaise: Number(taxable),
+        },
+      ],
+      subtotalPaise: taxable,
+      discountPaise: 0n,
+      taxablePaise: taxable,
+      cgstPaise: half,
+      sgstPaise: half,
+      igstPaise: input.taxPaise - 2n * half,
+      totalPaise: input.amountPaise,
       createdBy: input.createdBy,
     });
     return { id: row.id, number: row.number };
   }
 
   /** What earlier credit notes took back from an invoice (refund calculator input). */
-  creditedParts(tx: Tx, invoiceId: string): Promise<TaxParts> {
+  creditedParts(tx: Tx, invoiceId: string): Promise<BilledParts> {
     return this.deps.invoicesRepository.creditedParts(tx, invoiceId);
   }
 
   /** The invoiced parts of an invoice (locked: credit notes on it run one at a time). */
-  async lockInvoice(tx: Tx, invoiceId: string): Promise<TaxParts & { totalPaise: bigint }> {
+  async lockInvoice(tx: Tx, invoiceId: string): Promise<BilledParts & { totalPaise: bigint }> {
     const row = await this.deps.invoicesRepository.lock(tx, invoiceId);
     if (row?.kind !== 'INVOICE') throw new NotFoundError('Invoice');
     return row;
@@ -188,7 +270,14 @@ export class InvoicesService {
   /** A credit note lowering an invoice (caller locked it and computed the parts). */
   async issueCreditNote(
     tx: Tx,
-    input: { invoiceId: string; parts: TaxParts; reason: string; createdBy: string | null },
+    input: {
+      invoiceId: string;
+      parts: TaxParts;
+      /** GST of it that goes back to the wallet as already paid. */
+      advanceTaxPaise: bigint;
+      reason: string;
+      createdBy: string | null;
+    },
   ): Promise<{ id: string; number: string } | null> {
     const { parts } = input;
     const total = parts.taxablePaise + parts.cgstPaise + parts.sgstPaise + parts.igstPaise;
@@ -228,6 +317,7 @@ export class InvoicesService {
       sgstPaise: parts.sgstPaise,
       igstPaise: parts.igstPaise,
       totalPaise: total,
+      advanceTaxPaise: input.advanceTaxPaise,
       reason: input.reason,
       createdBy: input.createdBy,
     });
@@ -261,7 +351,7 @@ export class InvoicesService {
         lines.push(
           [
             v.number,
-            v.kind === 'INVOICE' ? 'Invoice' : 'Credit note',
+            KIND_LABEL[v.kind],
             istDay(r.issuedAt),
             v.fy,
             v.buyer.legalName,
@@ -275,6 +365,7 @@ export class InvoicesService {
             v.sgst,
             v.igst,
             v.total,
+            v.gstPaidBefore,
             v.reason ?? '',
           ]
             .map(csvCell)

@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { moneyOf, refundParts } from '../../src/features/bookings/bookings.pricing.js';
+import {
+  moneyOf,
+  payingMoney,
+  refundParts,
+  taxBackOf,
+} from '../../src/features/bookings/bookings.pricing.js';
 import { loadByDay } from '../../src/features/seats/seats.service.js';
+import { taxInside, taxTaken } from '../../src/features/wallet/wallet.rules.js';
 
 const r = (rupees: number) => BigInt(rupees) * 100n;
 const ZERO = { taxablePaise: 0n, cgstPaise: 0n, sgstPaise: 0n, igstPaise: 0n };
@@ -41,6 +47,58 @@ describe('money of a booking', () => {
       taxablePaise: 0n,
       totalPaise: 0n,
     });
+  });
+});
+
+describe('paid money first, bonus after it (D-84)', () => {
+  const days = [{ farePaise: r(4_000), discountPaise: 0n }];
+  const pay = (cash: number, bonus: number, by: 'WALLET' | 'RAZORPAY') =>
+    payingMoney(days, { cashPaise: r(cash), bonusPaise: r(bonus) }, by, '37', '37');
+
+  it('from the wallet: the smallest bonus with which the money is enough', () => {
+    expect(pay(4_720, 1_000, 'WALLET')).toMatchObject({ bonusUsedPaise: 0n, totalPaise: r(4_720) });
+    const short = pay(3_000, 2_000, 'WALLET');
+    expect(short).toMatchObject({ bonusUsedPaise: r(1_458), totalPaise: r(3_000) });
+    expect(pay(3_000, 1_000, 'WALLET')).toMatchObject({
+      bonusUsedPaise: r(1_000),
+      totalPaise: r(3_540),
+    });
+    expect(pay(0, 5_000, 'WALLET')).toMatchObject({ bonusUsedPaise: r(4_000), totalPaise: 0n });
+  });
+
+  it('by card: a bonus only when no paid money is left', () => {
+    expect(pay(1, 5_000, 'RAZORPAY').bonusUsedPaise).toBe(0n);
+    expect(pay(0, 1_000, 'RAZORPAY')).toMatchObject({ bonusUsedPaise: r(1_000) });
+  });
+});
+
+describe('GST already paid at a top-up (D-84)', () => {
+  it('11,800 in, 4,720 for a booking, 7,080 back: 1,800 = 720 + 1,080', () => {
+    expect(taxInside(r(11_800))).toBe(r(1_800));
+    const full = { cashPaise: r(11_800), taxPaidPaise: r(1_800) };
+    expect(taxTaken(full, r(4_720), r(720))).toBe(r(720));
+    const rest = { cashPaise: r(7_080), taxPaidPaise: r(1_080) };
+    expect(taxTaken(rest, r(7_080), taxInside(r(7_080)))).toBe(r(1_080));
+  });
+
+  it('never more than was paid, and nothing stays behind when the wallet is empty', () => {
+    // Money from before the setting was on has no GST in it.
+    expect(taxTaken({ cashPaise: r(10_000), taxPaidPaise: r(100) }, r(4_720), r(720))).toBe(r(100));
+    expect(taxTaken({ cashPaise: r(10_000), taxPaidPaise: 0n }, r(4_720), r(720))).toBe(0n);
+    for (const cash of [118n, 101n, 472_033n, 999_999n]) {
+      const w = { cashPaise: cash, taxPaidPaise: taxInside(cash) };
+      expect(taxTaken(w, cash, 0n)).toBe(w.taxPaidPaise);
+      const part = cash / 3n;
+      const left = w.taxPaidPaise - taxTaken(w, part, taxInside(part));
+      expect(left <= taxInside(cash - part)).toBe(true);
+    }
+  });
+
+  it('a credit note gives back its GST, at most what the invoice took from the top-up', () => {
+    const parts = { taxablePaise: r(1_000), cgstPaise: r(90), sgstPaise: r(90), igstPaise: 0n };
+    expect(taxBackOf(parts, { advanceTaxPaise: r(720) }, { advanceTaxPaise: 0n })).toBe(r(180));
+    expect(taxBackOf(parts, { advanceTaxPaise: r(720) }, { advanceTaxPaise: r(600) })).toBe(r(120));
+    expect(taxBackOf(parts, { advanceTaxPaise: 0n }, { advanceTaxPaise: 0n })).toBe(0n);
   });
 });
 

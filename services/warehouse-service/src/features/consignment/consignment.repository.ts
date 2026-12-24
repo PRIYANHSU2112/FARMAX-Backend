@@ -3,6 +3,7 @@ import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
 import type { WarehouseScope } from '../../middleware/access.js';
+import { SOR_MAX_DAYS } from '../stock/index.js';
 
 export type OwnershipRuleRow = Prisma.WmsOwnershipRuleGetPayload<object>;
 export type TitleEventRow = Prisma.WmsTitleEventGetPayload<object>;
@@ -20,6 +21,9 @@ const whIn = (col: Prisma.Sql, scope: WarehouseScope, warehouseId?: string) =>
 /** A vendor-owned allocation of a shipment, with what title needs (lines + active rule). */
 export interface TitleAllocation {
   allocationId: string;
+  /** Shipment status and order (D-84 decisions on returned units). */
+  status: string;
+  orderId: string;
   lineNo: number;
   orderLineNo: number | null;
   warehouseId: string;
@@ -32,6 +36,10 @@ export interface TitleAllocation {
   dispatchedQty: number;
   deliveredQty: number;
   unitPricePaise: bigint;
+  /** The order line: its units and, for all of them, the offers this vendor pays for / the membership saving. */
+  lineQty: number;
+  vendorDiscountPaise: bigint;
+  farmxDiscountPaise: bigint;
   ruleId: string | null;
   titleTrigger: string;
   sku: string | null;
@@ -51,6 +59,8 @@ export interface SorDueRow {
   available: number;
   value: string;
   firstReceivedAt: Date;
+  /** Date of the vendor's challan: day 0 of the return window (D-84). */
+  challanDate: Date;
   windowDays: number;
   dueOn: Date;
   ruleId: string | null;
@@ -138,24 +148,34 @@ export class ConsignmentRepository {
   /**
    * Vendor-owned allocations of a shipment (not released) with the line quantities and the
    * ACTIVE ownership rule; empty for FarmX stock (the common case: one indexed query).
+   * `withReleased`: also the lots of a shipment that came back to the warehouse.
    */
-  titleAllocations(tx: Tx | undefined, shipmentId: string): Promise<TitleAllocation[]> {
+  titleAllocations(
+    tx: Tx | undefined,
+    shipmentId: string,
+    withReleased = false,
+  ): Promise<TitleAllocation[]> {
     return (tx ?? this.db).$queryRaw<TitleAllocation[]>`
-      SELECT a."id" AS "allocationId", a."lineNo", l."orderLineNo", a."warehouseId", a."variantId", a."batchId",
+      SELECT a."id" AS "allocationId", s."status"::text AS "status", s."orderId", a."lineNo", l."orderLineNo", a."warehouseId", a."variantId", a."batchId",
         p."ownerType"::text AS "ownerType", COALESCE(p."vendorId", b."vendorId") AS "vendorId",
         a."qty", a."pickedQty", l."dispatchedQty", l."deliveredQty",
         ROUND(l."unitPrice" * 100)::bigint AS "unitPricePaise",
+        COALESCE(o."qty", 1) AS "lineQty",
+        ROUND(COALESCE((o."vendorDiscounts" ->> COALESCE(p."vendorId", b."vendorId")::text)::numeric, 0) * 100)::bigint AS "vendorDiscountPaise",
+        ROUND(COALESCE(o."memberDiscount", 0) * 100)::bigint AS "farmxDiscountPaise",
         r."id" AS "ruleId", COALESCE(a."titleTrigger", r."titleTrigger", 'FULFILMENT') AS "titleTrigger",
         v."sku", v."gstRate"::text AS "gstRate"
       FROM "warehouse_lot_allocations" a
       JOIN "warehouse_stock_positions" p ON p."id" = a."positionId"
       JOIN "warehouse_batches" b ON b."id" = a."batchId"
       JOIN "warehouse_shipment_lines" l ON l."shipmentId" = a."shipmentId" AND l."lineNo" = a."lineNo"
+      JOIN "warehouse_shipments" s ON s."id" = a."shipmentId"
+      LEFT JOIN "warehouse_order_lines" o ON o."orderId" = s."orderId" AND o."lineNo" = l."orderLineNo"
       LEFT JOIN "warehouse_ownership_rules" r ON r."status" = 'ACTIVE'
         AND r."vendorId" = COALESCE(p."vendorId", b."vendorId") AND r."variantId" = a."variantId"
       LEFT JOIN "warehouse_variant_projection" v ON v."variantId" = a."variantId"
-      WHERE a."shipmentId" = ${shipmentId}::uuid AND a."status" <> 'RELEASED'
-        AND p."ownerType" <> 'FARMX' AND COALESCE(p."vendorId", b."vendorId") IS NOT NULL
+      WHERE a."shipmentId" = ${shipmentId}::uuid ${withReleased ? Prisma.empty : Prisma.sql`AND a."status" <> 'RELEASED'`}
+        AND p."ownerType" IN ('SOR', 'JIT') AND COALESCE(p."vendorId", b."vendorId") IS NOT NULL
       ORDER BY a."lineNo", a."createdAt", a."id"`;
   }
 
@@ -173,7 +193,7 @@ export class ConsignmentRepository {
       FROM "warehouse_stock_positions" p, "warehouse_batches" b
       WHERE p."id" = a."positionId" AND b."id" = a."batchId" AND a."shipmentId" = ${shipmentId}::uuid
         AND a."titleTrigger" IS NULL AND a."status" <> 'RELEASED'
-        AND p."ownerType" <> 'FARMX' AND COALESCE(p."vendorId", b."vendorId") IS NOT NULL`;
+        AND p."ownerType" IN ('SOR', 'JIT') AND COALESCE(p."vendorId", b."vendorId") IS NOT NULL`;
   }
 
   /** When a shipment was delivered (null = not yet). */
@@ -195,22 +215,17 @@ export class ConsignmentRepository {
     return r.map((x) => x.id);
   }
 
-  /** TRANSFER events of a shipment (optionally one SKU × batch) with what is still un-reversed, newest first. */
-  async openTransfers(
-    tx: Tx,
-    shipmentId: string,
-    f: { variantId: string; batchId: string } | null = null,
-  ) {
+  /** TRANSFER events of a shipment's lots with the units not yet reversed or kept. */
+  async openTransfers(tx: Tx, shipmentId: string) {
     // Lock first, then read in a new statement (fresh snapshot): two returns of one shipment
-    // received at once never reverse the same units twice.
+    // decided at once never settle the same units twice.
     await tx.$queryRaw`SELECT 1 FROM "warehouse_title_events"
       WHERE "shipmentId" = ${shipmentId}::uuid AND "kind" = 'TRANSFER' ORDER BY "id" FOR UPDATE`;
     return tx.$queryRaw<(TitleEventRow & { open: number })[]>`
       SELECT t.*, (t."qty" - COALESCE((SELECT SUM(x."qty") FROM "warehouse_title_events" x
         WHERE x."reversesId" = t."id"), 0))::int AS "open"
       FROM "warehouse_title_events" t
-      WHERE t."shipmentId" = ${shipmentId}::uuid AND t."kind" = 'TRANSFER'
-        ${f === null ? Prisma.empty : Prisma.sql`AND t."variantId" = ${f.variantId}::uuid AND t."batchId" = ${f.batchId}::uuid`}
+      WHERE t."shipmentId" = ${shipmentId}::uuid AND t."kind" = 'TRANSFER' AND t."sourceType" = 'ALLOCATION'
       ORDER BY t."occurredAt" DESC, t."id" DESC`;
   }
 
@@ -272,9 +287,18 @@ export class ConsignmentRepository {
 
   /** vendor-service reads: SKU facts of a title event and a vendor (internal routes). */
   async variantFacts(variantId: string) {
-    const [r] = await this.db.$queryRaw<{ sku: string; name: string; gstRate: string | null }[]>`
-      SELECT "sku", "name", "gstRate"::text AS "gstRate" FROM "warehouse_variant_projection" WHERE "variantId" = ${variantId}::uuid`;
+    const [r] = await this.db.$queryRaw<
+      { sku: string; name: string; gstRate: string | null; hsnCode: string | null }[]
+    >`
+      SELECT "sku", "name", "gstRate"::text AS "gstRate", "hsnCode" FROM "warehouse_variant_projection" WHERE "variantId" = ${variantId}::uuid`;
     return r ?? null;
+  }
+
+  /** The GSTIN a warehouse buys and sells under (null = the company's main one). */
+  async warehouseGstin(id: string): Promise<string | null> {
+    const [r] = await this.db.$queryRaw<{ gstin: string | null }[]>`
+      SELECT "gstin" FROM "warehouse_warehouses" WHERE "id" = ${id}::uuid`;
+    return r?.gstin ?? null;
   }
 
   async vendorFacts(id: string) {
@@ -325,8 +349,8 @@ export class ConsignmentRepository {
   // ── W19.06 SOR returns due ──
 
   /**
-   * SOR stock per warehouse × vendor × batch with its return window (active rule, default 180
-   * days) due within `dueWithinDays` (negative days left = overdue). Keyset on (dueOn, batch, vendor, warehouse).
+   * SOR stock per warehouse × vendor × batch with its return window (active rule, at most 180 days
+   * from the vendor's challan) due within `dueWithinDays` (negative days left = overdue). Keyset on (dueOn, batch, vendor, warehouse).
    */
   sorDue(
     scope: WarehouseScope,
@@ -340,9 +364,9 @@ export class ConsignmentRepository {
           max(v."sku") AS "sku", max(v."name") AS "productName", max(wv."name") AS "vendorName",
           SUM(${PHYS})::int AS "units", SUM(p."available")::int AS "available",
           COALESCE(SUM(${PHYS} * ${PRICE}), 0)::text AS "value",
-          MIN(p."firstReceivedAt") AS "firstReceivedAt",
-          COALESCE(max(r."returnWindowDays"), 180)::int AS "windowDays",
-          (MIN(p."firstReceivedAt") + make_interval(days => COALESCE(max(r."returnWindowDays"), 180)))::date AS "dueOn",
+          MIN(p."firstReceivedAt") AS "firstReceivedAt", MIN(p."challanDate") AS "challanDate",
+          LEAST(COALESCE(max(r."returnWindowDays"), ${SOR_MAX_DAYS}::int), ${SOR_MAX_DAYS}::int)::int AS "windowDays",
+          MIN(p."challanDate") + LEAST(COALESCE(max(r."returnWindowDays"), ${SOR_MAX_DAYS}::int), ${SOR_MAX_DAYS}::int) AS "dueOn",
           max(r."id"::text)::uuid AS "ruleId"
         FROM "warehouse_stock_positions" p
         JOIN "warehouse_batches" b ON b."id" = p."batchId"

@@ -45,6 +45,8 @@ export interface PromotionFields {
   shipMaxDistanceKm: number | null;
   shipIncludeCold: boolean;
   monthlyDeliveryBudget: number | null;
+  /** D-84: the vendor that pays for the offer; null = FarmX. */
+  fundedByVendorId: string | null;
   scope: PromoScope;
   minOrderAmount: number;
   startAt: Date;
@@ -141,6 +143,7 @@ export interface PromotionView {
   shipMaxDistanceKm: number | null;
   shipIncludeCold: boolean;
   monthlyDeliveryBudget: string | null;
+  fundedByVendorId: string | null;
   scope: PromoScope;
   targets: { targetType: PromoTargetType; targetId: string; bundleQty: number | null }[];
   rules: RuleInput[];

@@ -11,15 +11,20 @@ import {
   ok,
   page,
 } from '../../docs/shared.js';
+import { INVOICE_KINDS } from './invoices.validation.js';
 
 export const invoiceSchema = Joi.object({
   id: Joi.string().guid(),
   number: Joi.string().example('ADV/2026-27/000123'),
-  kind: Joi.string().valid('INVOICE', 'CREDIT_NOTE'),
+  kind: Joi.string()
+    .valid(...INVOICE_KINDS)
+    .description('Vouchers: GST at a wallet top-up, and its return with a wallet refund'),
   fy: Joi.string().example('2026-27'),
   advertiserId: Joi.string().guid(),
-  bookingId: Joi.string().guid(),
+  bookingId: Joi.string().guid().allow(null).description('null on vouchers'),
   invoiceId: Joi.string().guid().allow(null).description('CREDIT_NOTE: the invoice it lowers'),
+  paymentId: Joi.string().guid().allow(null).description('RECEIPT_VOUCHER: the top-up'),
+  adjustmentId: Joi.string().guid().allow(null).description('REFUND_VOUCHER: the wallet refund'),
   issuedAt: Joi.date().iso(),
   buyer: Joi.object({
     legalName: Joi.string(),
@@ -40,6 +45,9 @@ export const invoiceSchema = Joi.object({
   igst: MONEY,
   total: MONEY,
   totalPaise: Joi.number().integer(),
+  gstPaidBefore: MONEY.description(
+    'GST that top-ups already paid: used by an INVOICE, given back to the wallet by a CREDIT_NOTE',
+  ),
   credited: MONEY.description('INVOICE: total of its credit notes'),
   reason: Joi.string().allow(null),
 }).meta({ className: 'AdInvoice' });
@@ -52,6 +60,8 @@ export const invoiceExample = {
   advertiserId: '0193a5f2-7c1e-7b2a-9f00-1a2b3c4d7a01',
   bookingId: '0193a5f2-7c1e-7b2a-9f00-1a2b3c4d9b01',
   invoiceId: null,
+  paymentId: null,
+  adjustmentId: null,
   issuedAt: '2026-12-07T06:10:00.000Z',
   buyer: {
     legalName: 'Godavari Biologicals Private Limited',
@@ -70,6 +80,7 @@ export const invoiceExample = {
   igst: '0.00',
   total: '18370.00',
   totalPaise: 1_837_000,
+  gstPaidBefore: '0.00',
   credited: '0.00',
   reason: null,
 };
@@ -95,7 +106,7 @@ export const INVOICE_DOCS = {
   },
   list: {
     tag: ADMIN_ADS_MONEY_TAG,
-    summary: 'GST register of ad invoices and credit notes',
+    summary: 'GST register of ad invoices, credit notes and vouchers',
     description:
       'Issue time in `[from, to)` (≤ 366 days), newest first. Narrow by `kind`, `advertiserId` or `bookingId`.',
     auth: AUTH_ADMIN,
@@ -126,7 +137,7 @@ export const INVOICE_DOCS = {
     tag: ADMIN_ADS_MONEY_TAG,
     summary: 'GST register (CSV)',
     description:
-      'Every invoice and credit note issued in `[from, to)` (≤ 366 days) in issue order: number, type, IST date, FY, buyer and GSTIN, place of supply, SAC, original invoice (credit notes), taxable, CGST, SGST, IGST, total, reason. UTF-8 with BOM (opens in Excel). The export is audited.',
+      'Every invoice, credit note and voucher issued in `[from, to)` (≤ 366 days) in issue order: number, type, IST date, FY, buyer and GSTIN, place of supply, SAC, original invoice (credit notes), taxable, CGST, SGST, IGST, total, reason. UTF-8 with BOM (opens in Excel). The export is audited.',
     auth: AUTH_ADMIN,
     permission: 'ads.view',
     success: {

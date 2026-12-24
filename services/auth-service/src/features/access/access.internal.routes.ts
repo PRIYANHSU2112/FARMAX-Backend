@@ -26,6 +26,8 @@ const PHONE = Joi.string()
  *   GET /scope-members         active members of one warehouse and their roles there
  *                              (warehouse-service Team screen, D-56).
  *   GET /warehouse-roles       roles that can be granted at a warehouse, with usage (D-56).
+ *   GET /staff                 people by permission or by role: name, status, last login, MFA
+ *                              (accounting-service, D-84: who can take care of an item; CA logins).
  * D-79 (vendor-service):
  *   PUT  /vendor-invites/:key          invite a vendor portal user (email only on first insert)
  *   POST /vendor-invites/:key/revoke   saga roll back
@@ -124,6 +126,49 @@ export const accessInternalRoutes: FastifyPluginAsync = async (app) => {
     const roles = await request.diScope.resolve('accessService').listWarehouseRoleTemplates();
     return { success: true, data: { roles } };
   });
+
+  app.get<{ Querystring: { permission?: string; roleKey?: string } }>(
+    '/staff',
+    {
+      schema: {
+        hide: true,
+        querystring: Joi.object({
+          permission: Joi.string()
+            .pattern(/^[a-z_]+\.[a-z_]+$/)
+            .max(80),
+          roleKey: Joi.string()
+            .pattern(/^[a-z0-9_]+$/)
+            .max(60),
+        }).xor('permission', 'roleKey'),
+      },
+      onRequest: [guard],
+    },
+    async (request) => {
+      const { accessRepository, usersRepository, authRepository } = app.diContainer.cradle;
+      const { permission, roleKey = '' } = request.query;
+      const ids =
+        permission === undefined
+          ? await accessRepository.listActiveHolderIds(roleKey, new Date())
+          : await accessRepository.listPermissionHolderIds(permission, null, new Date());
+      const [users, mfa] = await Promise.all([
+        usersRepository.teamFacts(ids),
+        authRepository.withVerifiedFactor(ids),
+      ]);
+      return {
+        success: true,
+        data: users
+          .map(({ id, fullName, email, status, lastLoginAt }) => ({
+            id,
+            fullName,
+            email,
+            status,
+            lastLoginAt,
+            mfa: mfa.has(id),
+          }))
+          .sort((a, b) => a.fullName.localeCompare(b.fullName)),
+      };
+    },
+  );
 
   const vendorAccess = () => app.diContainer.resolve('vendorAccessService');
 

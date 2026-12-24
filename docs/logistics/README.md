@@ -72,6 +72,10 @@ Back office (admin panel pages):
 2. Pays from the bank, then `POST /v1/logistics/statements/{id}/mark-paid` `{ reference (UTR), method BANK_TRANSFER|UPI, paidOn, note }` → PAID; the driver gets the "paid" push and sees the reference.
 3. Never by the person who approved or adjusted it (403 `SAME_PERSON`); only into an ACTIVE account, not while a change is pending (409 `BANK_NOT_VERIFIED` / `BANK_CHANGE_PENDING`); once (409 `INVALID_STATE`). The same two routes exist under `/v1/admin/logistics/` for head-office staff with a GLOBAL grant. The warehouse portal app uses `/v1/logistics/statements`, `/payee`, `/mark-paid`.
 
+**Payment returned (D-84).** The bank sent a hand-made payment back: the releaser reports it on the PAID statement with the day, the reason and a proof (`POST …/statements/{id}/payment-returned`). **Another person**, never the reporter and Super Admin included, confirms it under Drivers & Fleet → Returned Payments (`/admin/logistics/payment-returns/{id}/approve`), and the statement is APPROVED again: it is paid with a **new UTR** (409 `REFERENCE_USED` otherwise). Rejected = the driver did get the money, the statement stays PAID. Each payment is a row of its own (`logistics_statement_payments`), so every attempt stays visible. While a return waits, the statement cannot change.
+
+**For accounting-service** (service token, not in Swagger): `GET /internal/logistics/accounting/statements`, in change order, with TDS and every payment.
+
 **RazorpayX payouts (`payoutMode=RAZORPAYX`):** approved statements go daily through RazorpayX to the ACTIVE account, one payout per attempt (`lgx-stmt:{id}:{attempt}`); failures raise PAYOUT_FAILED and can be retried; a low balance raises PAYOUT_QUEUED_LOW_BALANCE.
 
 **Bank account.** Manual payouts: the driver must add a passbook / cheque photo; the account number / UPI id is stored **encrypted** (`LOGISTICS_PII_*`); the app shows only the last 4 digits. Finance opens Bank Changes, compares the photo with the full number (audited) and approves (VALIDATING → ACTIVE) or rejects. RazorpayX payouts: the number goes once to RazorpayX (penny drop + name match) and only the last 4 digits are kept. Either way a change cools down 48 h, needs finance approval, and payouts are held meanwhile; the driver gets a security notice. The passbook photo is deleted once the account is decided.
@@ -82,6 +86,7 @@ Back office (admin panel pages):
 
 ## Deploy checklist
 
+- D-84: migrations `20261231720000` and `20261231720002` before the new code runs. The first one also makes a payment row for every statement that is already paid.
 - Migrations `20261231100000…20261231170100` (D-67) on the target DB (`pnpm db:deploy`), then `pnpm db:seed` (permission keys).
 - logistics-service env: `LOGISTICS_PII_ENC_KEY` (base64, 32 bytes) and `LOGISTICS_PII_HMAC_KEY` (≥ 32 chars) are **required** with `APP_ENV=dev|prod` (empty values crash-loop the service), `PAYMENT_SERVICE_URL`, optional `WEATHER_ENABLED` / `WEATHER_API_URL`.
 - Manual payouts (default) need **no RazorpayX account**: payment-service runs with `PAYOUT_PROVIDER=off` (the prod default). Give `logistics.payout_release` to the warehouse managers who pay and `logistics.statements_approve` to finance (different people).

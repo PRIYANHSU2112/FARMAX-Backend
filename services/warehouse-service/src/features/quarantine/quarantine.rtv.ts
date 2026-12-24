@@ -9,7 +9,7 @@ import type { Caller } from '../../middleware/guards.js';
 import type { Paging } from '../../middleware/paging.js';
 import { decodeCursor, toPageResult } from '../../middleware/paging.js';
 import { toPaise } from '../receiving/index.js';
-import type { StockMove } from '../stock/index.js';
+import { isVendorOwned, type StockMove } from '../stock/index.js';
 import type { VendorReturnRow } from './quarantine.repository.js';
 import type { StockPick } from './quarantine.writeoffs.js';
 
@@ -29,8 +29,10 @@ const APPROVE = 'receiving.debit_note_approve';
 
 /**
  * D-77 W14.10 returns to vendor (RTV-, one vendor). Approval (GLOBAL debit-note approver ≠ maker)
- * drafts the debit note at cost; dispatch takes the stock out (VENDOR_RETURN → DISPATCHED) and
- * needs an e-way bill number above the threshold; close records the vendor's acknowledgement.
+ * issues the papers: a delivery challan for goods the vendor still owns (D-84: they were never
+ * bought, so there is nothing to debit), a debit note at cost for FarmX-owned ones. Dispatch takes
+ * the stock out (VENDOR_RETURN → DISPATCHED) and needs an e-way bill number above the threshold;
+ * close records the vendor's acknowledgement.
  * Lock order: return, then hold (dispositionDone), then stock positions.
  */
 export class VendorReturns {
@@ -98,11 +100,14 @@ export class VendorReturns {
     const lines = d.picks.map((pk, i) => {
       const p = byId.get(pk.positionId);
       if (p === undefined) throw new Error('pick without position');
+      if (p.ownerType === 'LOSS_BOOKED')
+        throw conflict('The vendor was paid for these units: they can only be disposed of', 'LOSS_BOOKED', { positionId: p.id });
       return {
         lineNo: i + 1,
         positionId: p.id,
         variantId: p.variantId,
         batchId: p.batchId,
+        ownerType: p.ownerType,
         fromStatus: pk.fromStatus,
         qty: pk.qty,
         unitCostPaise: d.costs?.get(p.variantId) ?? 0n,
@@ -151,7 +156,7 @@ export class VendorReturns {
     if (batch === null) throw new NotFoundError('Batch');
     const costs = await this.costs(input.warehouseId, [batch.variantId]);
     const id = await this.deps.runInTransaction(async (tx) => {
-      const picks = await this.deps.quarantineWriteOffs.freePicks(tx, input);
+      const picks = await this.deps.quarantineWriteOffs.freePicks(tx, input, true);
       return this.createInTx(tx, caller, {
         warehouseId: input.warehouseId,
         vendorId: input.vendorId ?? null,
@@ -176,23 +181,35 @@ export class VendorReturns {
       );
       if (tier >= 2 && r.createdBy === caller.userId && !isSuperAdmin(caller))
         throw new ForbiddenError('The maker of the return cannot approve one of this size', { details: { reason: 'SOD_VIOLATION' } });
-      const perSku = new Map<string, { qty: number; paise: bigint }>();
+      const bought: typeof r.lines = [];
       for (const l of r.lines) {
+        // Drafted before D-84: the line has no owner yet.
+        const owner = l.ownerType ?? (await this.deps.stockRepository.position(l.positionId, tx))?.ownerType ?? 'FARMX';
+        if (!isVendorOwned(owner)) bought.push(l);
+      }
+      const now = new Date();
+      const challan =
+        bought.length === r.lines.length ? {} : { challanNo: await this.deps.stockService.nextDocNo(tx, 'RDC'), challanAt: now };
+      const perSku = new Map<string, { qty: number; paise: bigint }>();
+      for (const l of bought) {
         const x = perSku.get(l.variantId) ?? { qty: 0, paise: l.unitCostPaise };
         perSku.set(l.variantId, { qty: x.qty + l.qty, paise: x.paise });
       }
-      const debitNoteId = await this.deps.receivingClaims.createDn(tx, caller, {
-        warehouseId: r.warehouseId,
-        vendorId: r.vendorId,
-        reason: `Return to vendor ${r.rtvNo}: ${r.reason}`.slice(0, 500),
-        lines: [...perSku].map(([variantId, x]) => ({
-          kind: 'ITEM' as const,
-          variantId,
-          qty: x.qty,
-          ...(x.paise > 0n ? { rate: Number(x.paise) / 100 } : {}),
-        })),
-      });
-      await this.repo.updateVendorReturn(tx, id, { status: 'APPROVED', approvedBy: caller.userId, approvedAt: new Date(), debitNoteId });
+      const debitNoteId =
+        bought.length === 0
+          ? null
+          : await this.deps.receivingClaims.createDn(tx, caller, {
+              warehouseId: r.warehouseId,
+              vendorId: r.vendorId,
+              reason: `Return to vendor ${r.rtvNo}: ${r.reason}`.slice(0, 500),
+              lines: [...perSku].map(([variantId, x]) => ({
+                kind: 'ITEM' as const,
+                variantId,
+                qty: x.qty,
+                ...(x.paise > 0n ? { rate: Number(x.paise) / 100 } : {}),
+              })),
+            });
+      await this.repo.updateVendorReturn(tx, id, { status: 'APPROVED', approvedBy: caller.userId, approvedAt: now, debitNoteId, ...challan });
       return 'vendor_return.approved';
     }, input.note ?? null);
     return this.get(caller, id);
@@ -305,8 +322,9 @@ export class VendorReturns {
 
   async pdf(caller: Caller, id: string) {
     const r = await this.visible(caller, id);
-    const [[wh], variants, batches] = await Promise.all([
+    const [[wh], [vendor], variants, batches] = await Promise.all([
       this.deps.warehousesService.findMany([r.warehouseId]),
+      this.deps.stockService.vendorFacts([r.vendorId]),
       this.deps.stockService.projection([...new Set(r.lines.map((l) => l.variantId))]),
       this.deps.stockRepository.batches([...new Set(r.lines.map((l) => l.batchId))]),
     ]);
@@ -315,30 +333,38 @@ export class VendorReturns {
     return {
       fileName: `${r.rtvNo}.pdf`,
       body: await renderDocPdf({
-        kicker: 'Return to vendor',
-        title: r.rtvNo,
-        subtitle: `${LABEL[r.status] ?? r.status}${r.ewayNo === null ? '' : ` · e-way ${r.ewayNo}`}`,
+        kicker: r.challanNo === null ? 'Return to vendor' : 'Delivery challan: goods returned to the vendor',
+        title: r.challanNo ?? r.rtvNo,
+        subtitle: `${r.challanNo === null ? '' : `Return ${r.rtvNo} · `}${LABEL[r.status] ?? r.status}`,
         facts: [
-          ['From', wh?.name ?? '—'],
-          ['Vendor', r.vendorId],
+          ['From', `${wh?.name ?? '—'} · GSTIN ${wh?.gstin ?? '—'}`],
+          ['To', `${vendor?.name ?? r.vendorId} · GSTIN ${vendor?.gstin ?? '—'}`],
+          ['Date', (r.challanAt ?? r.createdAt).toISOString().slice(0, 10)],
+          ['E-way bill', r.ewayNo],
           ['Reason', r.reason],
-          ['Created', r.createdAt.toISOString().slice(0, 10)],
         ],
         columns: [
-          { label: 'SKU', width: 80 },
-          { label: 'Item', width: 170 },
-          { label: 'Batch', width: 80 },
-          { label: 'Qty', width: 50, align: 'right' },
-          { label: 'Value ₹', width: 80, align: 'right' },
+          { label: 'SKU', width: 75 },
+          { label: 'Item', width: 150 },
+          { label: 'HSN', width: 55 },
+          { label: 'Batch', width: 75 },
+          { label: 'Owner', width: 50 },
+          { label: 'Qty', width: 40, align: 'right' },
+          { label: 'Value Rs', width: 70, align: 'right' },
         ],
         rows: r.lines.map((l) => [
           v.get(l.variantId)?.sku ?? '—',
           v.get(l.variantId)?.name ?? '—',
+          v.get(l.variantId)?.hsnCode ?? '—',
           b.get(l.batchId)?.batchNo ?? '—',
+          isVendorOwned(l.ownerType ?? 'FARMX') ? 'Vendor' : 'FarmX',
           String(l.qty),
           rupees(l.unitCostPaise * BigInt(l.qty)),
         ]),
-        totals: [['Total ₹', rupees(r.valuePaise)]],
+        totals: [['Total Rs', rupees(r.valuePaise)]],
+        ...(r.challanNo === null
+          ? {}
+          : { footer: "The vendor's own unsold or rejected goods (sale or return) going back; not a supply. The value is for transport only." }),
         at: new Date(),
       }),
     };
@@ -394,6 +420,8 @@ export class VendorReturns {
       ewayRequired: r.valuePaise > BigInt(this.deps.config.EWAY_BILL_THRESHOLD_PAISE),
       ewayNo: r.ewayNo,
       debitNoteId: r.debitNoteId,
+      challanNo: r.challanNo,
+      challanAt: r.challanAt,
       vendorRef: r.vendorRef,
       createdBy: r.createdBy,
       createdAt: r.createdAt,
@@ -408,6 +436,7 @@ export class VendorReturns {
         positionId: l.positionId,
         variantId: l.variantId,
         batchId: l.batchId,
+        ownerType: l.ownerType,
         fromStatus: l.fromStatus,
         qty: l.qty,
         unitCostPaise: Number(l.unitCostPaise),

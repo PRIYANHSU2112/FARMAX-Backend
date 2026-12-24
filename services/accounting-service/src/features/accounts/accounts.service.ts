@@ -195,7 +195,12 @@ export class AccountsService {
   // ── parties ──
 
   async listParties(q: PartyQuery) {
-    return pageOf(await this.repo.parties(q), q.limit);
+    const page = pageOf(await this.repo.parties(q), q.limit);
+    const totals = await this.repo.partyTotals(page.items.map((p) => p.id));
+    return {
+      ...page,
+      items: page.items.map((p) => ({ ...p, balancePaise: totals.get(p.id) ?? 0 })),
+    };
   }
 
   async getParty(id: string) {

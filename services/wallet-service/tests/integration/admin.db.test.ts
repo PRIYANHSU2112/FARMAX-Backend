@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
   DB_URL,
+  booksOf,
   buildTestApp,
   call,
   customer,
@@ -100,6 +101,17 @@ describe.skipIf(DB_URL === undefined)('wallet staff console (D-54 W5)', () => {
     });
     expect(errorOf(again).details?.reason).toBe('ALREADY_DECIDED');
     expect((await ledgerOf(app, user)).balance).toBe(112_000n);
+    // D-84: no payment is behind it, so accounting-service reads it from here.
+    expect(await booksOf(app, user)).toMatchObject([
+      {
+        id: data<Adjustment>(ok).journalId,
+        kind: 'ADJUSTMENT_CREDIT',
+        amountPaise: 112_000,
+        title: 'Cold Box Damage Refund',
+      },
+    ]);
+    const open = await call(app, 'GET', '/internal/wallet/accounting/entries', { user: b });
+    expect(open.statusCode).toBe(401);
 
     const [t] = data<{ category: string; title: string; statusLabel: string }[]>(
       await call(app, 'GET', '/wallet/transactions', { user }),

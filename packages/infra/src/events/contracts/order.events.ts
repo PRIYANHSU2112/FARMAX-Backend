@@ -150,6 +150,8 @@ export interface OrderReturnApprovedV1 {
   /** A cold-chain line is in it (restock then needs Super Admin). */
   biological: boolean;
   lines: { orderLineNo: number; variantId: string; qty: number }[];
+  /** D-84: why the customer sends it back (suggests who pays for a bad unit). */
+  reasonCode?: string;
   approvedAt: string;
 }
 

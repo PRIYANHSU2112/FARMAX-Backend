@@ -1,5 +1,5 @@
 import { ymd } from '../../middleware/http.js';
-import type { AdjustmentRow, StatementRow } from './statements.repository.js';
+import type { AdjustmentRow, PaymentRow, StatementRow } from './statements.repository.js';
 import type { Line } from './statements.rules.js';
 
 /** The app shows "Calculating" while a statement is DRAFT (amounts are estimates). */
@@ -33,8 +33,33 @@ const adjustmentView = (a: AdjustmentRow) => ({
   createdAt: a.createdAt.toISOString(),
 });
 
-/** Payout breakdown: earning lines, deductions, adjustments, carry-in and the TDS line. */
-export const detailView = (s: StatementRow, adjustments: readonly AdjustmentRow[]) => ({
+/** One payment and, when the bank sent it back, how that was reported and decided. */
+export const paymentView = (p: PaymentRow) => ({
+  paymentId: p.id,
+  attempt: p.attempt,
+  amountPaise: p.amountPaise,
+  utr: p.utr,
+  method: p.method,
+  paidAt: p.paidAt.toISOString(),
+  paidBy: p.paidBy,
+  note: p.note,
+  returnStatus: p.returnStatus,
+  returnedOn: ymd(p.returnedOn),
+  returnReference: p.returnReference,
+  returnReason: p.returnReason,
+  reportedBy: p.returnBy,
+  reportedAt: p.returnAt?.toISOString() ?? null,
+  decidedBy: p.decidedBy,
+  decidedAt: p.decidedAt?.toISOString() ?? null,
+  decisionNote: p.decisionNote,
+});
+
+/** Payout breakdown: earning lines, deductions, adjustments, carry-in, the TDS line, payments. */
+export const detailView = (
+  s: StatementRow,
+  adjustments: readonly AdjustmentRow[],
+  payments: readonly PaymentRow[],
+) => ({
   ...summaryView(s),
   driverId: s.driverId,
   warehouseId: s.warehouseId,
@@ -74,5 +99,6 @@ export const detailView = (s: StatementRow, adjustments: readonly AdjustmentRow[
   releasedBy: s.releasedBy,
   payoutNote: s.payoutNote,
   payeeBankAccountId: s.payeeBankAccountId,
+  payments: payments.map(paymentView),
   version: s.version,
 });

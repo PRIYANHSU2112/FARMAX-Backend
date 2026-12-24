@@ -22,9 +22,18 @@ interface Term {
   commissionBps: number | null;
 }
 
+interface VendorRate {
+  vendorId: string;
+  vendorName: string;
+  inStock: number;
+  basis: string | null;
+  ratePaise: number | null;
+  commissionBps: number | null;
+}
+
 /** The vendors of these products with the rate in force; null when a service is down (shown as such). */
 const ratesOf = async (upstreams: Upstreams, variantIds: readonly string[]) => {
-  if (variantIds.length === 0) return new Map<string, object[]>();
+  if (variantIds.length === 0) return new Map<string, VendorRate[]>();
   try {
     const pairs = await upstreams.get<Pair[]>(
       'warehouse',
@@ -37,7 +46,7 @@ const ratesOf = async (upstreams: Upstreams, variantIds: readonly string[]) => {
         pairs: pairs.slice(0, 500).map(({ vendorId, variantId }) => ({ vendorId, variantId })),
       },
     );
-    const by = new Map<string, object[]>();
+    const by = new Map<string, VendorRate[]>();
     pairs.slice(0, 500).forEach((p, n) => {
       const t = terms[n]?.term ?? null;
       const list = by.get(p.variantId) ?? [];

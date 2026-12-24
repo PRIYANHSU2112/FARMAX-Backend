@@ -6,7 +6,10 @@ import {
   addWorkingMinutes,
 } from '../../src/features/calendar/calendar.rules.js';
 import { localDate, localMidnight } from '../../src/middleware/time.js';
-import { deliveredShares } from '../../src/features/consignment/consignment.titles.js';
+import {
+  deliveredShares,
+  discountShares,
+} from '../../src/features/consignment/consignment.titles.js';
 import { valueOne } from '../../src/features/valuation/valuation.service.js';
 import {
   borneBy,
@@ -208,6 +211,17 @@ describe('D-77 W21.09 valueOne (WAC periodic + FIFO, paise)', () => {
       costBasis: 'NONE',
       basisMissingQty: 4,
     });
+  });
+});
+
+describe('D-84 offers per allocation', () => {
+  it('gives the units of a lot their share of the line, half a paisa up', () => {
+    const line = { lineQty: 3, vendorDiscountPaise: 1000n, farmxDiscountPaise: 5n };
+    expect([1, 2, 3].map((q) => discountShares(line, q))).toEqual([
+      { vendorDiscountPaise: 333n, farmxDiscountPaise: 2n },
+      { vendorDiscountPaise: 667n, farmxDiscountPaise: 3n },
+      { vendorDiscountPaise: 1000n, farmxDiscountPaise: 5n },
+    ]);
   });
 });
 

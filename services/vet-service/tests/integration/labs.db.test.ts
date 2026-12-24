@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { LabBookingSchema, MyTestsSchema } from '../../src/features/labs/index.js';
 import { bookingKit, slotAt } from './booking-kit.js';
-import { DB_URL, buildTestApp, call, data, errorOf, payments, staff } from './harness.js';
+import { DB_URL, booksOf, buildTestApp, call, data, errorOf, payments, staff } from './harness.js';
 
 /**
  * D-63 phase 7 against Postgres: admin catalog (labs, categories, tests, slots), farmer catalog +
@@ -350,6 +350,22 @@ suite('vet-service phase 7: labs (Postgres)', () => {
     conforms(LabBookingSchema, detail);
     expect(detail).toMatchObject({ status: 'COMPLETED', accessionNo: 'GVL-26-1182' });
     expect(detail.timeline.every((s) => s.done)).toBe(true);
+    // D-84: income and the lab's fee count from the day the report was ready.
+    const row = await db.labBooking.findUniqueOrThrow({ where: { id } });
+    expect(await booksOf(app, 'lab-bookings', [id])).toMatchObject([
+      {
+        no: row.bookingNo,
+        done: true,
+        closed: true,
+        inHouse: false,
+        providerId: row.labId,
+        providerName: row.labName,
+        paymentId: row.paymentId,
+        feePaise: Number(row.amount) * 100,
+        refundPaise: 0,
+        doneAt: row.resultReadyAt?.toISOString(),
+      },
+    ]);
     const pdf = await call(app, 'GET', `/vet/labs/bookings/${id}/report.pdf`, who.f);
     expect(pdf.headers['content-type']).toBe('application/pdf');
     expect(pdf.rawPayload.subarray(0, 4).toString()).toBe('%PDF');
@@ -418,6 +434,10 @@ suite('vet-service phase 7: labs (Postgres)', () => {
       status: 'CANCELLED',
       refundStatus: 'REQUESTED',
     });
+    const [cancelled, declined] = await booksOf(app, 'lab-bookings', [r1.bookingId, r2.bookingId]);
+    expect(cancelled).toMatchObject({ done: false, closed: true });
+    expect(cancelled?.refundPaise).toBe(cancelled?.feePaise);
+    expect(declined).toBeUndefined(); // never paid
     expect(await booked(slotId)).toBe(0);
     const stranger = await kit.listedVet();
     expect(

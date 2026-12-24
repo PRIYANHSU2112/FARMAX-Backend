@@ -43,6 +43,9 @@ const topupSchema = Joi.object({
   amount: MONEY,
   status: Joi.string().valid('PENDING', 'CAPTURED', 'FAILED', 'RETURNED'),
   bonus: MONEY.description('Earned when captured (rate card)'),
+  gst: MONEY.description(
+    'GST inside the amount, charged now with a receipt voucher when the rate card says so (`gstOnTopUp`); else 0',
+  ),
   expiresAt: Joi.date().iso(),
   checkout: checkoutSchema.allow(null),
 }).meta({ className: 'AdTopup' });
@@ -52,6 +55,7 @@ const topup = {
   amount: '100000.00',
   status: 'PENDING',
   bonus: '5000.00',
+  gst: '0.00',
   expiresAt: checkoutExample.expiresAt,
   checkout: { ...checkoutExample, amountPaise: 10_000_000, amount: '100000.00' },
 };
@@ -67,7 +71,7 @@ export const PAYMENT_DOCS = {
     tag: VENDOR_ADS_TAG,
     summary: 'Top up the ad wallet (Razorpay)',
     description:
-      '₹1,000 – ₹1 crore. Opens a Razorpay checkout (15 min). A top-up is a deposit (no tax invoice: the invoice comes with each booking). At or above the rate card bonus threshold (₹1,00,000) it earns the bonus (5 %) in the bonus bucket. 409 `WALLET_CLOSED`, `ADVERTISER_SUSPENDED`.',
+      '₹1,000 – ₹1 crore. Opens a Razorpay checkout (15 min). A top-up is a deposit (no tax invoice: the invoice comes with each booking; with `gstOnTopUp` on the rate card its GST is charged now, with a receipt voucher, and not again at the booking). At or above the rate card bonus threshold (₹1,00,000) it earns the bonus (5 %) in the bonus bucket. 409 `WALLET_CLOSED`, `ADVERTISER_SUSPENDED`.',
     auth: AUTH_VENDOR,
     permission: 'vendor_ads.manage',
     rateLimit: '60 writes per user per minute',

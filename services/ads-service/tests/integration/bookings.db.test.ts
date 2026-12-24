@@ -191,7 +191,6 @@ describe.skipIf(DB_URL === undefined)('ads bookings and money (Postgres)', () =>
   });
 
   it('wallet pay: one of two concurrent pays wins; invoice, seats sold, wallet debited', async () => {
-    // P1, 2 mandals, 5 days: more than the ₹5,000 bonus, so GST and cash are not zero.
     const b = await draft(
       'P1_HOME_HERO',
       [mandal('w1'), mandal('w2')],
@@ -213,7 +212,8 @@ describe.skipIf(DB_URL === undefined)('ads bookings and money (Postgres)', () =>
     expect(paid.documents[0]?.number).toMatch(/^ADV\/\d{4}-\d{2}\/\d{6}$/);
     const after = await wallet();
     expect(before.cashPaise - after.cashPaise).toBe(paid.money.totalPaise);
-    expect(after.bonusPaise).toBe(0);
+    // The bonus is for the day the paid money runs out (D-84).
+    expect(after.bonusPaise).toBe(before.bonusPaise);
     expect(paid.money.totalPaise).toBeGreaterThan(0);
     paidByWallet = paid;
   });

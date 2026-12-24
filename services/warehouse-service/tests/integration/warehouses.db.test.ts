@@ -284,7 +284,8 @@ describe.skipIf(DB_URL === undefined)('warehouse-service against Postgres', () =
     });
     expect(errorOf(bad).details?.reason).toBe('INVALID_TRANSITION');
     const statuses = (await outbox(app, 'warehouse.upserted.v1', w.id)).map((e) => e.status);
-    expect(statuses).toEqual(['SETUP', 'ACTIVE', 'LIMITED']);
+    // Saving the service area sends the warehouse again, so a coverage event never arrives first.
+    expect(statuses).toEqual(['SETUP', 'SETUP', 'ACTIVE', 'LIMITED']);
   });
 
   it('warehouse-scoped staff see only their warehouses (others 404, drafts hidden)', async () => {

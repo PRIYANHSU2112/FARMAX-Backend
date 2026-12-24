@@ -35,10 +35,12 @@ model WmsReturn {
   biological       Boolean         @default(false)
   /// D-80 P8, RTO: the warehouse checked that the buyer caused the failed delivery (null = not asked).
   buyerFault       Boolean?
+  /// D-84: the customer's reason (order-service); it suggests who bears a bad unit.
+  reasonCode       String?         @db.VarChar(30)
   /// [{ orderLineNo, variantId, qty, receivedQty, acceptedQty }]
   lines            Json
   /// Received units: [{ id, orderLineNo, variantId, batchId, positionId, qty, condition, grade,
-  /// coldChainIntact, disposition, dispositionRef }]
+  /// coldChainIntact, disposition, dispositionRef, allocationId, borneBy }]
   units            Json            @default("[]")
   receiptId        String?         @db.Uuid
   receiptNo        String?         @db.VarChar(20)
@@ -65,4 +67,45 @@ model WmsReturn {
   @@index([status, createdAt(sort: Desc), id])
   @@index([orderId])
   @@map("warehouse_returns")
+}
+
+/// D-84: units that left on a shipment and neither reached the buyer nor came back. Opened by the
+/// system (short delivery, or fewer units back than sent); one person proposes who bears the loss, a
+/// second one confirms. Until then the vendor's payable for these units stays "not due".
+model WmsLossCase {
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  /// LC-YYMM-####
+  caseNo             String    @unique @db.VarChar(20)
+  shipmentId         String    @unique @db.Uuid
+  shipmentNo         String    @db.VarChar(20)
+  orderId            String    @db.Uuid
+  warehouseId        String    @db.Uuid
+  /// SHORT (delivered with units missing) · LOST (came back with units missing)
+  kind               String    @db.VarChar(8)
+  /// OPEN · SUBMITTED · CONFIRMED · FOUND (all of them came back) · CANCELLED (delivered in full)
+  status             String    @default("OPEN") @db.VarChar(12)
+  /// Units still missing: [{ allocationId, lineNo, orderLineNo, variantId, batchId, positionId,
+  /// ownerType, vendorId, qty }]
+  lines              Json
+  units              Int
+  /// Selling value of the units (decides the approval tier).
+  valuePaise         BigInt
+  /// FARMX · LOGISTICS · VENDOR
+  borneBy            String?   @db.VarChar(10)
+  reason             String?   @db.VarChar(500)
+  evidenceKeys       String[]  @default([])
+  submittedBy        String?   @db.Uuid
+  submittedAt        DateTime?
+  approvalTier       Int?      @db.SmallInt
+  requiredPermission String?   @db.VarChar(60)
+  decidedBy          String?   @db.Uuid
+  decidedAt          DateTime?
+  decisionNote       String?   @db.VarChar(500)
+  version            Int       @default(0)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@index([warehouseId, status, createdAt(sort: Desc), id])
+  @@index([status, createdAt(sort: Desc), id])
+  @@map("warehouse_loss_cases")
 }

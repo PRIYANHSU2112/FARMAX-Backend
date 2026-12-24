@@ -444,6 +444,7 @@ export const BOOKING_DOCS = {
       booking: bookingExample,
       slotDays: [],
       money,
+      byCard: money,
       wallet: { cash: '81630.00', bonus: '0.00' },
       payFromWallet: { possible: true, shortBy: '0.00' },
       problems: [],

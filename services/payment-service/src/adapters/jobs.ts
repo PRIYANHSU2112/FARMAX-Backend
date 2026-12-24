@@ -3,6 +3,16 @@ import { type ConnectionOptions, Queue, Worker } from 'bullmq';
 
 export const JOBS_QUEUE = 'payment-jobs';
 
+/** The scheduled pull has no range: it goes on from the last settlement. */
+interface PullRange {
+  from?: string;
+  to?: string;
+}
+const rangeOf = (data: PullRange) =>
+  data.from === undefined || data.to === undefined
+    ? undefined
+    : { from: new Date(data.from), to: new Date(data.to) };
+
 /** BullMQ connection options from a redis:// URL (BullMQ workers need maxRetriesPerRequest null). */
 export const queueConnection = (url: string): ConnectionOptions => {
   const u = new URL(url);
@@ -27,6 +37,7 @@ export const queueConnection = (url: string): ConnectionOptions => {
  *   expire-intents      every 60 s   open payments past expiresAt → live check → EXPIRED
  *   payout-sync         every 60 s   CREATED payouts due → RazorpayX (backoff); QUEUED / PROCESSING
  *                                    untouched 30 min → refetch; alert while QUEUED (low balance)
+ *   settlement-pull     every 6 h    what the gateway paid into the bank (D-84)
  */
 export class JobsRuntime {
   private queue: Queue | undefined;
@@ -49,6 +60,7 @@ export class JobsRuntime {
     await every('reconcile-pending', 60_000);
     await every('expire-intents', 60_000);
     await every('payout-sync', 60_000);
+    await every('settlement-pull', 6 * 3_600_000);
 
     this.worker = new Worker(
       JOBS_QUEUE,
@@ -66,16 +78,27 @@ export class JobsRuntime {
             return this.cradle.paymentsService.expireDue();
           case 'payout-sync':
             return this.cradle.payoutsService.syncDue();
+          case 'settlement-pull':
+            return this.cradle.settlementsService.pull(rangeOf(job.data as PullRange));
           default:
             logger.warn({ job: job.name }, 'unknown payment job');
             return undefined;
         }
       },
-      { connection, concurrency: 1 },
+      // Two, so that a long settlement pull never holds up the webhooks.
+      { connection, concurrency: 2 },
     );
     this.worker.on('failed', (job, err) => {
       logger.error({ err, job: job?.name }, 'payment job failed');
     });
+  }
+
+  /** Settlements between two moments, soon. False when jobs are off (tests). */
+  async pullSettlements({ from, to }: { from: Date; to: Date }): Promise<boolean> {
+    if (this.queue === undefined) return false;
+    const range = { from: from.toISOString(), to: to.toISOString() };
+    await this.queue.add('settlement-pull', range, { jobId: `pull-${String(Date.now())}` });
+    return true;
   }
 
   async stop(): Promise<void> {

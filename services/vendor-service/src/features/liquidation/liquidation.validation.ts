@@ -116,7 +116,7 @@ export const V = {
   day180One: lotParams,
   day180Decide: {
     ...lotParams,
-    body: Joi.object({ choice: Joi.string().valid('RETURN', 'EXTEND', 'DESTROY').required(), extendDays: Joi.number().integer().min(7).max(90), note: NOTE }),
+    body: Joi.object({ choice: Joi.string().valid('RETURN', 'DESTROY').required(), note: NOTE }),
   },
   report: { querystring: Joi.object({ from: DAY.required(), to: DAY.required() }) },
 

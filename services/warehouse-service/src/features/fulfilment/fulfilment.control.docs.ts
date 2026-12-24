@@ -109,6 +109,33 @@ export const documents = Joi.object({
       ),
     error: Joi.string().allow(null).example('No vendor rate for VAC-IBD-1000'),
   }),
+  einvoice: Joi.object({
+    status: Joi.string()
+      .valid('NOT_REQUIRED', 'NO_INVOICE', 'NOT_ENTERED', 'ENTERED', 'UNKNOWN')
+      .description(
+        'Asked for only when the setting `fulfilment.requireIrn` is on and the buyer has a GSTIN. UNKNOWN = order-service did not answer.',
+      ),
+    irn: Joi.string().allow(null),
+    ackNo: Joi.string().allow(null),
+    ackDate: Joi.string().allow(null),
+  }),
+  block: Joi.object({
+    reason: Joi.string()
+      .valid(
+        'ON_HOLD',
+        'INVOICE_VOIDING',
+        'INVOICE_NOT_READY',
+        'INVOICE_FAILED',
+        'DRAFT_FAILED',
+        'INVOICE_OLD_MONTH',
+        'IRN_MISSING',
+        'EWAY_BILL_MISSING',
+      )
+      .example('EWAY_BILL_MISSING'),
+    message: Joi.string().example('Enter its e-way bill number'),
+  })
+    .allow(null)
+    .description('Why a READY_TO_DISPATCH shipment cannot leave yet; the gate checks again.'),
   deliveryNote: Joi.object({
     status: Joi.string().example('AVAILABLE'),
     pdfPath: Joi.string().allow(null).example('/fulfilment/shipments/0190…/manifest.pdf'),
@@ -181,7 +208,7 @@ export const controlDocs = (aud: 'panel' | 'admin') => {
       data: documents,
       errors: [404],
       description:
-        'Prepaid payment block (receipt link = Future). Invoice status from the shipment cache (no call to order-service): PENDING (being issued at confirmation), ISSUED, UPDATING (lines changed; credit note + new invoice on the way), FAILED (`error`; retry), NOT_ISSUED (gate-out warehouses / not yet allocated). Delivery note = NOT_AVAILABLE until P3. E-way bill required above `thresholdPaise` (shipment value); reference entry is P4.',
+        'Prepaid payment block (receipt link = Future). Invoice status from the shipment cache (order-service is asked only for the IRN): PENDING (being issued), ISSUED, UPDATING (lines changed; credit note + new invoice on the way), FAILED (`error`; retry), NOT_ISSUED (gate-out warehouses / not yet allocated). Delivery note = NOT_AVAILABLE until P3. E-way bill required above `thresholdPaise` (shipment value); reference entry is P4.',
     }),
     invoice: d('Issue / retry the invoice and its draft', 'fulfilment.manage', {
       data: documents,
@@ -193,6 +220,7 @@ export const controlDocs = (aud: 'panel' | 'admin') => {
       data: Joi.array().items(
         Joi.object({
           warehouseId: Joi.string(),
+          warehouseName: Joi.string(),
           month: Joi.string().example('2026-12'),
           lastDay: Joi.boolean(),
           paused: Joi.boolean().description(

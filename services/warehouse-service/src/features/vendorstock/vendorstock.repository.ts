@@ -214,7 +214,7 @@ export class VendorStockRepository {
     if (batchIds.length === 0) return Promise.resolve([]);
     return withPrismaErrors(() =>
       this.db.wmsStockMovement.findMany({
-        where: { batchId: { in: [...batchIds] }, OR: [{ binId }, { fromBinId: binId }], ownerType: { not: 'FARMX' } },
+        where: { batchId: { in: [...batchIds] }, OR: [{ binId }, { fromBinId: binId }], ownerType: { in: ['SOR', 'JIT'] } },
         select: { createdAt: true, qty: true, type: true },
         orderBy: { createdAt: 'desc' },
         take: 20,
@@ -353,7 +353,7 @@ export class VendorStockRepository {
       JOIN "warehouse_batches" b ON b."id" = k."batchId"`;
   }
 
-  /** Batch-wide totals for one vendor: received (posted, vendor-owned), in stock, held, sold (net title). */
+  /** Batch-wide totals for one vendor: received (posted, vendor-owned), in stock, held, sold (net title; KEPT units were counted by their sale). */
   batchTotals(vendorId: string, batchIds: readonly string[]) {
     if (batchIds.length === 0) return Promise.resolve([]);
     const ids = [...batchIds];
@@ -365,7 +365,7 @@ export class VendorStockRepository {
             AND l."variantId" = b."variantId" AND l."batchNo" = b."batchNo" AND l."ownerType" IN ('SOR', 'JIT')), 0)::int AS "received",
         COALESCE((SELECT SUM(${PHYS}) FROM "warehouse_stock_positions" p WHERE p."batchId" = b."id" AND p."vendorId" = ${vendorId}::uuid), 0)::int AS "phys",
         COALESCE((SELECT SUM(p."quarantined" + p."damaged" + p."expired") FROM "warehouse_stock_positions" p WHERE p."batchId" = b."id" AND p."vendorId" = ${vendorId}::uuid), 0)::int AS "held",
-        COALESCE((SELECT SUM(CASE WHEN t."kind" = 'REVERSAL' THEN -t."qty" ELSE t."qty" END) FROM "warehouse_title_events" t
+        COALESCE((SELECT SUM(CASE t."kind" WHEN 'REVERSAL' THEN -t."qty" WHEN 'KEPT' THEN 0 ELSE t."qty" END) FROM "warehouse_title_events" t
           WHERE t."batchId" = b."id" AND t."vendorId" = ${vendorId}::uuid), 0)::int AS "sold"
       FROM "warehouse_batches" b
       WHERE b."id" = ANY(${ids}::uuid[])`;

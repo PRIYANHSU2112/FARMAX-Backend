@@ -105,9 +105,13 @@ Wallets and detail, journals, freeze / unfreeze (reason, audited), adjustments (
 **another person** approves or rejects), rules (`PUT /settings/{key}` with reason, audited),
 ledger checks (`GET`, `POST /run`). New permissions need `pnpm db:seed` on each database.
 
+**For accounting-service** (service token, not in Swagger, D-84): `GET /internal/wallet/accounting/entries` (converted points
+and corrections by staff, in change order) and `/totals?at=` (all wallets and open points on a day, for the monthly comparison).
+Top-ups, order payments and refunds reach the books from payment-service, so they are left out here.
+
 ## 7. Deploy checklist
 
-1. `pnpm db:deploy` with the **owner** URL (migrations `20261203…`–`20261207…`).
+1. `pnpm db:deploy` with the **owner** URL (migrations `20261203…`–`20261207…`, for D-84 also `20261231720004`).
 2. `pnpm db:seed` (permissions `wallet.*`).
 3. `psql "$OWNER_DATABASE_URL" -v ON_ERROR_STOP=1 -v wallet_password=… -v app_password=… -f infra/sql/wallet-roles.sql`
    — re-run after every migration. Then give wallet-service `DATABASE_URL` = `farmx_wallet`, every

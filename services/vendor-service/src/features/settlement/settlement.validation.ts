@@ -39,6 +39,9 @@ const RUN_STATUS = [
 ] as const;
 const DEDUCTION_KINDS = ['WRITE_OFF', 'STORAGE', 'RTV_FREIGHT', 'DEBIT_NOTE', 'OTHER'] as const;
 
+/** `receipt` of media-service: signed, so a raw file key from a client is never trusted. */
+const RECEIPT = Joi.string().max(4000);
+
 const decide = { ...idParams, body: Joi.object({ expectedVersion: EXPECTED_VERSION, note: NOTE }) };
 const decideWithReason = {
   ...idParams,
@@ -100,7 +103,7 @@ export const listPayablesSchema = {
   querystring: Joi.object({
     vendorId: ID,
     status: Joi.string().valid(...PAYABLE_STATUS),
-    kind: Joi.string().valid('TRANSFER', 'REVERSAL', 'LOSS'),
+    kind: Joi.string().valid('TRANSFER', 'REVERSAL', 'LOSS', 'KEPT'),
     runId: ID,
     due: Joi.boolean().description('false = goods not delivered yet, no run takes it'),
     ...PAGE,
@@ -168,6 +171,12 @@ export const generateRunsSchema = {
     vendorId: ID.description('One vendor; default every vendor with something due'),
   }),
 };
+export const approveRunsSchema = {
+  body: Joi.object({
+    ids: Joi.array().items(ID).min(1).max(50).unique().required().description('Payout run ids'),
+    note: NOTE,
+  }),
+};
 export const markPaidSchema = {
   ...idParams,
   body: Joi.object({
@@ -178,13 +187,50 @@ export const markPaidSchema = {
       .required()
       .description('Bank transfer reference (UTR), unique'),
     paidAt: Joi.date().iso().required(),
-    proofKey: Joi.string()
-      .trim()
-      .max(300)
-      .allow(null)
-      .description('media key of the payment advice (settlement_document)'),
+    proofReceipt: RECEIPT.allow(null).description(
+      'Payment advice: `receipt` of `POST /v1/upload?purpose=vendor_document`',
+    ),
   }),
 };
+
+// ── D-84 returned payments ──
+
+export const listReturnsSchema = {
+  querystring: Joi.object({
+    status: Joi.string().valid('PENDING', 'APPROVED', 'REJECTED'),
+    vendorId: ID,
+    runId: ID,
+    ...PAGE,
+  }),
+};
+export const raiseReturnSchema = {
+  ...idParams,
+  body: Joi.object({
+    expectedVersion: EXPECTED_VERSION,
+    returnedAt: Joi.date().iso().required().description('When the money was back in the bank'),
+    reference: Joi.string().trim().max(40).allow(null).description('Bank reference of the credit'),
+    reason: REASON.required(),
+    proofReceipt: RECEIPT.required().description(
+      'Bank proof: `receipt` of `POST /v1/upload?purpose=vendor_document`',
+    ),
+  }),
+};
+
+// ── D-84 daily bills ──
+
+const BILL_KIND = Joi.string().valid('INVOICE', 'CREDIT_NOTE');
+const BILL_STATUS = Joi.string().valid('OPEN', 'WAITING', 'MISMATCH', 'MATCHED', 'ACCEPTED');
+const billFilter = { status: BILL_STATUS, kind: BILL_KIND, from: DAY, to: DAY, ...PAGE };
+export const listBillsSchema = { querystring: Joi.object({ vendorId: ID, ...billFilter }) };
+export const vendorBillsSchema = { querystring: Joi.object(billFilter) };
+/** Internal: exactly one of the three. */
+export const billOfSchema = {
+  querystring: Joi.object({ sourceId: ID, id: ID, titleEventId: ID }).length(1),
+};
+export const unpaidSinceSchema = {
+  querystring: Joi.object({ before: Joi.date().iso().required() }),
+};
+export const positionsSchema = { querystring: Joi.object({ vendorId: ID, ...PAGE }) };
 
 // ── reversals ──
 
@@ -216,10 +262,6 @@ export const vendorParams = { params: Joi.object({ vendorId: ID.required() }) };
 export const putPayeeSchema = {
   ...vendorParams,
   body: Joi.object({
-    expectedVersion: Joi.number()
-      .integer()
-      .min(0)
-      .description('Required when the vendor already has a payee'),
     accountName: Joi.string().trim().min(2).max(120).required(),
     accountNumber: Joi.string()
       .trim()
@@ -232,12 +274,26 @@ export const putPayeeSchema = {
       .pattern(/^[A-Z]{4}0[A-Z0-9]{6}$/)
       .required(),
     bankName: Joi.string().trim().max(80).allow(null),
-    proofKey: Joi.string()
-      .trim()
-      .max(300)
-      .allow(null)
-      .description('media key of the cancelled cheque / bank letter'),
+    proofReceipt: RECEIPT.required().description(
+      'Cancelled cheque or bank letter: `receipt` of `POST /v1/upload?purpose=vendor_document`',
+    ),
     reason: REASON.required(),
+  }),
+};
+export const listPayeeChangesSchema = {
+  querystring: Joi.object({
+    status: Joi.string().valid('PENDING', 'APPROVED', 'REJECTED'),
+    vendorId: ID,
+    ...PAGE,
+  }),
+};
+export const approvePayeeChangeSchema = {
+  ...idParams,
+  body: Joi.object({
+    expectedVersion: EXPECTED_VERSION,
+    note: REASON.required().description(
+      'The call: who confirmed the account, on which number FarmX already had',
+    ),
   }),
 };
 
@@ -258,6 +314,8 @@ export const quoteSchema = {
           variantId: Joi.string().guid().required(),
           qty: Joi.number().integer().min(1).required(),
           unitPricePaise: Joi.number().integer().min(0).allow(null).required(),
+          vendorDiscountPaise: Joi.number().integer().min(0).default(0),
+          farmxDiscountPaise: Joi.number().integer().min(0).default(0),
           gstRate: Joi.string().max(8).allow(null).required(),
         }),
       )
@@ -314,53 +372,64 @@ export const documentParams = {
   }),
 };
 
+const invoiceFields = {
+  number: Joi.string()
+    .trim()
+    .min(1)
+    .max(40)
+    .pattern(/^[A-Za-z0-9/_-]+$/)
+    .required()
+    .description('Number on the invoice (letters, digits, / - _)'),
+  invoiceDate: DAY.required(),
+  units: Joi.number()
+    .integer()
+    .min(0)
+    .max(10_000_000)
+    .required()
+    .description('Units on the invoice, or on the credit note'),
+  amountPaise: Joi.number()
+    .integer()
+    .min(0)
+    .max(100_000_000_000)
+    .required()
+    .description('Total incl. GST, integer paise'),
+  receipt: RECEIPT.required().description('`receipt` of `POST /v1/upload?purpose=vendor_document`'),
+};
 export const uploadInvoiceSchema = {
   body: Joi.object({
-    number: Joi.string()
-      .trim()
+    billIds: Joi.array()
+      .items(ID)
       .min(1)
-      .max(40)
-      .pattern(/^[A-Za-z0-9/_-]+$/)
+      .max(31)
+      .unique()
       .required()
-      .description('Your invoice number (letters, digits, / - _)'),
-    invoiceDate: DAY.required(),
-    from: DAY.required(),
-    to: DAY.required(),
-    units: Joi.number()
-      .integer()
-      .min(-1_000_000)
-      .max(10_000_000)
-      .required()
-      .description('Units invoiced (net of returns)'),
-    amountPaise: Joi.number()
-      .integer()
-      .min(0)
-      .max(100_000_000_000)
-      .required()
-      .description('Invoice total incl. GST, integer paise'),
-    receipt: Joi.string()
-      .max(4000)
-      .required()
-      .description('`receipt` of `POST /v1/upload?purpose=vendor_document`'),
+      .description('Daily bills it covers: one kind, one FarmX GSTIN, their day is over'),
+    ...invoiceFields,
   }),
 };
+export const enterInvoiceSchema = { ...idParams, body: Joi.object(invoiceFields) };
 
 export const listInvoicesSchema = {
   querystring: Joi.object({
     ...PAGE,
-    status: Joi.string().valid('CHECKING', 'MATCHED', 'MISMATCH', 'RESOLVED'),
+    status: Joi.string().valid(
+      'CHECKING',
+      'MATCHED',
+      'MISMATCH',
+      'RESOLVED',
+      'REJECTED',
+      'REPLACED',
+    ),
     vendorId: ID,
   }),
-};
-export const recheckInvoiceSchema = {
-  ...idParams,
-  body: Joi.object({ expectedVersion: EXPECTED_VERSION }),
 };
 export const resolveInvoiceSchema = {
   ...idParams,
   body: Joi.object({
     expectedVersion: EXPECTED_VERSION,
-    note: REASON.required(),
-    releaseRuns: Joi.boolean().required(),
+    note: REASON.required().description('The vendor reads it when the invoice is sent back'),
+    accept: Joi.boolean()
+      .required()
+      .description('true = accept the difference and pay the GST; false = send it back'),
   }),
 };

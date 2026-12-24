@@ -6,7 +6,9 @@ import { type InternalTarget, callInternal } from './internal-http.js';
 /** A warehouse title event as `/internal/wms/title-events/:id` answers (money = paise strings). */
 export interface TitleFacts {
   id: string;
-  kind: 'TRANSFER' | 'REVERSAL' | 'LOSS';
+  /** KEPT (D-84): units of a sale FarmX or the carrier lost; the vendor keeps its money. */
+  kind: 'TRANSFER' | 'REVERSAL' | 'LOSS' | 'KEPT';
+  /** RETURN = units the buyer had received; ALLOCATION / RTO / LOSS_CASE = units that never got there. */
   sourceType: string;
   sourceId: string;
   vendorId: string;
@@ -19,9 +21,14 @@ export interface TitleFacts {
   orderId: string | null;
   unitPricePaise: string | null;
   listPricePaise: string | null;
+  /** D-84, for all units, before GST: offers this vendor pays for, and the membership saving. */
+  vendorDiscountPaise?: string;
+  farmxDiscountPaise?: string;
   ruleId: string | null;
   titleTrigger: string | null;
   reversesId: string | null;
+  /** D-84: who pays for the units (VENDOR, FARMX, LOGISTICS, BUYER); null = nobody, they are good. */
+  borneBy?: string | null;
   refNo: string;
   occurredAt: string;
   /** Units of a title that passed before delivery and reached the buyer since; null = none yet. */
@@ -29,6 +36,9 @@ export interface TitleFacts {
   sku: string | null;
   productName: string | null;
   gstRate: string | null;
+  hsnCode?: string | null;
+  /** FarmX's GSTIN the goods were bought for; null = the company's main one. */
+  warehouseGstin?: string | null;
 }
 
 export interface VendorFacts {

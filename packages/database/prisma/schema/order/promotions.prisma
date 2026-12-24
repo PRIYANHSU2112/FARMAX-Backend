@@ -138,6 +138,8 @@ model Promotion {
   isPublic              Boolean            @default(false)
   /// D-79 P8: set when another service owns it (vendor liquidation `liq:<programmeId>`); one promotion per source
   sourceRef             String?            @unique @db.VarChar(60)
+  /// D-84: the vendor that pays for this offer (its price drops with it); null = FarmX pays from its margin
+  fundedByVendorId      String?            @db.Uuid
   version               Int                @default(0)
   createdByUserId       String             @db.Uuid
   updatedByUserId       String             @db.Uuid

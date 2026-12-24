@@ -35,6 +35,32 @@ export const addDocument = {
   }),
 };
 
+/** D-84: the same checks again in order-service, which owns the invoice. */
+export const enterIrn = {
+  ...idParams,
+  body: Joi.object({
+    irn: Joi.string()
+      .trim()
+      .lowercase()
+      .pattern(/^[0-9a-f]{64}$/)
+      .required()
+      .messages({ 'string.pattern.base': 'The IRN has 64 characters: 0-9 and a-f' })
+      .description('64 characters, as printed on the e-invoice'),
+    ackNo: Joi.string()
+      .trim()
+      .pattern(/^\d{10,20}$/)
+      .required()
+      .messages({ 'string.pattern.base': 'The acknowledgement number has only digits' }),
+    ackDate: ISO.required().description('Acknowledgement date and time'),
+    signedQr: Joi.string()
+      .trim()
+      .min(100)
+      .max(4000)
+      .required()
+      .description('The text of the signed QR code (scan it, or copy it from the portal file)'),
+  }),
+};
+
 export const cancelDocument = { ...docParams, body: Joi.object({ reason: REASON.required() }) };
 
 export const notify = {

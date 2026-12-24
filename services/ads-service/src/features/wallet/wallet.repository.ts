@@ -7,6 +7,7 @@ export interface WalletRow {
   advertiserId: string;
   cashPaise: bigint;
   bonusPaise: bigint;
+  taxPaidPaise: bigint;
   closedAt: Date | null;
   version: number;
   updatedAt: Date;
@@ -16,6 +17,7 @@ const WALLET = {
   advertiserId: true,
   cashPaise: true,
   bonusPaise: true,
+  taxPaidPaise: true,
   closedAt: true,
   version: true,
   updatedAt: true,
@@ -28,6 +30,7 @@ const ENTRY = {
   amountPaise: true,
   cashAfterPaise: true,
   bonusAfterPaise: true,
+  taxPaise: true,
   bookingId: true,
   paymentId: true,
   invoiceId: true,
@@ -53,7 +56,7 @@ export class WalletRepository {
       INSERT INTO "ad_wallets" ("advertiserId") VALUES (${advertiserId}::uuid)
       ON CONFLICT ("advertiserId") DO NOTHING`;
     const rows = await tx.$queryRaw<WalletRow[]>`
-      SELECT "advertiserId", "cashPaise", "bonusPaise", "closedAt", "version", "updatedAt"
+      SELECT "advertiserId", "cashPaise", "bonusPaise", "taxPaidPaise", "closedAt", "version", "updatedAt"
       FROM "ad_wallets" WHERE "advertiserId" = ${advertiserId}::uuid FOR UPDATE`;
     const row = rows[0];
     if (row === undefined) throw new Error('ad wallet vanished under lock');
@@ -73,7 +76,7 @@ export class WalletRepository {
     tx: Tx,
     advertiserId: string,
     entries: Prisma.AdWalletEntryCreateManyInput[],
-    balances: { cashPaise: bigint; bonusPaise: bigint; closedAt?: Date },
+    balances: { cashPaise: bigint; bonusPaise: bigint; taxPaidPaise: bigint; closedAt?: Date },
   ): Promise<void> {
     await tx.adWalletEntry.createMany({ data: entries });
     await tx.adWallet.update({

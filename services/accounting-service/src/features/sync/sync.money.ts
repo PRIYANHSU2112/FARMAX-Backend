@@ -1,6 +1,8 @@
 import { istDay } from '../../shared/clock.js';
+import { type Gst, gstOf, gstSplit, outputLegs, taxInside } from '../../shared/gst.js';
 import type { Leg } from '../ledger/index.js';
-import type { SyncContext } from './sync.context.js';
+import { CannotPost, type SyncContext } from './sync.context.js';
+import { partOf, SERVICES } from './sync.services.js';
 import type {
   CaptureRow,
   ItemRow,
@@ -18,6 +20,17 @@ const moneyLeg = (provider: string, side: 'dr' | 'cr', paise: number, partyId: s
   provider === 'WALLET'
     ? { account: 'CUSTOMER_WALLETS', [side]: paise, partyId }
     : { account: 'GATEWAY_CLEARING', [side]: paise };
+
+const NO_GST: Gst = { cgstPaise: 0, sgstPaise: 0, igstPaise: 0 };
+const PURPOSE: Record<CaptureRow['purpose'], string> = {
+  ORDER: 'an order',
+  WALLET_TOPUP: 'a wallet top-up',
+  VET_SERVICE: 'a vet or lab service',
+  ADS: 'ads',
+};
+/** Whose money it becomes: an advance for goods or services, or the customer's wallet. */
+const heldIn = (purpose: CaptureRow['purpose']): string =>
+  purpose === 'WALLET_TOPUP' ? 'CUSTOMER_WALLETS' : 'CUSTOMER_ADVANCES';
 
 export const vendors: SyncSource<VendorRow> = {
   key: 'vendors',
@@ -54,23 +67,36 @@ export const captures: SyncSource<CaptureRow> = {
   name: 'Customer payments',
   service: 'payment',
   path: '/internal/payments/accounting',
-  events: { 'payment.captured.v1': 2_000 },
+  events: {
+    'payment.captured.v1': 2_000,
+    'payment.topup_captured.v1': 2_000,
+    'payment.vet_service_captured.v1': 2_000,
+    'payment.ads_captured.v1': 2_000,
+  },
   subject: (p) => `Payment ${p.paymentNo}`,
   async apply(ctx, p) {
-    if (p.purpose !== 'ORDER') return;
     const date = istDay(new Date(p.capturedAt ?? p.updatedAt));
-    const partyId = await ctx.party('CUSTOMER', p.userId);
-    ctx.post({
-      key: `cap:${p.id}`,
-      type: 'RECEIPT',
-      no: p.paymentNo,
-      date,
-      text: `Payment ${p.paymentNo} received${p.orderNo === null ? '' : ` for order ${p.orderNo}`}${p.provider === 'WALLET' ? ' from the FarmX wallet' : ''}`,
-      legs: [
-        moneyLeg(p.provider, 'dr', p.capturedPaise, partyId),
-        { account: 'CUSTOMER_ADVANCES', cr: p.capturedPaise, partyId },
-      ],
-    });
+    const key = `cap:${p.id}`;
+    // Ads: whose wallet it goes to is known in ads-service, which posts the entry (`sync.ads.ts`).
+    const partyId = p.purpose === 'ADS' ? undefined : await ctx.party('CUSTOMER', p.userId);
+    // An advance for a service carries GST on receipt; an advance for goods does not.
+    const service = p.purpose === 'VET_SERVICE' ? SERVICES[p.referenceType ?? ''] : undefined;
+    const gstRateBp = service === undefined ? 0 : Number(ctx.rule(service.gst, date));
+    const gst = gstSplit(taxInside(p.capturedPaise, gstRateBp), null, null);
+    const gstin = gstOf(gst) === 0 ? null : ctx.gstinOf(null);
+    if (partyId !== undefined)
+      ctx.post({
+        key,
+        type: 'RECEIPT',
+        no: p.paymentNo,
+        date,
+        text: `Payment ${p.paymentNo} received for ${p.orderNo === null ? PURPOSE[p.purpose] : `order ${p.orderNo}`}${p.provider === 'WALLET' ? ' from the FarmX wallet' : ''}`,
+        legs: [
+          moneyLeg(p.provider, 'dr', p.capturedPaise, partyId),
+          { account: heldIn(p.purpose), cr: p.capturedPaise - gstOf(gst), partyId },
+          ...(gstin === null ? [] : outputLegs(gst, gstin)),
+        ],
+      });
     await ctx.doc({
       type: 'RECEIPT',
       refId: p.id,
@@ -78,12 +104,16 @@ export const captures: SyncSource<CaptureRow> = {
       docDate: date,
       status: p.status,
       partyId,
-      partyName: await ctx.partyName(partyId),
+      partyName: partyId === undefined ? undefined : await ctx.partyName(partyId),
+      gstin,
+      section: p.purpose,
       orderId: p.orderId,
       orderNo: p.orderNo,
+      taxablePaise: p.capturedPaise - gstOf(gst),
+      ...gst,
       totalPaise: p.capturedPaise,
-      meta: { provider: p.provider, method: p.method, gatewayId: p.providerPaymentId },
-      postKey: `cap:${p.id}`,
+      meta: { provider: p.provider, method: p.method, gatewayId: p.providerPaymentId, gstRateBp },
+      postKey: key,
     });
   },
 };
@@ -93,23 +123,38 @@ export const refunds: SyncSource<RefundRow> = {
   name: 'Customer refunds',
   service: 'payment',
   path: '/internal/refunds/accounting',
-  events: { 'payment.refund_processed.v1': 2_000 },
+  events: {
+    'payment.refund_processed.v1': 2_000,
+    'payment.vet_service_refunded.v1': 2_000,
+    'payment.ads_refunded.v1': 2_000,
+  },
   subject: (r) => `Refund ${r.refundNo}`,
   async apply(ctx, r) {
-    if (r.payment?.purpose !== 'ORDER') return;
+    if (r.payment === null) return;
+    const { purpose } = r.payment;
     const date = istDay(new Date(r.processedAt ?? r.updatedAt));
-    const partyId = await ctx.party('CUSTOMER', r.payment.userId);
-    ctx.post({
-      key: `ref:${r.id}`,
-      type: 'REFUND',
-      no: r.refundNo,
-      date,
-      text: `Refund ${r.refundNo}${r.payment.orderNo === null ? '' : ` for order ${r.payment.orderNo}`}`,
-      legs: [
-        { account: 'CUSTOMER_ADVANCES', dr: r.amountPaise, partyId },
-        moneyLeg(r.payment.provider, 'cr', r.amountPaise, partyId),
-      ],
-    });
+    const key = `ref:${r.id}`;
+    const partyId = purpose === 'ADS' ? undefined : await ctx.party('CUSTOMER', r.payment.userId);
+    let gst = NO_GST;
+    if (purpose === 'VET_SERVICE') {
+      const receipt = await ctx.documents.one(ctx.tx, 'RECEIPT', r.paymentId);
+      if (receipt === null) throw new CannotPost('Its payment was not read yet; it is tried again');
+      gst = partOf(receipt, r.amountPaise);
+    }
+    const gstin = gstOf(gst) === 0 ? null : ctx.gstinOf(null);
+    if (partyId !== undefined)
+      ctx.post({
+        key,
+        type: 'REFUND',
+        no: r.refundNo,
+        date,
+        text: `Refund ${r.refundNo} of ${r.payment.orderNo === null ? PURPOSE[purpose] : `order ${r.payment.orderNo}`}`,
+        legs: [
+          { account: heldIn(purpose), dr: r.amountPaise - gstOf(gst), partyId },
+          ...(gstin === null ? [] : outputLegs(gst, gstin, -1)),
+          moneyLeg(r.payment.provider, 'cr', r.amountPaise, partyId),
+        ],
+      });
     await ctx.doc({
       type: 'REFUND',
       refId: r.id,
@@ -117,10 +162,16 @@ export const refunds: SyncSource<RefundRow> = {
       docDate: date,
       status: 'PROCESSED',
       partyId,
-      partyName: await ctx.partyName(partyId),
+      partyName: partyId === undefined ? undefined : await ctx.partyName(partyId),
+      gstin,
+      section: purpose,
       originalRef: r.paymentId,
       orderId: r.orderId,
       orderNo: r.payment.orderNo,
+      taxablePaise: r.amountPaise - gstOf(gst),
+      cgstPaise: gst.cgstPaise,
+      sgstPaise: gst.sgstPaise,
+      igstPaise: gst.igstPaise,
       totalPaise: r.amountPaise,
       meta: {
         provider: r.payment.provider,
@@ -128,7 +179,7 @@ export const refunds: SyncSource<RefundRow> = {
         reason: r.reason,
         gatewayId: r.providerRefundId,
       },
-      postKey: `ref:${r.id}`,
+      postKey: key,
     });
   },
 };
@@ -175,6 +226,16 @@ export const payables: SyncSource<PayableRow> = {
     const date = istDay(new Date(p.occurredAt ?? p.accruedAt));
     const ref = p.refNo === null ? '' : ` on ${p.refNo}`;
     const base = { no: p.refNo, date };
+    /** TDS fixed at the purchase comes off what we owe at once. */
+    const tds = (paise: number | null, account: string) => {
+      ctx.post({
+        ...base,
+        key: `vtds:${p.titleEventId}`,
+        type: 'TAX',
+        text: `TDS on vendor goods${ref}`,
+        legs: [owed(account, -(paise ?? 0)), { account: 'TDS_PAYABLE', cr: paise ?? 0, partyId }],
+      });
+    };
 
     if (p.kind === 'TRANSFER') {
       const whole = p.title ?? p;
@@ -185,6 +246,8 @@ export const payables: SyncSource<PayableRow> = {
         text: `Purchase of ${String(whole.qty)} units from the vendor, sold${ref}`,
         legs: [...goodsLegs(ctx, p, whole), owed('VENDOR_NOT_DUE', whole.amountPaise)],
       });
+      tds(whole.tdsPaise, 'VENDOR_NOT_DUE');
+      const due = p.amountPaise - (p.tdsPaise ?? 0);
       if (p.dueAt !== null)
         ctx.post({
           key: `vdue:${p.id}`,
@@ -192,47 +255,60 @@ export const payables: SyncSource<PayableRow> = {
           no: p.refNo,
           date: istDay(new Date(p.dueAt)),
           text: `Vendor payable due: ${String(p.qty)} units delivered${ref}`,
-          legs: [owed('VENDOR_NOT_DUE', -p.amountPaise), owed('VENDOR_DUE', p.amountPaise)],
+          legs: [owed('VENDOR_NOT_DUE', -due), owed('VENDOR_DUE', due)],
         });
       return;
     }
     if (p.kind === 'REVERSAL') {
       // Closed with its sale = it was never due; else it comes off what the vendor is paid next.
+      const account = p.status === 'CLOSED' ? 'VENDOR_NOT_DUE' : 'VENDOR_DUE';
+      tds(p.tdsPaise, account);
       ctx.post({
         ...base,
         key: `vrev:${p.titleEventId}`,
         type: 'PURCHASE',
         text: `Purchase reversed: ${String(p.qty)} units back to the vendor's stock${ref}`,
-        legs: [
-          ...goodsLegs(ctx, p, p),
-          owed(p.status === 'CLOSED' ? 'VENDOR_NOT_DUE' : 'VENDOR_DUE', p.amountPaise),
-        ],
+        legs: [...goodsLegs(ctx, p, p), owed(account, p.amountPaise)],
       });
       return;
     }
-    const reversed = ctx.rule('loss.gst_reversed', date);
+    // Kept units that were delivered after all: the sale stands as it is.
+    if (p.kind === 'KEPT' && p.borneBy === 'BUYER') return;
+    const cost = p.grossPaise - p.commissionPaise;
+    const gstLost = ctx.rule('loss.gst_reversed', date) === true;
+    const lost = gstLost ? cost + p.gstPaise : cost;
+    const warehouseId = p.warehouseId;
+    const gst = {
+      dr: p.gstPaise,
+      gstin: p.gstPaise === 0 ? null : ctx.gstinOf(warehouseId),
+      warehouseId,
+    };
+    // A loss before the sale is owed to the vendor now; kept units were bought when they left.
+    if (p.kind === 'LOSS') tds(p.tdsPaise, 'VENDOR_DUE');
     ctx.post({
       ...base,
       key: `vloss:${p.titleEventId}`,
       type: 'STOCK_LOSS',
-      text: `Loss of ${String(p.qty)} vendor units borne by FarmX${ref}`,
+      text: `Loss of ${String(p.qty)} vendor units${ref}, borne by ${p.borneBy === 'LOGISTICS' ? 'the logistics partner' : 'FarmX'}`,
       legs: [
-        { account: 'STOCK_LOSS', dr: p.grossPaise - p.commissionPaise, warehouseId: p.warehouseId },
-        reversed === true
-          ? {
-              account: 'STOCK_LOSS',
-              dr: p.gstPaise,
-              gstin: p.gstPaise === 0 ? null : ctx.gstinOf(p.warehouseId),
-              warehouseId: p.warehouseId,
-              note: ITC_LOST,
-            }
-          : {
-              account: 'INPUT_GST_PENDING',
-              dr: p.gstPaise,
-              gstin: p.gstPaise === 0 ? null : ctx.gstinOf(p.warehouseId),
-              warehouseId: p.warehouseId,
-            },
-        owed('VENDOR_DUE', p.amountPaise),
+        { account: 'STOCK_LOSS', dr: cost, warehouseId },
+        ...(gstLost ? [{ account: 'STOCK_LOSS', ...gst, note: ITC_LOST }] : []),
+        ...(p.kind === 'LOSS'
+          ? [
+              ...(gstLost ? [] : [{ account: 'INPUT_GST_PENDING', ...gst }]),
+              owed('VENDOR_DUE', p.amountPaise),
+            ]
+          : [
+              { account: 'CONSIGNMENT_COST', cr: cost, warehouseId },
+              ...(gstLost ? [{ account: 'INPUT_GST_PENDING', ...gst, dr: -p.gstPaise }] : []),
+            ]),
+        // No GST on what a carrier pays for damaged or lost goods.
+        ...(p.borneBy === 'LOGISTICS'
+          ? [
+              { account: 'LOGISTICS_CLAIMS', dr: lost, warehouseId },
+              { account: 'LOSS_RECOVERED', cr: lost, warehouseId },
+            ]
+          : []),
       ],
     });
   },

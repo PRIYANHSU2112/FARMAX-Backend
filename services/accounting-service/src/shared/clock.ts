@@ -10,6 +10,26 @@ export const fromDateColumn = (date: Date): string => date.toISOString().slice(0
 
 export const monthOf = (day: string): string => day.slice(0, 7);
 
+/** `2026-12` → `2026-12-31`. */
+export const lastDayOf = (month: string): string =>
+  fromDateColumn(new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)));
+
+/** `2026-12` → `2027-01-01`. */
+export const firstOfNext = (month: string): string =>
+  fromDateColumn(new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 1)));
+
+/** The day an entry can carry: its own, else the first one after the locked months and the start of the books. */
+export const openDay = (
+  day: string,
+  lockedThrough: string | null,
+  startsOn: string | null,
+): string => {
+  const from = startsOn !== null && day < startsOn ? startsOn : day;
+  return lockedThrough !== null && monthOf(from) <= lockedThrough
+    ? firstOfNext(lockedThrough)
+    : from;
+};
+
 /** First day of the Indian financial year (1 April) a day falls in. */
 export const fyStart = (day: string): string => {
   const year = Number(day.slice(0, 4));

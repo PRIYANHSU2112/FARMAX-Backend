@@ -3,6 +3,7 @@ import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 
 import { AUTH_ADMIN } from '../../docs/shared.js';
+import { OWNER_FILTERS } from './stock.rules.js';
 
 /** Same tag as the fulfilment metrics (registered once in routes/index.ts). */
 const METRICS_TAG = 'Admin Warehouse Metrics';
@@ -75,7 +76,7 @@ export const STOCK_METRICS_DOCS = {
         metrics: Joi.array().items(metricValueSchema),
         byReason: Joi.array().items(
           Joi.object({
-            ownerType: Joi.string().valid('FARMX', 'SOR', 'JIT'),
+            ownerType: Joi.string().valid(...OWNER_FILTERS),
             fromStatus: Joi.string().allow(null).example('DAMAGED'),
             ...units,
             unvaluedUnits: Joi.number().integer(),

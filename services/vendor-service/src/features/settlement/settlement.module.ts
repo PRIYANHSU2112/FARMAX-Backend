@@ -1,12 +1,15 @@
 import { defineModule } from '@farmx/common/server';
 import { asClass } from 'awilix';
 
+import { SettlementBills } from './settlement.bills.js';
+import { SettlementBillsRepository } from './settlement.bills.repository.js';
 import { SettlementDeductions } from './settlement.deductions.js';
 import { SettlementInvoices } from './settlement.invoices.js';
 import { SettlementMetrics } from './settlement.metrics.js';
 import { SettlementPayables } from './settlement.payables.js';
 import { SettlementPayees } from './settlement.payees.js';
 import { SettlementRepository } from './settlement.repository.js';
+import { SettlementReturns } from './settlement.returns.js';
 import { settlementInternalRoutes, settlementInvoiceRoutes, settlementRoutes, settlementVendorRoutes } from './settlement.routes.js';
 import { SettlementRuns } from './settlement.runs.js';
 import { SettlementSales } from './settlement.sales.js';
@@ -18,6 +21,9 @@ import { SettlementVendor } from './settlement.vendor.js';
 declare module '@fastify/awilix' {
   interface Cradle {
     settlementRepository: SettlementRepository;
+    settlementBillsRepository: SettlementBillsRepository;
+    settlementBills: SettlementBills;
+    settlementReturns: SettlementReturns;
     settlementTerms: SettlementTerms;
     settlementPayables: SettlementPayables;
     settlementDeductions: SettlementDeductions;
@@ -39,6 +45,9 @@ export const settlementModule = defineModule({
   register: (container) => {
     container.register({
       settlementRepository: asClass(SettlementRepository).singleton(),
+      settlementBillsRepository: asClass(SettlementBillsRepository).singleton(),
+      settlementBills: asClass(SettlementBills).singleton(),
+      settlementReturns: asClass(SettlementReturns).singleton(),
       settlementTerms: asClass(SettlementTerms).singleton(),
       settlementPayables: asClass(SettlementPayables).singleton(),
       settlementDeductions: asClass(SettlementDeductions).singleton(),
@@ -65,5 +74,5 @@ export const settlementInternalModule = defineModule({
 /** D-79 vendor portal settlements (#79–#86), own vendor only. */
 export const settlementVendorModule = defineModule({ name: 'settlement-vendor', prefix: '/vendor/settlements', routes: settlementVendorRoutes });
 
-/** D-79 staff invoice-mismatch queue. */
+/** Staff: vendor tax invoices and the ones that do not match their daily bills. */
 export const settlementInvoiceModule = defineModule({ name: 'settlement-invoices', prefix: '/admin/settlements/invoices', routes: settlementInvoiceRoutes });

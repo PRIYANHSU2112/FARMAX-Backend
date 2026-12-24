@@ -77,7 +77,8 @@ describe.skipIf(DB_URL === undefined)('insights (D-79 P10)', () => {
   beforeAll(async () => {
     app = await buildTestApp({ upstreams: up });
     await seed();
-    await sales().nightly();
+    // A Sunday's run rebuilds the whole history, also when this database already has rollups.
+    await sales().nightly(new Date(Date.now() - new Date(Date.now() + 19_800_000).getUTCDay() * 86_400_000));
   });
   afterAll(async () => {
     await app.close();

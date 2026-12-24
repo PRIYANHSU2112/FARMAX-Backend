@@ -39,6 +39,8 @@ export type AuditTarget =
   | 'vendor_return'
   // D-77 W17
   | 'return'
+  // D-84
+  | 'loss_case'
   // D-77 W10
   | 'cold_device'
   | 'cold_excursion'

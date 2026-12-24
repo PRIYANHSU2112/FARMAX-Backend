@@ -33,3 +33,4 @@ export const walletAdminModule = defineModule({
 
 export { type WalletMove, type WalletView, walletClosed } from './wallet.service.js';
 export type { WalletRow } from './wallet.repository.js';
+export { taxInside, taxTaken } from './wallet.rules.js';

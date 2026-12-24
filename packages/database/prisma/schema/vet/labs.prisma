@@ -171,6 +171,8 @@ model LabBooking {
   @@index([status, consentExpiresAt])
   @@index([labId, status])
   @@index([createdAt, status])
+  /// Accounting feed (D-84).
+  @@index([updatedAt, id])
   @@map("vet_lab_bookings")
 }
 

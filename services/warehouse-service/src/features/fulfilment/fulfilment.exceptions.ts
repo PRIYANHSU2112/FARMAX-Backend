@@ -10,6 +10,7 @@ import {
   offsetOf,
   toPageResult,
 } from '../../middleware/paging.js';
+import type { CountedLot } from './fulfilment.delivery.js';
 import type { ExceptionRow, JsonInput } from './fulfilment.repository.js';
 import { exceptionDue, istDay, istStart, pct } from './fulfilment.rules.js';
 
@@ -509,11 +510,12 @@ export class FulfilmentExceptions {
           throw new ValidationError([
             { path: 'body.params', message: 'positionId and qty are required' },
           ]);
+        // Units in RETURNED are restocked by the decision on their return, never here.
         const from =
           typeof params.from === 'string'
             ? params.from
             : input.action === 'RESTOCK'
-              ? 'RETURNED'
+              ? 'QUARANTINED'
               : 'DAMAGED';
         await this.deps.stockService.statusChange(caller, {
           positionId,
@@ -615,30 +617,58 @@ export class FulfilmentExceptions {
           s,
           note ?? `Exception ${e.exNo}`,
           buyerFault,
+          this.countedLots(input.params?.lots),
         );
         outcome = { decision: 'RETURN', buyerFault };
       }
-      await this.repo.updateException(tx, id, {
-        status: 'RESOLVED',
-        resolvedAt: new Date(),
-        resolvedBy: caller.userId,
-        resolution: {
-          action: input.action,
-          params: input.params ?? {},
-          outcome,
-          note,
-        } as JsonInput,
-      });
-      await this.audit(
-        tx,
-        caller,
-        'exception.resolved',
-        id,
-        { action: input.action, outcome },
-        note,
-      );
+      await this.closeDelivery(tx, caller, id, input.action, input.params ?? {}, outcome, note);
     });
     return this.get(caller, id);
+  }
+
+  /** The goods came back on the shipment itself, so its failed delivery needs no decision any more. */
+  async returnedInTx(
+    tx: Tx,
+    caller: Caller,
+    shipmentId: string,
+    params: { buyerFault?: boolean; lots?: CountedLot[] },
+    note: string,
+  ): Promise<void> {
+    const outcome = { decision: 'RETURN', buyerFault: params.buyerFault ?? null };
+    for (const { id } of await this.repo.openDeliveryIssues(tx, shipmentId))
+      await this.closeDelivery(tx, caller, id, 'RETURN', params, outcome, note);
+  }
+
+  private async closeDelivery(
+    tx: Tx,
+    caller: Caller,
+    id: string,
+    action: 'REATTEMPT' | 'RETURN',
+    params: object,
+    outcome: Record<string, unknown>,
+    note: string | null,
+  ): Promise<void> {
+    await this.repo.updateException(tx, id, {
+      status: 'RESOLVED',
+      resolvedAt: new Date(),
+      resolvedBy: caller.userId,
+      resolution: { action, params, outcome, note } as JsonInput,
+    });
+    await this.audit(tx, caller, 'exception.resolved', id, { action, outcome }, note);
+  }
+
+  /** `params` is free-form in the resolve body, so the counted lots of a RETURN are checked here. */
+  private countedLots(lots: unknown): CountedLot[] {
+    if (lots === undefined) return [];
+    const ok = (l: unknown): l is CountedLot => {
+      const x = l as Partial<CountedLot> | null;
+      return typeof x?.allocationId === 'string' && Number.isInteger(x.qty) && Number(x.qty) >= 0;
+    };
+    if (!Array.isArray(lots) || !lots.every(ok))
+      throw new ValidationError([
+        { path: 'body.params.lots', message: 'a list of { allocationId, qty }' },
+      ]);
+    return lots;
   }
 
   /** Mass actions (W3.11 "Mass re-route" / "Hold selected" / close). Each id on its own. */

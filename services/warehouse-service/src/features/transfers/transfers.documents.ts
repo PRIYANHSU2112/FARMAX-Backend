@@ -134,8 +134,9 @@ export class TransferDocuments {
     caller.access.require('inventory.transfer', t.sourceWarehouseId);
     await this.deps.runInTransaction(async (tx) => {
       const locked = await this.deps.restockRepository.lockTransfer(tx, transferId);
-      if (locked?.departedAt !== null)
-        throw conflict('INVALID_STATE', 'The truck has left; the document stays');
+      // Goods sent without a FarmX trip never get a departure time: received = they left.
+      if (locked?.status !== 'READY' || locked.departedAt !== null)
+        throw conflict('INVALID_STATE', 'The goods have left; the document stays');
       const d = await this.repo.doc(docId, tx);
       if (d?.transferId !== transferId) throw new NotFoundError('Document');
       if (!(await this.repo.cancelDoc(tx, docId, caller.userId, reason)))

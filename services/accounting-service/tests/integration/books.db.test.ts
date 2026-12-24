@@ -91,8 +91,8 @@ describe.skipIf(DB_URL === undefined)('accounting books on real Postgres', () =>
       payload: { expectedVersion: v.version },
       key,
     });
-  const posted = async (paise: number, over: object = {}) => {
-    const made = await make(maker, paise, over);
+  const posted = async (paise: number, over: object = {}, debit?: string, credit?: string) => {
+    const made = await make(maker, paise, over, debit, credit);
     expect(made.statusCode, made.body).toBe(201);
     const done = await approve(checker, data<Voucher>(made));
     expect(done.statusCode, done.body).toBe(200);
@@ -112,7 +112,7 @@ describe.skipIf(DB_URL === undefined)('accounting books on real Postgres', () =>
 
   it('seeds a chart whose headings the statements know', () => {
     const seeded = [...accounts.values()].filter((a) => a.systemKey !== null);
-    expect(seeded).toHaveLength(54);
+    expect(seeded).toHaveLength(55);
     for (const a of seeded)
       expect(
         (ACCOUNT_GROUPS[a.type] as readonly string[]).includes(a.groupName),
@@ -367,6 +367,8 @@ describe.skipIf(DB_URL === undefined)('accounting books on real Postgres', () =>
   });
 
   it('opening balances: one set, at the start date, withdrawn by a second person', async () => {
+    // Opens the months again that the test above locked.
+    expect((await rebuild()).statusCode).toBe(200);
     const settings = async () =>
       data<{ version: number; booksStartDate: string | null }>(
         await call(app, 'GET', '/settings', { user: maker }),
@@ -381,7 +383,6 @@ describe.skipIf(DB_URL === undefined)('accounting books on real Postgres', () =>
         },
       });
     expect((await start('2027-04-02')).statusCode).toBe(422);
-    expect((await start('2027-04-01')).statusCode).toBe(200);
 
     const opening = (debit: string) =>
       make(
@@ -391,13 +392,29 @@ describe.skipIf(DB_URL === undefined)('accounting books on real Postgres', () =>
         debit,
         'SHARE_CAPITAL',
       );
+    expect((await start('2099-04-01')).statusCode).toBe(200);
+    expect(reasonOf(await opening('BANK'))).toBe('BOOKS_NOT_STARTED');
+    const day = '2026-04-01';
+    expect((await start(day)).statusCode).toBe(200);
     expect((await opening('RENT')).body).toContain('begin at zero');
+    // The books start with these balances: what was in them before that day is gone, the rest stays.
+    await posted(500, { entryDate: '2026-03-31' }, 'BANK', 'SHARE_CAPITAL');
     const bank = await balanceOf('BANK');
+    const before = data<{ openingPaise: number }>(
+      await call(app, 'GET', `/ledger/totals?accountId=${acc('BANK')}&from=${day}`, {
+        user: maker,
+      }),
+    ).openingPaise;
+    expect(before).not.toBe(0);
     const ob = data<Voucher>(await opening('BANK'));
     expect(reasonOf(await opening('BANK'))).toBe('ALREADY_EXISTS');
-    expect(reasonOf(await start('2027-05-01'))).toBe('OPENING_EXISTS');
+    expect(reasonOf(await start('2026-05-01'))).toBe('OPENING_EXISTS');
     const done = data<Voucher>(await approve(checker, ob));
-    expect(await balanceOf('BANK')).toBe(bank + 1_000_000);
+    expect(done).toMatchObject({ status: 'APPROVED', lineCount: 2 });
+    expect(await balanceOf('BANK')).toBe(bank - before + 1_000_000);
+    expect(reasonOf(await make(maker, 100, { entryDate: '2026-03-31' }))).toBe(
+      'BEFORE_BOOKS_START',
+    );
 
     const withdraw = (user: string) =>
       call(app, 'POST', `/vouchers/${ob.id}/withdraw`, {
@@ -467,6 +484,7 @@ describe.skipIf(DB_URL === undefined)('accounting books on real Postgres', () =>
       [`/vouchers/${id}/cancel`, { expectedVersion: 0 }],
       [`/vouchers/${id}/reverse`, { reason: 'not allowed' }],
       [`/vouchers/${id}/withdraw`, { expectedVersion: 0, note: 'not allowed' }],
+      ['/go-live', { expectedVersion: 0, caConfirmed: true, note: 'not allowed' }],
       ['/periods/2026-08/lock', { expectedVersion: 0 }],
       ['/reopen-requests', { period: '2026-08', reason: 'not allowed' }],
       [`/reopen-requests/${id}/approve`, { expectedVersion: 0 }],

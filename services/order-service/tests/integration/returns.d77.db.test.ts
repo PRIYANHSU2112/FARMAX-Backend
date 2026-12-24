@@ -307,6 +307,35 @@ describe.skipIf(DB_URL === undefined)('D-77 returns + credit-note requests', () 
     expect(data<Ret>(closed).status).toBe('CLOSED');
   });
 
+  it('failed delivery with units lost on the road: all units sent are credited, also when nothing came back', async () => {
+    for (const [status, receivedQty] of [
+      ['INSPECTED', 1],
+      ['CLOSED', 0],
+    ] as const) {
+      const order = await confirmedOrder([{ variantId: taxed, qty: 2 }]);
+      const shipmentId = randomUUID();
+      await issue(order.id, [{ lineNo: 1, qty: 2 }], shipmentId);
+      const ids = { orderId: order.id, shipmentId, returnId: randomUUID(), orderReturnId: null };
+      const line = { orderLineNo: 1, variantId: taxed, qty: 2 };
+      await snapshot(ids, status, 0, [{ ...line, receivedQty, acceptedQty: receivedQty }], 'RTO');
+      const ret = await db().orderReturn.findFirstOrThrow({ where: { expectId: ids.returnId } });
+      const settle = (qty: number) =>
+        call('POST', `/admin/orders/returns/${ret.id}/settle`, {
+          user: maker,
+          payload: {
+            expectedVersion: 0,
+            mode: 'REFUND',
+            lines: [{ orderLineNo: 1, qty }],
+            reason: 'The vehicle came back without the goods',
+          },
+        });
+      expect(reason(await settle(3))).toMatchObject({ reason: 'QTY_NOT_ELIGIBLE', eligible: 2 });
+      const done = await settle(2);
+      expect(done.statusCode, done.body).toBe(200);
+      expect(data<Ret>(done).status).toBe('SETTLEMENT_PENDING');
+    }
+  });
+
   describe('D-80 P8 failed-delivery charge', () => {
     /** An order (2 units, fee ₹200 before discounts) whose `qty` units came back as an RTO. */
     const failedDelivery = async (qty: number, buyerFault?: boolean) => {
@@ -508,8 +537,8 @@ describe.skipIf(DB_URL === undefined)('D-77 returns + credit-note requests', () 
       call('POST', '/admin/invoices/credit-note-requests', { user: maker, idem: key, payload }),
       call('POST', '/admin/invoices/credit-note-requests', { user: maker, idem: key, payload }),
     ]);
-    expect(data<Cnr>(a!).id).toBe(data<Cnr>(b!).id);
-    const draft = data<Cnr>(a!);
+    expect(data<Cnr>(a).id).toBe(data<Cnr>(b).id);
+    const draft = data<Cnr>(a);
     expect(draft.status).toBe('DRAFT');
     const sub = data<Cnr>(
       await call('POST', `/admin/invoices/credit-note-requests/${draft.id}/submit`, {

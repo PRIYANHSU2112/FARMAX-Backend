@@ -17,8 +17,8 @@ export class BooksRepository {
     return this.deps.db;
   }
 
-  settings() {
-    return this.db.accSettings.findUniqueOrThrow({ where: { id: 1 } });
+  settings(tx?: Tx) {
+    return (tx ?? this.db).accSettings.findUniqueOrThrow({ where: { id: 1 } });
   }
 
   /** Takes the gate alone: waits for postings in progress and holds back new ones until COMMIT. */
@@ -84,6 +84,21 @@ export class BooksRepository {
       ), kept AS (SELECT * FROM "acc_balances" WHERE "period" = ${period})
       SELECT (SELECT COALESCE(SUM(d - c), 0)::text FROM lines) AS "difference",
              (SELECT COUNT(*)::int FROM lines FULL JOIN kept ON kept."accountId" = lines."accountId" AND kept."gstin" = lines.gstin
+              WHERE kept."debitPaise" IS DISTINCT FROM lines.d OR kept."creditPaise" IS DISTINCT FROM lines.c) AS "wrongBalances"`;
+    return { difference: Number(r?.difference ?? 0), wrongBalances: r?.wrongBalances ?? 0 };
+  }
+
+  /** The same proof over the whole books. */
+  async wholeProof(): Promise<{ difference: number; wrongBalances: number }> {
+    const [r] = await this.db.$queryRaw<{ difference: string; wrongBalances: number }[]>`
+      WITH lines AS (
+        SELECT l."accountId", to_char(l."entryDate", 'YYYY-MM') AS period, COALESCE(l."gstin", '') AS gstin,
+          SUM(l."debitPaise") AS d, SUM(l."creditPaise") AS c
+        FROM "acc_journal_lines" l GROUP BY 1, 2, 3
+      )
+      SELECT (SELECT COALESCE(SUM(d - c), 0)::text FROM lines) AS "difference",
+             (SELECT COUNT(*)::int FROM lines FULL JOIN "acc_balances" kept
+                ON kept."accountId" = lines."accountId" AND kept."period" = lines.period AND kept."gstin" = lines.gstin
               WHERE kept."debitPaise" IS DISTINCT FROM lines.d OR kept."creditPaise" IS DISTINCT FROM lines.c) AS "wrongBalances"`;
     return { difference: Number(r?.difference ?? 0), wrongBalances: r?.wrongBalances ?? 0 };
   }

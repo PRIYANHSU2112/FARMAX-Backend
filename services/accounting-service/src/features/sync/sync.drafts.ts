@@ -20,6 +20,8 @@ export interface DraftInput {
     sku: string | null;
     qty: number;
     unitPricePaise: number;
+    vendorDiscountPaise: number;
+    farmxDiscountPaise: number;
     gstRate: string | null;
     atDispatch: boolean;
   }[];
@@ -55,7 +57,7 @@ export class SyncDrafts {
         `/internal/invoices/accounting/one?no=${encodeURIComponent(input.invoiceNo)}`,
       )
       .catch((err: unknown) => {
-        if (err instanceof UpstreamRefusal && err.status === 404) return null;
+        if (err instanceof UpstreamRefusal && err.statusCode === 404) return null;
         throw err;
       });
     const quotes =
@@ -68,6 +70,8 @@ export class SyncDrafts {
               variantId: l.variantId,
               qty: l.qty,
               unitPricePaise: l.unitPricePaise,
+              vendorDiscountPaise: l.vendorDiscountPaise,
+              farmxDiscountPaise: l.farmxDiscountPaise,
               gstRate: l.gstRate,
             })),
           });

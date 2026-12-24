@@ -56,6 +56,8 @@ export interface PaymentRow {
   expiredAt: Date | null;
   attemptCount: number;
   amountMismatch: boolean;
+  /** The bank transfer of the gateway that brought it. */
+  settlementId: string | null;
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -105,6 +107,29 @@ export interface RailRow {
   ok: number;
   failed: number;
   limitFailures: number;
+}
+
+/** D-84: a payment or refund the gateway has not settled yet. */
+export interface UnsettledRow {
+  id: string;
+  /** TXN-… or RF-… */
+  no: string;
+  orderNo: string | null;
+  purpose: PaymentPurpose;
+  provider: 'RAZORPAY' | 'MOCK';
+  /** pay_… or rfnd_… */
+  entityId: string;
+  method: string | null;
+  amountPaise: bigint;
+  at: Date;
+}
+
+export interface UnsettledTotal {
+  count: number;
+  amountPaise: bigint;
+  oldestAt: Date | null;
+  lateCount: number;
+  latePaise: bigint;
 }
 
 /** One group of GET /admin/payments/stats. */

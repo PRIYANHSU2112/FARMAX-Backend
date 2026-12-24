@@ -838,6 +838,8 @@ export class LiquidationService {
       endAt: istEnd(fromDateColumn(p.endOn)).toISOString(),
       isAutoApply: true,
       isPublic: true,
+      // The vendor clears its own stock at its own cost: it is paid less for these units (D-84).
+      fundedByVendorId: p.vendorId,
       rules: [...new Set(p.territories.map(territoryCode))].filter((t) => t.length > 0).map((value) => ({ ruleType: 'TERRITORY', value })),
     };
     if (p.tool === 'COMBO')

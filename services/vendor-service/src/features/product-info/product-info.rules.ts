@@ -1,4 +1,4 @@
-import type { Grid } from './product-info.sheet.js';
+import type { Grid } from '@farmx/common/sheets';
 
 /** Upload limits (#43): one file, at most 2 MB and 2000 product rows. */
 export const MAX_FILE_BYTES = 2 * 1024 * 1024;

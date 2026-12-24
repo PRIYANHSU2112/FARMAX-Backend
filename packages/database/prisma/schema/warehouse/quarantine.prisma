@@ -199,7 +199,11 @@ model WmsVendorReturn {
   status       WmsVendorReturnStatus @default(DRAFT)
   qty          Int
   valuePaise   BigInt
+  /// Debit note of the FarmX-owned lines only: goods the vendor still owns leave on a challan.
   debitNoteId  String?               @db.Uuid
+  /// D-84: delivery challan (RDC-<year>-####) of the vendor-owned lines, issued at approval.
+  challanNo    String?               @unique @db.VarChar(20)
+  challanAt    DateTime?
   ewayNo       String?               @db.VarChar(14)
   /// Vendor acknowledgement / credit reference at close.
   vendorRef    String?               @db.VarChar(60)
@@ -227,13 +231,15 @@ model WmsVendorReturn {
 }
 
 model WmsVendorReturnLine {
-  vendorReturnId String @db.Uuid
+  vendorReturnId String        @db.Uuid
   lineNo         Int
-  positionId     String @db.Uuid
-  variantId      String @db.Uuid
-  batchId        String @db.Uuid
+  positionId     String        @db.Uuid
+  variantId      String        @db.Uuid
+  batchId        String        @db.Uuid
+  /// D-84: owner when the return was drafted (null on older returns = read from the position).
+  ownerType      WmsOwnerType?
   /// QUARANTINED · EXPIRED · DAMAGED
-  fromStatus     String @db.VarChar(12)
+  fromStatus     String        @db.VarChar(12)
   qty            Int
   unitCostPaise  BigInt
 

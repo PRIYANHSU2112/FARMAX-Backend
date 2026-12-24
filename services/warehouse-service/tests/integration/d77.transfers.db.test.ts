@@ -9,6 +9,7 @@ import {
   call,
   data,
   errorOf,
+  feedRows,
   inventoryCutover,
   productFacts,
   randomCode,
@@ -308,9 +309,15 @@ describe.skipIf(DB_URL === undefined)('D-77 W12 transfers (Postgres)', () => {
       { reason: 'Wrong vehicle on the e-way bill' },
     );
     expect(cancelled.statusCode, cancelled.body).toBe(200);
-    expect(
-      (await call(app, 'POST', `/wms/stock/transfers/${tr.id}/documents`, admin, {})).statusCode,
-    ).toBe(201);
+    const reissued = await call(app, 'POST', `/wms/stock/transfers/${tr.id}/documents`, admin, {});
+    expect(reissued.statusCode).toBe(201);
+    const sti = data<{ id: string }>(reissued).id;
+    const inBooks = async () =>
+      (await feedRows<{ id: string }>(app, 'transfer-invoices')).filter((d) =>
+        [doc.id, sti].includes(d.id),
+      );
+    // It can still be cancelled: not in the books yet.
+    expect(await inBooks()).toEqual([]);
 
     // Destination: no FarmX trip → received from READY; 7 good, 2 damaged, close (1 short).
     const scanIn = await call(app, 'POST', `/wms/stock/transfers/${tr.id}/scan/in`, admin, {
@@ -327,6 +334,26 @@ describe.skipIf(DB_URL === undefined)('D-77 W12 transfers (Postgres)', () => {
     cur = data<Transfer>(got);
     expect(cur).toMatchObject({ status: 'RECEIVED', claimedUnits: 3 });
     expect(cur.lines[0]?.openQty).toBe(0);
+    // D-84: the goods arrived, so the invoice stays and goes to the books.
+    expect(
+      errorOf(
+        await call(app, 'POST', `/wms/stock/transfers/${tr.id}/documents/${sti}/cancel`, admin, {
+          reason: 'Too late to cancel',
+        }),
+      ).details?.reason,
+    ).toBe('INVALID_STATE');
+    expect(await inBooks()).toMatchObject([
+      {
+        id: sti,
+        trNo: tr.trNo,
+        sourceWarehouseId: S.id,
+        destWarehouseId: D.id,
+        sourceGstin: '37AAAAA0000A1Z5',
+        destGstin: '29AAAAA0000A1Z5',
+        valuePaise: 120_000,
+        taxPaise: 6_000,
+      },
+    ]);
     const receipt = await db().wmsReceipt.findFirstOrThrow({ where: { transferId: tr.id } });
     expect(
       await db().wmsFloorTask.count({ where: { receiptId: receipt.id, kind: 'PUTAWAY' } }),
@@ -374,6 +401,32 @@ describe.skipIf(DB_URL === undefined)('D-77 W12 transfers (Postgres)', () => {
         where: { refId: tr.id, toStatus: 'WRITTEN_OFF', warehouseId: D.id },
       }),
     ).toBe(1);
+    // D-84: the carrier is liable. The missing unit is a loss with a claim, the damaged two a claim now
+    // and a loss when they are written off.
+    const losses = await feedRows<{ no: string; kind: string; lines: object[] }>(
+      app,
+      'stock-losses',
+    );
+    const claimNo = (await db().wmsTransferClaim.findUniqueOrThrow({ where: { id: claim.id } }))
+      .claimNo;
+    expect(
+      losses.filter((l) => l.no === claimNo).sort((a, b) => a.kind.localeCompare(b.kind)),
+    ).toMatchObject([
+      {
+        kind: 'CLAIM',
+        warehouseId: D.id,
+        costAt: S.id,
+        borneBy: 'LOGISTICS',
+        lines: [{ variantId: A, qty: 2, gstRateBp: 500 }],
+      },
+      {
+        kind: 'LOSS',
+        warehouseId: D.id,
+        costAt: S.id,
+        borneBy: 'LOGISTICS',
+        lines: [{ variantId: A, qty: 1, gstRateBp: 500 }],
+      },
+    ]);
 
     // Completion waits for QC at the destination.
     cur = await view(tr.id);

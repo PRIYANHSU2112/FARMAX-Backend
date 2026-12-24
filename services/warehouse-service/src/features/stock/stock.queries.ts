@@ -26,7 +26,6 @@ import { ADJUSTMENT_REASONS, QUALITY_REVIEW_REASONS } from './stock.validation.j
 import { RELABEL_REASONS } from '../labels/index.js';
 import { RESOLUTIONS } from '../receiving/index.js';
 
-/** SOR stock older than this is due back to the vendor (01.05, debit note on day 91). */
 /** BL-09 default SOR return window (an active ownership rule overrides it per vendor × SKU). */
 const SOR_RETURN_DAYS = 180;
 const toLabel = (code: string) => code.charAt(0) + code.slice(1).toLowerCase().replaceAll('_', ' ');
@@ -969,7 +968,11 @@ export class StockQueries {
         this.read.batchFigures(scope, warehouseId === undefined ? {} : { warehouseId }),
       ]);
       const s = shape(t);
-      const ownTotal = own.reduce((a, r) => a + r.physical, 0);
+      // Units already booked as a loss are nobody's stock for sale.
+      const ownTotal = own.reduce(
+        (a, r) => (r.ownerType === 'LOSS_BOOKED' ? a : a + r.physical),
+        0,
+      );
       const of = (k: string) => own.find((r) => r.ownerType === k)?.physical ?? 0;
       return {
         ...s,
@@ -1923,6 +1926,8 @@ export class StockQueries {
         },
         FARMX: block('FARMX'),
         JIT: block('JIT'),
+        /** D-84: units FarmX paid for already as a loss; worth nothing, waiting for disposal. */
+        LOSS_BOOKED: { ...block('LOSS_BOOKED'), value: '0' },
         // D-77 W19.01: vendor units on live orders whose title has not passed (order line price).
         titlePending: { units: pending.units, value: pending.value },
         // SOR units past their return window (vendor ageing risk, selling price else MRP).

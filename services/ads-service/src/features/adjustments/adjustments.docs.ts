@@ -17,6 +17,9 @@ const adjustmentSchema = Joi.object({
   kind: Joi.string().valid('CREDIT', 'MAKE_GOOD', 'WALLET_REFUND'),
   bookingId: Joi.string().guid().allow(null),
   amount: MONEY,
+  taxPaid: MONEY.description(
+    'WALLET_REFUND, once approved: GST already paid inside the amount, given back with a refund voucher',
+  ),
   target: Joi.string().valid('WALLET', 'SOURCE').allow(null),
   days: Joi.array().items(Joi.string()),
   reason: Joi.string(),
@@ -43,6 +46,7 @@ const example = {
   kind: 'CREDIT',
   bookingId: '0193a5f2-7c1e-7b2a-9f00-1a2b3c4d9b01',
   amount: '1180.00',
+  taxPaid: '0.00',
   target: 'WALLET',
   days: [],
   reason: 'Banner image broken on Android for half a day',

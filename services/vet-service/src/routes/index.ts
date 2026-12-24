@@ -2,6 +2,7 @@ import type { DocsOptions, ServiceModule } from '@farmx/common/server';
 
 import type { VetConfig } from '../config/index.js';
 import { adminTag, doctorTag, farmerTag } from '../docs/shared.js';
+import { accountingInternalModule } from '../features/accounting/index.js';
 import {
   APPLICATIONS_AREA,
   ONBOARDING_AREA,
@@ -135,6 +136,7 @@ export const features: readonly ServiceModule[] = [
   reportsAdminModule,
   reportsDoctorModule,
   vetappModule,
+  accountingInternalModule,
 ];
 
 /** Spec only (`/api-docs.json`); the gateway merges it into the single FarmX Swagger UI. */

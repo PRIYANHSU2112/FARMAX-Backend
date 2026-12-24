@@ -13,12 +13,16 @@ import {
   globalWrite,
 } from '../../middleware/guards.js';
 import { financeDocs as F, statementsDocs, walletDocs as W } from './statements.docs.js';
+import type { ReturnInput } from './statements.returns.js';
 import {
   adjustBody,
   approveBody,
   chartQuery,
   markPaidBody,
+  paymentReturnedBody,
+  paymentReturnsQuery,
   reasonBody,
+  returnApproveBody,
   statementParams,
   statementsQuery,
   tdsExemptBody,
@@ -93,6 +97,19 @@ export const statementsRoutes =
       { schema: { ...markPaidBody, ...routeDocs(D.markPaid) }, preHandler: audWrite(aud, RELEASE) },
       async (req) => ok(await service().markPaid(callerOf(req), req.params.id, req.body)),
     );
+    app.post<{ Params: { id: string }; Body: ReturnInput }>(
+      '/statements/:id/payment-returned',
+      {
+        schema: { ...paymentReturnedBody, ...routeDocs(D.paymentReturned) },
+        preHandler: audWrite(aud, RELEASE),
+      },
+      async (req) =>
+        ok(
+          await app.diContainer
+            .resolve('paymentReturnsService')
+            .report(callerOf(req), req.params.id, req.body),
+        ),
+    );
   };
 
 /** Finance actions, admin panel only (GLOBAL). */
@@ -127,6 +144,31 @@ export const financeRoutes: FastifyPluginAsync = async (app) => {
     '/statements/:id/retry-payout',
     { schema: { ...statementParams, ...routeDocs(F.retry) }, preHandler: globalWrite(APPROVE) },
     async (req) => ok(await service().retryPayout(callerOf(req), req.params.id)),
+  );
+  // Payments the bank sent back: reported by the payer, decided here by someone else.
+  const returns = () => app.diContainer.resolve('paymentReturnsService');
+  app.get<{ Querystring: { status?: string; cursor?: string; limit: number } }>(
+    '/payment-returns',
+    { schema: { ...paymentReturnsQuery, ...routeDocs(F.returns) }, preHandler: globalRead(VIEW) },
+    async (req) => paginated(await returns().list(req.query)),
+  );
+  app.get<{ Params: { id: string } }>(
+    '/payment-returns/:id',
+    { schema: { ...statementParams, ...routeDocs(F.returnDetail) }, preHandler: globalRead(VIEW) },
+    async (req) => ok(await returns().get(req.params.id)),
+  );
+  app.post<{ Params: { id: string }; Body: { note?: string } }>(
+    '/payment-returns/:id/approve',
+    {
+      schema: { ...returnApproveBody, ...routeDocs(F.returnApprove) },
+      preHandler: globalWrite(APPROVE),
+    },
+    async (req) => ok(await returns().approve(callerOf(req), req.params.id, req.body.note)),
+  );
+  app.post<{ Params: { id: string }; Body: { reason: string } }>(
+    '/payment-returns/:id/reject',
+    { schema: { ...reasonBody, ...routeDocs(F.returnReject) }, preHandler: globalWrite(APPROVE) },
+    async (req) => ok(await returns().reject(callerOf(req), req.params.id, req.body.reason)),
   );
   app.patch<{ Params: { driverId: string }; Body: { tdsExempt: boolean; reason: string } }>(
     '/drivers/:driverId/tds',

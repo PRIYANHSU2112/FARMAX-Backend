@@ -229,7 +229,7 @@ export const deliverLoyalty = async (
  * Integration tests against REAL Postgres (local dev DB, never Neon) and redis-cache DB 8:
  *   WALLET_IT_DATABASE_URL=postgresql://farmx:farmx@127.0.0.1:5433/farmx pnpm --filter @farmx/wallet-service test
  * Skipped when the variable is not set. Token verification + permissions are stubbed: the bearer
- * token IS the user id.
+ * token IS the user id. No Redis server? Add WALLET_IT_REDIS=memory (rate limits then never refuse).
  */
 export const DB_URL = process.env.WALLET_IT_DATABASE_URL;
 export const INTERNAL_TOKEN = 'it-internal-token-0123456789abcdef0123456789';
@@ -272,6 +272,9 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
   app.diContainer.register({
     paymentClient: asValue(payments as never),
     loyaltyClient: asValue(loyalty as never),
+    ...(process.env.WALLET_IT_REDIS === 'memory'
+      ? { redis: asValue({ eval: () => Promise.resolve([1, 60]) } as never) }
+      : {}),
     accessClient: asValue({
       hasPermission: (userId: string, key: string) =>
         Promise.resolve(users.get(userId)?.permissions.includes(key) ?? false),
@@ -319,6 +322,20 @@ export const errorOf = (
 ): { code?: string; message?: string; details?: { reason?: string } & Record<string, unknown> } =>
   res.json<{ error?: { code: string; message: string; details?: { reason?: string } } }>().error ??
   {};
+
+/** D-84: the wallet entries accounting-service posts for one customer, oldest first. */
+export const booksOf = async (app: FastifyInstance, userId: string) => {
+  const out: { id: string; userId: string; kind: string; amountPaise: number }[] = [];
+  for (let after = ''; ; ) {
+    const url = `/internal/wallet/accounting/entries?limit=500${after}`;
+    const page = data<{ items: typeof out; nextCursor: string | null }>(
+      await call(app, 'GET', url, { internal: true }),
+    );
+    out.push(...page.items.filter((x) => x.userId === userId));
+    if (page.nextCursor === null) return out;
+    after = `&after=${encodeURIComponent(page.nextCursor)}`;
+  }
+};
 
 /** One ledger movement in its own transaction (what a feature does inside its action). */
 export const post = (app: FastifyInstance, input: Partial<PostInput> & { userId: string }) =>

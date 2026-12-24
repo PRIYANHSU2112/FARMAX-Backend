@@ -16,6 +16,8 @@ declare module '@fastify/awilix' {
   }
 }
 
+export type { GatewaySummary, StaffRow } from './sync.types.js';
+
 /** Reads the owner services, posts their records, and keeps the "Needs attention" list. */
 export const syncModule = defineModule({
   name: 'sync',

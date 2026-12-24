@@ -35,6 +35,8 @@ model AdAdjustment {
   bookingId    String?            @db.Uuid
   /// CREDIT and WALLET_REFUND.
   amountPaise  BigInt             @default(0)
+  /// WALLET_REFUND, approved: GST already paid inside the amount, given back with it (D-84).
+  taxPaise     BigInt             @default(0)
   target       AdCreditTarget?
   /// MAKE_GOOD: free days chosen (seats are taken at approval).
   days         DateTime[]         @db.Date

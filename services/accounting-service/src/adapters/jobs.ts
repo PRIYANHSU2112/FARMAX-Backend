@@ -67,8 +67,7 @@ export class JobsRuntime {
       case 'accounting-daily':
         return c.syncService.daily();
       case 'books-resync':
-        await c.syncService.runAll();
-        return c.syncService.monthEnds(60);
+        return c.syncService.readAll();
       default:
         c.logger.warn({ job: name }, 'unknown accounting job');
         return undefined;
@@ -114,11 +113,18 @@ export class JobsRuntime {
 
   /** After Rebuild: every source from its first row, then the month ends. */
   async resync(): Promise<void> {
-    await this.queue?.add(
-      'books-resync',
-      {},
-      { attempts: 3, backoff: { type: 'fixed', delay: 30_000 } },
-    );
+    try {
+      await this.queue?.add(
+        'books-resync',
+        {},
+        { attempts: 3, backoff: { type: 'fixed', delay: 30_000 } },
+      );
+    } catch (err) {
+      this.cradle.logger.warn(
+        { err },
+        'full read not scheduled; the hourly read starts from the first record',
+      );
+    }
   }
 
   async stop(): Promise<void> {

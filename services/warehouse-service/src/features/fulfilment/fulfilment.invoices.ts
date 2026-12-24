@@ -13,6 +13,7 @@ import {
   invoiceLinesHash,
   invoiceLinesOf,
   invoiceLinesPlanned,
+  leaveBlock,
   monthEnd,
 } from './fulfilment.rules.js';
 
@@ -202,6 +203,8 @@ export class FulfilmentInvoices {
           invoiceDocNo: inv.docNo,
           invoiceHash: hash,
           invoiceIssuedAt: new Date(inv.issuedAt),
+          // The billed amount: the screens and the gate then agree on the e-way bill limit.
+          value: (inv.grandTotalPaise / 100).toFixed(2),
           ...(inv.voidedDocNo === null ? {} : { invoiceReplacedDocNo: inv.voidedDocNo }),
           ...(same && !ready
             ? { invoiceDirtyAt: null, invoiceError: null, invoiceErrorAt: null }
@@ -320,20 +323,25 @@ export class FulfilmentInvoices {
   }
 
   /**
-   * 05.04 payment & documents: payment block, invoice (cache — no call to order-service),
-   * delivery note (P3), e-way bill + LR copy entered by hand (P4).
+   * 05.04 payment & documents: payment block, invoice (cache; order-service is asked only for the
+   * IRN, and only when the warehouse needs one), delivery note (P3), e-way bill + LR copy (P4).
    */
   async documents(caller: Caller, shipmentId: string) {
     const fr = this.deps.fulfilmentRepository;
     const s = await fr.shipment(shipmentId);
     if (s === null) throw new NotFoundError('Shipment');
     caller.access.require('fulfilment.view', s.warehouseId);
-    const [order, at, docs] = await Promise.all([
+    const rules = await this.deps.fulfilmentSettings.all(s.warehouseId);
+    const at = rules['fulfilment.invoiceAt'];
+    const [order, docs, irn] = await Promise.all([
       fr.order(s.orderId),
-      this.deps.fulfilmentSettings.get('fulfilment.invoiceAt', s.warehouseId),
       this.deps.fulfilmentHandover.documentsSection(s),
+      rules['fulfilment.requireIrn'] && s.invoiceDocNo !== null
+        ? this.deps.orderClient.shipmentIrn(s.orderId, s.id)
+        : null,
     ]);
     if (order === null) throw new NotFoundError('Order');
+    const irnMissing = irn !== null && irn.buyerGstin !== null && irn.irn === null;
     // When the invoice job works on this shipment.
     const open =
       at === 'READY_TO_DISPATCH'
@@ -397,6 +405,28 @@ export class FulfilmentInvoices {
                 : 'NOT_READY',
         error: draftFailed ? s.invoiceError : null,
       },
+      /** D-84: the IRN of a B2B invoice, when this warehouse may not dispatch without it. */
+      einvoice: {
+        status: !rules['fulfilment.requireIrn']
+          ? 'NOT_REQUIRED'
+          : irn === null
+            ? s.invoiceDocNo === null
+              ? 'NO_INVOICE'
+              : 'UNKNOWN'
+            : irn.buyerGstin === null
+              ? 'NOT_REQUIRED'
+              : irn.irn === null
+                ? 'NOT_ENTERED'
+                : 'ENTERED',
+        irn: irn?.irn ?? null,
+        ackNo: irn?.ackNo ?? null,
+        ackDate: irn?.ackDate ?? null,
+      },
+      /** Why the shipment cannot leave yet (null = nothing known). */
+      block: leaveBlock(s, at, {
+        eway: docs.ewayBill.status === 'NOT_ENTERED' || docs.ewayBill.status === 'EXPIRED',
+        irn: irnMissing,
+      }),
       // The delivery note (delivery challan) carries batch + expiry per line.
       deliveryNote: {
         status: 'AVAILABLE',

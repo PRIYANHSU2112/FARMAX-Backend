@@ -217,7 +217,7 @@ describe.skipIf(DB_URL === undefined)('D-74 cycle count against Postgres', () =>
     expect(data<Count>(sub).status).toBe('VARIANCE');
   });
 
-  it('adjustment from the count: maker 403, checker applies the delta → COMPLETED, bins unfrozen', async () => {
+  it('adjustment from the count: tier 1 needs no second person (D-83), applies the delta → COMPLETED, bins unfrozen', async () => {
     const before = (await pos(bin.R1)).available;
     const adj = await call(app, 'POST', '/wms/stock/adjustments', mgr, { warehouseId: W, reasonCode: 'COUNT_DISCREPANCY', cycleCountId: count.id }, idem());
     expect(adj.statusCode, adj.body).toBe(201);
@@ -226,8 +226,7 @@ describe.skipIf(DB_URL === undefined)('D-74 cycle count against Postgres', () =>
     expect(data<Count>(await call(app, 'GET', `/wms/counts/${count.id}`, mgr)).status).toBe('PENDING_APPROVAL');
     const cancel = await call(app, 'POST', `/wms/counts/${count.id}/cancel`, mgr, { reason: 'Changed our mind' });
     expect(errorOf(cancel).details).toMatchObject({ reason: 'ADJUSTMENT_PENDING' });
-    expect((await call(app, 'POST', `/wms/stock/adjustments/${a.id}/approve`, mgr, { expectedVersion: a.version })).statusCode).toBe(403);
-    const ok = await call(app, 'POST', `/admin/wms/stock/adjustments/${a.id}/approve`, checker, { expectedVersion: a.version, note: 'Count verified' });
+    const ok = await call(app, 'POST', `/wms/stock/adjustments/${a.id}/approve`, mgr, { expectedVersion: a.version, note: 'Count verified' });
     expect(ok.statusCode, ok.body).toBe(200);
     expect((await pos(bin.R1)).available).toBe(before - 2);
     expect(data<Count>(await call(app, 'GET', `/wms/counts/${count.id}`, mgr)).status).toBe('COMPLETED');

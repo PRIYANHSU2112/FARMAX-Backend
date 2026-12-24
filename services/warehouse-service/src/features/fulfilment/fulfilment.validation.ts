@@ -1,7 +1,9 @@
+import type { FallbackStrategy } from '@farmx/infra/routing';
 import Joi from 'joi';
 
 import { ID, REASON, VERSION } from '../../middleware/http.js';
 import { PAGING } from '../../middleware/paging.js';
+import type { FulfilmentSettingKey } from './fulfilment.rules.js';
 
 const DATE = Joi.string()
   .pattern(/^\d{4}-\d{2}-\d{2}$/)
@@ -517,13 +519,107 @@ export const sopSchema = {
       .allow(null),
   }),
 };
+const WHOLE = (min: number, max: number) => Joi.number().integer().min(min).max(max);
+// A setting is stored whole, so every part of it is asked for or gets its empty value.
+const DEGREES = Joi.number().min(-90).max(90).allow(null).default(null);
+const RANGE = Joi.object({ minC: DEGREES, maxC: DEGREES }).required();
+const HOURS = WHOLE(1, 720).required();
+const PERCENT = Joi.number().min(0).max(100);
+const STEPS = Joi.array()
+  .items(
+    Joi.object({
+      key: Joi.string()
+        .pattern(/^[a-z0-9_]{2,40}$/)
+        .required(),
+      label: Joi.string().trim().min(2).max(200).required(),
+    }),
+  )
+  .min(1)
+  .max(30);
+const TEXT = Joi.string().trim().max(300).allow(null);
+const STRATEGIES: readonly FallbackStrategy[] = [
+  'LOWEST_COST',
+  'NEXT_NEAREST',
+  'ALTERNATE_REGIONAL_HUB',
+  'NODE_LIST',
+  'CENTRAL',
+  'HOLD_ORDER',
+];
+/** Every packing setting with its type, so the settings page asks each one the right way. */
+const SETTINGS = {
+  'fulfilment.invoiceAt': Joi.string().valid('CONFIRMATION', 'READY_TO_DISPATCH', 'GATE_OUT'),
+  'fulfilment.monthEndCutoff': Joi.string()
+    .pattern(/^([01]\d|2[0-3]):[0-5]\d$/)
+    .messages({ 'string.pattern.base': 'must be a time HH:mm' }),
+  'fulfilment.titleCutoverAt': Joi.string().isoDate().allow(null),
+  'fulfilment.requireIrn': Joi.boolean(),
+  'fulfilment.autoAllocate': Joi.boolean(),
+  'fulfilment.allocationFallback': Joi.object({
+    strategy: Joi.string()
+      .valid(...STRATEGIES)
+      .required(),
+    nodeIds: Joi.array().items(ID).max(200).default([]),
+    centralWarehouseId: ID.allow(null).default(null),
+    allowPartial: Joi.boolean().required(),
+    maxDistanceKm: Joi.number().min(1).max(5_000).allow(null).default(null),
+  }),
+  'fulfilment.priorityDispatchHours': WHOLE(1, 240),
+  'fulfilment.onTimeWindowHours': WHOLE(0, 240),
+  'fulfilment.graceHours': WHOLE(0, 240),
+  'fulfilment.pickTargetMin': WHOLE(1, 1_440),
+  'fulfilment.bulkMinKg': Joi.number().min(0).max(1_000_000),
+  'fulfilment.keepAllocationHours': WHOLE(0, 720),
+  'fulfilment.holdReserveCapPct': PERCENT,
+  'fulfilment.avgTransitKmph': Joi.number().min(1).max(200),
+  'fulfilment.minShelfLifeDays': WHOLE(0, 3_650),
+  'fulfilment.refreshAfterSec': WHOLE(10, 3_600),
+  'fulfilment.readinessBands': Joi.object({
+    optimal: PERCENT.required(),
+    watch: PERCENT.required(),
+  }),
+  'fulfilment.exceptionSlaHours': Joi.object({
+    LOW: HOURS,
+    MEDIUM: HOURS,
+    HIGH: HOURS,
+    CRITICAL: HOURS,
+  }),
+  'fulfilment.checklistTemplate': STEPS,
+  'fulfilment.qcChecklist': STEPS,
+  'fulfilment.sop': Joi.object({
+    title: TEXT.default(null),
+    steps: Joi.array().items(Joi.string().trim().max(500)).max(50).default([]),
+    documentUrl: TEXT.default(null),
+  }),
+  'fulfilment.complianceSlaHours': WHOLE(1, 720),
+  'fulfilment.complianceAutoRejectHours': WHOLE(1, 2_160),
+  'fulfilment.complianceGateLabel': TEXT,
+  'fulfilment.complianceGuidelinesUrl': TEXT,
+  'fulfilment.weighTolerancePct': Joi.number().min(0).max(50),
+  'fulfilment.pingMinIntervalSec': WHOLE(5, 3_600),
+  'fulfilment.depotRadiusM': WHOLE(20, 10_000),
+  'fulfilment.temperatureRanges': Joi.object({
+    AMB: RANGE,
+    AMB_CTL: RANGE,
+    CC_REF: RANGE,
+    CC_FRZ: RANGE,
+    HAZ: RANGE,
+  }),
+  'fulfilment.feedRootCategoryIds': Joi.array().items(ID).max(50),
+  'fulfilment.requireColdAssets': Joi.boolean(),
+  'fulfilment.settleOverdueDays': WHOLE(1, 365),
+  'fulfilment.otpTtlHours': WHOLE(1, 168),
+  'fulfilment.otpMaxAttempts': WHOLE(1, 20),
+  'fulfilment.otpResendCooldownSec': WHOLE(10, 3_600),
+  'fulfilment.otpMaxResends': WHOLE(1, 20),
+  'fulfilment.highValuePaise': WHOLE(0, 100_000_000_000),
+  'fulfilment.carrierDivisor': WHOLE(1_000, 20_000),
+  'fulfilment.redeliveryHoldDays': WHOLE(1, 60),
+} satisfies Record<FulfilmentSettingKey, Joi.Schema>;
 export const settingsSchema = {
   querystring: Joi.object({
     scope: Joi.alternatives(ID, Joi.string().valid('GLOBAL')).default('GLOBAL'),
   }),
-  body: Joi.object()
-    .pattern(/^fulfilment\./, Joi.any())
-    .min(1),
+  body: Joi.object(SETTINGS).min(1),
 };
 export const settingsQuery = {
   querystring: Joi.object({
@@ -621,6 +717,18 @@ export const returnSchema = {
     buyerFault: Joi.boolean().description(
       'D-80: the buyer caused the failed delivery (checked) → charge taken from the refund',
     ),
+    lots: Joi.array()
+      .items(
+        Joi.object({
+          allocationId: ID.required(),
+          qty: Joi.number().integer().min(0).max(100_000).required(),
+        }),
+      )
+      .max(200)
+      .unique('allocationId')
+      .description(
+        'D-84: units counted back per lot; a lot left out came back in full. Missing units open a loss case',
+      ),
   }),
 };
 export const settleSchema = {

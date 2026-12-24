@@ -144,7 +144,6 @@ const dn = Joi.object({
   taxTotal: Joi.string().example('900.00'),
   total: Joi.string().example('5900.00'),
   lines: Joi.array().items(Joi.object()),
-  ledgerPosting: Joi.string().valid('FUTURE'),
 }).meta({ className: 'WmsDebitNote' });
 
 const disposal = Joi.object({

@@ -16,6 +16,7 @@ const TOKEN = 'it-internal-token-0123456789abcdef0123456789';
 const headers = { 'x-internal-token': TOKEN };
 const actorUserId = randomUUID();
 const ref = `liq:${randomUUID()}`;
+const vendorId = randomUUID();
 const variantA = randomUUID();
 const variantB = randomUUID();
 
@@ -32,6 +33,7 @@ const body = (targetId: string, days = 5) => ({
     startAt: new Date(Date.now() - 60_000).toISOString(),
     endAt: new Date(Date.now() + days * 86_400_000).toISOString(),
     isAutoApply: true,
+    fundedByVendorId: vendorId,
     targets: [{ targetType: 'VARIANT', targetId }],
   },
 });
@@ -81,6 +83,13 @@ describe.skipIf(DB_URL === undefined)('promotions by source (D-79 P8)', () => {
     ids.push(one.id);
     expect(b.json<{ data: { id: string } }>().data.id).toBe(one.id);
     expect(one.status).toBe('ACTIVE');
+    // D-84: a clearance offer is the vendor's own; its share comes off the vendor's rate.
+    expect(
+      await app.diContainer.resolve('db').promotion.findUnique({
+        where: { id: one.id },
+        select: { fundedByVendorId: true },
+      }),
+    ).toEqual({ fundedByVendorId: vendorId });
   });
 
   it('pauses, resumes (no-op when already there) and archives', async () => {

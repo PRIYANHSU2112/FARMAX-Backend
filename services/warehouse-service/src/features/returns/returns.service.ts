@@ -4,7 +4,7 @@ import {
   NotFoundError,
   ValidationError,
 } from '@farmx/common/errors';
-import type { Tx } from '@farmx/database';
+import { type Tx, advisoryXactLock } from '@farmx/database';
 import { type OrderReturnApprovedV1, WAREHOUSE_EVENTS } from '@farmx/infra/events';
 import type { Cradle } from '@fastify/awilix';
 
@@ -12,7 +12,18 @@ import { emitWarehouseEvent } from '../../adapters/events.js';
 import { uuidv7 } from '../../adapters/uuid.js';
 import type { Caller } from '../../middleware/guards.js';
 import { type Paging, decodeCursor, toPageResult } from '../../middleware/paging.js';
+import type { HoldPosition } from '../quarantine/index.js';
+import { isVendorOwned } from '../stock/index.js';
 import type { WmsReturnRow, WmsReturnUpdate } from './returns.repository.js';
+import {
+  type BEARERS,
+  type Bearer,
+  type ReturnAction,
+  bearerAfter,
+  costBooked,
+  suggestedBearer,
+  takeLots,
+} from './returns.rules.js';
 
 export interface ReturnLine {
   orderLineNo: number;
@@ -34,25 +45,35 @@ export interface ReturnUnit {
   note: string | null;
   disposition: string | null;
   dispositionRef: string | null;
+  /** D-84: the lot it was issued from. Absent on units received before D-84 (reversed at receipt). */
+  allocationId?: string;
+  /** D-84: who pays for it; null = not decided yet. */
+  borneBy?: Bearer | null;
 }
 type Status = WmsReturnRow['status'];
-interface Allocation {
+/** One lot of a shipment and how many of its units are back. */
+export interface LotBack {
+  id: string;
   lineNo: number;
   variantId: string;
   batchId: string;
   positionId: string;
   qty: number;
+  back: number;
 }
-interface ShipmentFacts {
+export interface ShipmentFacts {
   id: string;
   shipmentNo: string;
   orderId: string;
   warehouseId: string;
-  lines: { lineNo: number; orderLineNo: number | null }[];
+  lines: {
+    lineNo: number;
+    orderLineNo: number | null;
+    dispatchedQty: number;
+    unitPrice: { toString(): string };
+  }[];
 }
 
-export const GRADES = ['RESELLABLE', 'DAMAGED', 'EXPIRED', 'NOT_ELIGIBLE'] as const;
-export const ACTIONS = ['RESTOCK', 'HOLD', 'RTV', 'DISPOSAL'] as const;
 const COLD = new Set(['CC_REF', 'CC_FRZ']);
 const LABEL: Record<Status, string> = {
   EXPECTED: 'Expected',
@@ -103,7 +124,8 @@ const returnPeriod = (from: string | undefined, to: string | undefined) => {
  * grading → per-unit disposition: RESTOCK (RETURNED → AVAILABLE; cold chain needs GLOBAL
  * inventory.quarantine_release) or a W14 quality hold (HOLD / RTV / DISPOSAL, decided by its
  * investigation). Every change: row lock + expectedVersion + audit + `warehouse.return_updated.v1`.
- * Lock order: return row → stock positions (engine).
+ * D-84: the disposition also settles who pays for the unit, once; the vendor's sale is touched only
+ * then, never at receipt. Lock order: return row → title events → stock positions (engine).
  */
 export class WmsReturns {
   constructor(
@@ -112,6 +134,7 @@ export class WmsReturns {
       | 'wmsReturnsRepository'
       | 'fulfilmentRepository'
       | 'titleEvents'
+      | 'lossCases'
       | 'stockRepository'
       | 'stockService'
       | 'stockEngine'
@@ -152,70 +175,112 @@ export class WmsReturns {
       shipmentNo: s.shipmentNo,
       warehouseId: s.warehouseId,
       biological: d.biological,
+      reasonCode: d.reasonCode ?? null,
       lines: json(d.lines.map((l) => ({ ...l, receivedQty: 0, acceptedQty: 0 }))),
     });
     if (created !== null) await this.emit(tx, created, d.returnId);
   }
 
-  /** Failed delivery returned (fulfilment returnInTx): an RTO record already RECEIVED. */
+  /**
+   * Failed delivery returned (fulfilment returnInTx): an RTO record already RECEIVED. Units that did
+   * not come back open a loss case; the buyer is credited for all of them either way.
+   */
   async rtoInTx(
     tx: Tx,
     caller: Caller,
     s: ShipmentFacts,
-    returned: readonly Allocation[],
+    lots: readonly LotBack[],
     buyerFault: boolean | null,
   ): Promise<void> {
-    if (returned.length === 0) return;
+    if (lots.length === 0) return;
+    await this.comeBack(tx, caller, s, { type: 'RTO', sourceKey: `rto:${s.id}`, lots, buyerFault });
+    await this.deps.lossCases.openInTx(
+      tx,
+      actorOf(caller),
+      s,
+      'LOST',
+      lots.map((l) => ({ ...l, missing: l.qty - l.back })),
+    );
+  }
+
+  /** D-84: units reported missing turned up at the warehouse (loss case). Not sent to order-service. */
+  foundInTx(
+    tx: Tx,
+    caller: Caller,
+    s: ShipmentFacts,
+    sourceKey: string,
+    lots: readonly LotBack[],
+  ): Promise<string> {
+    return this.comeBack(tx, caller, s, { type: 'FOUND', sourceKey, lots, buyerFault: null });
+  }
+
+  /** Units that never reached the buyer are back: one received unit row per lot, ready for grading. */
+  private async comeBack(
+    tx: Tx,
+    caller: Caller,
+    s: ShipmentFacts,
+    d: { type: string; sourceKey: string; lots: readonly LotBack[]; buyerFault: boolean | null },
+  ): Promise<string> {
     const lineOf = new Map(s.lines.map((l) => [l.lineNo, l.orderLineNo]));
-    const units: ReturnUnit[] = returned.map((a) => ({
-      id: uuidv7(),
-      orderLineNo: lineOf.get(a.lineNo) ?? 0,
-      variantId: a.variantId,
-      batchId: a.batchId,
-      positionId: a.positionId,
-      qty: a.qty,
-      condition: null,
-      grade: null,
-      coldChainIntact: null,
-      note: null,
-      disposition: null,
-      dispositionRef: null,
-    }));
+    const units: ReturnUnit[] = d.lots
+      .filter((a) => a.back > 0)
+      .map((a) => ({
+        id: uuidv7(),
+        orderLineNo: lineOf.get(a.lineNo) ?? 0,
+        variantId: a.variantId,
+        batchId: a.batchId,
+        positionId: a.positionId,
+        qty: a.back,
+        condition: null,
+        grade: null,
+        coldChainIntact: null,
+        note: null,
+        disposition: null,
+        dispositionRef: null,
+        allocationId: a.id,
+        borneBy: null,
+      }));
     const lines = new Map<number, ReturnLine>();
-    for (const u of units) {
-      const l = lines.get(u.orderLineNo) ?? {
-        orderLineNo: u.orderLineNo,
-        variantId: u.variantId,
+    for (const a of d.lots) {
+      const orderLineNo = lineOf.get(a.lineNo) ?? 0;
+      const l = lines.get(orderLineNo) ?? {
+        orderLineNo,
+        variantId: a.variantId,
         qty: 0,
         receivedQty: 0,
         acceptedQty: 0,
       };
-      l.qty += u.qty;
-      l.receivedQty += u.qty;
-      lines.set(u.orderLineNo, l);
+      l.qty += a.qty;
+      l.receivedQty += a.back;
+      lines.set(orderLineNo, l);
     }
     const variants = await this.deps.stockService.projection(
-      units.map((u) => u.variantId),
+      d.lots.map((a) => a.variantId),
       tx,
     );
+    const now = new Date();
     const created = await this.repo.create(tx, {
       id: uuidv7(),
       returnNo: await this.deps.stockService.nextDocNo(tx, 'RX'),
-      sourceKey: `rto:${s.id}`,
-      type: 'RTO',
-      status: 'RECEIVED',
+      sourceKey: d.sourceKey,
+      type: d.type,
+      // Nothing came back: there is nothing to grade.
+      ...(units.length === 0 ? { status: 'CLOSED', closedAt: now } : { status: 'RECEIVED' }),
       orderId: s.orderId,
       shipmentId: s.id,
       shipmentNo: s.shipmentNo,
       warehouseId: s.warehouseId,
       biological: variants.some((v) => COLD.has(v.temperatureClass)),
-      buyerFault,
+      buyerFault: d.buyerFault,
       lines: json([...lines.values()]),
       units: json(units),
-      receivedAt: new Date(),
+      receivedAt: now,
       receivedBy: caller.userId,
     });
-    if (created !== null) await this.emit(tx, created, caller.requestId);
+    if (created === null)
+      throw conflict('This shipment is already on a return', 'RETURN_EXISTS', { shipmentId: s.id });
+    await this.emit(tx, created, caller.requestId);
+    return created.id;
   }
 
   // ── Reads ──
@@ -263,7 +328,7 @@ export class WmsReturns {
     };
   }
 
-  /** D-78 C51: reason (RTO only: the failed delivery's reason), product summary, value; refund is order-service's. */
+  /** D-78 C51: reason (the failed delivery's, or the customer's), product summary, value; refund is order-service's. */
   private extras(
     r: WmsReturnRow,
     facts: Map<string, { reason: string | null; valuePaise: number }>,
@@ -272,7 +337,7 @@ export class WmsReturns {
     const lines = linesOf(r);
     const first = variants.find((v) => v.variantId === lines[0]?.variantId);
     return {
-      reason: facts.get(r.id)?.reason ?? null,
+      reason: facts.get(r.id)?.reason ?? r.reasonCode,
       productSummary:
         lines.length === 0
           ? null
@@ -343,7 +408,9 @@ export class WmsReturns {
     const reasons = new Map<string, number>();
     for (const x of rows) {
       const k =
-        x.type === 'RTO' ? (facts.get(x.id)?.reason ?? 'FAILED_DELIVERY') : 'CUSTOMER_RETURN';
+        x.type === 'RTO'
+          ? (facts.get(x.id)?.reason ?? 'FAILED_DELIVERY')
+          : (x.reasonCode ?? 'CUSTOMER_RETURN');
       reasons.set(k, (reasons.get(k) ?? 0) + 1);
     }
     const units = rows.flatMap((x) => x.units as unknown as ReturnUnit[]);
@@ -409,11 +476,13 @@ export class WmsReturns {
   async get(caller: Caller, id: string) {
     const r = await this.visible(caller, id);
     const units = unitsOf(r);
-    const [variants, batches, history] = await Promise.all([
+    const [variants, batches, positions, history] = await Promise.all([
       this.deps.stockService.projection(linesOf(r).map((l) => l.variantId)),
       this.deps.stockService.batchFacts(units.map((u) => u.batchId)),
+      this.deps.stockRepository.positionsByIds(units.map((u) => u.positionId)),
       this.deps.auditService.forTargets([r.id], null, 100),
     ]);
+    const owner = new Map(positions.map((p) => [p.id, p.ownerType]));
     const v = new Map(variants.map((x) => [x.variantId, x]));
     const b = new Map(batches.map((x) => [x.id, x]));
     return {
@@ -425,8 +494,13 @@ export class WmsReturns {
       })),
       units: units.map((u) => ({
         ...u,
+        sku: v.get(u.variantId)?.sku ?? null,
+        name: v.get(u.variantId)?.name ?? null,
         batchNo: b.get(u.batchId)?.batchNo ?? null,
         expiryDate: b.get(u.batchId)?.expiryDate ?? null,
+        ownerType: owner.get(u.positionId) ?? null,
+        borneBy: u.borneBy ?? null,
+        suggestedBorneBy: suggestedBearer({ ...r, grade: u.grade }),
       })),
       pickup: {
         date: r.pickupDate,
@@ -558,6 +632,7 @@ export class WmsReturns {
   /**
    * Units come back into RETURNED with an RT receipt. Each line names the batch scanned; it must be
    * a batch this shipment delivered for that order line, within what was delivered and approved.
+   * D-84: units of one batch may belong to two owners, so each goes back to a lot it was issued from.
    */
   async receive(
     caller: Caller,
@@ -612,11 +687,15 @@ export class WmsReturns {
               { orderLineNo: lineNo, approved },
             );
         }
+        // Two returns of one shipment received at once would both take the same lot.
+        await advisoryXactLock(tx, `wms-return-lots:${r.shipmentId}`);
+        const back = await this.repo.unitsBack(tx, r);
+        const lots = allocations.map((a) => ({ ...a, free: a.qty - (back.get(a.id) ?? 0) }));
         const sent = (lineNo: number, batchId: string) =>
-          allocations.filter((a) => orderLine.get(a.lineNo) === lineNo && a.batchId === batchId);
+          lots.filter((a) => orderLine.get(a.lineNo) === lineNo && a.batchId === batchId);
         for (const [key, qty] of perBatch) {
           const [lineNo, batchId] = key.split(':') as [string, string];
-          const delivered = sent(Number(lineNo), batchId).reduce((n, a) => n + a.qty, 0);
+          const delivered = sent(Number(lineNo), batchId).reduce((n, a) => n + a.free, 0);
           if (qty > delivered)
             throw conflict(
               delivered === 0
@@ -627,20 +706,24 @@ export class WmsReturns {
             );
         }
         // Owner of the units = owner of the position they were issued from.
-        const rows = await Promise.all(
-          input.lines.map(async (l) => {
-            const a = sent(l.orderLineNo, l.batchId)[0];
-            if (a === undefined) throw new Error('validated batch vanished');
-            const p = await this.deps.stockRepository.position(a.positionId, tx);
+        const rows = [];
+        for (const l of input.lines) {
+          const parts = takeLots(sent(l.orderLineNo, l.batchId), l.qty);
+          if (parts === null) throw new Error('validated batch vanished');
+          for (const { lot, qty } of parts) {
+            lot.free -= qty;
+            const p = await this.deps.stockRepository.position(lot.positionId, tx);
             const ownerType = p?.ownerType ?? 'FARMX';
-            return {
+            rows.push({
               ...l,
-              variantId: a.variantId,
+              qty,
+              allocationId: lot.id,
+              variantId: lot.variantId,
               ownerType,
-              vendorId: ownerType === 'FARMX' ? null : (p?.vendorId ?? null),
-            };
-          }),
-        );
+              vendorId: isVendorOwned(ownerType) ? (p?.vendorId ?? null) : null,
+            });
+          }
+        }
         const receipt = await this.deps.stockService.recordReceipt(tx, {
           warehouseId: r.warehouseId,
           sourceType: 'RETURN',
@@ -704,15 +787,10 @@ export class WmsReturns {
             note: null,
             disposition: null,
             dispositionRef: null,
+            allocationId: l.allocationId,
+            borneBy: null,
           });
         }
-        // D-77 W19.03: vendor title on the returned SOR / JIT units comes back (once per receipt).
-        await this.deps.titleEvents.onReturnReceived(tx, {
-          receiptId: receipt.id,
-          shipmentId: r.shipmentId,
-          refNo: r.returnNo,
-          lines: rows,
-        });
         return {
           data: {
             status: 'RECEIVED',
@@ -761,6 +839,11 @@ export class WmsReturns {
               message: `unit ${u.unitId} is not in this return`,
             })),
           ]);
+        // The buyer never had the goods of a failed delivery, so it cannot have damaged them.
+        if (r.type !== 'CUSTOMER_RETURN' && input.units.some((u) => u.grade === 'NOT_ELIGIBLE'))
+          throw new ValidationError([
+            { path: 'body.units', message: 'NOT_ELIGIBLE is for customer returns only' },
+          ]);
         if (r.biological && input.units.some((u) => u.coldChainIntact === undefined))
           throw new ValidationError([
             { path: 'body.units', message: 'coldChainIntact is required for a cold-chain return' },
@@ -799,11 +882,21 @@ export class WmsReturns {
    * Per graded unit: RESTOCK (RESELLABLE only; cold chain / broken chain needs GLOBAL
    * inventory.quarantine_release) or a quality hold from RETURNED (HOLD / RTV / DISPOSAL; the
    * hold's investigation decides return-to-vendor or disposal). All units done → CLOSED.
+   * D-84: it also says who pays. RESTOCK = nobody, RTV = the vendor, DISPOSAL = `borneBy`; HOLD
+   * leaves it open until the hold is decided (`holdDecided`).
    */
   async disposition(
     caller: Caller,
     id: string,
-    input: { expectedVersion: number; units: { unitId: string; action: string; note: string }[] },
+    input: {
+      expectedVersion: number;
+      units: {
+        unitId: string;
+        action: ReturnAction;
+        note: string;
+        borneBy?: (typeof BEARERS)[number];
+      }[];
+    },
   ) {
     return this.change(
       caller,
@@ -813,8 +906,7 @@ export class WmsReturns {
       ['INSPECTED'],
       async (tx, r) => {
         const units = unitsOf(r);
-        const done: { unitId: string; action: string; ref: string }[] = [];
-        for (const d of input.units) {
+        const plan = input.units.map((d, i) => {
           const u = units.find((x) => x.id === d.unitId);
           if (u === undefined)
             throw new ValidationError([
@@ -824,12 +916,28 @@ export class WmsReturns {
             throw conflict(`Unit ${u.id} already has a disposition`, 'ALREADY_DISPOSED', {
               unitId: u.id,
             });
+          if (d.action === 'RESTOCK' && u.grade !== 'RESELLABLE')
+            throw conflict('Only units graded RESELLABLE go back to stock', 'NOT_RESELLABLE', {
+              unitId: u.id,
+            });
+          return {
+            d,
+            u,
+            bearer: this.bearer(u, d.action, d.borneBy, `units.${String(i)}.borneBy`),
+          };
+        });
+        await this.settle(
+          tx,
+          r,
+          plan.flatMap(({ u, bearer }) => (bearer === null ? [] : [{ u, bearer }])),
+        );
+        const done: { unitId: string; action: string; ref: string; borneBy: Bearer | null }[] = [];
+        for (const { d, u, bearer } of plan) {
           let ref: string;
+          u.borneBy = bearer;
+          if (bearer !== null)
+            u.positionId = await this.bookLoss(tx, caller, r, u, bearer, 'RETURNED');
           if (d.action === 'RESTOCK') {
-            if (u.grade !== 'RESELLABLE')
-              throw conflict('Only units graded RESELLABLE go back to stock', 'NOT_RESELLABLE', {
-                unitId: u.id,
-              });
             if (
               (r.biological || u.coldChainIntact === false) &&
               !caller.access.isGlobal('inventory.quarantine_release')
@@ -883,7 +991,7 @@ export class WmsReturns {
           }
           u.disposition = d.action;
           u.dispositionRef = ref;
-          done.push({ unitId: u.id, action: d.action, ref });
+          done.push({ unitId: u.id, action: d.action, ref, borneBy: bearer });
         }
         const closed = units.every((u) => u.disposition !== null);
         return {
@@ -898,7 +1006,152 @@ export class WmsReturns {
     );
   }
 
+  /**
+   * D-84: a quality hold raised from a return gets its outcome (quarantine, same tx, hold locked):
+   * settles who pays for its unit if that was left open. Returns the bearer and the held positions;
+   * null = not a return's hold, or goods received before D-84 (reversed at receipt).
+   */
+  async holdDecided(
+    tx: Tx,
+    caller: Caller,
+    h: {
+      id: string;
+      holdNo: string;
+      source: string;
+      sourceRef: string | null;
+      positions: HoldPosition[];
+    },
+    outcome: 'RELEASE' | 'RTV' | 'DISPOSAL',
+    chosen?: (typeof BEARERS)[number],
+  ): Promise<{ bearer: Bearer; positions: HoldPosition[] } | null> {
+    if (h.source !== 'RETURN' || h.sourceRef === null) return null;
+    const r = await this.repo.lock(tx, h.sourceRef);
+    const units = r === null ? [] : unitsOf(r);
+    const u = units.find((x) => x.dispositionRef === h.id);
+    if (r === null || u?.allocationId === undefined) return null;
+    if (u.borneBy != null) return { bearer: u.borneBy, positions: h.positions };
+    const bearer = this.bearer(u, outcome === 'RELEASE' ? 'RESTOCK' : outcome, chosen, 'borneBy');
+    if (bearer === null) return null;
+    await this.settle(tx, r, [{ u, bearer }]);
+    u.borneBy = bearer;
+    u.positionId = await this.bookLoss(tx, caller, r, u, bearer, 'QUARANTINED');
+    await this.repo.update(tx, r.id, { units: json(units) });
+    await this.deps.auditService.record(tx, actorOf(caller), {
+      action: 'return.unit_settled',
+      targetType: 'return',
+      targetId: r.id,
+      after: { unitId: u.id, holdNo: h.holdNo, outcome, borneBy: bearer },
+    });
+    return { bearer, positions: [{ positionId: u.positionId, qty: u.qty }] };
+  }
+
+  /** D-84: the returned unit behind a quality hold (hold detail): who pays, or what is suggested. */
+  async unitOfHold(h: { id: string; source: string; sourceRef: string | null }) {
+    if (h.source !== 'RETURN' || h.sourceRef === null) return null;
+    const r = await this.repo.find(h.sourceRef);
+    const u = r === null ? undefined : unitsOf(r).find((x) => x.dispositionRef === h.id);
+    if (r === null || u === undefined) return null;
+    return {
+      returnId: r.id,
+      returnNo: r.returnNo,
+      grade: u.grade,
+      open: u.allocationId !== undefined && u.borneBy == null,
+      borneBy: u.borneBy ?? null,
+      suggestedBorneBy: suggestedBearer({ ...r, grade: u.grade }),
+    };
+  }
+
   // ── helpers ──
+
+  /** Who pays for this unit (null = still open), or the reason why the choice is not possible. */
+  private bearer(
+    u: ReturnUnit,
+    action: ReturnAction,
+    chosen: (typeof BEARERS)[number] | undefined,
+    path: string,
+  ): Bearer | null {
+    const out = bearerAfter(u.grade, action, chosen);
+    if (!('error' in out)) return out.bearer;
+    if (out.error === 'BEARER_REQUIRED')
+      throw new ValidationError([
+        { path: `body.${path}`, message: 'say who pays for this unit: VENDOR, FARMX or LOGISTICS' },
+      ]);
+    throw conflict('A unit the customer spoiled cannot go back to the vendor', out.error, {
+      unitId: u.id,
+    });
+  }
+
+  /** The vendor's side of decided units, once per unit. The customer's own damage changes nothing. */
+  private settle(tx: Tx, r: WmsReturnRow, units: readonly { u: ReturnUnit; bearer: Bearer }[]) {
+    return this.deps.titleEvents.decideInTx(tx, {
+      sourceType: r.type === 'CUSTOMER_RETURN' ? 'RETURN' : 'RTO',
+      shipmentId: r.shipmentId,
+      refNo: r.returnNo,
+      units: units.flatMap(({ u, bearer }) =>
+        u.allocationId === undefined || bearer === 'CUSTOMER'
+          ? []
+          : [
+              {
+                sourceId: u.id,
+                eventKey: 'DECISION',
+                allocationId: u.allocationId,
+                qty: u.qty,
+                borneBy: bearer,
+              },
+            ],
+      ),
+    });
+  }
+
+  /**
+   * Units whose cost is in the books already leave their owner's stock: they are kept at ₹0 and can
+   * only be disposed of. Returns the position they are on afterwards.
+   */
+  private async bookLoss(
+    tx: Tx,
+    caller: Caller,
+    r: WmsReturnRow,
+    u: ReturnUnit,
+    bearer: Bearer,
+    status: 'RETURNED' | 'QUARANTINED',
+  ): Promise<string> {
+    if (u.allocationId === undefined) return u.positionId;
+    const p = await this.deps.stockRepository.position(u.positionId, tx);
+    if (p === null) throw new Error('returned units have no position');
+    if (!costBooked(bearer, isVendorOwned(p.ownerType))) return u.positionId;
+    const moved = await this.deps.stockEngine.apply(
+      tx,
+      [
+        {
+          type: 'OWNER_FIX',
+          from: status,
+          to: status,
+          qty: u.qty,
+          source: { id: p.id },
+          target: {
+            warehouseId: p.warehouseId,
+            variantId: p.variantId,
+            batchId: p.batchId,
+            binId: p.binId,
+            ownerType: 'LOSS_BOOKED',
+            vendorId: null,
+          },
+        },
+      ],
+      {
+        commandId: uuidv7(),
+        kind: 'OWNER_FIX',
+        refType: 'RETURN',
+        refId: r.id,
+        refNo: r.returnNo,
+        reason: `Return ${r.returnNo}: cost already booked (${bearer})`,
+        actorUserId: caller.userId,
+        requestId: caller.requestId,
+        enforce: 'none',
+      },
+    );
+    return moved.positionIds.find((x) => x !== p.id) ?? p.id;
+  }
 
   private summary(r: WmsReturnRow) {
     const lines = linesOf(r);
@@ -915,6 +1168,7 @@ export class WmsReturns {
       shipmentNo: r.shipmentNo,
       warehouseId: r.warehouseId,
       biological: r.biological,
+      reasonCode: r.reasonCode,
       units: lines.reduce((n, l) => n + l.qty, 0),
       receivedUnits: lines.reduce((n, l) => n + l.receivedQty, 0),
       pickupDate: r.pickupDate,
@@ -977,8 +1231,10 @@ export class WmsReturns {
     return this.get(caller, id);
   }
 
-  private emit(tx: Tx, r: WmsReturnRow, correlationId: string) {
-    return emitWarehouseEvent(
+  /** Found units say nothing to order-service: the buyer was credited when they went missing. */
+  private async emit(tx: Tx, r: WmsReturnRow, correlationId: string): Promise<void> {
+    if (r.type === 'FOUND') return;
+    await emitWarehouseEvent(
       tx,
       WAREHOUSE_EVENTS.returnUpdated,
       {

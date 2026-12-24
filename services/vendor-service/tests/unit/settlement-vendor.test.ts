@@ -3,7 +3,8 @@ import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
 import { receiptProblem, verifyReceipt } from '../../src/adapters/media.js';
-import { compareInvoice } from '../../src/features/settlement/settlement.invoices.js';
+import { positionOf, taxSplit } from '../../src/features/settlement/settlement.bills.js';
+import { mismatchOf } from '../../src/features/settlement/settlement.invoices.js';
 import { RUN_STATUS, inr, monthBounds } from '../../src/features/settlement/settlement.vendor.js';
 
 const SECRET = 'x'.repeat(40);
@@ -14,23 +15,35 @@ const sign = (payload: object) => {
 const NOW = 1_800_000_000;
 const receipt = { purpose: 'vendor_document', key: 'farmx/vendor-docs/a.pdf', uploaderId: 'u1', kind: 'document', mime: 'application/pdf', size: 1000, fileName: 'a.pdf', scanStatus: 'CLEAN', exp: NOW + 60 };
 
-describe('D-79 tax invoice check', () => {
-  const sold = { units: 120, paise: 1_000_000n, unpriced: 0 };
+describe('D-84 tax invoice against the daily bill', () => {
+  const billed = { units: 120, paise: 1_000_000n };
 
   it('matches equal units and a total within the tolerance', () => {
-    expect(compareInvoice({ units: 120, amountPaise: 1_000_050n }, sold, 100)).toEqual({ status: 'MATCHED', mismatch: null });
-    expect(compareInvoice({ units: 120, amountPaise: 999_900n }, sold, 100).status).toBe('MATCHED');
+    expect(mismatchOf({ units: 120, amountPaise: 1_000_050n }, billed, 100)).toBeNull();
+    expect(mismatchOf({ units: 120, amountPaise: 999_900n }, billed, 100)).toBeNull();
   });
 
   it('names every gap on a mismatch', () => {
-    const v = compareInvoice({ units: 118, amountPaise: 1_200_000n }, sold, 100);
-    expect(v.status).toBe('MISMATCH');
-    expect(v.mismatch).toContain('118 units invoiced, 120 sold');
-    expect(v.mismatch).toContain('₹12000.00 invoiced, ₹10000.00 due');
+    const m = mismatchOf({ units: 118, amountPaise: 1_200_000n }, billed, 100);
+    expect(m).toContain('118 units invoiced, 120 on the bill');
+    expect(m).toContain('₹12000.00 invoiced, ₹10000.00 on the bill');
   });
 
-  it('stays CHECKING (no hold) while sales of the period are unpriced', () => {
-    expect(compareInvoice({ units: 1, amountPaise: 1n }, { ...sold, unpriced: 3 }, 100).status).toBe('CHECKING');
+  it('splits the GST by the states of the two GSTINs', () => {
+    expect(taxSplit(450_001n, '37AABCG1234F1Z5', '37AAAAA0000A1Z5')).toEqual({ interState: false, igst: 0n, cgst: 225_000n, sgst: 225_001n });
+    expect(taxSplit(450_000n, '36AABCG1234F1Z5', '37AAAAA0000A1Z5')).toMatchObject({ interState: true, igst: 450_000n });
+    expect(taxSplit(450_000n, null, '37AAAAA0000A1Z5').interState).toBeNull();
+  });
+});
+
+describe('D-84 what a vendor gets now', () => {
+  const zero = { vendorId: 'v', delivered: 0n, returns: 0n, fees: 0n, tds: 0n, gstHeld: 0n, gstReleased: 0n, gstWaiting: 0n, openRuns: 0, hasAccount: true, bankChange: false };
+
+  it('payout = delivered − returns − fees − TDS − GST held + GST released; below zero the vendor owes it', () => {
+    expect(positionOf({ ...zero, delivered: 9_450_000n, returns: 945_000n, fees: 10_000n, tds: 5_000n, gstHeld: 405_000n, gstReleased: 1_000n })).toMatchObject({ payoutPaise: 8_086_000, owesPaise: 0, status: 'NO_INVOICE', bank: 'OK' });
+    expect(positionOf({ ...zero, returns: 945_000n })).toMatchObject({ payoutPaise: 0, owesPaise: 945_000, status: 'OWES' });
+    expect(positionOf({ ...zero, delivered: 100n, bankChange: true })).toMatchObject({ status: 'READY', bank: 'CHANGE_PENDING' });
+    expect(positionOf({ ...zero, hasAccount: false })).toMatchObject({ status: 'CLEAR', bank: 'MISSING' });
   });
 });
 

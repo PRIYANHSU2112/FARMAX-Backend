@@ -13,6 +13,9 @@ export type ReversalRow = Prisma.VndReversalGetPayload<object>;
 export type StatementRow = Prisma.VndStatementGetPayload<object>;
 export type PayeeRow = Prisma.VndPayeeGetPayload<object>;
 export type TaxInvoiceRow = Prisma.VndTaxInvoiceGetPayload<object>;
+export type PaymentRow = Prisma.VndPaymentGetPayload<object>;
+export type PaymentReturnRow = Prisma.VndPaymentReturnGetPayload<object>;
+export type PayeeChangeRow = Prisma.VndPayeeChangeGetPayload<object>;
 /** Write shapes for the services (they never import the client). */
 export type PayableUpdate = Prisma.VndPayableUncheckedUpdateInput;
 export type JsonValue = Prisma.InputJsonValue;
@@ -30,7 +33,14 @@ const TABLES = {
   reversal: 'vendor_reversals',
   payee: 'vendor_payees',
   invoice: 'vendor_tax_invoices',
+  paymentReturn: 'vendor_payment_returns',
+  payeeChange: 'vendor_payee_changes',
 } as const;
+
+/** D-84: GST of the daily bills not paid yet (partial index `vendor_payables_gst_unpaid`). */
+const GST_UNPAID = Prisma.sql`"billId" IS NOT NULL AND "gstRunId" IS NULL AND "gstPaise" <> 0 AND "status" <> 'CLOSED'`;
+/** Its goods are paid already: with `gstReleasedAt` set (the invoice matched since) the next run pays it. */
+const GST_TO_PAY = Prisma.sql`${GST_UNPAID} AND "status" = 'SETTLED'`;
 
 const statusIn = (s: readonly string[] | undefined) =>
   s === undefined ? {} : { status: { in: [...s] } };
@@ -185,7 +195,10 @@ export class SettlementRepository {
   async insertRest(
     tx: Tx,
     p: PayableRow,
-    rest: Pick<PayableRow, 'qty' | 'grossPaise' | 'commissionPaise' | 'gstPaise' | 'amountPaise'>,
+    rest: Pick<
+      PayableRow,
+      'qty' | 'grossPaise' | 'commissionPaise' | 'gstPaise' | 'amountPaise' | 'tdsPaise'
+    >,
   ): Promise<void> {
     const own = { id: undefined, version: undefined, createdAt: undefined, updatedAt: undefined };
     await tx.vndPayable.create({
@@ -234,6 +247,7 @@ export class SettlementRepository {
         commissionPaise: true,
         gstPaise: true,
         amountPaise: true,
+        tdsPaise: true,
       },
     });
     const by = new Map(whole.map((w) => [w.titleEventId, w._sum]));
@@ -350,40 +364,70 @@ export class SettlementRepository {
     return tx.vndRun.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
   }
 
-  /** Vendors with money ready for a run: payables due by the cut-off (goods delivered, D-84) or approved deductions. */
+  /**
+   * Vendors with money ready for a run: payables due by the cut-off (goods delivered, D-84), GST of
+   * goods already paid whose invoice matched since, or approved deductions.
+   */
   async vendorsDue(cutoff: Date): Promise<string[]> {
     const rows = await this.db.$queryRaw<{ vendorId: string }[]>`
       SELECT "vendorId" FROM "vendor_payables" WHERE "status" = 'ACCRUED' AND "accruedAt" <= ${cutoff} AND "dueAt" <= ${cutoff}
+      UNION SELECT "vendorId" FROM "vendor_payables" WHERE ${GST_TO_PAY} AND "gstReleasedAt" <= ${cutoff}
       UNION SELECT "vendorId" FROM "vendor_deductions" WHERE "status" = 'APPROVED'`;
     return rows.map((r) => r.vendorId);
   }
 
-  /** Locks what a run would take: payables priced and due by the cut-off (never undelivered goods), approved deductions. */
+  /**
+   * Locks what a run would take: payables priced and due by the cut-off (never undelivered goods),
+   * released GST of goods paid earlier, approved deductions. `held` = the GST part waits.
+   */
   async lockDue(tx: Tx, vendorId: string, cutoff: Date) {
-    const payables = await tx.$queryRaw<{ id: string; amountPaise: bigint; gstPaise: bigint }[]>`
-      SELECT "id", "amountPaise", "gstPaise" FROM "vendor_payables"
+    const payables = await tx.$queryRaw<
+      {
+        id: string;
+        amountPaise: bigint;
+        gstPaise: bigint;
+        tdsPaise: bigint | null;
+        held: boolean;
+      }[]
+    >`
+      SELECT "id", "amountPaise", "gstPaise", "tdsPaise", ("billId" IS NOT NULL AND "gstReleasedAt" IS NULL) AS "held"
+      FROM "vendor_payables"
       WHERE "vendorId" = ${vendorId}::uuid AND "status" = 'ACCRUED' AND "accruedAt" <= ${cutoff} AND "dueAt" <= ${cutoff}
+      ORDER BY "id" FOR UPDATE`;
+    const gst = await tx.$queryRaw<{ id: string; gstPaise: bigint }[]>`
+      SELECT "id", "gstPaise" FROM "vendor_payables"
+      WHERE "vendorId" = ${vendorId}::uuid AND ${GST_TO_PAY} AND "gstReleasedAt" <= ${cutoff}
       ORDER BY "id" FOR UPDATE`;
     const deductions = await tx.$queryRaw<{ id: string; amountPaise: bigint }[]>`
       SELECT "id", "amountPaise" FROM "vendor_deductions"
       WHERE "vendorId" = ${vendorId}::uuid AND "status" = 'APPROVED' ORDER BY "id" FOR UPDATE`;
-    return { payables, deductions };
+    return { payables, gst, deductions };
   }
 
-  async claim(tx: Tx, runId: string, payableIds: string[], deductionIds: string[]): Promise<void> {
-    const now = new Date();
+  async claim(
+    tx: Tx,
+    runId: string,
+    due: Awaited<ReturnType<SettlementRepository['lockDue']>>,
+  ): Promise<void> {
+    const ids = (rows: readonly { id: string }[]) => rows.map((r) => r.id);
     await tx.vndPayable.updateMany({
-      where: { id: { in: payableIds }, status: 'ACCRUED' },
+      where: { id: { in: ids(due.payables) }, status: 'ACCRUED' },
       data: { status: 'IN_RUN', runId, version: { increment: 1 } },
     });
+    // The GST part: with its goods, or on its own once the invoice matched after they were paid.
+    await tx.vndPayable.updateMany({
+      where: { id: { in: [...ids(due.payables.filter((p) => !p.held)), ...ids(due.gst)] } },
+      data: { gstRunId: runId },
+    });
     await tx.vndDeduction.updateMany({
-      where: { id: { in: deductionIds }, status: 'APPROVED' },
-      data: { status: 'APPLIED', runId, appliedAt: now, version: { increment: 1 } },
+      where: { id: { in: ids(due.deductions) }, status: 'APPROVED' },
+      data: { status: 'APPLIED', runId, appliedAt: new Date(), version: { increment: 1 } },
     });
   }
 
-  /** A rejected run gives its payables and deductions back for the next run. */
+  /** A rejected run gives its payables, GST and deductions back for the next run. */
   async unclaim(tx: Tx, runId: string): Promise<void> {
+    await tx.vndPayable.updateMany({ where: { gstRunId: runId }, data: { gstRunId: null } });
     await tx.vndPayable.updateMany({
       where: { runId, status: 'IN_RUN' },
       data: { status: 'ACCRUED', runId: null, version: { increment: 1 } },
@@ -401,12 +445,83 @@ export class SettlementRepository {
     });
   }
 
+  /** The bank sent the money back: the run is to be paid again. */
+  async unsettle(tx: Tx, runId: string): Promise<void> {
+    await tx.vndPayable.updateMany({
+      where: { runId, status: 'SETTLED' },
+      data: { status: 'IN_RUN', version: { increment: 1 } },
+    });
+  }
+
+  /** What was bought from a vendor in the runs of a financial year so far, before GST (TDS limit). */
+  async purchased(tx: Tx, vendorId: string, from: Date, to: Date): Promise<bigint> {
+    const r = await tx.vndRun.aggregate({
+      where: { vendorId, runDate: { gte: from, lte: to }, status: { not: 'REJECTED' } },
+      _sum: { grossPaise: true },
+    });
+    return r._sum.grossPaise ?? 0n;
+  }
+
+  /**
+   * The same from the purchases themselves (TDS taken when the goods leave).
+   * shortcut: sums the vendor's year on every sale; keep a yearly total per vendor past ~100k payables.
+   */
+  async accruedValue(tx: Tx, vendorId: string, from: Date): Promise<bigint> {
+    await advisoryXactLock(tx, `vendor-tds:${vendorId}`);
+    const [r] = await tx.$queryRaw<{ paise: bigint }[]>`
+      SELECT COALESCE(sum("grossPaise" - "commissionPaise"), 0)::bigint AS "paise"
+      FROM "vendor_payables" WHERE "vendorId" = ${vendorId}::uuid AND "accruedAt" >= ${from}`;
+    return r?.paise ?? 0n;
+  }
+
   insertPayment(tx: Tx, data: Prisma.VndPaymentUncheckedCreateInput) {
     return tx.vndPayment.create({ data });
   }
 
-  paymentOf(runId: string) {
-    return this.db.vndPayment.findUnique({ where: { runId } });
+  payment(id: string) {
+    return this.db.vndPayment.findUnique({ where: { id } });
+  }
+
+  /** The payments of a run, first one first; a second one follows a payment the bank returned. */
+  payments(runId: string, tx?: Tx) {
+    return (tx ?? this.db).vndPayment.findMany({ where: { runId }, orderBy: { attempt: 'asc' } });
+  }
+
+  // ── D-84 returned payments ──
+
+  returns(f: { status?: string[]; vendorId?: string; runId?: string }, p: Page) {
+    return this.db.vndPaymentReturn.findMany({
+      where: {
+        ...statusIn(f.status),
+        ...(f.vendorId === undefined ? {} : { vendorId: f.vendorId }),
+        ...(f.runId === undefined ? {} : { runId: f.runId }),
+      },
+      orderBy: { id: 'desc' },
+      ...cursorArgs(p),
+    });
+  }
+
+  paymentReturn(id: string, tx?: Tx) {
+    return (tx ?? this.db).vndPaymentReturn.findUnique({ where: { id } });
+  }
+
+  returnsOf(runIds: readonly string[], status: string, tx?: Tx) {
+    if (runIds.length === 0) return Promise.resolve([]);
+    return (tx ?? this.db).vndPaymentReturn.findMany({
+      where: { runId: { in: [...runIds] }, status },
+      orderBy: { returnedAt: 'asc' },
+    });
+  }
+
+  createReturn(tx: Tx, data: Prisma.VndPaymentReturnUncheckedCreateInput) {
+    return tx.vndPaymentReturn.create({ data });
+  }
+
+  updateReturn(tx: Tx, id: string, data: Prisma.VndPaymentReturnUncheckedUpdateInput) {
+    return tx.vndPaymentReturn.update({
+      where: { id },
+      data: { ...data, version: { increment: 1 } },
+    });
   }
 
   // ── reversals ──
@@ -468,14 +583,16 @@ export class SettlementRepository {
     return tx.vndStatement.create({ data });
   }
 
-  /** What a statement lists: priced payables, applied deductions and payments of the IST days. */
+  /** What a statement lists: priced payables, applied deductions, payments (and returned ones) and TDS of the IST days. */
   async ledger(vendorId: string, from: Date, to: Date) {
-    const [payables, deductions, payments] = await Promise.all([
+    const [payables, deductions, payments, returns, tds] = await Promise.all([
       this.db.vndPayable.findMany({
         where: {
           vendorId,
           accruedAt: { gte: from, lt: to },
           status: { in: ['ACCRUED', 'ON_HOLD', 'IN_RUN', 'SETTLED', 'CLOSED'] },
+          // KEPT changes nothing for the vendor.
+          kind: { not: 'KEPT' },
         },
         orderBy: { accruedAt: 'asc' },
         take: 5_000,
@@ -490,8 +607,18 @@ export class SettlementRepository {
         orderBy: { paidAt: 'asc' },
         take: 1_000,
       }),
+      this.db.vndPaymentReturn.findMany({
+        where: { vendorId, status: 'APPROVED', returnedAt: { gte: from, lt: to } },
+        orderBy: { returnedAt: 'asc' },
+        take: 1_000,
+      }),
+      this.db.$queryRaw<{ runId: string; runNo: string; at: Date; amountPaise: bigint }[]>`
+        SELECT r."id" AS "runId", r."runNo", p."paidAt" AS "at", r."tdsPaise" AS "amountPaise"
+        FROM "vendor_payments" p JOIN "vendor_runs" r ON r."id" = p."runId"
+        WHERE p."vendorId" = ${vendorId}::uuid AND p."attempt" = 1 AND p."paidAt" >= ${from} AND p."paidAt" < ${to}
+          AND r."tdsPaise" > 0 ORDER BY p."paidAt" LIMIT 1000`,
     ]);
-    return { payables, deductions, payments };
+    return { payables, deductions, payments, returns, tds };
   }
 
   // ── payees ──
@@ -512,16 +639,40 @@ export class SettlementRepository {
     });
   }
 
-  /** A run awaiting approval or payment (payee changes wait for it). */
-  async runInFlight(tx: Tx, vendorId: string): Promise<boolean> {
-    const r = await tx.vndRun.findFirst({
+  // ── D-84 payout account changes ──
+
+  payeeChanges(f: { status?: string[]; vendorId?: string }, p: Page) {
+    return this.db.vndPayeeChange.findMany({
       where: {
-        vendorId,
-        status: { in: ['PENDING_APPROVAL', 'PENDING_DUAL', 'APPROVED', 'ON_HOLD'] },
+        ...statusIn(f.status),
+        ...(f.vendorId === undefined ? {} : { vendorId: f.vendorId }),
       },
-      select: { id: true },
+      orderBy: { id: 'desc' },
+      ...cursorArgs(p),
     });
-    return r !== null;
+  }
+
+  payeeChange(id: string, tx?: Tx) {
+    return (tx ?? this.db).vndPayeeChange.findUnique({ where: { id } });
+  }
+
+  /** The newest change of a vendor in this status (at most one is PENDING). */
+  lastPayeeChange(vendorId: string, status: 'PENDING' | 'APPROVED', tx?: Tx) {
+    return (tx ?? this.db).vndPayeeChange.findFirst({
+      where: { vendorId, status },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  createPayeeChange(tx: Tx, data: Prisma.VndPayeeChangeUncheckedCreateInput) {
+    return tx.vndPayeeChange.create({ data });
+  }
+
+  updatePayeeChange(tx: Tx, id: string, data: Prisma.VndPayeeChangeUncheckedUpdateInput) {
+    return tx.vndPayeeChange.update({
+      where: { id },
+      data: { ...data, version: { increment: 1 } },
+    });
   }
 
   // ── KPIs ──
@@ -546,6 +697,9 @@ export class SettlementRepository {
         paidToday: bigint;
         reversalsPending: number;
         deductionsPending: number;
+        gstHeld: bigint;
+        returnsPending: number;
+        bankChangesPending: number;
       }[]
     >`
       SELECT
@@ -558,7 +712,11 @@ export class SettlementRepository {
         (SELECT count(*) FROM "vendor_runs" WHERE "status" = 'PENDING_APPROVAL')::int AS "awaitingApproval",
         (SELECT count(*) FROM "vendor_runs" WHERE "status" = 'PENDING_DUAL')::int AS "awaitingDual",
         (SELECT count(*) FROM "vendor_runs" WHERE "status" = 'APPROVED')::int AS "approvedUnpaid",
-        (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payments" WHERE "paidAt" >= ${since})::bigint AS "paidToday",
+        ((SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payments" WHERE "paidAt" >= ${since})
+          - (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payment_returns" WHERE "status" = 'APPROVED' AND "returnedAt" >= ${since}))::bigint AS "paidToday",
+        (SELECT COALESCE(sum("gstPaise"), 0) FROM "vendor_payables" WHERE ${GST_UNPAID} AND "status" IN ('IN_RUN', 'SETTLED'))::bigint AS "gstHeld",
+        (SELECT count(*) FROM "vendor_payment_returns" WHERE "status" = 'PENDING')::int AS "returnsPending",
+        (SELECT count(*) FROM "vendor_payee_changes" WHERE "status" = 'PENDING')::int AS "bankChangesPending",
         (SELECT count(*) FROM "vendor_reversals" WHERE "status" = 'PENDING_APPROVAL')::int AS "reversalsPending",
         (SELECT count(*) FROM "vendor_deductions" WHERE "status" = 'PENDING_APPROVAL')::int AS "deductionsPending"`;
     if (money === undefined) throw new Error('settlement KPI query returned no row');
@@ -594,11 +752,15 @@ export class SettlementRepository {
     return { count: r._count._all, amountPaise: r._sum.amountPaise ?? 0n };
   }
 
-  /** LOSS payables (FarmX-borne loss of SOR / JIT) per warehouse, for D-76 K5 (internal read). */
+  /**
+   * What the loss of vendor-owned goods cost FarmX per warehouse, for D-76 K5 (internal read): LOSS
+   * payables, and the units of a sale it (or the carrier) lost while the vendor kept the money.
+   */
   async lossTotals(from: Date, to: Date) {
     return this.db.$queryRaw<{ warehouseId: string | null; amountPaise: bigint; qty: number }[]>`
-      SELECT "warehouseId", COALESCE(sum("amountPaise"), 0)::bigint AS "amountPaise", COALESCE(sum("qty"), 0)::int AS "qty"
-      FROM "vendor_payables" WHERE "kind" = 'LOSS' AND "occurredAt" >= ${from} AND "occurredAt" < ${to}
+      SELECT "warehouseId", COALESCE(sum("grossPaise" - "commissionPaise" + "gstPaise"), 0)::bigint AS "amountPaise", COALESCE(sum("qty"), 0)::int AS "qty"
+      FROM "vendor_payables" WHERE "kind" IN ('LOSS', 'KEPT') AND "borneBy" IS DISTINCT FROM 'BUYER'
+        AND "occurredAt" >= ${from} AND "occurredAt" < ${to}
       GROUP BY 1`;
   }
 
@@ -623,10 +785,13 @@ export class SettlementRepository {
         inTransit: bigint;
         reversals: bigint;
         deductions: bigint;
+        gstHeld: bigint;
       }[]
     >`
       SELECT
-        (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payments" WHERE "vendorId" = ${vendorId}::uuid AND "paidAt" >= ${monthStart})::bigint AS "settled",
+        ((SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payments" WHERE "vendorId" = ${vendorId}::uuid AND "paidAt" >= ${monthStart})
+          - (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payment_returns" WHERE "vendorId" = ${vendorId}::uuid AND "status" = 'APPROVED' AND "returnedAt" >= ${monthStart}))::bigint AS "settled",
+        (SELECT COALESCE(sum("gstPaise"), 0) FROM "vendor_payables" WHERE "vendorId" = ${vendorId}::uuid AND ${GST_UNPAID} AND "gstReleasedAt" IS NULL)::bigint AS "gstHeld",
         (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payables" WHERE "vendorId" = ${vendorId}::uuid AND "status" IN ('ACCRUED', 'ON_HOLD'))::bigint AS "unclaimed",
         (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payables" WHERE "vendorId" = ${vendorId}::uuid AND "status" IN ('ACCRUED', 'ON_HOLD') AND "dueAt" IS NULL)::bigint AS "notDue",
         (SELECT COALESCE(sum("netPaise"), 0) FROM "vendor_runs" WHERE "vendorId" = ${vendorId}::uuid AND "status" IN ('DRAFT', 'PENDING_APPROVAL', 'PENDING_DUAL', 'ON_HOLD'))::bigint AS "scheduled",
@@ -642,6 +807,7 @@ export class SettlementRepository {
         inTransit: 0n,
         reversals: 0n,
         deductions: 0n,
+        gstHeld: 0n,
       }
     );
   }
@@ -671,6 +837,7 @@ export class SettlementRepository {
     if (runIds.length === 0) return Promise.resolve([]);
     return this.db.vndPayment.findMany({
       where: { runId: { in: [...runIds] } },
+      orderBy: { attempt: 'asc' },
       select: { runId: true, utr: true, paidAt: true },
     });
   }
@@ -691,6 +858,10 @@ export class SettlementRepository {
           deductions: bigint;
           paidBefore: bigint;
           payouts: bigint;
+          tdsBefore: bigint;
+          tds: bigint;
+          returnedBefore: bigint;
+          returned: bigint;
         }[]
       >`
         SELECT
@@ -703,10 +874,16 @@ export class SettlementRepository {
           (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_deductions" WHERE "vendorId" = ${vendorId}::uuid AND "status" = 'APPLIED' AND "appliedAt" < ${start})::bigint AS "dedBefore",
           (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_deductions" WHERE "vendorId" = ${vendorId}::uuid AND "status" = 'APPLIED' AND "appliedAt" >= ${start} AND "appliedAt" < ${end})::bigint AS "deductions",
           (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payments" WHERE "vendorId" = ${vendorId}::uuid AND "paidAt" < ${start})::bigint AS "paidBefore",
-          (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payments" WHERE "vendorId" = ${vendorId}::uuid AND "paidAt" >= ${start} AND "paidAt" < ${end})::bigint AS "payouts"`,
+          (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payments" WHERE "vendorId" = ${vendorId}::uuid AND "paidAt" >= ${start} AND "paidAt" < ${end})::bigint AS "payouts",
+          (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payment_returns" WHERE "vendorId" = ${vendorId}::uuid AND "status" = 'APPROVED' AND "returnedAt" < ${start})::bigint AS "returnedBefore",
+          (SELECT COALESCE(sum("amountPaise"), 0) FROM "vendor_payment_returns" WHERE "vendorId" = ${vendorId}::uuid AND "status" = 'APPROVED' AND "returnedAt" >= ${start} AND "returnedAt" < ${end})::bigint AS "returned",
+          (SELECT COALESCE(sum(r."tdsPaise"), 0) FROM "vendor_payments" p JOIN "vendor_runs" r ON r."id" = p."runId"
+             WHERE p."vendorId" = ${vendorId}::uuid AND p."attempt" = 1 AND p."paidAt" < ${start})::bigint AS "tdsBefore",
+          (SELECT COALESCE(sum(r."tdsPaise"), 0) FROM "vendor_payments" p JOIN "vendor_runs" r ON r."id" = p."runId"
+             WHERE p."vendorId" = ${vendorId}::uuid AND p."attempt" = 1 AND p."paidAt" >= ${start} AND p."paidAt" < ${end})::bigint AS "tds"`,
       this.db.$queryRaw<{ product: string | null; sales: bigint }[]>`
         SELECT "basisSnapshot"->'facts'->>'productName' AS "product", sum("amountPaise")::bigint AS "sales"
-        FROM "vendor_payables" WHERE "vendorId" = ${vendorId}::uuid AND "kind" <> 'REVERSAL'
+        FROM "vendor_payables" WHERE "vendorId" = ${vendorId}::uuid AND "kind" NOT IN ('REVERSAL', 'KEPT')
           AND "status" IN ('ACCRUED', 'ON_HOLD', 'IN_RUN', 'SETTLED', 'CLOSED') AND "accruedAt" >= ${start} AND "accruedAt" < ${end}
         GROUP BY 1 ORDER BY 2 DESC LIMIT 20`,
     ]);
@@ -783,63 +960,5 @@ export class SettlementRepository {
 
   updateInvoice(tx: Tx, id: string, data: Prisma.VndTaxInvoiceUncheckedUpdateInput) {
     return tx.vndTaxInvoice.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
-  }
-
-  /** Sold units and amount of one vendor's sales in [from, to) (sale time); unpriced sales counted apart. */
-  async soldIn(tx: Tx, vendorId: string, from: Date, to: Date) {
-    const [r] = await tx.$queryRaw<{ units: number; paise: bigint; unpriced: number }[]>`
-      SELECT
-        COALESCE(sum(CASE WHEN "kind" = 'REVERSAL' THEN -"qty" ELSE "qty" END) FILTER (WHERE NOT "unpriced"), 0)::int AS "units",
-        COALESCE(sum("amountPaise") FILTER (WHERE NOT "unpriced"), 0)::bigint AS "paise",
-        count(*) FILTER (WHERE "unpriced")::int AS "unpriced"
-      FROM (SELECT *, ("status" = 'PENDING_PRICING' OR ("status" = 'ON_HOLD' AND "prevStatus" = 'PENDING_PRICING')) AS "unpriced"
-            FROM "vendor_payables" WHERE "vendorId" = ${vendorId}::uuid AND "occurredAt" >= ${from} AND "occurredAt" < ${to}) p`;
-    return r ?? { units: 0, paise: 0n, unpriced: 0 };
-  }
-
-  /** Locks the runs that hold this vendor's sales of [from, to) (id order, like run generation). */
-  lockRunsOfSales(tx: Tx, vendorId: string, from: Date, to: Date) {
-    return tx.$queryRaw<{ id: string; status: string }[]>`
-      SELECT "id", "status" FROM "vendor_runs" WHERE "id" IN (
-        SELECT DISTINCT "runId" FROM "vendor_payables"
-        WHERE "vendorId" = ${vendorId}::uuid AND "occurredAt" >= ${from} AND "occurredAt" < ${to} AND "runId" IS NOT NULL)
-      ORDER BY "id" FOR UPDATE`;
-  }
-
-  /** Unpaid runs → ON_HOLD with this note (the previous status kept for the release). */
-  holdRuns(tx: Tx, runIds: readonly string[], note: string) {
-    return tx.$executeRaw`
-      UPDATE "vendor_runs" SET "prevStatus" = "status", "status" = 'ON_HOLD', "holdReason" = ${note}, "version" = "version" + 1, "updatedAt" = now()
-      WHERE "id" = ANY(${[...runIds]}::uuid[]) AND "status" IN ('DRAFT', 'PENDING_APPROVAL', 'PENDING_DUAL', 'APPROVED')`;
-  }
-
-  /** This vendor's sales of [from, to) not in a run yet → ON_HOLD, so a later run cannot pay them. */
-  holdUnclaimed(tx: Tx, vendorId: string, from: Date, to: Date, note: string) {
-    return tx.$executeRaw`
-      UPDATE "vendor_payables" SET "prevStatus" = "status", "status" = 'ON_HOLD', "holdReason" = ${note}, "version" = "version" + 1, "updatedAt" = now()
-      WHERE "vendorId" = ${vendorId}::uuid AND "occurredAt" >= ${from} AND "occurredAt" < ${to} AND "status" = 'ACCRUED'`;
-  }
-
-  /** Releases what one invoice held (only rows still held with its exact note). */
-  async releaseHeld(tx: Tx, vendorId: string, runIds: readonly string[], note: string) {
-    const runs = await tx.$executeRaw`
-      UPDATE "vendor_runs" SET "status" = COALESCE("prevStatus", 'PENDING_APPROVAL'), "prevStatus" = NULL, "holdReason" = NULL, "version" = "version" + 1, "updatedAt" = now()
-      WHERE "id" = ANY(${[...runIds]}::uuid[]) AND "status" = 'ON_HOLD' AND "holdReason" = ${note}`;
-    const payables = await tx.$executeRaw`
-      UPDATE "vendor_payables" SET "status" = COALESCE("prevStatus", 'ACCRUED'), "prevStatus" = NULL, "holdReason" = NULL, "version" = "version" + 1, "updatedAt" = now()
-      WHERE "vendorId" = ${vendorId}::uuid AND "status" = 'ON_HOLD' AND "holdReason" = ${note}`;
-    return { runs, payables };
-  }
-
-  runNos(ids: readonly string[]) {
-    if (ids.length === 0) return Promise.resolve([]);
-    return this.db.vndRun.findMany({
-      where: { id: { in: [...ids] } },
-      select: { id: true, runNo: true },
-    });
-  }
-
-  async heldRunCount(tx: Tx, vendorId: string): Promise<number> {
-    return tx.vndRun.count({ where: { vendorId, status: 'ON_HOLD' } });
   }
 }

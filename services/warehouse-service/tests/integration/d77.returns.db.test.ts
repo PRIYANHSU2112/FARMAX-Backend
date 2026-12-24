@@ -453,6 +453,12 @@ describe.skipIf(DB_URL === undefined)('D-77 W17 returns (warehouse side)', () =>
     );
     expect(scoped.statusCode).toBe(403);
     expect(errorOf(scoped).details?.reason).toBe('SUPER_ADMIN_ONLY');
+    // D-84: not eligible = the customer's own fault, the sale stands; the vendor cannot get it back.
+    const toVendor = await post(id, 'disposition', {
+      expectedVersion: r.version,
+      units: [{ unitId: broken.id, action: 'RTV', note: 'Torn bag back to the vendor' }],
+    });
+    expect(errorOf(toVendor).details?.reason).toBe('NOT_ELIGIBLE_TO_VENDOR');
 
     const mid = await summary();
     r = data<Ret>(
@@ -460,7 +466,7 @@ describe.skipIf(DB_URL === undefined)('D-77 W17 returns (warehouse side)', () =>
         expectedVersion: r.version,
         units: [
           { unitId: good.id, action: 'RESTOCK', note: 'Sealed, logger fine' },
-          { unitId: broken.id, action: 'RTV', note: 'Torn bag back to the vendor' },
+          { unitId: broken.id, action: 'HOLD', note: 'Torn bag, to be destroyed' },
         ],
       }),
     );

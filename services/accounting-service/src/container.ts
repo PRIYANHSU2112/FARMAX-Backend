@@ -9,6 +9,7 @@ import { type AwilixContainer, asFunction, asValue, createContainer } from 'awil
 import { AccessClient, buildTokenVerifier } from './adapters/auth.js';
 import { EventsRuntime } from './adapters/events.js';
 import { JobsRuntime } from './adapters/jobs.js';
+import { MediaFiles } from './adapters/media.js';
 import { createAccountingTransactionRunner } from './adapters/transaction.js';
 import { Upstreams } from './adapters/upstreams.js';
 import type { AccountingConfig } from './config/index.js';
@@ -26,6 +27,8 @@ declare module '@fastify/awilix' {
     tokenVerifier: TokenVerifier;
     /** Internal reads of the services that own the money records. */
     upstreams: Upstreams;
+    /** Scans of bills and proofs of payments (media-service). */
+    mediaFiles: MediaFiles;
     /** Event consumer (server.ts starts it when EVENTS_ENABLED). */
     eventsRuntime: EventsRuntime;
     /** BullMQ jobs (server.ts starts it when JOBS_ENABLED). */
@@ -72,6 +75,9 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     ).singleton(),
     upstreams: asFunction(
       (cradle: Cradle) => new Upstreams({ config: cradle.config, logger: cradle.logger }),
+    ).singleton(),
+    mediaFiles: asFunction(
+      (cradle: Cradle) => new MediaFiles({ config: cradle.config, logger: cradle.logger }),
     ).singleton(),
     jobsRuntime: asFunction((cradle: Cradle) => new JobsRuntime(cradle))
       .singleton()

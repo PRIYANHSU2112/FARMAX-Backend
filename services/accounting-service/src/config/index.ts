@@ -21,6 +21,12 @@ export interface AccountingConfig extends BaseConfig {
   VENDOR_SERVICE_URL: string;
   WAREHOUSE_SERVICE_URL: string;
   PRODUCT_SERVICE_URL: string;
+  WALLET_SERVICE_URL: string;
+  VET_SERVICE_URL: string;
+  LOGISTICS_SERVICE_URL: string;
+  ADS_SERVICE_URL: string;
+  /** Scans of bills and proofs of payments. */
+  MEDIA_SERVICE_URL: string;
   /** redis-queue: BullMQ (hourly reads, retries, month end). */
   REDIS_QUEUE_URL: string;
   RABBITMQ_URL: string;
@@ -29,6 +35,9 @@ export interface AccountingConfig extends BaseConfig {
   JOBS_ENABLED: boolean;
   /** Our GSTIN for a warehouse that has none of its own (same value as order-service). */
   SELLER_GSTIN?: string;
+  /** Printed on the documents this service issues (same values as order-service). */
+  SELLER_LEGAL_NAME?: string;
+  SELLER_ADDRESS?: string;
 }
 
 const serviceUrl = (port: number) =>
@@ -62,6 +71,11 @@ const schema = Joi.object<AccountingConfig>({
   VENDOR_SERVICE_URL: serviceUrl(3020),
   WAREHOUSE_SERVICE_URL: serviceUrl(3014),
   PRODUCT_SERVICE_URL: serviceUrl(3005),
+  WALLET_SERVICE_URL: serviceUrl(3012),
+  VET_SERVICE_URL: serviceUrl(3016),
+  LOGISTICS_SERVICE_URL: serviceUrl(3018),
+  ADS_SERVICE_URL: serviceUrl(3019),
+  MEDIA_SERVICE_URL: serviceUrl(3002),
   REDIS_QUEUE_URL: Joi.string()
     .uri({ scheme: ['redis', 'rediss'] })
     .default('redis://localhost:6380'),
@@ -71,6 +85,8 @@ const schema = Joi.object<AccountingConfig>({
   EVENTS_ENABLED: Joi.boolean().truthy('1').falsy('0').default(offInTests),
   JOBS_ENABLED: Joi.boolean().truthy('1').falsy('0').default(offInTests),
   SELLER_GSTIN: Joi.string().length(15).empty(''),
+  SELLER_LEGAL_NAME: Joi.string().max(120).empty(''),
+  SELLER_ADDRESS: Joi.string().max(300).empty(''),
 });
 
 /** The root `.env` sets a generic PORT for the gateway; this service reads ACCOUNTING_SERVICE_PORT. */

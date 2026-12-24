@@ -94,6 +94,12 @@ export const rateCardConfigSchema = Joi.object<RateCardConfig>({
     minRupees: Joi.number().integer().min(0).max(10_000_000).required(),
     percent: Joi.number().min(0).max(50).precision(2).strict().required(),
   }).required(),
+  gstOnTopUp: Joi.boolean()
+    .strict()
+    .default(false)
+    .description(
+      'GST at the wallet top-up, with a receipt voucher; a booking paid from that money is not taxed again. Only on the word of the CA',
+    ),
   launchPartnerPercent: Joi.number().min(0).max(90).precision(2).strict().required(),
   workingHours: Joi.object({
     timezone: Joi.string().valid('Asia/Kolkata').required(),

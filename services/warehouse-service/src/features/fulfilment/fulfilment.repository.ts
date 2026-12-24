@@ -289,7 +289,8 @@ export class FulfilmentRepository {
     return withPrismaErrors(() =>
       (tx ?? this.db).wmsLotAllocation.findMany({
         where: { shipmentId },
-        orderBy: [{ lineNo: 'asc' }, { createdAt: 'asc' }],
+        // Same order as the title events: it decides which vendor's units count as delivered.
+        orderBy: [{ lineNo: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
       }),
     );
   }
@@ -706,6 +707,14 @@ export class FulfilmentRepository {
     return tx.wmsException.findFirst({
       where: { dedupeKey, status: { in: ['OPEN', 'IN_REVIEW', 'PENDING_APPROVAL'] } },
     });
+  }
+
+  /** Failed deliveries of a shipment still waiting for a decision (locked). */
+  openDeliveryIssues(tx: Tx, shipmentId: string): Promise<{ id: string }[]> {
+    return tx.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "warehouse_exceptions"
+      WHERE "shipmentId" = ${shipmentId}::uuid AND "type" = 'DELIVERY' AND "status" IN ('OPEN', 'IN_REVIEW')
+      ORDER BY "id" FOR UPDATE`;
   }
 
   createException(tx: Tx, data: Prisma.WmsExceptionUncheckedCreateInput): Promise<ExceptionRow> {

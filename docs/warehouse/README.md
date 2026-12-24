@@ -1242,15 +1242,15 @@ moves; `expectedVersion` on editable rows; reasons 5–500 characters; keyset li
 in the new **vendor-service** (`docs/vendor/README.md`). Screen → API map: the plan table in D-77 and
 the Swagger tags at `/api-docs`.
 
-| Area                    | Feature (warehouse-service unless named)                           | Main flow                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ----------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| W15 Exceptions          | `fulfilment` exception flow                                        | raise (types + links + vendor) → assign → investigation → PENDING_APPROVAL → approve (`inventory.exception_approve`, ≠ raiser / investigator) or return; cancel with reason. SLA in **working minutes** on the warehouse calendar (fallback Mon–Sat 09:30–18:30 IST); escalation rides the 5-min `alerts-sweep` → `warehouse.exception_escalated.v1`. Rules `/fulfilment/exception-rules`, analysis + CSV.                                                                                                                                                                                                                                |
-| W12 Transfers, W21.08   | `transfers`                                                        | request → approve (RESTOCK tier) → dispatch = PICKING (stock leaves AVAILABLE) → scan out → scan-out (READY) → DC / STI + e-way no. → trip depart (READY + issued doc) → scan in → receive (QC_HOLD + CN) → claim (TCL, GLOBAL approval; transit loss → WRITTEN_OFF / DAMAGED, FarmX-borne) → complete. Lanes; replenishment engine job 02:45 IST. Same GSTIN → challan, different → stock-transfer invoice (CA sign-off on value), missing → 409 `GSTIN_MISSING`.                                                                                                                                                                        |
-| W14 Quarantine          | `quarantine` + quality-service recalls                             | hold (QH) → investigation (QI, shared with cold chain) → decide → disposition RELEASE (Super Admin `inventory.quarantine_release`) / RTV (auto debit note) / DISPOSAL (write-off WO: QA → Finance → certificate → POSTED). Who pays comes from the reason (expiry / ageing / vendor-caused → vendor charge; damage / loss in custody → FarmX, SOR/JIT gets a LOSS title event). Expiry buckets 0-30 / 31-60 / 61-90 / expired. Recall REC- quarantines at once; Super Admin approve = RECALL + notices (resend 10-min cooldown, customer ack).                                                                                            |
-| W10 Cold chain          | `coldchain`                                                        | IoT ingest `POST /v1/iot/coldchain/readings` (gateway key `kid.secret`, ≤ 500 readings, replay-safe rollup, MKT) + manual readings; excursions EXC- (one OPEN per device) with delayed L1 / L2 / HOLD jobs + 15-min `cold-sweep`; HOLD opens W14 holds. Devices, gateway keys (secret shown once), alarm / stability policies (maker ≠ activator), qualifications, calibrations, calendar, register CSV, packing spec, asset KPIs, coolant conditioning. Admin room page = `ColdRoomPage`.                                                                                                                                                |
-| W17 Returns             | order-service `returns` + warehouse `returns`                      | RET- request (qty ≤ delivered − returned) → approve (biologicals: `returns.biological_approve` + integrity note) → `order.return_approved.v1` → warehouse expect → pickup → receive (RETURNED + RT CN) → grade → disposition (RESTOCK; biological restock = Super Admin; HOLD / RTV / DISPOSAL via W14) → `warehouse.return_updated.v1` snapshot → settle → credit-note request CNR (approve issues the credit note + refund in one transaction). RTO is created inside return-to-warehouse.                                                                                                                                              |
-| W20 Compliance, W16     | `compliance` + order-service `invoices.einvoice` + quality summary | licence / Rx rule **versions** (maker → checker `compliance.rule_approve`, effective-dated), buyer licence register, e-way register (Part-B, extend, history), compliance queue ORD / EWB / TRF / RTV + review marks; an open COMPLIANCE exception blocks the document (409 `COMPLIANCE_FLAG`). E-invoice provider `off` (prod) / `mock`.                                                                                                                                                                                                                                                                                                 |
-| W19.01–.03, .06, W21.09 | `consignment` + `valuation`                                        | ownership rules OWR- (maker `vendors.manage` → checker `vendors.approve`, never retroactive, trigger default FULFILMENT); title events TRANSFER / REVERSAL / LOSS → `warehouse.title_transferred.v1` / `title_reversed.v1` → vendor-service payables; SOR ageing job 03:15 IST (DUE flag → `warehouse.sor_return_due.v1`, window → SOR_AGEING hold + RTV draft once, storage charge only when `SOR_STORAGE_PAISE_PER_UNIT_DAY` > 0); valuation monthly WAC + FIFO snapshot (1st), review → lock by another finance user; `valuationService.unitCosts` (latest WAC, else last PO price) values write-offs, RTV, transfer documents and K5. |
+| Area                    | Feature (warehouse-service unless named)                           | Main flow                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| W15 Exceptions          | `fulfilment` exception flow                                        | raise (types + links + vendor) → assign → investigation → PENDING_APPROVAL → approve (`inventory.exception_approve`, ≠ raiser / investigator) or return; cancel with reason. SLA in **working minutes** on the warehouse calendar (fallback Mon–Sat 09:30–18:30 IST); escalation rides the 5-min `alerts-sweep` → `warehouse.exception_escalated.v1`. Rules `/fulfilment/exception-rules`, analysis + CSV.                                                                                                                                                                                                                                                                                                              |
+| W12 Transfers, W21.08   | `transfers`                                                        | request → approve (RESTOCK tier) → dispatch = PICKING (stock leaves AVAILABLE) → scan out → scan-out (READY) → DC / STI + e-way no. → trip depart (READY + issued doc) → scan in → receive (QC_HOLD + CN) → claim (TCL, GLOBAL approval; transit loss → WRITTEN_OFF / DAMAGED; FarmX bears it, or the carrier when it is liable) → complete. Lanes; replenishment engine job 02:45 IST. Same GSTIN → challan, different → stock-transfer invoice (CA sign-off on value), missing → 409 `GSTIN_MISSING`.                                                                                                                                                                                                                 |
+| W14 Quarantine          | `quarantine` + quality-service recalls                             | hold (QH) → investigation (QI, shared with cold chain) → decide → disposition RELEASE (Super Admin `inventory.quarantine_release`) / RTV (vendor-owned goods on a delivery challan, FarmX-owned goods with a debit note; D-84) / DISPOSAL (write-off WO: QA → Finance → certificate → POSTED). Who pays comes from the reason: expiry, ageing and vendor-caused are the vendor's own loss (nothing is paid, nothing is charged); damage / loss in custody → FarmX, SOR/JIT gets a LOSS title event. Expiry buckets 0-30 / 31-60 / 61-90 / expired. Recall REC- quarantines at once; Super Admin approve = RECALL + notices (resend 10-min cooldown, customer ack).                                                      |
+| W10 Cold chain          | `coldchain`                                                        | IoT ingest `POST /v1/iot/coldchain/readings` (gateway key `kid.secret`, ≤ 500 readings, replay-safe rollup, MKT) + manual readings; excursions EXC- (one OPEN per device) with delayed L1 / L2 / HOLD jobs + 15-min `cold-sweep`; HOLD opens W14 holds. Devices, gateway keys (secret shown once), alarm / stability policies (maker ≠ activator), qualifications, calibrations, calendar, register CSV, packing spec, asset KPIs, coolant conditioning. Admin room page = `ColdRoomPage`.                                                                                                                                                                                                                              |
+| W17 Returns             | order-service `returns` + warehouse `returns`                      | RET- request (qty ≤ delivered − returned) → approve (biologicals: `returns.biological_approve` + integrity note) → `order.return_approved.v1` → warehouse expect → pickup → receive (RETURNED + RT CN) → grade → disposition (RESTOCK; biological restock = Super Admin; HOLD / RTV / DISPOSAL via W14) and who bears it (D-84 below) → `warehouse.return_updated.v1` snapshot → settle → credit-note request CNR (approve issues the credit note + refund in one transaction). RTO is created inside return-to-warehouse.                                                                                                                                                                                              |
+| W20 Compliance, W16     | `compliance` + order-service `invoices.einvoice` + quality summary | licence / Rx rule **versions** (maker → checker `compliance.rule_approve`, effective-dated), buyer licence register, e-way register (Part-B, extend, history), compliance queue ORD / EWB / TRF / RTV + review marks; an open COMPLIANCE exception blocks the document (409 `COMPLIANCE_FLAG`). E-invoice provider `off` (prod) / `mock`.                                                                                                                                                                                                                                                                                                                                                                               |
+| W19.01–.03, .06, W21.09 | `consignment` + `valuation`                                        | ownership rules OWR- (maker `vendors.manage` → checker `vendors.approve`, never retroactive, trigger default FULFILMENT, at most 180 days); title events TRANSFER / REVERSAL / LOSS / KEPT → `warehouse.title_transferred.v1` / `title_reversed.v1` → vendor-service payables; SOR ageing job 03:15 IST, counted from the vendor's challan (day 150 DUE flag → `warehouse.sor_return_due.v1`, day 170 → SOR_AGEING hold + RTV draft, storage charge after day 195 only when `SOR_STORAGE_PAISE_PER_UNIT_DAY` > 0); valuation monthly WAC + FIFO snapshot (1st), review → lock by another finance user; `valuationService.unitCosts` (latest WAC, else last PO price) values write-offs, RTV, transfer documents and K5. |
 
 **K5 (#50):** FARMX-owned write-offs at `unitCosts` + SOR/JIT loss at the vendor LOSS payable (vendor-service
 `/internal/settlements/loss-totals`, new tile `sorLossValue`; vendor-service down → that tile is unavailable).
@@ -1332,3 +1332,112 @@ adjustment evidence, handover, team, firm, supplier invoices; auth `510091_auth_
 Attendance (`shifts[].present`), quality `openIncidents` / `byCategory`, returns refund credit, carrier rates / rating,
 driver licence / vehicle papers (logistics-service), vendor delivery of ASN reminders, posting supplier invoices into
 vendor payables (D-77 settlement uses title events), TRANSFER notifications (no producer yet), notification frequency, SMS.
+
+## D-84 Papers before the truck leaves (accounting step 2, built 2026-12-23)
+
+**Invoice → IRN and e-way number → gate → sale and purchase in the books.** Settings under Order packing, per warehouse
+except the cut-over time. With the defaults nothing changes.
+
+| Setting                     | Default        | Meaning                                                                                                   |
+| --------------------------- | -------------- | --------------------------------------------------------------------------------------------------------- |
+| `fulfilment.invoiceAt`      | `CONFIRMATION` | `READY_TO_DISPATCH`: the invoice is issued from the packed lines, together with the accounting draft      |
+| `fulfilment.monthEndCutoff` | `20:00`        | After it, on the last day of a month, nothing is invoiced by itself                                       |
+| `fulfilment.titleCutoverAt` | empty          | Vendor stock allocated from this moment on is bought at dispatch when no rule says otherwise. One for all |
+| `fulfilment.requireIrn`     | off            | A buyer with a GSTIN waits at the gate for the IRN                                                        |
+
+- **Gate (`leaveBlock`):** no invoice, invoice of an earlier month, no accounting draft, e-way number missing above the
+  limit, IRN missing. The reason shows on the shipment (`blockReason`). Trips, old trips, courier handover, transfer
+  trips and vendor returns all check it.
+- **IRN by hand:** `POST /fulfilment/shipments/:id/irn` (number, acknowledgement, signed QR text). order-service checks the
+  QR against the invoice (409 `QR_MISMATCH`), keeps it for good and prints it on the PDF.
+- **Changed lines:** the old invoice is voided by a credit note, a new one is issued, and the e-way number is asked again.
+- **Month end (every 5 minutes):** on the last day from 23:30 each undispatched invoice is voided, dated that day. After
+  midnight an invoice of an earlier month is voided in the new month and accounting books its GST in the old one.
+  `GET /fulfilment/month-end` lists them, `POST /fulfilment/month-end/run` starts the job by hand.
+- **Title trigger:** stored on each lot when it is allocated, so a later rule change does not touch goods on the road.
+- **For accounting-service** (service token, not in Swagger): `/internal/wms/accounting/{dispatches,vendors,warehouses,month-end}`.
+
+Migrations `20261231640000` to `20261231650001`. The database must have them before the new code runs.
+
+## D-84 Returns, losses and vendor stock (accounting step 4, built 2026-12-24)
+
+**The vendor is paid for a unit, or gets it back. Never both, never neither.** Until step 4 every returned unit took the
+vendor's sale back, and a write-off by FarmX's fault paid the vendor a second time.
+
+### Who bears a unit that comes back
+
+The inspector grades each unit and says what happens to it. The vendor's money moves only then.
+
+| Disposition                    | Who bears it                                      | Vendor's sale              | Stock afterwards                         |
+| ------------------------------ | ------------------------------------------------- | -------------------------- | ---------------------------------------- |
+| Restock (grade Resellable)     | Nobody                                            | Taken back                 | Vendor's own again, sellable             |
+| Return to vendor               | Vendor                                            | Taken back                 | Vendor's own, leaves on a challan        |
+| Disposal, the vendor bears it  | Vendor                                            | Taken back                 | Vendor's own until it is destroyed       |
+| Disposal, FarmX or the carrier | FarmX or logistics                                | Stands: the vendor is paid | `LOSS_BOOKED`: ₹0, can only be destroyed |
+| Grade Not eligible (no refund) | The customer: the sale stands                     | Stands                     | `LOSS_BOOKED`: ₹0, can only be destroyed |
+| Hold                           | Open. An unpaid payable waits until it is decided | Waits                      | On hold                                  |
+
+- **Suggested bearer** from the customer's reason: quality issue → vendor, damaged in transit → logistics, wrong item →
+  FarmX; goods of a failed delivery → logistics. Everything else is chosen by the inspector. The choice is audited.
+- `LOSS_BOOKED` ("Loss already booked (₹0)") is an owner type and part of the stock position's unique key, so these units
+  never mix with good stock. Valuation and the average cost leave them out, their write-off is ₹0, and they cannot be
+  restocked, moved, transferred or sent to the vendor.
+- **The manual stock status change** no longer takes returned units or writes off vendor-owned stock (409 `USE_RETURN`,
+  `USE_WRITE_OFF`): it would leave the vendor unpaid.
+
+### Units that never arrive (loss cases, `LC-`)
+
+One case per shipment, opened by the system: `SHORT` (delivered with fewer units, nothing came back) or `LOST` (a failed
+delivery came back short). The receiver counts per lot when goods come back.
+
+`OPEN` → say who bears it, with a reason (`SUBMITTED`) → an approver confirms (`CONFIRMED`, WRITE_OFF tier, GLOBAL) or
+sends it back. Only the confirmation settles the vendor: FarmX or logistics → the sale stands and falls due; vendor → the
+sale is taken back. Units that turn up come in as a return (`FOUND`). A case is `CANCELLED` when the delivery is
+later confirmed in full.
+
+| Method | Path (`/v1/wms` and `/v1/admin/wms`)     | Permission                                     |
+| ------ | ---------------------------------------- | ---------------------------------------------- |
+| GET    | `/returns/losses`, `/returns/losses/:id` | `returns.view`                                 |
+| POST   | `/returns/losses/:id/submit`             | `returns.manage`                               |
+| POST   | `/returns/losses/:id/confirm`, `/reject` | the approver key of the WRITE_OFF tier, GLOBAL |
+| POST   | `/returns/losses/:id/found`              | `inventory.receive`                            |
+
+A failed delivery is credited to the buyer for **all** units sent, also the lost ones. The open "delivery failed" exception
+closes by itself when the goods come back on the shipment.
+
+### Vendor stock: challan and six months
+
+- Goods on sale or return must be back within **180 days of the vendor's challan** (`challanDate` on the position, from the
+  receipt). Alert at day 150, hold and return draft at day 170. There is no extension: an ownership rule cannot be longer
+  than 180 days and the vendor's day-180 choice has no "extend".
+- A restocked unit keeps its first challan date, so it may be due at once.
+- **Return to vendor:** vendor-owned goods leave on a delivery challan `RDC-2627-0001`, without a debit note: FarmX never
+  bought them. FarmX-owned goods keep the debit note.
+- **Numbers per financial year:** `DC-2627-0001`, `STI-2627-0001`, `RDC-2627-0001`.
+- **Vendor charges:** only SOR storage. A write-off never charges the vendor: its goods are already gone.
+
+### For accounting-service (service token, not in Swagger)
+
+`GET /internal/wms/accounting/consignment` (vendor stock by batch, bin and challan date), `/consignment/totals` and
+`/waiting?before=` (returned units and loss cases nobody decided, vendor stock corrected by a count).
+
+Migrations `20261231700000` to `20261231700002` before the new code runs.
+
+## D-84 FarmX's own goods for the books (accounting step 5, built 2026-12-24)
+
+Feeds for accounting-service (service token, not in Swagger), in change order, only facts that are final:
+
+| Feed under `/internal/wms/accounting` | Rows                                                                                                    |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `/supplier-invoices`                  | Posted supplier invoices, per line whether FarmX owns the goods (vendor-owned lines are not a purchase) |
+| `/debit-notes`                        | Approved debit notes for FarmX-owned goods                                                              |
+| `/valuations`                         | Closing stock of a locked month                                                                         |
+| `/transfer-invoices`                  | FarmX-owned stock moved to another GSTIN, once the goods have left                                      |
+| `/stock-losses`                       | Written-off own stock, and what the logistics partner must pay for                                      |
+
+- **The debit note** no longer has "not automated yet" (`ledgerPosting` is gone): once approved it reaches the books and the
+  supplier's open bills. A debit note that vendor settlement takes from a payout is not used a second time.
+- **A transfer document** can be cancelled only while the transfer is READY. Goods sent without a FarmX trip have no departure
+  time, so once they are received the document stays too (409 `INVALID_STATE`).
+
+Migrations `20261231720005` and `20261231720006` before the new code runs.

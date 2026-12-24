@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { istAt, istDay } from '../../src/adapters/clock.js';
 import type { TitleFacts } from '../../src/adapters/warehouse-client.js';
+import { type Row, S, fakeFiles, settlementFlow, yesterday } from './flow.js';
 import {
   DB_URL,
   FakeWarehouse,
@@ -17,108 +18,17 @@ import {
   staff,
 } from './harness.js';
 
-interface Row {
-  id: string;
-  version: number;
-  status: string;
-}
-
 describe.skipIf(DB_URL === undefined)('vendor settlement (DB)', () => {
   let app: FastifyInstance;
   const wh = new FakeWarehouse();
-  const maker = staff(
-    'settlements.view',
-    'settlements.manage',
-    'settlements.approve',
-    'settlements.export',
-  );
-  const checker = staff('settlements.view', 'settlements.manage', 'settlements.approve');
+  const flow = settlementFlow(() => app);
+  const { maker, checker, superA, payer, cradle, term, deliver, dueOn, generate, account } = flow;
   const checker2 = staff('settlements.view', 'settlements.manage', 'settlements.approve');
-  const superA = staff(
-    'settlements.view',
-    'settlements.manage',
-    'settlements.approve',
-    'settlements.export',
-    'settlements.reverse',
-  );
-  const payer = staff('settlements.view', 'settlements.manage');
-  const yesterday = istDay(new Date(Date.now() - 86_400_000));
-  const S = '/admin/settlements';
 
   beforeAll(async () => {
-    app = await buildTestApp({ warehouseClient: wh });
+    app = await buildTestApp({ warehouseClient: wh, mediaFiles: fakeFiles });
   });
   afterAll(() => app.close());
-
-  const cradle = () => app.diContainer.cradle;
-
-  const term = async (vendorId: string, body: object, scopeKey = 'ALL') => {
-    const c = await call(app, 'POST', `${S}/terms`, {
-      user: maker,
-      payload: { vendorId, scopeKey, ...body },
-    });
-    expect(c.statusCode, c.body).toBe(201);
-    const s = await call(app, 'POST', `${S}/terms/${data<Row>(c).id}/submit`, {
-      user: maker,
-      payload: { expectedVersion: data<Row>(c).version },
-    });
-    const a = await call(app, 'POST', `${S}/terms/${data<Row>(s).id}/approve`, {
-      user: checker,
-      payload: { expectedVersion: data<Row>(s).version },
-    });
-    expect(a.statusCode, a.body).toBe(200);
-    return data<Row>(a);
-  };
-
-  /** The warehouse event through the inbox handler, then the pricing job. */
-  const deliver = async (t: TitleFacts) => {
-    const type =
-      t.kind === 'REVERSAL' ? 'warehouse.title_reversed.v1' : 'warehouse.title_transferred.v1';
-    const handler = cradle().settlementPayables.eventHandlers()[type];
-    const env = {
-      id: randomUUID(),
-      type,
-      version: 1,
-      occurredAt: new Date().toISOString(),
-      source: 'warehouse-service',
-      correlationId: t.id,
-      data: { titleEventId: t.id, kind: t.kind, vendorId: t.vendorId },
-    } as EventEnvelope;
-    await cradle().runInTransaction((tx) => handler?.(env, tx) ?? Promise.resolve());
-    await cradle().settlementPayables.priceByTitle(t.id);
-    const p = await cradle().settlementRepository.payableByTitle(t.id);
-    if (p === null) throw new Error('no payable');
-    return p;
-  };
-
-  /** Accrued and due payables of a vendor → yesterday noon IST, so a run of yesterday takes them (clock-proof). */
-  const accrueYesterday = (vendorId: string) =>
-    cradle().db.vndPayable.updateMany({
-      where: { vendorId, status: 'ACCRUED', dueAt: { not: null } },
-      data: { accruedAt: istAt(yesterday, '12:00'), dueAt: istAt(yesterday, '12:00') },
-    });
-
-  const generate = (vendorId: string, user = maker) =>
-    call(app, 'POST', `${S}/runs/generate`, { user, payload: { day: yesterday, vendorId } });
-
-  /** One approved run (net below dual control) of a fresh vendor with one payable. */
-  const approvedRun = async (vendorId: string) => {
-    await term(vendorId, { basis: 'RATE', ratePaise: 8000 });
-    await deliver(wh.title(vendorId));
-    await accrueYesterday(vendorId);
-    const run = data<{ runs: Row[] }>(await generate(vendorId)).runs[0];
-    if (run === undefined) throw new Error('no run');
-    const s = await call(app, 'POST', `${S}/runs/${run.id}/submit`, {
-      user: maker,
-      payload: { expectedVersion: run.version },
-    });
-    const a = await call(app, 'POST', `${S}/runs/${run.id}/approve`, {
-      user: checker,
-      payload: { expectedVersion: data<Row>(s).version },
-    });
-    expect(data<Row>(a).status).toBe('APPROVED');
-    return data<Row>(a);
-  };
 
   it('terms: one open draft, SoD, ×10 approve → one, a new version supersedes', async () => {
     const v = wh.newVendor();
@@ -337,7 +247,8 @@ describe.skipIf(DB_URL === undefined)('vendor settlement (DB)', () => {
       (await cradle().auditService.history(p?.id ?? '')).filter((h) => h.action === 'payable.due'),
     ).toHaveLength(1);
     const run = data<{ runs: { netPaise: number }[] }>(await generate(v)).runs[0];
-    expect(run?.netPaise).toBe(84000);
+    // The value is paid; its GST (₹40) waits for the vendor's invoice.
+    expect(run?.netPaise).toBe(80000);
   });
 
   it('D-84: part delivery ×10 in parallel → only the delivered units due; the rest later, to the paisa', async () => {
@@ -409,10 +320,10 @@ describe.skipIf(DB_URL === undefined)('vendor settlement (DB)', () => {
     );
     expect([rev.status, rev.dueAt, rev.amountPaise]).toEqual(['CLOSED', null, -84000n]);
     expect((await parts(t)).map((r) => [r.status, r.dueAt])).toEqual([['CLOSED', null]]);
-    await accrueYesterday(v);
+    await dueOn(v);
     const run = data<{ runs: { netPaise: number; payableCount: number }[] }>(await generate(v))
       .runs[0];
-    expect(run).toMatchObject({ netPaise: Number(paidSale.amountPaise), payableCount: 1 });
+    expect(run).toMatchObject({ netPaise: Number(paidSale.grossPaise), payableCount: 1 });
     // The reversal of a sale that was due is a deduction, as before.
     const due = wh.title(v);
     await deliver(due);
@@ -469,6 +380,74 @@ describe.skipIf(DB_URL === undefined)('vendor settlement (DB)', () => {
     });
   });
 
+  it('D-84: the price quoted before dispatch is the price of the payable; no rate → no quote', async () => {
+    const vendorId = wh.newVendor();
+    const internal = (path: string, payload: object) =>
+      app.inject({
+        method: 'POST',
+        url: `/internal/settlements/${path}`,
+        headers: { 'x-internal-token': SERVICE_TOKEN },
+        payload,
+      });
+    const t = wh.title(vendorId, { titleTrigger: 'DISPATCH', unitPricePaise: '100000', qty: 100 });
+    const lot = {
+      allocationId: t.sourceId,
+      vendorId,
+      variantId: t.variantId,
+      qty: 100,
+      unitPricePaise: 100_000,
+      gstRate: '5.00',
+    };
+    expect(data(await internal('quotes', { lots: [lot] }))).toEqual([
+      { allocationId: t.sourceId, ok: false, reason: 'NO_TERM' },
+    ]);
+    await term(vendorId, { basis: 'RATE', ratePaise: 90_000 });
+    expect(data(await internal('quotes', { lots: [lot] }))).toEqual([
+      {
+        allocationId: t.sourceId,
+        ok: true,
+        grossPaise: 9_000_000,
+        commissionPaise: 0,
+        gstPaise: 450_000,
+        amountPaise: 9_450_000,
+      },
+    ]);
+    // A new rate after the shipment was priced does not change what this shipment costs.
+    await term(vendorId, { basis: 'RATE', ratePaise: 95_000 });
+    const p = await deliver(t);
+    expect(Number(p.amountPaise)).toBe(9_450_000);
+    expect(p.sourceId).toBe(t.sourceId);
+
+    const pairs = [
+      { vendorId, variantId: t.variantId },
+      { vendorId: randomUUID(), variantId: t.variantId },
+    ];
+    expect(data(await internal('terms/of', { pairs }))).toMatchObject([
+      { term: { basis: 'RATE', ratePaise: 95_000 } },
+      { term: null },
+    ]);
+    const feed = await app.inject({
+      method: 'GET',
+      url: `/internal/settlements/accounting/payables?limit=500&after=${new Date(Date.now() - 60_000).toISOString()}_${randomUUID()}`,
+      headers: { 'x-internal-token': SERVICE_TOKEN },
+    });
+    const row = data<{ items: { id: string }[] }>(feed).items.find((i) => i.id === p.id);
+    expect(row).toMatchObject({
+      sourceId: t.sourceId,
+      dueAt: null,
+      title: { qty: 100, amountPaise: 9_450_000 },
+    });
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/internal/settlements/quotes',
+          payload: { lots: [lot] },
+        })
+      ).statusCode,
+    ).toBe(401);
+  });
+
   it('D-84 race: delivery × failed-delivery reversal × runs at once never pays an undelivered unit', async () => {
     await Promise.all(
       Array.from({ length: 6 }, async (_, i) => {
@@ -496,7 +475,7 @@ describe.skipIf(DB_URL === undefined)('vendor settlement (DB)', () => {
         ]);
         await generate(v);
         const runs = await cradle().db.vndRun.findMany({ where: { vendorId: v } });
-        expect(runs.map((r) => r.netPaise)).toEqual(delivered ? [50400n] : []);
+        expect(runs.map((r) => r.netPaise)).toEqual(delivered ? [48000n] : []);
         if (!delivered) expect((await parts(t)).map((r) => r.status)).toEqual(['CLOSED']);
       }),
     );
@@ -551,19 +530,20 @@ describe.skipIf(DB_URL === undefined)('vendor settlement (DB)', () => {
       ).statusCode,
     ).toBe(422);
 
-    await accrueYesterday(v);
+    await dueOn(v);
     const gens = await Promise.all(Array.from({ length: 10 }, () => generate(v)));
     expect(gens.every((g) => g.statusCode === 200)).toBe(true);
     const runs = await cradle().db.vndRun.findMany({ where: { vendorId: v } });
     expect(runs).toHaveLength(1);
     const run = runs[0];
     if (run === undefined) throw new Error('no run');
-    expect([run.payableCount, run.deductionCount, run.netPaise, run.status]).toEqual([
-      3,
-      1,
-      250000n,
-      'DRAFT',
-    ]);
+    expect([
+      run.payableCount,
+      run.deductionCount,
+      run.gstHeldPaise,
+      run.netPaise,
+      run.status,
+    ]).toEqual([3, 1, 12000n, 238000n, 'DRAFT']);
     expect((await cradle().db.vndDeduction.findUnique({ where: { id: ds.id } }))?.status).toBe(
       'APPLIED',
     );
@@ -594,13 +574,19 @@ describe.skipIf(DB_URL === undefined)('vendor settlement (DB)', () => {
       }),
     );
     expect(a.status).toBe('APPROVED');
-    const utr = `UTR${randomUUID().replaceAll('-', '').slice(0, 16)}`;
+    const utr = flow.utr();
     const pay = { expectedVersion: a.version, utr, paidAt: new Date().toISOString() };
     expect(
       reasonOf(
         await call(app, 'POST', `${S}/runs/${run.id}/mark-paid`, { user: checker, payload: pay }),
       ),
     ).toBe('SAME_PERSON');
+    expect(
+      reasonOf(
+        await call(app, 'POST', `${S}/runs/${run.id}/mark-paid`, { user: payer, payload: pay }),
+      ),
+    ).toBe('NO_BANK_ACCOUNT');
+    await account(v);
     const tries = await Promise.all(
       Array.from({ length: 10 }, () =>
         call(app, 'POST', `${S}/runs/${run.id}/mark-paid`, { user: payer, payload: pay }),
@@ -618,7 +604,7 @@ describe.skipIf(DB_URL === undefined)('vendor settlement (DB)', () => {
     const v = wh.newVendor();
     await term(v, { basis: 'RATE', ratePaise: 1_000_000 });
     await deliver(wh.title(v, { qty: 60 }));
-    await accrueYesterday(v);
+    await dueOn(v);
     const run = data<{ runs: Row[] }>(await generate(v)).runs[0];
     if (run === undefined) throw new Error('no run');
     const s = data<Row>(
@@ -657,6 +643,7 @@ describe.skipIf(DB_URL === undefined)('vendor settlement (DB)', () => {
       }),
     );
     expect(dual.status).toBe('APPROVED');
+    await account(v);
     const reuse = await call(app, 'POST', `${S}/runs/${run.id}/mark-paid`, {
       user: payer,
       payload: { expectedVersion: dual.version, utr: paid?.utr, paidAt: new Date().toISOString() },
@@ -666,7 +653,7 @@ describe.skipIf(DB_URL === undefined)('vendor settlement (DB)', () => {
     const v3 = wh.newVendor();
     await term(v3, { basis: 'RATE', ratePaise: 8000 });
     const p = await deliver(wh.title(v3));
-    await accrueYesterday(v3);
+    await dueOn(v3);
     const r3 = data<{ runs: Row[] }>(await generate(v3)).runs[0];
     if (r3 === undefined) throw new Error('no run');
     const rej = await call(app, 'POST', `${S}/runs/${r3.id}/reject`, {
@@ -682,7 +669,7 @@ describe.skipIf(DB_URL === undefined)('vendor settlement (DB)', () => {
     if (paid === undefined) throw new Error('needs the paid run');
     const over = await call(app, 'POST', `${S}/reversals`, {
       user: maker,
-      payload: { runId: paid.runId, amountPaise: 250001, reason: 'Duplicate payout' },
+      payload: { runId: paid.runId, amountPaise: 238001, reason: 'Duplicate payout' },
     });
     expect(reasonOf(over)).toBe('OVER_REVERSAL');
     const r = await call(app, 'POST', `${S}/reversals`, {
@@ -731,8 +718,9 @@ describe.skipIf(DB_URL === undefined)('vendor settlement (DB)', () => {
     expect(st.totals).toMatchObject({
       payablesPaise: 252000,
       deductionsPaise: 2000,
+      tdsPaise: 0,
       netPaise: 250000,
-      paidPaise: 250000,
+      paidPaise: 238000,
     });
     await expect(
       cradle().db
@@ -752,39 +740,29 @@ describe.skipIf(DB_URL === undefined)('vendor settlement (DB)', () => {
     ).toContain('PAYMENT');
   });
 
-  it('payee: encrypted, masked, frozen while a run is in flight, full read audited and refused to approvers', async () => {
+  it('payee: encrypted, masked, checked by a second person, full read audited and refused to approvers', async () => {
     const v = wh.newVendor();
-    const put = await call(app, 'PUT', `${S}/payees/${v}`, {
-      user: maker,
-      payload: {
-        accountName: 'Godavari Vet Supplies',
-        accountNumber: '123456789012',
-        ifsc: 'sbin0001234',
-        reason: 'Cancelled cheque received',
-      },
+    const asked = await flow.askAccount(v);
+    expect(asked.statusCode, asked.body).toBe(200);
+    expect(data(asked)).toMatchObject({
+      accountMasked: 'XXXXXX9012',
+      ifsc: 'SBIN0001234',
+      status: 'PENDING',
     });
-    expect(put.statusCode, put.body).toBe(200);
-    expect(data(put)).toMatchObject({ accountMasked: 'XXXXXX9012', ifsc: 'SBIN0001234' });
+    const got = async () => data(await call(app, 'GET', `${S}/payees/${v}`, { user: checker }));
+    expect(await got()).toMatchObject({ configured: false, pendingChange: { last4: '9012' } });
+    expect((await flow.decideAccount(data<Row>(asked))).statusCode).toBe(200);
     const row = await cradle().db.vndPayee.findUnique({ where: { vendorId: v } });
     expect(Buffer.from(row?.accountCipher ?? new Uint8Array()).toString('latin1')).not.toContain(
       '123456789012',
     );
-    expect(
-      JSON.stringify(data(await call(app, 'GET', `${S}/payees/${v}`, { user: checker }))),
-    ).not.toContain('123456789012');
+    const seen = await got();
+    expect(seen).toMatchObject({ configured: true, checkedBy: checker, pendingChange: null });
+    expect(JSON.stringify(seen)).not.toContain('123456789012');
 
-    const run = await approvedRun(v);
-    const again = await call(app, 'PUT', `${S}/payees/${v}`, {
-      user: maker,
-      payload: {
-        expectedVersion: 0,
-        accountName: 'X Traders',
-        accountNumber: '999999999999',
-        ifsc: 'HDFC0001234',
-        reason: 'Bank changed by phone',
-      },
-    });
-    expect(reasonOf(again)).toBe('RUN_IN_FLIGHT');
+    await term(v, { basis: 'RATE', ratePaise: 8000 });
+    await deliver(wh.title(v));
+    const run = await flow.approve(await flow.runFor(v));
     expect(reasonOf(await call(app, 'GET', `${S}/runs/${run.id}/payee`, { user: checker }))).toBe(
       'SAME_PERSON',
     );
@@ -800,7 +778,7 @@ describe.skipIf(DB_URL === undefined)('vendor settlement (DB)', () => {
 
   it('KPIs and D-76 metrics (K2, lag, exposure; reversals for Super Admin only)', async () => {
     const k = data(await call(app, 'GET', `${S}/kpis`, { user: checker }));
-    expect(k).toMatchObject({ tds: 'NOT_AVAILABLE' });
+    expect(k).toMatchObject({ returnsPending: expect.any(Number) as number });
     expect(['OK', 'ALERT']).toContain(k.exposureState);
     expect((await call(app, 'GET', `${S}/kpis`, { user: staff() })).statusCode).toBe(403);
     const q = `from=${yesterday}&to=${istDay()}`;

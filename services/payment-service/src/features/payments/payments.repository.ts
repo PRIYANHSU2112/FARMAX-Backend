@@ -11,6 +11,8 @@ import type {
   PaymentListQuery,
   PaymentRow,
   RailRow,
+  UnsettledRow,
+  UnsettledTotal,
 } from './payments.types.js';
 
 /** Statuses that occupy the one-live-payment-per-order slot (partial unique index). */
@@ -60,6 +62,47 @@ export class PaymentsRepository {
         updatedAt: true,
       },
     });
+  }
+
+  /** D-84: captured through the gateway and in no settlement yet, the longest waiting first. */
+  unsettled(after: FeedPosition, limit: number, before = new Date()): Promise<UnsettledRow[]> {
+    return this.db.$queryRaw<UnsettledRow[]>`
+      SELECT "id", "paymentNo" AS "no", "orderNo", "purpose", "provider", "providerPaymentId" AS "entityId",
+        "method", "capturedPaise" AS "amountPaise", "capturedAt" AS "at"
+      FROM "payments"
+      WHERE "settlementId" IS NULL AND "capturedPaise" > 0 AND "provider" <> 'WALLET'
+        AND ("capturedAt", "id") > (${after.at}, ${after.id}::uuid) AND "capturedAt" < ${before}
+      ORDER BY "capturedAt", "id" LIMIT ${limit}`;
+  }
+
+  /** All of them in one line; late = waiting since before that day. */
+  async unsettledTotal(lateBefore: Date): Promise<UnsettledTotal> {
+    const [r] = await this.db.$queryRaw<UnsettledTotal[]>`
+      SELECT count(*)::int AS "count", COALESCE(sum("capturedPaise"), 0)::bigint AS "amountPaise",
+        min("capturedAt") AS "oldestAt",
+        (count(*) FILTER (WHERE "capturedAt" < ${lateBefore}))::int AS "lateCount",
+        COALESCE(sum("capturedPaise") FILTER (WHERE "capturedAt" < ${lateBefore}), 0)::bigint AS "latePaise"
+      FROM "payments"
+      WHERE "settlementId" IS NULL AND "capturedPaise" > 0 AND "provider" <> 'WALLET'`;
+    if (r === undefined) throw new Error('no totals');
+    return r;
+  }
+
+  byProviderIds(tx: Tx, ids: readonly string[]) {
+    return tx.payment.findMany({
+      where: { providerPaymentId: { in: [...ids] } },
+      select: { id: true, providerPaymentId: true, capturedPaise: true },
+    });
+  }
+
+  /**
+   * Which settlement brought the money (null = that one failed). `updatedAt` stays: nothing the
+   * readers of this payment know has changed.
+   */
+  async setSettlement(tx: Tx, ids: readonly string[], settlementId: string, paid: boolean) {
+    await (paid
+      ? tx.$executeRaw`UPDATE "payments" SET "settlementId" = ${settlementId}::uuid WHERE "id" = ANY(${[...ids]}::uuid[])`
+      : tx.$executeRaw`UPDATE "payments" SET "settlementId" = NULL WHERE "id" = ANY(${[...ids]}::uuid[]) AND "settlementId" = ${settlementId}::uuid`);
   }
 
   /**

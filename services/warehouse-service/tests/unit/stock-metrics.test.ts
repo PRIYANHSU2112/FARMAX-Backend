@@ -231,6 +231,12 @@ describe('D-76 stock metrics', () => {
     expect(m(paid, 'k5')).toMatchObject({ value: 1184, previous: 0 });
     expect(m(paid, 'sorLossValue')).toMatchObject({ value: 1184, available: true });
     expect(m(paid, 'unvaluedUnits')?.value).toBe(1);
+
+    // D-84: units already booked as a loss (an earlier month here) are destroyed at ₹0, not "unvalued".
+    const booked = { ...sor, ownerType: 'LOSS_BOOKED', fromStatus: 'QUARANTINED' };
+    const destroyed = toWriteOff(range, [booked], [], costs, asOf);
+    expect(m(destroyed, 'k5')?.value).toBe(0);
+    expect(m(destroyed, 'unvaluedUnits')?.value).toBe(0);
     expect(paid.byNode).toContainEqual({ warehouseId: 'n3', units: 0, value: 50, unvaluedUnits: 0 });
     const down = toWriteOff(range, [sor], [], costs, asOf, { cur: null, prev: null });
     expect(m(down, 'sorLossValue')).toMatchObject({ available: false, value: null });

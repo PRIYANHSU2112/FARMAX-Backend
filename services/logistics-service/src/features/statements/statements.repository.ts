@@ -1,8 +1,10 @@
+import { FEED_ORDER, type FeedPosition, feedWhere } from '@farmx/common/feeds';
 import type { Tx } from '@farmx/database';
 import type { Database, Prisma } from '@farmx/database/client';
 
 export type StatementRow = Prisma.LgxEarningStatementGetPayload<object>;
 export type AdjustmentRow = Prisma.LgxStatementAdjustmentGetPayload<object>;
+export type PaymentRow = Prisma.LgxStatementPaymentGetPayload<object>;
 
 /** Statuses after settling (frozen), excluding REJECTED. */
 export const SETTLED = [
@@ -192,6 +194,86 @@ export class StatementsRepository {
     });
   }
 
+  // ── payments ──
+
+  paymentsOf(statementId: string, tx?: Tx): Promise<PaymentRow[]> {
+    return (tx ?? this.deps.db).lgxStatementPayment.findMany({
+      where: { statementId },
+      orderBy: { attempt: 'asc' },
+    });
+  }
+
+  /** The caller holds the statement's row lock. */
+  async addPayment(
+    tx: Tx,
+    st: StatementRow,
+    data: Pick<Prisma.LgxStatementPaymentUncheckedCreateInput, 'utr' | 'method' | 'paidAt'> &
+      Partial<Prisma.LgxStatementPaymentUncheckedCreateInput>,
+  ): Promise<void> {
+    await tx.lgxStatementPayment.create({
+      data: {
+        ...data,
+        statementId: st.id,
+        driverId: st.driverId,
+        warehouseId: st.warehouseId,
+        attempt: 1 + (await tx.lgxStatementPayment.count({ where: { statementId: st.id } })),
+        amountPaise: st.payablePaise,
+      },
+    });
+  }
+
+  payment(id: string, tx?: Tx): Promise<PaymentRow | null> {
+    return (tx ?? this.deps.db).lgxStatementPayment.findUnique({ where: { id } });
+  }
+
+  updatePayment(
+    tx: Tx,
+    id: string,
+    data: Prisma.LgxStatementPaymentUncheckedUpdateInput,
+  ): Promise<PaymentRow> {
+    return tx.lgxStatementPayment.update({ where: { id }, data });
+  }
+
+  /** Payments reported as returned, newest report first. */
+  returns(status: string | undefined, cursor: string | undefined, take: number) {
+    return this.deps.db.lgxStatementPayment.findMany({
+      where: { returnStatus: status ?? { not: null } },
+      orderBy: [{ returnAt: 'desc' }, { id: 'desc' }],
+      take,
+      ...(cursor === undefined ? {} : { cursor: { id: cursor }, skip: 1 }),
+    });
+  }
+
+  byIds(ids: readonly string[]): Promise<StatementRow[]> {
+    return this.deps.db.lgxEarningStatement.findMany({ where: { id: { in: [...ids] } } });
+  }
+
+  /** D-84: approved statements in change order with their payments. */
+  async accountingFeed(p: FeedPosition, take: number) {
+    const rows = await this.deps.db.lgxEarningStatement.findMany({
+      where: { status: { in: APPROVED_SET }, ...feedWhere(p) },
+      orderBy: FEED_ORDER,
+      take,
+    });
+    const payments = await this.deps.db.lgxStatementPayment.findMany({
+      where: { statementId: { in: rows.map((r) => r.id) } },
+      orderBy: { attempt: 'asc' },
+    });
+    return rows.map((r) => ({ ...r, payments: payments.filter((x) => x.statementId === r.id) }));
+  }
+
+  /**
+   * D-84: what each driver is owed (minus = owes us) by the approved statements: the unpaid ones and
+   * the minus carried on. The books must show the same.
+   */
+  balances(): Promise<{ driverId: string; duePaise: bigint }[]> {
+    return this.deps.db.$queryRaw`
+      SELECT "driverId", sum("carryForwardPaise" - "carryInPaise" + CASE WHEN "status" = 'PAID' THEN 0 ELSE "payablePaise" END)::bigint AS "duePaise"
+      FROM "logistics_earning_statements" WHERE "status" = ANY(${APPROVED_SET})
+      GROUP BY 1 HAVING sum("carryForwardPaise" - "carryInPaise" + CASE WHEN "status" = 'PAID' THEN 0 ELSE "payablePaise" END) <> 0
+      ORDER BY 1`;
+  }
+
   // ── adjustments ──
 
   createAdjustment(
@@ -225,7 +307,9 @@ export class StatementsRepository {
    * + deductions (negative), every statement except REJECTED; paise.
    */
   payByNode(fromDay: string, toDay: string) {
-    return this.deps.db.$queryRaw<{ warehouseId: string | null; paise: number; statements: number }[]>`
+    return this.deps.db.$queryRaw<
+      { warehouseId: string | null; paise: number; statements: number }[]
+    >`
       SELECT s."warehouseId"::text AS "warehouseId",
         sum(s."grossPaise" + s."adjustmentsPaise" + s."deductionsPaise")::float8 AS paise,
         count(*)::int AS statements

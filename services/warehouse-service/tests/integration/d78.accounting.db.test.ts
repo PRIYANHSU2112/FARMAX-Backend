@@ -3,7 +3,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { DB_URL, INTERNAL_TOKEN, buildTestApp, call, data, errorOf, grantAt, randomCode, staff } from './harness.js';
+import { DB_URL, INTERNAL_TOKEN, buildTestApp, call, data, errorOf, feedRows, grantAt, randomCode, staff } from './harness.js';
 
 /** D-78 D5 supplier invoices (N44–N49): capture, GRN / PO match, finance verify / post / reject, SoD, races. */
 let app: FastifyInstance;
@@ -143,6 +143,7 @@ describe.skipIf(DB_URL === undefined)('D-78 supplier invoices against Postgres',
 
   it('N46 capture matches GRN units + PO rates; replays are idempotent; one live invoice per GRN', async () => {
     expect(reason(await capture(OPEN, 5))).toBe('GRN_NOT_POSTED');
+    expect((await app.inject({ method: 'GET', url: '/internal/wms/accounting/supplier-invoices' })).statusCode).toBe(401);
     const key = randomUUID();
     const res = await capture(RCV, 6, key);
     expect(res.statusCode).toBe(201);
@@ -185,6 +186,22 @@ describe.skipIf(DB_URL === undefined)('D-78 supplier invoices against Postgres',
     expect([a.statusCode, b.statusCode].sort()).toEqual([200, 409]);
     expect(data<Inv>(a.statusCode === 200 ? a : b).status).toBe('POSTED');
     expect(await db().wmsAuditLog.count({ where: { targetId: INV, action: 'supplier_invoice.posted' } })).toBe(1);
+    // D-84: only now accounting-service reads it, with what FarmX really bought.
+    expect((await feedRows<{ id: string }>(app, 'supplier-invoices')).filter((r) => r.id === INV)).toMatchObject([
+      {
+        docNo: v.docNo,
+        invoiceNo: 'INV-778',
+        invoiceDate: '2026-12-10',
+        taxablePaise: 125_000,
+        taxPaise: 1_800,
+        totalPaise: 126_800,
+        vendorId: VENDOR,
+        lines: [
+          { variantId: V1, qty: 10, amountPaise: 100_000, owned: true },
+          { variantId: V2, qty: 5, amountPaise: 25_000, owned: true },
+        ],
+      },
+    ]);
   });
 
   it('N44 ledger: scoped list, exact total, donut + pending-invoice KPI', async () => {

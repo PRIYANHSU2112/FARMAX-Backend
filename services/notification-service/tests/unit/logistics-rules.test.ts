@@ -123,6 +123,15 @@ describe('logistics notification rules (D-67 Phase 8)', () => {
       templateKey: 'logistics.statement_paid',
       vars: { amount: '₹1,48,210.50', date: '2026-12-03' },
     });
+    // D-84: the bank sent the payment back.
+    const [back] = build('logistics.statement_status_changed.v1', {
+      ...samples[8]?.[1],
+      status: 'PAYMENT_RETURNED',
+    });
+    expect(back).toMatchObject({
+      templateKey: 'logistics.statement_payout_failed',
+      priority: 'HIGH',
+    });
     const [change] = build('logistics.bank_account_status_changed.v1', {
       bankAccountId: 'b',
       driverId: 'd',

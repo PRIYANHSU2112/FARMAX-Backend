@@ -12,7 +12,11 @@ declare module '@fastify/awilix' {
   }
 }
 
-/** Manual journals and opening balances, with their approval. */
+export { VOUCHER_KINDS } from './vouchers.service.js';
+export { voucherDoc } from './vouchers.routes.js';
+export type { UnbilledService, VoucherRow } from './vouchers.repository.js';
+
+/** Entries people make (journals, opening balances, bills, invoices, money received), with their approval. */
 export const vouchersModule = defineModule({
   name: 'vouchers',
   prefix: '/admin/accounting',

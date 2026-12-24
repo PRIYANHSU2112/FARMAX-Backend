@@ -229,6 +229,10 @@ model WmsFulfilmentOrderLine {
   cancelledQty     Int                @default(0)
   unitPrice        Decimal            @default(0) @db.Decimal(14, 2)
   lineTotal        Decimal            @default(0) @db.Decimal(14, 2)
+  /// D-84: membership saving on the line (FarmX pays it), before GST.
+  memberDiscount   Decimal            @default(0) @db.Decimal(14, 2)
+  /// D-84: `{ "<vendorId>": "<rupees>" }`: offers a vendor pays for, on the whole line, before GST.
+  vendorDiscounts  Json               @default("{}")
   order            WmsFulfilmentOrder @relation(fields: [orderId], references: [orderId], onDelete: Cascade)
 
   @@id([orderId, lineNo])

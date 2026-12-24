@@ -12,6 +12,7 @@ import { admin, rateLimit, requireAuth } from '../../middleware/guards.js';
 import { actorOf } from '../audit/index.js';
 import { fromBasisPoints, fromPaise } from '../pricing/index.js';
 import { ADMIN_DOCS, CUSTOMER_DOCS } from './invoices.docs.js';
+import type { EnteredIrn } from './invoices.einvoice.js';
 import type { EInvoiceRow } from './invoices.repository.js';
 import type { DownloadResult } from './invoices.service.js';
 import type { InvoiceSearch } from './invoices.types.js';
@@ -20,6 +21,7 @@ import {
   accountingOneSchema,
   docParams,
   einvoiceCancelSchema,
+  einvoiceEnterSchema,
   einvoiceListSchema,
   einvoiceVersionSchema,
   exportSchema,
@@ -150,6 +152,17 @@ export const invoicesAdminRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req) =>
       ok(await einv(req).submit(actorOf(req), req.params.id, req.body.expectedVersion, true)),
+  );
+  app.post<{ Params: { id: string }; Body: EnteredIrn & { expectedVersion: number } }>(
+    '/einvoices/:id/enter',
+    {
+      schema: { ...einvoiceEnterSchema, ...routeDocs(ADMIN_DOCS.einvoiceEnter) },
+      preHandler: write('invoices.manage'),
+    },
+    async (req) => {
+      const { expectedVersion, ...irn } = req.body;
+      return ok(await einv(req).enter(actorOf(req), req.params.id, expectedVersion, irn));
+    },
   );
   app.post<{ Params: { id: string }; Body: { expectedVersion: number; reason: string } }>(
     '/einvoices/:id/cancel',

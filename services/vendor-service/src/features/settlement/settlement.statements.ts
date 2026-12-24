@@ -29,7 +29,10 @@ export interface StatementTotals {
   commissionPaise: number;
   gstPaise: number;
   deductionsPaise: number;
+  /** D-84; missing in statements made before it. */
+  tdsPaise?: number;
   netPaise: number;
+  /** Payments less the ones the bank returned. */
   paidPaise: number;
   lines: number;
   /** More than 5 000 payables or deductions in the period: narrow the dates. */
@@ -42,7 +45,7 @@ const nextDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + 86_40
 type Ledger = Awaited<ReturnType<SettlementRepository['ledger']>>;
 
 /** Lines and totals of a period from its ledger (staff statements and the vendor's month PDF). */
-export function statementOf(vendor: { code: string | null; name: string | null }, { payables, deductions, payments }: Ledger): { lines: StatementLine[]; totals: StatementTotals } {
+export function statementOf(vendor: { code: string | null; name: string | null }, { payables, deductions, payments, returns, tds }: Ledger): { lines: StatementLine[]; totals: StatementTotals } {
   const lines: StatementLine[] = [
     ...payables.map((p) => ({
       at: (p.accruedAt ?? p.createdAt).toISOString(),
@@ -80,10 +83,35 @@ export function statementOf(vendor: { code: string | null; name: string | null }
       status: null,
       runId: p.runId,
     })),
+    ...returns.map((r) => ({
+      at: r.returnedAt.toISOString(),
+      type: 'PAYMENT_RETURNED',
+      ref: r.returnNo,
+      qty: null,
+      grossPaise: 0,
+      commissionPaise: 0,
+      gstPaise: 0,
+      amountPaise: -Number(r.amountPaise),
+      status: null,
+      runId: r.runId,
+    })),
+    ...tds.map((t) => ({
+      at: t.at.toISOString(),
+      type: 'TDS',
+      ref: t.runNo,
+      qty: null,
+      grossPaise: 0,
+      commissionPaise: 0,
+      gstPaise: 0,
+      amountPaise: -Number(t.amountPaise),
+      status: null,
+      runId: t.runId,
+    })),
   ].sort((a, b) => a.at.localeCompare(b.at));
   const add = (rows: readonly { amountPaise: bigint }[]) => rows.reduce((s, r) => s + Number(r.amountPaise), 0);
   const payablesPaise = add(payables);
   const deductionsPaise = add(deductions);
+  const tdsPaise = add(tds);
   const totals: StatementTotals = {
     vendorCode: vendor.code,
     vendorName: vendor.name,
@@ -91,8 +119,9 @@ export function statementOf(vendor: { code: string | null; name: string | null }
     commissionPaise: payables.reduce((s, p) => s + Number(p.commissionPaise), 0),
     gstPaise: payables.reduce((s, p) => s + Number(p.gstPaise), 0),
     deductionsPaise,
-    netPaise: payablesPaise - deductionsPaise,
-    paidPaise: add(payments),
+    tdsPaise,
+    netPaise: payablesPaise - deductionsPaise - tdsPaise,
+    paidPaise: add(payments) - add(returns),
     lines: lines.length,
     truncated: payables.length >= 5_000 || deductions.length >= 5_000,
   };
@@ -213,6 +242,7 @@ export function renderStatementPdf(s: Pick<StatementRow, 'stmtNo' | 'vendorId' |
   total('of which commission', t.commissionPaise);
   total('of which GST', t.gstPaise);
   total('Deductions', -t.deductionsPaise);
+  if (t.tdsPaise) total('TDS', -t.tdsPaise);
   total('Net', t.netPaise);
   total('Paid in the period', t.paidPaise);
   pdf.moveDown();

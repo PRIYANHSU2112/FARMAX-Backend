@@ -11,6 +11,7 @@ const ADJUSTMENT = {
   kind: true,
   bookingId: true,
   amountPaise: true,
+  taxPaise: true,
   target: true,
   days: true,
   reason: true,

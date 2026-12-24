@@ -1,3 +1,4 @@
+import { internalAuth } from '@farmx/common/middleware';
 import { ok } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync } from 'fastify';
@@ -10,18 +11,14 @@ import { sendIdempotent } from '../../middleware/idempotency.js';
 import { RULES } from './rules.catalog.js';
 import type { RuleInput } from './rules.service.js';
 
-const VALUE = Joi.alternatives(
-  Joi.boolean().strict(),
-  Joi.number().integer().min(0).strict(),
-  Joi.string().max(40),
-);
+const VALUE = Joi.string().trim().max(20);
 
 const changeSchema = {
   body: Joi.object({
     key: Joi.string()
       .valid(...RULES.map((r) => r.key))
       .required(),
-    value: VALUE.required(),
+    value: VALUE.required().description('Yes or No, a percentage, or rupees: as the rule shows'),
     validFrom: DAY.required().description('First accounting day of the new value'),
     reason: REASON.required(),
   }),
@@ -32,8 +29,7 @@ const rule = Joi.object({
   group: Joi.string(),
   label: Joi.string(),
   help: Joi.string(),
-  kind: Joi.string().valid('boolean', 'number', 'string'),
-  max: Joi.number().allow(null),
+  unit: Joi.string().valid('YES_NO', 'PERCENT', 'RUPEES'),
   standard: VALUE.description('value without any change'),
   value: VALUE.description('value in force today'),
   history: Joi.array().items(
@@ -64,12 +60,26 @@ const D = {
       write: true,
       requestExample: {
         key: 'points.liability',
-        value: true,
+        value: 'Yes',
         validFrom: '2027-04-01',
         reason: 'CA letter of 5 January 2027',
       },
     },
   ),
+};
+
+/** `GET /internal/accounting/rules?day=` (service token): percentages in basis points, money in paise. */
+export const rulesInternalRoutes: FastifyPluginAsync = async (app) => {
+  const token = app.diContainer.resolve('config').INTERNAL_SERVICE_TOKEN;
+  if (token === undefined) return;
+  app.get<{ Querystring: { day: string } }>(
+    '/rules',
+    {
+      schema: { querystring: Joi.object({ day: DAY.required() }), hide: true },
+      onRequest: [internalAuth(token)],
+    },
+    async (req) => ok(await req.diScope.cradle.rulesService.inForce(req.query.day)),
+  );
 };
 
 export const rulesRoutes: FastifyPluginAsync = async (app) => {

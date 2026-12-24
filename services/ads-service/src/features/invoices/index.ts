@@ -31,5 +31,6 @@ export const invoicesAdminModule = defineModule({
   routes: invoicesAdminRoutes,
 });
 
+export { buyerOf } from './invoices.service.js';
 export type { Buyer, InvoiceLine, InvoiceView, TaxParts } from './invoices.service.js';
 export { invoiceExample, invoiceSchema } from './invoices.docs.js';

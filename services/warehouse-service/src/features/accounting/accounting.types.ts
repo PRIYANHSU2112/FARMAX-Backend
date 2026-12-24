@@ -46,3 +46,13 @@ export interface DocumentsQuery {
   page: number;
   limit: number;
 }
+
+/** D-84 consignment register: how near vendor stock is to the end of its six months. */
+export const CONSIGNMENT_STATES = ['OVERDUE', 'RETURN_NOW', 'DUE_SOON', 'OK'] as const;
+export type ConsignmentState = (typeof CONSIGNMENT_STATES)[number];
+export interface ConsignmentFilter {
+  vendorId?: string;
+  warehouseId?: string;
+  q?: string;
+  state?: ConsignmentState;
+}

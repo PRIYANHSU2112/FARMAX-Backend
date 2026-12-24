@@ -5,11 +5,19 @@ import type { Cradle } from '@fastify/awilix';
 import type { Caller } from '../../middleware/guards.js';
 import { fromDateColumn, istDay, toDateColumn } from '../../shared/clock.js';
 import { actorOf, conflict } from '../../shared/helpers.js';
-import { RULES, type RuleDef, type RuleKey, type RuleValue } from './rules.catalog.js';
+import {
+  parseRule,
+  RULES,
+  type RuleDef,
+  type RuleKey,
+  ruleText,
+  type RuleValue,
+} from './rules.catalog.js';
 
 export interface RuleInput {
   key: RuleKey;
-  value: RuleValue;
+  /** As typed: Yes / No, a percentage or rupees. */
+  value: string;
   validFrom: string;
   reason: string;
 }
@@ -42,6 +50,12 @@ export class RulesService {
     return set;
   }
 
+  /** Every rule in force on a day, for the services that deduct or charge by it. */
+  async inForce(day: string): Promise<Record<string, RuleValue>> {
+    const set = await this.load();
+    return Object.fromEntries(RULES.map((r) => [r.key, ruleOn(set, r.key, day)]));
+  }
+
   async list() {
     const today = istDay();
     const [set, rows] = await Promise.all([this.load(), this.deps.rulesRepository.all()]);
@@ -50,15 +64,14 @@ export class RulesService {
       group: r.group,
       label: r.label,
       help: r.help,
-      kind: typeof r.value,
-      max: r.max ?? null,
-      standard: r.value,
-      value: ruleOn(set, r.key as RuleKey, today),
+      unit: r.unit,
+      standard: ruleText(r, r.value),
+      value: ruleText(r, ruleOn(set, r.key as RuleKey, today)),
       history: rows
         .filter((x) => x.key === r.key)
         .map((x) => ({
           validFrom: fromDateColumn(x.validFrom),
-          value: x.value as RuleValue,
+          value: ruleText(r, x.value as RuleValue),
           reason: x.reason,
           createdBy: x.createdBy,
           createdAt: x.createdAt,
@@ -68,15 +81,23 @@ export class RulesService {
 
   async change(c: Caller, input: RuleInput) {
     const def: RuleDef | undefined = RULES.find((r) => r.key === input.key);
-    if (def === undefined || typeof input.value !== typeof def.value)
+    const value = def === undefined ? null : parseRule(def, input.value);
+    if (def === undefined || value === null)
       throw new ValidationError([
         {
           path: 'value',
-          message: def === undefined ? 'Unknown rule' : `Must be a ${typeof def.value}`,
+          message:
+            def?.unit === 'YES_NO'
+              ? 'Type Yes or No'
+              : def?.unit === 'PERCENT'
+                ? 'Type a percentage, e.g. 0.1'
+                : 'Type an amount in rupees',
         },
       ]);
-    if (typeof input.value === 'number' && input.value > (def.max ?? 0))
-      throw new ValidationError([{ path: 'value', message: `At most ${String(def.max ?? 0)}` }]);
+    if (typeof value === 'number' && value > (def.max ?? 0))
+      throw new ValidationError([
+        { path: 'value', message: `At most ${ruleText(def, def.max ?? 0)}` },
+      ]);
     try {
       await this.deps.runInTransaction(async (tx) => {
         const locked = await this.deps.ledgerRepository.lockedThrough(tx);
@@ -88,7 +109,7 @@ export class RulesService {
         const before = ruleOn(await this.load(tx), input.key, input.validFrom);
         await this.deps.rulesRepository.insert(tx, {
           key: input.key,
-          value: input.value,
+          value,
           validFrom: toDateColumn(input.validFrom),
           reason: input.reason,
           createdBy: c.userId,
@@ -98,7 +119,7 @@ export class RulesService {
           targetType: 'rule',
           targetId: input.key,
           before: { value: before },
-          after: { value: input.value, validFrom: input.validFrom },
+          after: { value, validFrom: input.validFrom },
           reason: input.reason,
         });
       });

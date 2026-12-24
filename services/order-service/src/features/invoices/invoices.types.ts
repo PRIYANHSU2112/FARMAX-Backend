@@ -259,7 +259,15 @@ export interface TaxDocumentGroup {
 }
 
 /** What a download needs (ownership already checked by the query). */
-export interface DownloadTarget {
+/** The e-invoice facts that may land on an issued document later (printed on its PDF). */
+export interface IrnColumns {
+  irn: string | null;
+  ackNo: string | null;
+  ackDate: Date | null;
+  signedQr: string | null;
+}
+
+export interface DownloadTarget extends IrnColumns {
   id: string;
   docNo: string;
   fy: string;

@@ -7,7 +7,7 @@ import type { Caller } from '../../middleware/guards.js';
 import type { ApplyContext, StockMove } from './stock.engine.js';
 import type { CnLineRow } from './stock.inbound.repository.js';
 import type { PositionRow } from './stock.repository.js';
-import type { OwnerType, StockStatus } from './stock.rules.js';
+import { type OwnerType, type StockStatus, isVendorOwned } from './stock.rules.js';
 
 export interface CnLineInput {
   /** Caller's line reference (receiving line no) echoed back. */
@@ -27,6 +27,8 @@ export interface CnInput {
   vendorId: string | null;
   restockRequestId: string | null;
   receivingId: string;
+  /** D-84: date of the vendor's delivery challan (null = not known: today). */
+  challanDate: Date | null;
   gateEntryId: string | null;
   finalForGate: boolean;
   notes: string | null;
@@ -113,6 +115,7 @@ export class StockInbound {
     const lines = [];
     const out: CnResult['lines'] = [];
     const unposted = new Map<string, { p: number; r: number }>();
+    const consigned = [];
     let lineNo = 0;
     for (const [i, l] of input.lines.entries()) {
       if (l.accepted + l.damaged <= 0) continue;
@@ -146,6 +149,12 @@ export class StockInbound {
         ownerType,
         vendorId: ownerType === 'FARMX' ? null : vendorId,
       };
+      // shortcut: one challan date per vendor's batch. A batch still in stock keeps its older date, so
+      // goods may go back early but never late; per-consignment lots when that costs a vendor sales.
+      if (isVendorOwned(ownerType) && vendorId !== null) {
+        const lot = { batchId: batch.id, ownerType, vendorId };
+        if (!(await sr.hasStock(tx, lot))) consigned.push(lot);
+      }
       if (pending > 0)
         moves.push({ type: 'RECEIPT', from: 'RECEIVED', to: 'QC_HOLD', qty: pending, target });
       if (rejected > 0)
@@ -183,6 +192,8 @@ export class StockInbound {
       lines,
     });
     await stockEngine.apply(tx, moves, ctx(caller, 'RECEIPT', cnNo, receiptId, null, 'system'));
+    if (input.challanDate !== null)
+      for (const lot of consigned) await sr.startClock(tx, lot, input.challanDate);
     for (const [variantId, u] of unposted)
       await this.repo.bumpSummary(tx, input.warehouseId, variantId, u.p, u.r);
     if (input.restockRequestId !== null)

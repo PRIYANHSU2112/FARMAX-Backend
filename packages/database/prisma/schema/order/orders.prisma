@@ -179,8 +179,10 @@ model OrderLine {
   sgst             Decimal  @db.Decimal(14, 2)
   igst             Decimal  @db.Decimal(14, 2)
   lineTotal        Decimal  @db.Decimal(14, 2)
-  /// Exact share of every promotion on this line (rupee strings).
+  /// Exact share of every promotion on this line (rupee strings); `vendorId` = that vendor pays it (D-84).
   allocations      Json
+  /// D-84: (list − member price) × qty: the membership saving FarmX pays for on this line.
+  memberDiscount   Decimal  @default(0) @db.Decimal(14, 2)
   /// D-63: the prescription line this order line dispenses ("the order stays linked to RX-2296").
   rxId             String?  @db.Uuid
   rxItemId         String?  @db.Uuid

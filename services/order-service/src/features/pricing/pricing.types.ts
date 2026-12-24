@@ -124,6 +124,8 @@ export interface PromoDef {
   shipIncludeCold: boolean;
   /** SHIPPING: what is left of this month's delivery budget; null = no budget. */
   deliveryBudgetLeft: Paise | null;
+  /** D-84: the vendor that pays for the offer; null = FarmX. */
+  fundedByVendorId: string | null;
   scope: PromoScope;
   targets: readonly PromoTarget[];
   rules: readonly PromoRule[];
@@ -259,8 +261,8 @@ export interface PricedLine {
   sgst: Paise;
   igst: Paise;
   lineTotal: Paise;
-  /** Exact share of every promotion on this line (line offers, coupon, bonus). Σ = discounts. */
-  allocations: { promotionId: string; amount: Paise }[];
+  /** Exact share of every promotion on this line (line offers, coupon, bonus). Σ = discounts. `vendorId` = that vendor pays it. */
+  allocations: { promotionId: string; amount: Paise; vendorId: string | null }[];
 }
 
 export interface GstGroup {

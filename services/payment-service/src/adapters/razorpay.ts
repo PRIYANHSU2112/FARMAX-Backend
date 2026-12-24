@@ -5,9 +5,12 @@ import {
   GatewayError,
   type GatewayPayment,
   type GatewayRefund,
+  type GatewaySettlement,
+  type GatewaySettlementLine,
   type PaymentGateway,
   hmacHex,
   safeEqualHex,
+  settlementLine,
 } from './gateway.js';
 
 export interface RzpPayment {
@@ -33,6 +36,33 @@ export interface RzpRefund {
   acquirer_data?: { arn?: string | null; rrn?: string | null; utr?: string | null } | null;
   notes?: Record<string, string> | unknown[];
 }
+
+interface RzpSettlement {
+  id: string;
+  amount: number;
+  status: 'created' | 'processed' | 'failed';
+  utr: string | null;
+  created_at: number;
+}
+
+/** One row of `/settlements/recon/combined`. */
+interface RzpReconItem {
+  entity_id: string;
+  type: string;
+  debit: number;
+  credit: number;
+  amount: number;
+  tax: number;
+  created_at: number;
+  settlement_id: string | null;
+  description?: string | null;
+  method?: string | null;
+  dispute_id?: string | null;
+}
+
+const RECON_PAGE = 1000;
+const SETTLEMENT_PAGE = 100;
+const seconds = (at: Date) => String(Math.floor(at.getTime() / 1000));
 
 export const toPayment = (p: RzpPayment): GatewayPayment => ({
   id: p.id,
@@ -163,6 +193,55 @@ export class RazorpayGateway implements PaymentGateway {
       `/payments/${encodeURIComponent(paymentId)}/refunds?count=100`,
     );
     return res.items.map(toRefund);
+  }
+
+  async settlements(from: Date, to: Date) {
+    const found: GatewaySettlement[] = [];
+    for (;;) {
+      const page = await this.call<{ items: RzpSettlement[] }>(
+        'GET',
+        `/settlements?from=${seconds(from)}&to=${seconds(to)}&count=${String(SETTLEMENT_PAGE)}&skip=${String(found.length)}`,
+      );
+      for (const s of page.items)
+        found.push({
+          id: s.id,
+          status:
+            s.status === 'processed' ? 'PROCESSED' : s.status === 'failed' ? 'FAILED' : 'CREATED',
+          amountPaise: s.amount,
+          utr: s.utr,
+          at: new Date(s.created_at * 1000),
+        });
+      if (page.items.length < SETTLEMENT_PAGE)
+        return found.sort((a, b) => a.at.getTime() - b.at.getTime());
+    }
+  }
+
+  async settlementLines(day: string) {
+    const [year = '', month = '', date = ''] = day.split('-');
+    const lines = new Map<string, GatewaySettlementLine[]>();
+    for (let skip = 0; ; skip += RECON_PAGE) {
+      const { items } = await this.call<{ items: RzpReconItem[] }>(
+        'GET',
+        `/settlements/recon/combined?year=${year}&month=${month}&day=${date}&count=${String(RECON_PAGE)}&skip=${String(skip)}`,
+      );
+      for (const i of items) {
+        if (i.settlement_id === null) continue;
+        const line = settlementLine({
+          entityId: i.entity_id,
+          type: i.type,
+          amountPaise: i.amount,
+          debitPaise: i.debit,
+          creditPaise: i.credit,
+          taxPaise: i.tax,
+          at: new Date(i.created_at * 1000),
+          method: i.method ?? null,
+          description: i.description ?? null,
+          disputeId: i.dispute_id ?? null,
+        });
+        lines.set(i.settlement_id, [...(lines.get(i.settlement_id) ?? []), line]);
+      }
+      if (items.length < RECON_PAGE) return lines;
+    }
   }
 
   private async call<T>(method: 'GET' | 'POST', path: string, body?: object): Promise<T> {

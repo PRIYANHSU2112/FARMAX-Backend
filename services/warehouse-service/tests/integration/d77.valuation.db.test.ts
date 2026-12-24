@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { DB_URL, buildTestApp, call, data, errorOf, inventoryCutover, productFacts, randomCode, staff } from './harness.js';
+import { DB_URL, buildTestApp, call, data, errorOf, feedRows, inventoryCutover, productFacts, randomCode, staff } from './harness.js';
 
 /** D-77 W21.09 valuation: run → review → lock (SoD, lock race), locked month refuses a re-run, one unit cost. */
 let app: FastifyInstance;
@@ -115,6 +115,8 @@ describe.skipIf(DB_URL === undefined)('D-77 W21.09 valuation (Postgres)', () => 
     expect(s.status).toBe('REVIEWED');
     const self = await call(app, 'POST', `/admin/wms/valuation/periods/${PERIOD}/lock`, fin1, { expectedVersion: s.version });
     expect(self.statusCode).toBe(403);
+    const inBooks = async () => (await feedRows<{ period: string; warehouses: { warehouseId: string }[] }>(app, 'valuations')).filter((m) => m.period === PERIOD);
+    expect(await inBooks()).toEqual([]);
     const locks = await Promise.all(
       Array.from({ length: 5 }, () => call(app, 'POST', `/admin/wms/valuation/periods/${PERIOD}/lock`, fin2, { expectedVersion: s.version })),
     );
@@ -122,6 +124,16 @@ describe.skipIf(DB_URL === undefined)('D-77 W21.09 valuation (Postgres)', () => 
     for (const x of locks.filter((y) => y.statusCode !== 200)) expect(x.statusCode).toBe(409);
     const again = await call(app, 'POST', '/admin/wms/valuation/runs', fin1, { period: PERIOD });
     expect(errorOf(again).details?.reason).toBe('PERIOD_LOCKED');
+    // D-84: the locked month goes to the books, per warehouse and by its own method.
+    const at = async () => (await inBooks()).map((m) => m.warehouses.find((x) => x.warehouseId === W));
+    expect(await at()).toEqual([{ warehouseId: W, units: 10, unitsWithoutCost: 10, valuePaise: 0 }]);
+    await db().wmsValuationSnapshot.update({
+      where: { period_warehouseId_variantId: { period: PERIOD, warehouseId: W, variantId: B } },
+      data: { wacValuePaise: 90_000n, fifoValuePaise: 95_000n, basisMissingQty: 0 },
+    });
+    expect(await at()).toEqual([{ warehouseId: W, units: 10, unitsWithoutCost: 0, valuePaise: 90_000 }]);
+    await db().wmsValuationPeriod.update({ where: { period: PERIOD }, data: { method: 'FIFO' } });
+    expect(await at()).toMatchObject([{ valuePaise: 95_000 }]);
     const listed = data<{ variantId: string; costBasis: string }[]>(
       await call(app, 'GET', `/wms/valuation/snapshots?period=${PERIOD}&warehouseId=${W}`, admin),
     );

@@ -43,8 +43,11 @@ model VndPayable {
   part            Int       @default(0)
   /// D-84: what the title passed for (allocation / write-off …): the key of its quote and its journal.
   sourceId        String?   @db.Uuid
-  /// TRANSFER · REVERSAL · LOSS
+  /// TRANSFER · REVERSAL · LOSS · KEPT (D-84: units of a sale that came to harm: the vendor keeps
+  /// its money, amount 0, only the books need the cost)
   kind            String    @db.VarChar(10)
+  /// D-84: who bears the loss (VENDOR · FARMX · LOGISTICS), from the title event
+  borneBy         String?   @db.VarChar(10)
   vendorId        String    @db.Uuid
   warehouseId     String?   @db.Uuid
   variantId       String?   @db.Uuid
@@ -74,6 +77,14 @@ model VndPayable {
   /// D-84: when it may be paid (delivery, or a loss FarmX bears); null = goods not delivered yet, no run takes it
   dueAt           DateTime?
   runId           String?   @db.Uuid
+  /// D-84: the daily bill these units are on; null = priced before daily bills, GST is paid with the value
+  billId          String?   @db.Uuid
+  /// D-84: GST is paid once the vendor's invoice matches the bill (a return: once its sale's GST is released).
+  gstReleasedAt   DateTime?
+  /// D-84: the run that pays the GST part; it can be a later one than `runId`.
+  gstRunId        String?   @db.Uuid
+  /// D-84: TDS taken when the goods left (only when the CA's rule says so); null = worked out at payment.
+  tdsPaise        BigInt?
   attempts        Int       @default(0)
   lastError       String?   @db.VarChar(300)
   version         Int       @default(0)
@@ -83,6 +94,7 @@ model VndPayable {
   @@unique([titleEventId, part])
   @@index([vendorId, status, accruedAt, id])
   @@index([shipmentId])
+  @@index([sourceId])
   /// D-79 tax-invoice check and vendor statements: sales of one vendor by date
   @@index([vendorId, occurredAt])
   /// D-79 P7 consignment view: settled units per batch
@@ -93,6 +105,9 @@ model VndPayable {
   @@index([runId])
   @@index([createdAt(sort: Desc), id])
   @@index([updatedAt, id])
+  @@index([billId])
+  @@index([reversesTitleId])
+  @@index([gstRunId])
   @@map("vendor_payables")
 }
 
@@ -116,6 +131,39 @@ model VndQuote {
   updatedAt       DateTime @updatedAt
 
   @@map("vendor_quotes")
+}
+
+/// D-84: what FarmX bought from a vendor on one day for one of its GSTINs. The vendor issues its tax
+/// invoice against it (a credit note for the CREDIT_NOTE one: returns of earlier days). Until that
+/// matches, only the GST part of the money waits.
+model VndBill {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  billNo     String    @unique @db.VarChar(20)
+  vendorId   String    @db.Uuid
+  /// FarmX's GSTIN the goods were bought for ('' = not set anywhere)
+  buyerGstin String    @db.VarChar(15)
+  /// IST day; units priced later go on the bill of the day they are priced
+  billDate   DateTime  @db.Date
+  /// INVOICE · CREDIT_NOTE
+  kind       String    @db.VarChar(11)
+  /// OPEN (its day is not over) · WAITING (for the vendor's invoice) · MISMATCH · MATCHED · ACCEPTED
+  status     String    @default("OPEN") @db.VarChar(8)
+  /// Net of the returns on it; a CREDIT_NOTE is negative
+  units      Int       @default(0)
+  valuePaise BigInt    @default(0)
+  gstPaise   BigInt    @default(0)
+  /// The tax invoice that settled it
+  invoiceId  String?   @db.Uuid
+  settledAt  DateTime?
+  version    Int       @default(0)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@unique([vendorId, buyerGstin, billDate, kind])
+  @@index([vendorId, billDate(sort: Desc), id])
+  @@index([status, billDate(sort: Desc), id])
+  @@index([updatedAt, id])
+  @@map("vendor_bills")
 }
 
 /// Money taken off a vendor's next run (vendor-borne write-off, storage, debit note, reversal …).
@@ -148,62 +196,103 @@ model VndDeduction {
   @@index([vendorId, status, createdAt])
   @@index([status, createdAt(sort: Desc), id])
   @@index([runId])
+  @@index([updatedAt, id])
   @@map("vendor_deductions")
 }
 
 /// Daily settlement run of one vendor (payables − deductions), paid manually against a UTR.
 model VndRun {
-  id              String    @id @default(uuid(7)) @db.Uuid
-  runNo           String    @unique @db.VarChar(20)
-  vendorId        String    @db.Uuid
-  runDate         DateTime  @db.Date
+  id               String    @id @default(uuid(7)) @db.Uuid
+  runNo            String    @unique @db.VarChar(20)
+  vendorId         String    @db.Uuid
+  runDate          DateTime  @db.Date
   /// DRAFT · PENDING_APPROVAL · PENDING_DUAL · APPROVED · ON_HOLD · PAID · REJECTED
-  status          String    @default("DRAFT") @db.VarChar(18)
-  prevStatus      String?   @db.VarChar(18)
-  holdReason      String?   @db.VarChar(500)
-  payableCount    Int       @default(0)
-  deductionCount  Int       @default(0)
-  grossPaise      BigInt    @default(0)
-  gstPaise        BigInt    @default(0)
-  deductionsPaise BigInt    @default(0)
-  netPaise        BigInt    @default(0)
+  status           String    @default("DRAFT") @db.VarChar(18)
+  prevStatus       String?   @db.VarChar(18)
+  holdReason       String?   @db.VarChar(500)
+  payableCount     Int       @default(0)
+  deductionCount   Int       @default(0)
+  grossPaise       BigInt    @default(0)
+  gstPaise         BigInt    @default(0)
+  /// D-84: the part of `gstPaise` this run does not pay (no matching vendor invoice yet)
+  gstHeldPaise     BigInt    @default(0)
+  /// D-84: GST of earlier runs, paid in this one because the invoice matched
+  gstReleasedPaise BigInt    @default(0)
+  deductionsPaise  BigInt    @default(0)
+  tdsPaise         BigInt    @default(0)
+  /// gross + GST − held + released − deductions − TDS
+  netPaise         BigInt    @default(0)
   /// null = the daily job
-  generatedBy     String?   @db.Uuid
-  submittedBy     String?   @db.Uuid
-  submittedAt     DateTime?
-  approvedBy      String?   @db.Uuid
-  approvedAt      DateTime?
-  dualBy          String?   @db.Uuid
-  dualAt          DateTime?
-  decisionNote    String?   @db.VarChar(500)
-  rejectedBy      String?   @db.Uuid
-  rejectedAt      DateTime?
-  rejectReason    String?   @db.VarChar(500)
-  paidAt          DateTime?
-  version         Int       @default(0)
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  generatedBy      String?   @db.Uuid
+  submittedBy      String?   @db.Uuid
+  submittedAt      DateTime?
+  approvedBy       String?   @db.Uuid
+  approvedAt       DateTime?
+  dualBy           String?   @db.Uuid
+  dualAt           DateTime?
+  decisionNote     String?   @db.VarChar(500)
+  rejectedBy       String?   @db.Uuid
+  rejectedAt       DateTime?
+  rejectReason     String?   @db.VarChar(500)
+  paidAt           DateTime?
+  version          Int       @default(0)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
   @@unique([vendorId, runDate])
   @@index([status, runDate(sort: Desc), id])
   @@index([runDate(sort: Desc), id])
+  @@index([updatedAt, id])
   @@map("vendor_runs")
 }
 
-/// The manual payout of one run (immutable).
+/// A manual payout of a run (immutable). A payment the bank returned stays; the next one is attempt 2.
 model VndPayment {
   id          String   @id @default(uuid(7)) @db.Uuid
-  runId       String   @unique @db.Uuid
+  runId       String   @db.Uuid
+  attempt     Int      @default(1)
   vendorId    String   @db.Uuid
   utr         String   @unique @db.VarChar(30)
   paidAt      DateTime
   amountPaise BigInt
+  /// Last 4 digits of the account it was sent to
+  last4       String?  @db.VarChar(4)
   proofKey    String?  @db.VarChar(300)
   payerId     String   @db.Uuid
   createdAt   DateTime @default(now())
 
+  @@unique([runId, attempt])
   @@index([vendorId, paidAt])
   @@map("vendor_payments")
+}
+
+/// D-84: the bank sent a payment back. A second person confirms it; the run is then due again.
+model VndPaymentReturn {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  returnNo     String    @unique @db.VarChar(20)
+  paymentId    String    @db.Uuid
+  runId        String    @db.Uuid
+  vendorId     String    @db.Uuid
+  amountPaise  BigInt
+  returnedAt   DateTime
+  /// The bank's reference of the credit
+  reference    String?   @db.VarChar(40)
+  reason       String    @db.VarChar(500)
+  proofKey     String    @db.VarChar(300)
+  /// PENDING · APPROVED · REJECTED
+  status       String    @default("PENDING") @db.VarChar(8)
+  raisedBy     String    @db.Uuid
+  decidedBy    String?   @db.Uuid
+  decidedAt    DateTime?
+  decisionNote String?   @db.VarChar(500)
+  version      Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([runId])
+  @@index([vendorId, returnedAt])
+  @@index([status, createdAt(sort: Desc), id])
+  @@map("vendor_payment_returns")
 }
 
 /// Taking money back from a paid run (Super Admin approves): becomes a deduction on the next run.
@@ -265,6 +354,35 @@ model VndPayee {
   @@map("vendor_payees")
 }
 
+/// D-84: a new or changed payout account. It pays nothing until a second person has checked the proof
+/// and called the vendor on the number FarmX already had; the vendor's payouts wait meanwhile.
+model VndPayeeChange {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  vendorId      String    @db.Uuid
+  accountName   String    @db.VarChar(120)
+  accountCipher Bytes
+  kid           String    @db.VarChar(16)
+  last4         String    @db.VarChar(4)
+  ifsc          String    @db.VarChar(11)
+  bankName      String?   @db.VarChar(80)
+  proofKey      String    @db.VarChar(300)
+  reason        String    @db.VarChar(500)
+  /// PENDING · APPROVED · REJECTED (one PENDING per vendor: partial unique index)
+  status        String    @default("PENDING") @db.VarChar(8)
+  requestedBy   String    @db.Uuid
+  decidedBy     String?   @db.Uuid
+  decidedAt     DateTime?
+  /// APPROVED: who was called, on which number; REJECTED: why
+  decisionNote  String?   @db.VarChar(500)
+  version       Int       @default(0)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([vendorId, createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc), id])
+  @@map("vendor_payee_changes")
+}
+
 /// Append-only (trigger) audit of every settlement change and full payee read.
 model VndAuditLog {
   id          String   @id @default(uuid(7)) @db.Uuid
@@ -294,9 +412,8 @@ model VndSequence {
   @@map("vendor_sequences")
 }
 
-/// D-79 vendor tax invoice for a period, checked against sold quantities and the sold amount. A
-/// mismatch puts that vendor's unpaid runs (and unclaimed payables) of the period ON_HOLD; paid runs
-/// get a recovery task. Staff resolve by hand; nothing is released automatically.
+/// D-79 vendor tax invoice. D-84: it is checked against the daily bills it covers; a match releases
+/// their GST, a mismatch holds nothing but that GST. Staff accept the difference or send it back.
 model VndTaxInvoice {
   id           String    @id @default(uuid(7)) @db.Uuid
   /// FarmX reference VIN-YYMM-NNNN
@@ -313,13 +430,15 @@ model VndTaxInvoice {
   fileKey      String    @db.VarChar(300)
   fileName     String?   @db.VarChar(200)
   fileSha256   String?   @db.VarChar(64)
-  /// CHECKING (sales not priced yet) · MATCHED · MISMATCH · RESOLVED
+  /// MATCHED · MISMATCH · RESOLVED (difference accepted) · REJECTED (sent back) · REPLACED (uploaded again)
   status       String    @db.VarChar(10)
+  /// D-84: the daily bills it covers (empty = uploaded for a period, before D-84)
+  billIds      String[]  @db.Uuid
   soldUnits    Int       @default(0)
   soldPaise    BigInt    @default(0)
   unpriced     Int       @default(0)
   mismatch     String?   @db.VarChar(300)
-  /// Exact holdReason written on held runs / payables (release finds them by it)
+  /// Before D-84: what a mismatch held (holdNote … paidRunIds are no longer written)
   holdNote     String?   @db.VarChar(300)
   heldRunIds   String[]  @db.Uuid
   heldPayables Int       @default(0)
@@ -333,7 +452,7 @@ model VndTaxInvoice {
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
-  @@unique([vendorId, number])
+  // One live invoice per vendor + number: partial unique index (REJECTED and REPLACED ones do not count).
   @@index([vendorId, createdAt(sort: Desc), id])
   @@index([status, createdAt(sort: Desc), id])
   @@map("vendor_tax_invoices")

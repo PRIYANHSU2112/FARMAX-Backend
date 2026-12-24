@@ -65,6 +65,12 @@ const promotionSchema = Joi.object({
   monthlyDeliveryBudget: MONEY_NULL.description(
     'SHIPPING: rupees of delivery fee given away per IST month (null = no cap)',
   ),
+  fundedByVendorId: Joi.string()
+    .guid()
+    .allow(null)
+    .description(
+      'The vendor that pays for the offer: its price drops by the discount on the units it supplied. null = FarmX pays from its margin.',
+    ),
   scope: Joi.string().valid(...SCOPES),
   targets: Joi.array().items(
     Joi.object({
@@ -157,6 +163,7 @@ const shed500 = {
   shipMaxDistanceKm: 50,
   shipIncludeCold: false,
   monthlyDeliveryBudget: null,
+  fundedByVendorId: null,
   scope: 'CATEGORY',
   targets: [{ targetType: 'CATEGORY', targetId: IDS.categoryBiosecurity, bundleQty: null }],
   rules: [
@@ -217,6 +224,7 @@ const VALIDATION_RULES = `**Validation (422 \`Promotion is not valid\`, every is
 - PLATFORM_WIDE has no targets; any other scope needs ≥ 1 target of that type.
 - ORDER_COUPON needs a \`code\` and is not auto-applied; AUTO_BONUS has \`isAutoApply: true\`; other kinds have no code.
 - \`shipMaxWeightGrams\` / \`shipMaxDistanceKm\` only on an offer that waives delivery (SHIPPING or \`freeShipping\`); \`monthlyDeliveryBudget\` only on SHIPPING.
+- \`fundedByVendorId\` not on SHIPPING or FREE_SHIPPING (FarmX pays for delivery).
 - \`endAt > startAt\`.`;
 
 const needsSecondAdmin = {

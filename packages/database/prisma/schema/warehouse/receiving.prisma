@@ -250,6 +250,8 @@ model WmsDebitNote {
   @@index([warehouseId, status, createdAt(sort: Desc)])
   @@index([vendorId, createdAt(sort: Desc)])
   @@index([receivingId])
+  /// D-84: accounting-service reads the approved notes in change order.
+  @@index([updatedAt, id])
   @@map("warehouse_debit_notes")
 }
 

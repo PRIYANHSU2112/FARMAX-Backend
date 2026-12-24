@@ -5,6 +5,7 @@ import type { FastifyPluginAsync, FastifyReply } from 'fastify';
 import { admin, vendor, vendorOf } from '../../middleware/guards.js';
 import { actorOf } from '../audit/index.js';
 import { INVOICE_DOCS } from './invoices.docs.js';
+import type { InvoiceView } from './invoices.service.js';
 import { invoiceIdSchema, listInvoicesSchema, registerCsvSchema } from './invoices.validation.js';
 
 const sendPdf = (reply: FastifyReply, file: { number: string; bytes: Buffer }) =>
@@ -36,7 +37,7 @@ export const invoicesAdminRoutes: FastifyPluginAsync = async (app) => {
     Querystring: {
       from: Date;
       to: Date;
-      kind?: 'INVOICE' | 'CREDIT_NOTE';
+      kind?: InvoiceView['kind'];
       advertiserId?: string;
       bookingId?: string;
       cursor?: string;

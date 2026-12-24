@@ -9,7 +9,7 @@ import { decodeCursor, toPageResult } from '../../middleware/paging.js';
 import type { Actor } from '../audit/index.js';
 import type { ApplyContext, StockMove } from '../stock/index.js';
 import type { HoldRow, InvestigationRow } from './quarantine.repository.js';
-import { daysTo, type Disposition, type ExpiryBucket, ladderTier, spread } from './quarantine.rules.js';
+import { borneBy, daysTo, type Disposition, type ExpiryBucket, ladderTier, spread, type WriteOffReason } from './quarantine.rules.js';
 
 export interface HoldPosition {
   positionId: string;
@@ -52,7 +52,8 @@ const DEFAULT_CHECKLIST: ChecklistItem[] = [
  * D-77 W14.01–W14.08: quality holds (QH-) and investigations (QI-, shared with W10). A hold moves
  * AVAILABLE stock of one batch to QUARANTINED and remembers the exact positions; only a decided
  * investigation leads to its disposition (release by Super Admin, return to vendor, disposal).
- * Lock order: hold, then investigation, then stock positions (engine).
+ * D-84: the outcome of a returned unit's hold also settles who pays for it (`wmsReturns`).
+ * Lock order: hold, then investigation, then the return it came from, then stock positions (engine).
  */
 export class QuarantineService {
   constructor(
@@ -68,6 +69,7 @@ export class QuarantineService {
       | 'fulfilmentExceptions'
       | 'quarantineWriteOffs'
       | 'vendorReturns'
+      | 'wmsReturns'
     >,
   ) {}
 
@@ -187,10 +189,11 @@ export class QuarantineService {
 
   async getHold(caller: Caller, id: string) {
     const h = await this.visibleHold(caller, id);
-    const [batch, inv, history] = await Promise.all([
+    const [batch, inv, history, returned] = await Promise.all([
       this.deps.stockRepository.batch(h.batchId),
       h.investigationId === null ? null : this.repo.investigation(h.investigationId),
       this.deps.auditService.forTargets([h.id], null, 100),
+      this.deps.wmsReturns.unitOfHold(h),
     ]);
     const [variant] = await this.deps.stockService.projection([h.variantId]);
     return {
@@ -209,6 +212,8 @@ export class QuarantineService {
             },
       product: variant === undefined ? null : { variantId: variant.variantId, sku: variant.sku, name: variant.name },
       investigation: inv === null ? null : this.investigationView(inv),
+      /** D-84: the returned unit on hold; `open` = a disposal must say who pays. */
+      returnedUnit: returned,
       timeline: history,
     };
   }
@@ -229,7 +234,7 @@ export class QuarantineService {
     // D-78 C49: product and batch on each row.
     const [variants, batches] = await Promise.all([
       this.deps.stockService.projection(page.items.map((h) => h.variantId)),
-      this.deps.stockService.batchFacts(page.items.flatMap((h) => (h.batchId === null ? [] : [h.batchId]))),
+      this.deps.stockService.batchFacts(page.items.map((h) => h.batchId)),
     ]);
     return {
       ...page,
@@ -286,6 +291,7 @@ export class QuarantineService {
       if (h === null) throw new NotFoundError('Hold');
       if (h.status !== 'ACTIVE') throw conflict(`The hold is ${HOLD_LABEL[h.status] ?? h.status}`, 'INVALID_STATE');
       if (h.version !== input.expectedVersion) throw stale(h.version);
+      await this.deps.wmsReturns.holdDecided(tx, caller, { ...h, positions: h.positions as unknown as HoldPosition[] }, 'RELEASE');
       await this.moveBack(tx, caller, h, 'QUALITY_HOLD_CANCEL', input.reason);
       await this.repo.updateHold(tx, h.id, {
         status: 'CANCELLED',
@@ -313,6 +319,7 @@ export class QuarantineService {
       reason: string;
       reasonCode?: string;
       unitCostPaise?: number;
+      borneBy?: 'VENDOR' | 'FARMX' | 'LOGISTICS';
       evidenceKeys?: string[];
     },
   ) {
@@ -337,7 +344,10 @@ export class QuarantineService {
       if (h.dispositionType !== input.type)
         throw conflict(`The investigation decided ${h.dispositionType ?? '-'}`, 'DISPOSITION_MISMATCH', { decided: h.dispositionType });
       if (h.dispositionId !== null) throw conflict('A return or write-off is already open for this hold', 'DISPOSITION_OPEN');
-      const picks = (h.positions as unknown as HoldPosition[]).map((p) => ({ ...p, fromStatus: 'QUARANTINED' as const }));
+      const held = h.positions as unknown as HoldPosition[];
+      const settled = await this.deps.wmsReturns.holdDecided(tx, caller, { ...h, positions: held }, input.type, input.borneBy);
+      const positions = settled?.positions ?? held;
+      const picks = positions.map((p) => ({ ...p, fromStatus: 'QUARANTINED' as const }));
       if (input.type === 'RELEASE') {
         await this.moveBack(tx, caller, h, 'QC_RELEASE', input.reason);
         await this.repo.updateHold(tx, h.id, {
@@ -367,13 +377,13 @@ export class QuarantineService {
               variantId: h.variantId,
               source: 'HOLD',
               sourceId: h.id,
-              reasonCode: input.reasonCode ?? 'DAMAGE',
+              reasonCode: this.writeOffReason(input.reasonCode ?? 'DAMAGE', settled?.bearer),
               reason: input.reason,
               picks,
-              cost: cost ?? { unitCostPaise: 0n, basis: 'MANUAL' },
+              cost,
               evidenceKeys: input.evidenceKeys ?? [],
             });
-      await this.repo.updateHold(tx, h.id, { dispositionId: docId });
+      await this.repo.updateHold(tx, h.id, { dispositionId: docId, positions: positions as unknown as object[] });
       await this.audit(tx, caller, `quality_hold.${input.type.toLowerCase()}_opened`, h, input.reason);
     });
     return this.getHold(caller, id);
@@ -507,6 +517,7 @@ export class QuarantineService {
     if (!caller.access.isGlobal('quality.deviation_close'))
       throw new ForbiddenError('Needs a QA approver (quality.deviation_close)');
     await this.stepInvestigation(caller, id, input.expectedVersion, ['SUBMITTED'], null, async (tx, inv, holds) => {
+      if (input.decision !== 'DISPOSAL') await this.refuseLossBooked(tx, holds);
       await this.repo.updateInvestigation(tx, id, {
         status: 'DECIDED',
         decision: input.decision,
@@ -594,6 +605,18 @@ export class QuarantineService {
   }
 
   // ── helpers ──
+
+  /** D-84: a vendor that pays for its returned unit must not be paid again by the write-off's reason. */
+  private writeOffReason(asked: string, bearer: string | undefined): string {
+    return bearer === 'VENDOR' && borneBy(asked as WriteOffReason, 'SOR') !== 'VENDOR' ? 'VENDOR_CAUSED' : asked;
+  }
+
+  /** D-84: units booked as a loss can only be disposed of; another decision would leave the hold stuck. */
+  private async refuseLossBooked(tx: Tx, holds: readonly HoldRow[]) {
+    for (const p of holds.flatMap((h) => h.positions as unknown as HoldPosition[]))
+      if ((await this.deps.stockRepository.position(p.positionId, tx))?.ownerType === 'LOSS_BOOKED')
+        throw conflict('The loss of these units is booked already: they can only be disposed of', 'LOSS_BOOKED');
+  }
 
   private requireRelease(caller: Caller) {
     if (!caller.access.isGlobal('inventory.quarantine_release'))

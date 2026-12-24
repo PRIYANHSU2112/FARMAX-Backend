@@ -45,72 +45,72 @@ enum VetDocumentType {
 }
 
 model Vet {
-  id                     String           @id @default(uuid(7)) @db.Uuid
+  id                        String           @id @default(uuid(7)) @db.Uuid
   /// Auth user who works as this vet (doctor APIs): a VET app account (D-81) or an INTERNAL web
   /// panel account. Null until linked (approval, invite, admin); an unlinked vet is not listed.
-  userId                 String?          @unique @db.Uuid
+  userId                    String?          @unique @db.Uuid
   /// VET or INTERNAL; set exactly when userId is (CHECK). Push routing (D-81).
-  linkedUserType         String?          @db.VarChar(16)
+  linkedUserType            String?          @db.VarChar(16)
   /// The linked account's status while it is not ACTIVE (PENDING_DELETION, SUSPENDED,
   /// DEACTIVATED; from user.status_changed.v1): hidden from farmers, cannot be booked. D-81.
-  accountHold            String?          @db.VarChar(20)
-  kind                   VetKind
+  accountHold               String?          @db.VarChar(20)
+  kind                      VetKind
   /// Warehouse (node) of a FARMX vet. CHECK: set exactly when kind = FARMX.
-  nodeId                 String?          @db.Uuid
-  name                   String           @db.VarChar(80)
-  photoUrl               String?          @db.VarChar(500)
+  nodeId                    String?          @db.Uuid
+  name                      String           @db.VarChar(80)
+  photoUrl                  String?          @db.VarChar(500)
   /// e.g. BVSc, MVSc
-  degrees                String[]
+  degrees                   String[]
   /// e.g. "Poultry Specialist"
-  title                  String?          @db.VarChar(80)
-  about                  String?          @db.VarChar(1000)
+  title                     String?          @db.VarChar(80)
+  about                     String?          @db.VarChar(1000)
   /// SPECIALITY option codes.
-  specialities           String[]
+  specialities              String[]
   /// LANGUAGE option codes.
-  languages              String[]
+  languages                 String[]
   /// farm-service territory codes this vet serves (WG, EG, KR …).
-  territoryCodes         String[]
-  serviceTypes           VetServiceType[]
-  modes                  ConsultMode[]
-  clinicName             String?          @db.VarChar(120)
-  clinicAddress          String?          @db.VarChar(300)
+  territoryCodes            String[]
+  serviceTypes              VetServiceType[]
+  modes                     ConsultMode[]
+  clinicName                String?          @db.VarChar(120)
+  clinicAddress             String?          @db.VarChar(300)
   /// Year practice started; experience years are computed.
-  practiceSince          Int?             @db.SmallInt
-  registrationNo         String           @db.VarChar(40)
+  practiceSince             Int?             @db.SmallInt
+  registrationNo            String           @db.VarChar(40)
   /// e.g. APSVC
-  council                String           @db.VarChar(80)
-  registrationValidTill  DateTime         @db.Date
+  council                   String           @db.VarChar(80)
+  registrationValidTill     DateTime         @db.Date
   /// Maker of the registration data (create / last edit); the verifier must be someone else.
-  registrationUpdatedBy  String           @db.Uuid
+  registrationUpdatedBy     String           @db.Uuid
   /// Cleared whenever the registration data changes.
-  registrationVerifiedAt DateTime?
-  registrationVerifiedBy String?          @db.Uuid
+  registrationVerifiedAt    DateTime?
+  registrationVerifiedBy    String?          @db.Uuid
   /// Fixed fee per consultation (never linked to what is prescribed).
-  fee                    Decimal          @db.Decimal(14, 2)
-  status                 VetStatus        @default(ACTIVE)
-  prevStatus             VetStatus?
-  statusReason           String?          @db.VarChar(500)
+  fee                       Decimal          @db.Decimal(14, 2)
+  status                    VetStatus        @default(ACTIVE)
+  prevStatus                VetStatus?
+  statusReason              String?          @db.VarChar(500)
   /// Rating totals (reviews, phase 8) and completed consults (later phases), changed atomically.
-  ratingSum              Int              @default(0)
-  ratingCount            Int              @default(0)
-  consultCount           Int              @default(0)
-  onboardedVia           VetOnboardedVia  @default(ADMIN)
+  ratingSum                 Int              @default(0)
+  ratingCount               Int              @default(0)
+  consultCount              Int              @default(0)
+  onboardedVia              VetOnboardedVia  @default(ADMIN)
   /// Staff stopped the linked VET account from using the doctor APIs (lost phone, misuse):
   /// set with appAccessSuspendedBy (CHECK); the vet is hidden from farmers meanwhile. D-81.
-  appAccessSuspendedAt   DateTime?
-  appAccessSuspendedBy   String?          @db.Uuid
+  appAccessSuspendedAt      DateTime?
+  appAccessSuspendedBy      String?          @db.Uuid
   /// Registration expiry reminders already sent for the current validTill: 0 none, 1 = 30 days,
   /// 2 = 7 days, 3 = 1 day. Reset whenever the registration changes (D-81).
-  registrationReminderStage Int            @default(0) @db.SmallInt
+  registrationReminderStage Int              @default(0) @db.SmallInt
   /// Registration renewal sent by the vet (D-81): staff verify it, then it becomes the
   /// registration. The three are set together (CHECK).
-  renewalValidTill       DateTime?        @db.Date
-  renewalDocumentId      String?          @db.Uuid
-  renewalRequestedAt     DateTime?
-  version                Int              @default(0)
-  createdBy              String           @db.Uuid
-  createdAt              DateTime         @default(now())
-  updatedAt              DateTime         @default(now()) @updatedAt
+  renewalValidTill          DateTime?        @db.Date
+  renewalDocumentId         String?          @db.Uuid
+  renewalRequestedAt        DateTime?
+  version                   Int              @default(0)
+  createdBy                 String           @db.Uuid
+  createdAt                 DateTime         @default(now())
+  updatedAt                 DateTime         @default(now()) @updatedAt
 
   documents VetDocument[]
 

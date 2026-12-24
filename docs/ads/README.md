@@ -104,8 +104,21 @@ Every job has a deterministic id and a status guard: late or double firing does 
 - **Speed:** `pnpm --filter @farmx/ads-service load` (see `scripts/load.ts`) against a running
   stack; the DB test "hot reads stay fast with volume" checks the same targets in-process.
 
+## Money for the books (D-84)
+
+- **What a booking takes from the wallet:** the cash first, and only then the bonus, just enough to cover the rest. A card or
+  UPI payment uses a bonus only when no paid money is left. `GET /bookings/:id/review` gives both totals (`money`, `byCard`).
+- **GST at the top-up** (`gstOnTopUp` on the rate card, **off**): the GST inside a top-up is charged at once with a receipt
+  voucher (`RECEIPT_VOUCHER`). A booking paid from that money is not taxed again: its invoice shows `gstPaidBefore`, and a
+  credit note gives it back to the wallet as GST already paid. A wallet refund issues a `REFUND_VOUCHER`. Switch it on only on the
+  word of the accountant, with a new rate card (two people).
+- **For accounting-service** (service token, not in Swagger): `/internal/ads/accounting/{invoices, payments, refunds, payouts,
+bookings, wallets}` in change order, and `/invoices/:id/file`. Income is the value of each delivered day, so a closed day changes
+  its booking's `updatedAt`.
+
 ## Deploy checklist
 
+0. D-84: migrations `20261231710000` to `20261231710006` before the new code runs.
 1. Migrations `20261231210500_ads_service` … `20261231211310_ad_seats_day_idx` (ads, payment ADS
    purpose, notification templates, user-service home feed, indexes) → `pnpm db:deploy`.
 2. `pnpm db:seed` (permissions `ads.*`, `vendor_ads.*`; placements P1–P7 and the first rate card come

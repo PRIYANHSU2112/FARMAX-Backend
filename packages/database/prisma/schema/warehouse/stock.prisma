@@ -28,6 +28,8 @@ enum WmsOwnerType {
   SOR
   FARMX
   JIT
+  /// D-84: units whose cost is already in the books as a loss. Value ₹0, disposal only.
+  LOSS_BOOKED
 }
 
 enum WmsMovementType {
@@ -279,6 +281,9 @@ model WmsStockPosition {
   /// D-77 W19.06: first receipt of this batch × owner × vendor anywhere (a new position inherits the
   /// earliest one), so putaway / transfers never reset SOR ageing.
   firstReceivedAt DateTime     @default(now())
+  /// D-84: date of the vendor's delivery challan, where the six months of consigned goods start
+  /// (GST section 31(7)). Inherited like `firstReceivedAt`; null = not vendor-owned, or no paper.
+  challanDate     DateTime?    @db.Date
   /// Imported data still to confirm (ownerType, bin, batch).
   reviewFields    String[]     @default([])
   version         Int          @default(0)

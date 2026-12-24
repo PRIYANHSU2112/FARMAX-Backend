@@ -45,7 +45,7 @@ const STATEMENT_DOC = /^statement-(\d{4}-(?:0[1-9]|1[0-2]))$/;
 /**
  * D-79 vendor portal settlements (#79–#86): read-only views of one vendor's own money, built from
  * the D-77 ledger. Every query takes the caller's vendorId; another vendor's id answers 404.
- * TDS / TCS are not computed by FarmX yet (null = not available).
+ * D-84: the GST part waits for the vendor's invoice; TDS as the run deducted it. TCS is always null.
  */
 export class SettlementVendor {
   constructor(
@@ -58,10 +58,11 @@ export class SettlementVendor {
 
   async summary(vendorId: string) {
     const month = istDay().slice(0, 7);
-    const [s, next, payee] = await Promise.all([
+    const [s, next, payee, change] = await Promise.all([
       this.repo.vendorSummary(vendorId, monthBounds(month).start),
       this.repo.nextRun(vendorId),
       this.repo.payee(vendorId),
+      this.repo.lastPayeeChange(vendorId, 'PENDING'),
     ]);
     return {
       month,
@@ -71,6 +72,13 @@ export class SettlementVendor {
       inTransit: inr(s.inTransit),
       creditNotes: inr(s.reversals),
       deductions: inr(s.deductions),
+      gstHeld: inr(s.gstHeld),
+      account:
+        payee === null ? null : { accountMasked: `XXXX${payee.last4}`, ifsc: payee.ifsc },
+      accountChange:
+        change === null
+          ? null
+          : { accountMasked: `XXXX${change.last4}`, askedAt: change.createdAt.toISOString() },
       nextPayout:
         next === null
           ? null
@@ -108,6 +116,7 @@ export class SettlementVendor {
     ]);
     const count = new Map(counts.map((c) => [c.runId, c]));
     const utr = new Map(payments.map((p) => [p.runId, p.utr]));
+    const back = new Set((await this.repo.returnsOf(ids, 'APPROVED')).map((x) => x.runId));
     return {
       ...p,
       items: p.items.map((r) => ({
@@ -117,13 +126,17 @@ export class SettlementVendor {
         orders: count.get(r.id)?.orders ?? 0,
         units: count.get(r.id)?.units ?? 0,
         gross: inr(r.grossPaise + r.gstPaise),
+        gstHeld: inr(r.gstHeldPaise),
+        gstReleased: inr(r.gstReleasedPaise),
         deductions: inr(r.deductionsPaise),
-        tds: null,
+        tds: inr(r.tdsPaise),
         tcs: null,
         net: inr(r.netPaise),
         rail: null,
         status: RUN_STATUS[r.status] ?? 'SCHEDULED',
-        utr: utr.get(r.id) ?? null,
+        /** The bank sent the last payment back; FarmX pays this run again. */
+        returned: r.status !== 'PAID' && back.has(r.id),
+        utr: r.status === 'PAID' ? (utr.get(r.id) ?? null) : null,
         heldReason: r.status === 'ON_HOLD' ? r.holdReason : null,
         paidAt: r.paidAt?.toISOString() ?? null,
       })),
@@ -133,10 +146,24 @@ export class SettlementVendor {
   async run(vendorId: string, id: string) {
     const r = await this.repo.run(id);
     if (r?.vendorId !== vendorId) throw new NotFoundError('Payout run');
-    const [[counts], [payment]] = await Promise.all([
+    const [[counts], payments, returns] = await Promise.all([
       this.repo.runCounts([id]),
       this.repo.paymentsOf([id]),
+      this.repo.returnsOf([id], 'APPROVED'),
     ]);
+    const paid = r.status === 'PAID' ? payments.at(-1) : undefined;
+    const money = [
+      ...payments.map((p) => ({
+        at: p.paidAt.toISOString(),
+        status: 'PAID',
+        note: `UTR ${p.utr}`,
+      })),
+      ...returns.map((x) => ({
+        at: x.returnedAt.toISOString(),
+        status: 'RETURNED',
+        note: 'Your bank returned the payment; FarmX pays it again',
+      })),
+    ].sort((a, b) => a.at.localeCompare(b.at));
     // Status steps from the run's own timestamps (staff notes are internal and never shown).
     const timeline = [
       { at: r.createdAt.toISOString(), status: 'SCHEDULED', note: null as string | null },
@@ -155,9 +182,7 @@ export class SettlementVendor {
               note: 'Not paid in this run; the amounts move to the next run',
             },
           ]),
-      ...(payment === undefined
-        ? []
-        : [{ at: payment.paidAt.toISOString(), status: 'PAID', note: `UTR ${payment.utr}` }]),
+      ...money,
     ];
     return {
       runId: r.id,
@@ -166,13 +191,16 @@ export class SettlementVendor {
       orders: counts?.orders ?? 0,
       units: counts?.units ?? 0,
       gross: inr(r.grossPaise + r.gstPaise),
+      gstHeld: inr(r.gstHeldPaise),
+      gstReleased: inr(r.gstReleasedPaise),
       deductions: inr(r.deductionsPaise),
-      tds: null,
+      tds: inr(r.tdsPaise),
       tcs: null,
       net: inr(r.netPaise),
       rail: null,
       status: RUN_STATUS[r.status] ?? 'SCHEDULED',
-      utr: payment?.utr ?? null,
+      returned: r.status !== 'PAID' && returns.length > 0,
+      utr: paid?.utr ?? null,
       heldReason: r.status === 'ON_HOLD' ? r.holdReason : null,
       paidAt: r.paidAt?.toISOString() ?? null,
       timeline,
@@ -187,9 +215,19 @@ export class SettlementVendor {
     const { start, end } = monthBounds(month);
     const { totals: t, byProduct } = await this.repo.monthLedger(vendorId, start, end);
     const z = 0n;
-    const opening = (t?.before ?? z) - (t?.dedBefore ?? z) - (t?.paidBefore ?? z);
+    const payouts = (t?.payouts ?? z) - (t?.returned ?? z);
+    const opening =
+      (t?.before ?? z) -
+      (t?.dedBefore ?? z) -
+      (t?.tdsBefore ?? z) -
+      ((t?.paidBefore ?? z) - (t?.returnedBefore ?? z));
     const closing =
-      opening + (t?.sales ?? z) - (t?.reversals ?? z) - (t?.deductions ?? z) - (t?.payouts ?? z);
+      opening +
+      (t?.sales ?? z) -
+      (t?.reversals ?? z) -
+      (t?.deductions ?? z) -
+      (t?.tds ?? z) -
+      payouts;
     return {
       statementId: `statement-${month}`,
       month,
@@ -197,9 +235,9 @@ export class SettlementVendor {
       sales: inr(t?.sales ?? z),
       reversals: inr(t?.reversals ?? z),
       deductions: inr(t?.deductions ?? z),
-      tds: null,
+      tds: inr(t?.tds ?? z),
       tcs: null,
-      payouts: inr(t?.payouts ?? z),
+      payouts: inr(payouts),
       closing: inr(closing),
       byProduct: byProduct.map((p) => ({
         product: p.product ?? 'Unnamed product',
@@ -271,8 +309,8 @@ export class SettlementVendor {
   }
 }
 
-/** A tax invoice as the vendor sees it (held run numbers resolved by the caller). */
-export const invoiceView = (i: TaxInvoiceRow, runNos: ReadonlyMap<string, string>) => ({
+/** A tax invoice as the vendor sees it (bill numbers resolved by the caller). */
+export const invoiceView = (i: TaxInvoiceRow, billNos: ReadonlyMap<string, string>) => ({
   invoiceId: i.id,
   invNo: i.invNo,
   number: i.number,
@@ -283,9 +321,10 @@ export const invoiceView = (i: TaxInvoiceRow, runNos: ReadonlyMap<string, string
   amount: inr(i.amountPaise),
   fileName: i.fileName ?? i.invNo,
   uploadedAt: i.createdAt.toISOString(),
-  status: i.status === 'RESOLVED' ? 'MISMATCH' : i.status,
-  resolved: i.status === 'RESOLVED',
+  status: i.status,
   mismatch: i.mismatch,
-  sold: { units: i.soldUnits, amount: inr(i.soldPaise), unpriced: i.unpriced },
-  heldRuns: i.heldRunIds.map((id) => runNos.get(id) ?? id),
+  /** Why FarmX finance sent it back. */
+  note: i.status === 'REJECTED' ? i.resolveNote : null,
+  billed: { units: i.soldUnits, amount: inr(i.soldPaise) },
+  bills: i.billIds.map((id) => ({ billId: id, billNo: billNos.get(id) ?? id })),
 });

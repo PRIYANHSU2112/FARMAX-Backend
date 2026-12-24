@@ -347,6 +347,7 @@ describe.skipIf(DB_URL === undefined)('ads reports and insights (Postgres)', () 
     const next = await db().adReportSchedule.findUnique({ where: { id } });
     expect(next?.nextRunAt.getTime()).toBeGreaterThan(Date.now());
 
+    // A vendor without an advertiser is stopped by the guard (D-79).
     const stranger = vendorUser({ [randomUUID()]: ['vendor_ads.view', 'vendor_ads.manage'] });
     expect(
       (
@@ -355,7 +356,7 @@ describe.skipIf(DB_URL === undefined)('ads reports and insights (Postgres)', () 
           key: KEY(),
         })
       ).statusCode,
-    ).toBe(404);
+    ).toBe(403);
     expect(
       (
         await call(app, 'DELETE', `/vendor/ads/report-schedules/${id}`, {

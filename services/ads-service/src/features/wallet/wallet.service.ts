@@ -11,6 +11,8 @@ export interface WalletMove {
   bucket: 'CASH' | 'BONUS';
   kind: EntryRow['kind'];
   amountPaise: bigint;
+  /** CASH: GST already paid inside the amount, signed like it (D-84). */
+  taxPaise?: bigint;
   entryKey: string;
   bookingId?: string | null;
   paymentId?: string | null;
@@ -27,6 +29,8 @@ export interface WalletView {
   cashPaise: number;
   bonus: string;
   bonusPaise: number;
+  /** Part of the cash: GST already paid on top-ups. */
+  taxPaid: string;
   /** Closed with the advertiser: every credit is refused (late money goes back to its source). */
   closed: boolean;
   closedAt: string | null;
@@ -40,6 +44,8 @@ export interface EntryView {
   amount: string;
   cashAfter: string;
   bonusAfter: string;
+  /** GST already paid inside the amount. */
+  taxPaid: string;
   bookingId: string | null;
   paymentId: string | null;
   invoiceId: string | null;
@@ -55,13 +61,15 @@ const toView = (advertiserId: string, row: WalletRow | null): WalletView => ({
   cashPaise: Number(row?.cashPaise ?? 0n),
   bonus: rupees(row?.bonusPaise ?? 0n),
   bonusPaise: Number(row?.bonusPaise ?? 0n),
+  taxPaid: rupees(row?.taxPaidPaise ?? 0n),
   closed: row?.closedAt != null,
   closedAt: row?.closedAt?.toISOString() ?? null,
   updatedAt: row?.updatedAt.toISOString() ?? null,
 });
 
-const toEntry = (e: EntryRow): EntryView => ({
+const toEntry = ({ taxPaise, ...e }: EntryRow): EntryView => ({
   ...e,
+  taxPaid: rupees(taxPaise),
   amount: rupees(e.amountPaise),
   cashAfter: rupees(e.cashAfterPaise),
   bonusAfter: rupees(e.bonusAfterPaise),
@@ -109,10 +117,12 @@ export class WalletService {
     if (todo.length === 0 && close === undefined) return wallet;
     let cash = wallet.cashPaise;
     let bonus = wallet.bonusPaise;
+    let taxPaid = wallet.taxPaidPaise;
     const entries = todo.map((m) => {
       if (m.amountPaise > 0n && wallet.closedAt !== null) throw walletClosed();
       if (m.bucket === 'CASH') cash += m.amountPaise;
       else bonus += m.amountPaise;
+      taxPaid += m.taxPaise ?? 0n;
       if (cash < 0n || bonus < 0n)
         throw new ConflictError('Not enough money in the ad wallet', {
           details: {
@@ -128,6 +138,7 @@ export class WalletService {
         amountPaise: m.amountPaise,
         cashAfterPaise: cash,
         bonusAfterPaise: bonus,
+        taxPaise: m.taxPaise ?? 0n,
         entryKey: m.entryKey,
         bookingId: m.bookingId ?? null,
         paymentId: m.paymentId ?? null,
@@ -140,12 +151,14 @@ export class WalletService {
     await repo.write(tx, advertiserId, entries, {
       cashPaise: cash,
       bonusPaise: bonus,
+      taxPaidPaise: taxPaid,
       ...(close === undefined ? {} : { closedAt: close.closedAt }),
     });
     return {
       ...wallet,
       cashPaise: cash,
       bonusPaise: bonus,
+      taxPaidPaise: taxPaid,
       closedAt: close?.closedAt ?? wallet.closedAt,
     };
   }

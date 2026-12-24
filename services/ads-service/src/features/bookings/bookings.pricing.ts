@@ -6,7 +6,7 @@ import type { DayLoad } from '../seats/index.js';
  *   subtotal − launch discount − bonus = taxable;  taxable + GST = total (paid in cash).
  * Launch partner: a % off each day's fare while `launchPartnerUntil` ≥ the day (its own line).
  * Bonus: a pre-GST discount from the wallet's bonus bucket, whole rupees, never more than the
- * amount left after the launch discount.
+ * amount left after the launch discount, and only after the paid credit is used (D-84).
  */
 const IST_OFFSET = '+05:30';
 const DAY_MS = 86_400_000;
@@ -74,9 +74,11 @@ export function priceDays(input: {
   });
 }
 
-/** Totals of priced days with the bonus the wallet can give now. */
+type Fares = readonly Pick<PricedDay, 'farePaise' | 'discountPaise'>[];
+
+/** Totals of priced days with this much bonus (capped at what is left to pay). */
 export function moneyOf(
-  days: readonly Pick<PricedDay, 'farePaise' | 'discountPaise'>[],
+  days: Fares,
   bonusAvailablePaise: bigint,
   buyerState: string,
   sellerState: string,
@@ -99,6 +101,35 @@ export function moneyOf(
   };
 }
 
+/**
+ * What paying takes: from the wallet, the smallest bonus with which the cash is enough (all of it when
+ * even that falls short); by card or UPI, a bonus only when no paid credit is left.
+ */
+export function payingMoney(
+  days: Fares,
+  wallet: { cashPaise: bigint; bonusPaise: bigint },
+  by: 'WALLET' | 'RAZORPAY',
+  buyerState: string,
+  sellerState: string,
+): Money {
+  const paidWith = (bonus: bigint) => moneyOf(days, bonus, buyerState, sellerState);
+  if (by === 'RAZORPAY') return paidWith(wallet.cashPaise > 0n ? 0n : wallet.bonusPaise);
+  const most = paidWith(wallet.bonusPaise);
+  if (most.totalPaise > wallet.cashPaise) return most;
+  let low = 0n;
+  let enough = most.bonusUsedPaise / 100n;
+  while (low < enough) {
+    const middle = (low + enough) / 2n;
+    if (paidWith(middle * 100n).totalPaise <= wallet.cashPaise) enough = middle;
+    else low = middle + 1n;
+  }
+  return paidWith(enough * 100n);
+}
+
+/** The GST of a set of money parts. */
+export const gstOf = (m: Pick<Money, 'cgstPaise' | 'sgstPaise' | 'igstPaise'>): bigint =>
+  m.cgstPaise + m.sgstPaise + m.igstPaise;
+
 /** The invoiced parts of a booking (or what credit notes already took back). */
 export interface TaxParts {
   taxablePaise: bigint;
@@ -106,6 +137,16 @@ export interface TaxParts {
   sgstPaise: bigint;
   igstPaise: bigint;
 }
+
+/**
+ * GST of a credit note that was paid at a top-up and so goes back to the wallet as already paid (0 for
+ * a booking paid by card: its invoice used none).
+ */
+export const taxBackOf = (
+  parts: TaxParts,
+  billed: { advanceTaxPaise: bigint },
+  credited: { advanceTaxPaise: bigint },
+): bigint => min(gstOf(parts), billed.advanceTaxPaise - credited.advanceTaxPaise);
 
 export interface RefundParts extends TaxParts {
   /** Cash back (= the credit note total, GST included). */

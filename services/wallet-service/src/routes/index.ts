@@ -1,6 +1,7 @@
 import type { DocsOptions, ServiceModule } from '@farmx/common/server';
 
 import type { WalletConfig } from '../config/index.js';
+import { accountingInternalModule } from '../features/accounting/index.js';
 import { ADMIN_WALLET_TAG, adjustmentsModule } from '../features/adjustments/index.js';
 import { auditModule } from '../features/audit/index.js';
 import { checksModule } from '../features/checks/index.js';
@@ -51,6 +52,7 @@ export const features: readonly ServiceModule[] = [
   membershipInternalModule,
   referralsModule,
   referralsAdminModule,
+  accountingInternalModule,
 ];
 
 /** Spec only (`/api-docs.json`); the gateway merges it into the single FarmX Swagger UI. */

@@ -44,5 +44,7 @@ model WmsSupplierInvoice {
   updatedAt      DateTime  @updatedAt
 
   @@index([warehouseId, status, capturedAt(sort: Desc)])
+  /// D-84: accounting-service reads the posted invoices in change order.
+  @@index([updatedAt, id])
   @@map("warehouse_supplier_invoices")
 }

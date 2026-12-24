@@ -46,13 +46,16 @@ export interface FeedRow {
   id: string;
 }
 
-/** JSON of a feed page: BigInt paise as numbers (2^53 paise is ₹90 lakh crore). */
+/** Rows as JSON: BigInt paise as numbers (2^53 paise is ₹90 lakh crore). */
+export const feedJson = (rows: readonly object[]): unknown[] =>
+  JSON.parse(
+    JSON.stringify(rows, (_, v: unknown) => (typeof v === 'bigint' ? Number(v) : v)),
+  ) as unknown[];
+
 export const feedPage = (rows: readonly FeedRow[]) => {
   const last = rows.at(-1);
   return {
-    items: JSON.parse(
-      JSON.stringify(rows, (_, v: unknown) => (typeof v === 'bigint' ? Number(v) : v)),
-    ) as unknown[],
+    items: feedJson(rows),
     nextCursor: last === undefined ? null : feedCursor({ at: last.updatedAt, id: last.id }),
   };
 };

@@ -948,7 +948,36 @@ the client's _FarmX Accounting System_ PDF. Nothing is purchased: vendor payout,
   the vendor's delivery papers also take a consolidated number (EWB-02): 10 digits, 11 from that day.
 - **Vendor paid only after delivery (first part of step 2):** a payable enters a payout run only once it is due.
   It is due at delivery, for the delivered units (`docs/vendor/README.md`). The default title trigger is unchanged.
-- **Stops:** STOP A after step 1 (written answers of the accountant and the client), STOP B before go-live.
+- **Invoice before the truck leaves (step 2):** the invoice, its accounting draft, the e-way number and the IRN are
+  checked at the gate. Sale and purchase post together when the goods leave. A voided invoice is reversed by a credit
+  note only, never also by an IRN cancellation.
+- **Vendor side (step 3):** the vendor invoices FarmX per daily bill (IST day and FarmX GSTIN), not per period. A wrong
+  or missing invoice holds only the GST, never the value of the goods. This replaces the D-79 rule that a
+  mismatch holds the payout run.
+- **Vendor bank accounts:** every change, the first account too, is a request that a second person approves after
+  calling the vendor on the known number. This replaces "refused while a run is in flight" (D-77).
+- **Money leaves with two people (exception to D-82):** payouts, bank changes, returned payments and reversals are
+  never approved by the person who made them, Super Admin included.
+- **Offers:** a promotion says who pays for it, FarmX or one vendor. The vendor's part lowers the purchase price.
+- **TDS on goods** is a dated rule in accounting-service, off until the accountant decides.
+- **Returned and lost goods (step 4):** the vendor's sale is taken back only when the unit goes back to the vendor's
+  stock or the vendor is at fault. Otherwise the vendor keeps the money, once, and the unit stays in stock at ₹0
+  (`LOSS_BOOKED`). This replaces the D-77 rule that every received return reversed the vendor's sale, and the
+  vendor charge for a write-off (the vendor had already lost the goods).
+- **Lost and short deliveries** are cases with two people: one says who bears it, an approver confirms.
+- **Six months (step 4):** counted from the vendor's challan, no extension. This replaces the D-79 "extend" choice.
+  Vendor-owned goods go back on a delivery challan, not with a debit note.
+- **All other money (step 5):** services, ads, wallet, drivers, own stock and transfers post from the feeds of their owners.
+  Bills, payments and other sales are entered in accounting and need a second person; a bill payment needs a maker, an
+  approver and a payer, and the approver is never one of the other two, Super Admin included.
+- **Ad bonus after the paid money:** a booking uses the wallet's cash first and the bonus only for the rest; a card
+  payment uses a bonus only when no paid money is left. This replaces "bonus first" (D-73). GST at the top-up is a switch on
+  the rate card, off until the accountant decides.
+- **Driver payouts (exception to D-82):** nobody approves or pays their own statement change, Super Admin included. A payment
+  the bank returned is confirmed by another person and paid again with a new UTR.
+- **Stops:** STOP A (written answers of the accountant and the client) was waived for development by the user on
+  2026-12-23: every open question is a dated setting with a safe value, and the answers are still needed before the
+  ledger goes LIVE. STOP B (the accountant checks one real month) stays.
 
 ### D-83 · Warehouse: maker-checker removed or made conditional (user, 2026-12-22)
 

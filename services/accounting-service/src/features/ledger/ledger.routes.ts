@@ -81,6 +81,9 @@ const D = {
     'accounting.view',
     Joi.object({
       ...journal,
+      document: Joi.object({ type: Joi.string(), refId: Joi.string(), docNo: Joi.string() })
+        .allow(null)
+        .description('the document behind the entry; open it with `GET /documents/{type}/{refId}`'),
       lines: Joi.array().items(
         Joi.object({
           ...line,
@@ -104,6 +107,10 @@ const D = {
       sourceType: Joi.string(),
       sourceNo: Joi.string().allow(null),
       narration: Joi.string(),
+      docType: Joi.string().allow(null),
+      docRef: Joi.string()
+        .allow(null)
+        .description('the document behind the entry: `GET /documents/{docType}/{docRef}`'),
       balancePaise: balance,
     }).meta({ className: 'AccountingLedgerLine' }),
     { paginated: true },

@@ -518,7 +518,6 @@ export class ReceivingClaims {
       decidedAt: d.decidedAt?.toISOString() ?? null,
       version: d.version,
       createdAt: d.createdAt.toISOString(),
-      ledgerPosting: 'FUTURE',
     };
   }
 
@@ -697,7 +696,6 @@ export class ReceivingClaims {
           ['GST (Rs)', d.taxTotal.toFixed(2)],
           ['Total (Rs)', d.total.toFixed(2)],
         ],
-        footer: 'Ledger / accounts-payable posting is not automated yet (Future).',
         at: d.updatedAt,
       }),
     };

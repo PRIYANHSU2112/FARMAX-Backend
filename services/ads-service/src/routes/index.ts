@@ -7,6 +7,7 @@ import {
   ADMIN_ADS_REVIEW_TAG,
   VENDOR_ADS_TAG,
 } from '../docs/shared.js';
+import { accountingInternalModule } from '../features/accounting/index.js';
 import { adjustmentsModule } from '../features/adjustments/index.js';
 import { advertisersInternalModule, advertisersModule } from '../features/advertisers/index.js';
 import { audiencesModule } from '../features/audiences/index.js';
@@ -52,6 +53,7 @@ export const features: readonly ServiceModule[] = [
   trackingModule,
   reportsModule,
   insightsModule,
+  accountingInternalModule,
 ];
 
 /** Spec only (`/api-docs.json`); the gateway merges it into the single FarmX Swagger UI. */

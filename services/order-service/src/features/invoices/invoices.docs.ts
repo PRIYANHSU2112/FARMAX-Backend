@@ -216,6 +216,14 @@ export const ADMIN_DOCS = {
     success: { status: 200, description: 'The e-invoice', data: EInvoice },
     errors: [404, 409, 422],
   }),
+  einvoiceEnter: doc({
+    summary: 'Enter the IRN by hand',
+    description:
+      'For staff who uploaded the document on the government portal (no provider is bought). DRAFT or FAILED (or a lost PENDING) → GENERATED. The IRN, acknowledgement and signed QR land on the document and its PDF is made again with them. The signed QR is read: another seller GSTIN, document number or IRN inside it → 409 `QR_MISMATCH`. An acknowledgement before the invoice or in the future → 422.',
+    permission: 'invoices.manage',
+    success: { status: 200, description: 'The e-invoice', data: EInvoice },
+    errors: [404, 409, 422],
+  }),
   einvoiceCancel: doc({
     summary: 'Cancel the IRN',
     description: `GENERATED, within 24 hours of generation (IRP rule; later → 409 CANCEL_WINDOW_PASSED: issue a credit note). Reason required. The tax document itself stays. ${PROVIDER}`,

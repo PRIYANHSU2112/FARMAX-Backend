@@ -1,4 +1,3 @@
-import { isSuperAdmin } from '@farmx/common/auth';
 import {
   AppError,
   ErrorCode,
@@ -6,6 +5,7 @@ import {
   NotFoundError,
   ValidationError,
 } from '@farmx/common/errors';
+import type { FeedPosition } from '@farmx/common/feeds';
 import type { Logger } from '@farmx/common/logger';
 import type { RunInTransaction, Tx } from '@farmx/database';
 import type { DispatchTripAssetsReconciledV1, PayoutStatusChangedV1 } from '@farmx/infra/events';
@@ -33,6 +33,7 @@ import {
   type StatementsRepository,
 } from './statements.repository.js';
 import {
+  type Line,
   type TripFacts,
   fyRange,
   priceTrips,
@@ -79,6 +80,10 @@ interface Built {
   openShifts: number;
   missingCard: string[];
 }
+
+/** D-84: money leaves only with a second person, Super Admin included (the exception to D-82). */
+const samePerson = (message: string) =>
+  new ForbiddenError(message, { details: { reason: 'SAME_PERSON' } });
 
 /**
  * Daily earning statements (D-67 §4.3). A statement is built as DRAFT when a shift ends
@@ -499,13 +504,8 @@ export class StatementsService {
           statementNos: bad.map((r) => r.statementNo),
         });
       const adjustments = await d.statementsRepository.adjustmentsOf(ids, tx);
-      if (!isSuperAdmin(caller) && adjustments.some((a) => a.createdBy === caller.userId))
-        throw new ForbiddenError(
-          'You adjusted one of these statements; another person must approve',
-          {
-            details: { reason: 'SAME_PERSON' },
-          },
-        );
+      if (adjustments.some((a) => a.createdBy === caller.userId))
+        throw samePerson('You adjusted one of these statements; another person must approve');
       const drivers = [...new Set(rows.map((r) => r.driverId))].sort();
       for (const driverId of drivers) {
         await d.driversService.lockProfile(tx, driverId);
@@ -611,7 +611,8 @@ export class StatementsService {
 
   /**
    * The warehouse paid by hand: APPROVED → PAID with the bank reference. Never by the approver or
-   * an adjuster (four eyes), only into the driver's ACTIVE account, once (row lock).
+   * an adjuster (four eyes), only into the driver's ACTIVE account, once (row lock). After the bank
+   * sent a payment back, the next one needs its own reference.
    */
   async markPaid(
     caller: Caller,
@@ -630,13 +631,19 @@ export class StatementsService {
       const adjusters = (await d.statementsRepository.adjustmentsOf([st.id], tx)).map(
         (a) => a.createdBy,
       );
-      if (!isSuperAdmin(caller) && (st.approvedBy === caller.userId || adjusters.includes(caller.userId)))
-        throw new ForbiddenError(
-          'You approved or adjusted this statement; another person must pay it',
-          {
-            details: { reason: 'SAME_PERSON' },
-          },
+      if (st.approvedBy === caller.userId || adjusters.includes(caller.userId))
+        throw samePerson('You approved or adjusted this statement; another person must pay it');
+      const earlier = await d.statementsRepository.paymentsOf(st.id, tx);
+      if (earlier.some((p) => p.utr === input.reference))
+        throw conflict(
+          'REFERENCE_USED',
+          'The bank returned the payment with this reference; enter the reference of the new one',
         );
+      const returnedOn = ymd(earlier.at(-1)?.returnedOn);
+      if (returnedOn !== null && input.paidOn < returnedOn)
+        throw new ValidationError([
+          { path: 'body.paidOn', message: `the last payment came back on ${returnedOn}` },
+        ]);
       const account = await d.bankService.payoutAccount(st.driverId);
       if ('held' in account)
         throw conflict(account.held, 'The driver has no verified bank account to pay into');
@@ -651,6 +658,14 @@ export class StatementsService {
         payoutHoldReason: null,
       };
       await d.statementsRepository.update(tx, st.id, data);
+      await d.statementsRepository.addPayment(tx, st, {
+        utr: input.reference,
+        method: input.method,
+        paidAt: data.paidAt,
+        paidBy: caller.userId,
+        bankAccountId: account.bankAccountId,
+        note: input.note ?? null,
+      });
       await d.auditService.record(tx, actorOf(caller), {
         action: 'statement.paid_manually',
         targetType: 'statement',
@@ -793,6 +808,12 @@ export class StatementsService {
         utr: p.utr,
         payoutId: p.payoutId,
       });
+      await d.statementsRepository.addPayment(tx, st, {
+        utr: p.utr,
+        method: 'RAZORPAYX',
+        paidAt: new Date(p.at),
+        payoutId: p.payoutId,
+      });
       await this.emit(tx, { ...st, status: 'PAID' }, correlationId);
       return;
     }
@@ -800,6 +821,17 @@ export class StatementsService {
       (p.status === 'FAILED' || p.status === 'REVERSED') &&
       (st.status === 'PAYOUT_PROCESSING' || st.status === 'PAID')
     ) {
+      const last =
+        st.status === 'PAID'
+          ? (await d.statementsRepository.paymentsOf(st.id, tx)).at(-1)
+          : undefined;
+      if (last !== undefined)
+        await d.statementsRepository.updatePayment(tx, last.id, {
+          returnStatus: 'RETURNED',
+          returnedOn: toDate(indiaToday(new Date(p.at))),
+          returnReason: (p.reason ?? p.status).slice(0, 300),
+          returnAt: new Date(),
+        });
       await this.failPayout(
         tx,
         st.id,
@@ -899,7 +931,15 @@ export class StatementsService {
   async detail(id: string) {
     const st = await this.deps.statementsRepository.find(id);
     if (st === null) throw new NotFoundError('Statement');
-    return detailView(st, await this.deps.statementsRepository.adjustmentsOf([id]));
+    return this.view(st);
+  }
+
+  private async view(st: StatementRow) {
+    const [adjustments, payments] = await Promise.all([
+      this.deps.statementsRepository.adjustmentsOf([st.id]),
+      this.deps.statementsRepository.paymentsOf(st.id),
+    ]);
+    return detailView(st, adjustments, payments);
   }
 
   async list(
@@ -944,7 +984,7 @@ export class StatementsService {
     const st = await this.deps.statementsRepository.find(id);
     if (st === null) throw new NotFoundError('Statement');
     requireAt(caller, VIEW_KEY, st.warehouseId, 'Statement');
-    return detailView(st, await this.deps.statementsRepository.adjustmentsOf([id]));
+    return this.view(st);
   }
 
   /** CSV of TDS deducted in a month (approved statements), for the quarterly 26Q return. */
@@ -1077,7 +1117,7 @@ export class StatementsService {
   async mine(d: Driver, id: string) {
     const st = await this.deps.statementsRepository.find(id);
     if (st?.driverId !== d.driverId) throw new NotFoundError('Statement');
-    return detailView(st, await this.deps.statementsRepository.adjustmentsOf([id]));
+    return this.view(st);
   }
 
   /** Home "Earning Performance": the last 7 days. */
@@ -1099,7 +1139,7 @@ export class StatementsService {
     return { periodTotalPaise: bars.reduce((n, b) => n + b.amountPaise, 0), bars };
   }
 
-  private async emit(
+  async emit(
     tx: Tx,
     s: Pick<StatementRow, 'id' | 'driverId' | 'date' | 'status' | 'payablePaise'>,
     correlationId: string,
@@ -1118,6 +1158,45 @@ export class StatementsService {
       },
       correlationId,
     );
+  }
+
+  /** D-84: approved statements as money (cost, TDS, payments, money sent back) for the books. */
+  async accountingFeed(p: FeedPosition, limit: number) {
+    const rows = await this.deps.statementsRepository.accountingFeed(p, limit);
+    const ids = [...new Set(rows.map((r) => r.driverId))];
+    const names = new Map<string, string>();
+    for (let i = 0; i < ids.length; i += 100)
+      for (const [id, d] of await this.deps.warehouseClient.drivers(ids.slice(i, i + 100)))
+        names.set(id, d.name);
+    return rows.map((s) => ({
+      id: s.id,
+      updatedAt: s.updatedAt,
+      statementNo: s.statementNo,
+      date: ymd(s.date),
+      status: s.status,
+      driverId: s.driverId,
+      driverName: names.get(s.driverId) ?? null,
+      warehouseId: s.warehouseId,
+      lines: (s.lines as unknown as Line[]).map(({ label, qty, amountPaise }) => ({
+        label,
+        qty,
+        amountPaise,
+      })),
+      adjustmentsPaise: s.adjustmentsPaise,
+      earnedPaise: s.grossPaise + s.deductionsPaise + s.adjustmentsPaise,
+      tdsPaise: s.tdsPaise,
+      tdsSection: (s.tdsRule as { section?: string } | null)?.section ?? null,
+      payablePaise: s.payablePaise,
+      payments: s.payments.map((x) => ({
+        attempt: x.attempt,
+        amountPaise: x.amountPaise,
+        utr: x.utr,
+        method: x.method,
+        paidAt: x.paidAt,
+        returnedOn: x.returnStatus === 'RETURNED' ? ymd(x.returnedOn) : null,
+        returnReference: x.returnReference,
+      })),
+    }));
   }
 
   /** D-76 #44: driver pay per node (paise) over IST statement days. */

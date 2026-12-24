@@ -14,6 +14,8 @@ import { rupees } from '../../adapters/money.js';
 import type { PaymentCheckout, VerifyInput } from '../../adapters/payment-client.js';
 import { uuidv7 } from '../../adapters/uuid.js';
 import type { VendorActor } from '../../middleware/guards.js';
+import { buyerOf } from '../invoices/index.js';
+import { taxInside } from '../wallet/index.js';
 import type { PaymentRow, Prisma } from './payments.repository.js';
 
 /** Checkout window of a Razorpay payment; the seat hold is kept 2 minutes longer. */
@@ -26,6 +28,7 @@ type Deps = Pick<
   | 'paymentsRepository'
   | 'paymentClient'
   | 'walletService'
+  | 'invoicesService'
   | 'bookingsService'
   | 'advertisersService'
   | 'placementsService'
@@ -45,6 +48,8 @@ export interface TopupView {
   status: string;
   /** Bonus the top-up earns when captured (rate card: ≥ ₹1,00,000 → 5 %). */
   bonus: string;
+  /** GST inside the amount, charged now with a receipt voucher (rate card `gstOnTopUp`), else 0. */
+  gst: string;
   expiresAt: string;
   checkout: CheckoutView | null;
 }
@@ -166,11 +171,13 @@ export class PaymentsService {
   }
 
   private async topupView(p: PaymentRow, checkout: CheckoutView | null): Promise<TopupView> {
+    const card = await this.deps.placementsService.cardInForce();
     return {
       id: p.id,
       amount: rupees(p.amountPaise),
       status: p.status,
       bonus: rupees(await this.topupBonus(p.amountPaise)),
+      gst: rupees(card?.config.gstOnTopUp === true ? taxInside(p.amountPaise) : 0n),
       expiresAt: p.expiresAt.toISOString(),
       checkout,
     };
@@ -253,13 +260,28 @@ export class PaymentsService {
     const wallet = await this.deps.walletService.lock(tx, payment.advertiserId);
     if (wallet.closedAt !== null) return 'WALLET_CLOSED';
     const bonus = await this.topupBonus(payment.amountPaise);
+    const card = await this.deps.placementsService.cardInForce();
+    const taxPaise = card?.config.gstOnTopUp === true ? taxInside(payment.amountPaise) : 0n;
+    const voucher =
+      taxPaise === 0n
+        ? null
+        : await this.deps.invoicesService.issueVoucher(tx, {
+            of: { paymentId: payment.id },
+            advertiserId: payment.advertiserId,
+            buyer: buyerOf(await this.deps.advertisersService.get(payment.advertiserId)),
+            amountPaise: payment.amountPaise,
+            taxPaise,
+            createdBy: null,
+          });
     await this.deps.walletService.post(tx, payment.advertiserId, [
       {
         bucket: 'CASH',
         kind: 'TOP_UP',
         amountPaise: payment.amountPaise,
+        taxPaise,
         entryKey: `topup:${payment.id}`,
         paymentId: payment.id,
+        invoiceId: voucher?.id ?? null,
         createdBy: payment.userId,
       },
       {

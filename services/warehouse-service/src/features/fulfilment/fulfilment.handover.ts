@@ -136,6 +136,7 @@ export class FulfilmentHandover {
       | 'runInTransaction'
       | 'auditService'
       | 'ewayBills'
+      | 'orderClient'
     >,
   ) {}
 
@@ -219,6 +220,29 @@ export class FulfilmentHandover {
         validUntil,
         replaced,
       });
+    });
+    return this.deps.fulfilmentInvoices.documents(caller, shipmentId);
+  }
+
+  /** D-84: the IRN of the shipment's B2B invoice, typed in from the government portal. */
+  async enterIrn(
+    caller: Caller,
+    shipmentId: string,
+    input: { irn: string; ackNo: string; ackDate: string; signedQr: string },
+  ) {
+    const s = await this.visible(caller, shipmentId);
+    caller.access.require('logistics.dispatch_assign', s.warehouseId);
+    await this.deps.orderClient.enterShipmentIrn(s.orderId, s.id, { ...input, by: caller.userId });
+    await this.deps.runInTransaction(async (tx) => {
+      const cur = await this.lock(tx, caller, s.id, 'logistics.dispatch_assign');
+      await this.deps.shipmentFlow.note(
+        tx,
+        cur,
+        'DOCUMENT_ADDED',
+        staff(caller),
+        `IRN ${input.irn}`,
+      );
+      await this.audit(tx, caller, 'shipment.irn_entered', s.id, { irn: input.irn });
     });
     return this.deps.fulfilmentInvoices.documents(caller, shipmentId);
   }

@@ -84,6 +84,8 @@ model WalletJournal {
   @@index([userId, createdAt(sort: Desc), id(sort: Desc)])
   @@index([userId, category, createdAt(sort: Desc)])
   @@index([refType, refId])
+  /// Accounting feed (D-84).
+  @@index([createdAt, id])
   @@map("wallet_journals")
 }
 

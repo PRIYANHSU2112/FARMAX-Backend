@@ -1016,6 +1016,7 @@ export class ReceivingService {
           vendorId: r.vendorId,
           restockRequestId: k === '' ? null : k,
           receivingId: r.id,
+          challanDate: r.challanDate,
           gateEntryId: r.gateEntryId,
           finalForGate: i === keys.length - 1,
           notes: `${r.rcvNo}${r.challanNo === null ? '' : ` · challan ${r.challanNo}`}`,

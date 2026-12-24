@@ -169,6 +169,8 @@ model AdBooking {
   /// Review queue in SLA order + the SLA sweep.
   @@index([status, slaDueAt, id])
   @@index([makeGoodOf])
+  /// Accounting feed (D-84).
+  @@index([updatedAt, id])
   // Partial (raw SQL): settle sweep `(endDate) WHERE status = 'COMPLETED' AND resultsFinalAt IS NULL`.
   @@map("ad_bookings")
 }

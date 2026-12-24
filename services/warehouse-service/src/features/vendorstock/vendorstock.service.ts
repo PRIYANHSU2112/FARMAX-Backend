@@ -1,15 +1,15 @@
 import { NotFoundError } from '@farmx/common/errors';
+import { workbook } from '@farmx/common/sheets';
 import type { Cradle } from '@fastify/awilix';
 
 import { renderDocPdf } from '../../adapters/doc-pdf.js';
-import { workbook } from '../../adapters/xlsx.js';
 import { decodeCursor, encodeCursor } from '../../middleware/paging.js';
 import { GRACE_DAYS, type SorDueRow } from '../consignment/index.js';
+import { SOR_ALERT_BEFORE, SOR_RETURN_BEFORE } from '../stock/index.js';
 import type { BatchRow, PositionRow } from './vendorstock.repository.js';
 import {
   CYCLE_DAYS,
   DAY_MS,
-  DUE_BEFORE_DAYS,
   EXPORT_MAX,
   OFFTAKE_WEEKS,
   type Tier,
@@ -346,9 +346,12 @@ export class VendorStockService {
         batch: r.batchNo,
         node: names.get(r.warehouseId) ?? r.warehouseId,
         receivedAt: r.firstReceivedAt,
-        ageDays: Math.max(0, Math.floor((dayMs(today) - dayMs(r.firstReceivedAt)) / DAY_MS)),
+        // D-84: the six months count from the vendor's challan, not from the receipt.
+        challanDate: dateOf(r.challanDate),
+        ageDays: Math.max(0, Math.floor((dayMs(today) - dayMs(r.challanDate)) / DAY_MS)),
         windowDays: r.windowDays,
-        day150At: plusDays(r.firstReceivedAt, r.windowDays - DUE_BEFORE_DAYS),
+        day150At: plusDays(r.dueOn, -SOR_ALERT_BEFORE),
+        returnBy: plusDays(r.dueOn, -SOR_RETURN_BEFORE),
         day180At: dateOf(r.dueOn),
         units: r.units,
         value: Number(r.value).toFixed(2),
@@ -446,6 +449,8 @@ export class VendorStockService {
         units: r.units,
         value: Number(r.value).toFixed(2),
         receivedAt: r.firstReceivedAt,
+        challanDate: dateOf(r.challanDate),
+        returnBy: plusDays(r.dueOn, -SOR_RETURN_BEFORE),
         dueOn: dateOf(r.dueOn),
         rtvId: r.rtvId,
       })),

@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 import { paymentKeys } from '@farmx/infra/redis';
 import type { Redis } from '@farmx/infra/redis';
@@ -8,6 +8,8 @@ import {
   GatewayError,
   type GatewayPayment,
   type GatewayRefund,
+  type GatewaySettlement,
+  type GatewaySettlementLine,
   type PaymentGateway,
   hmacHex,
   safeEqualHex,
@@ -98,7 +100,48 @@ export class MockGateway implements PaymentGateway {
     return rows.map((r) => JSON.parse(r) as GatewayRefund);
   }
 
-  // ── Mock-only: what the buyer does in the gateway checkout ──
+  /** The mock pays out what it is given: see `settle`. */
+  settlements(): Promise<GatewaySettlement[]> {
+    return Promise.resolve([]);
+  }
+
+  settlementLines(): Promise<Map<string, GatewaySettlementLine[]>> {
+    return Promise.resolve(new Map<string, GatewaySettlementLine[]>());
+  }
+
+  // ── Mock-only: the bank transfer, and what the buyer does in the gateway checkout ──
+
+  /** Pays out these payments (+) and refunds (−) with 2% charges + 18% GST, as Razorpay would. */
+  settle(
+    entries: readonly { entityId: string; grossPaise: number; at: Date; method: string | null }[],
+  ): { head: GatewaySettlement; lines: GatewaySettlementLine[] } {
+    const lines = entries.map((e) => {
+      const feePaise = e.grossPaise > 0 ? Math.round(e.grossPaise * 0.02) : 0;
+      return {
+        ...e,
+        type: e.grossPaise > 0 ? 'payment' : 'refund',
+        feePaise,
+        taxPaise: Math.round(feePaise * 0.18),
+        description: null,
+        disputeId: null,
+      };
+    });
+    // The same entries are the same transfer, however often it is asked for.
+    const no = createHash('sha256')
+      .update(entries.map((e) => e.entityId).join())
+      .digest('hex')
+      .slice(0, 14);
+    return {
+      head: {
+        id: `setl_mock${no}`,
+        status: 'PROCESSED',
+        amountPaise: lines.reduce((n, l) => n + l.grossPaise - l.feePaise - l.taxPaise, 0),
+        utr: `MOCKUTR${no.toUpperCase()}`,
+        at: new Date(),
+      },
+      lines,
+    };
+  }
 
   /** The buyer pays: a captured gateway payment + the checkout callback Razorpay would return. */
   async simulatePayment(input: {

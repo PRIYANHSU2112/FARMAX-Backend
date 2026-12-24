@@ -1,7 +1,7 @@
 import type { RouteDocs } from '@farmx/common/server';
 import Joi from 'joi';
 import { IF_VERSION, wmsDoc } from '../../docs/shared.js';
-import { OWNER_TYPES, STOCK_STATUSES } from './stock.rules.js';
+import { OWNER_FILTERS, STOCK_STATUSES } from './stock.rules.js';
 
 export const STOCK_AREA = 'Stock';
 export const LIFECYCLE_AREA = 'Stock lifecycle';
@@ -24,7 +24,7 @@ const receiptLine = Joi.object({
   expiryDate: Joi.string().allow(null).example('2027-01-15'),
   binId: Joi.string().guid().allow(null),
   qty: Joi.number().integer().example(40),
-  ownerType: Joi.string().valid(...OWNER_TYPES),
+  ownerType: Joi.string().valid(...OWNER_FILTERS),
   ownership: Joi.string().example('Vendor-owned (SOR)'),
   status: Joi.string()
     .valid(...STOCK_STATUSES)
@@ -230,7 +230,7 @@ export const stockDocs = (aud: 'panel' | 'admin') => {
     statusChange: d(STOCK_AREA, 'Change stock status (lifecycle move)', 'per transition (W4.11)', {
       data: moveResult,
       errors: [404, 409, 422],
-      description: `Damage, quarantine release, restock of returned stock, write-off … Allowed only when W4.11 lists the move; the caller needs that row's permission at the warehouse (system-only rows are refused). Reserved / picked / packed / in-transit moves belong to fulfilment and transfers. ${ENGINE}`,
+      description: `Damage, quarantine release, write-off … Allowed only when W4.11 lists the move; the caller needs that row's permission at the warehouse (system-only rows are refused). Returned units are decided on their return (409 USE_RETURN) and vendor-owned stock is written off with a write-off (409 USE_WRITE_OFF): both settle who pays (D-84). Reserved / picked / packed / in-transit moves belong to fulfilment and transfers. ${ENGINE}`,
     }),
     move: d(STOCK_AREA, 'Move stock to another bin', 'inventory.receive', {
       data: moveResult,

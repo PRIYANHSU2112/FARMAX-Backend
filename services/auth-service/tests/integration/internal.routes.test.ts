@@ -64,6 +64,7 @@ describe('auth internal routes (notification-service)', () => {
       `/internal/users/${USER}/contact`,
       '/internal/users/ids?userType=CUSTOMER',
       '/internal/access/recipients?permission=orders.confirm',
+      '/internal/access/staff?permission=accounting.manage',
       '/internal/users/not-a-uuid/contact',
     ]) {
       expect((await a.inject({ method: 'GET', url })).statusCode).toBe(401);
@@ -97,6 +98,43 @@ describe('auth internal routes (notification-service)', () => {
     expect(dataOf(last).nextCursor).toBeNull();
     const bad = await a.inject({ url: '/internal/users/ids?userType=ROBOT', headers: internal });
     expect(bad.statusCode).toBe(422);
+  });
+
+  it('staff: by permission or by role, by name, with MFA; exactly one of the two', async () => {
+    const { app: a } = await build();
+    const person = (id: string, fullName: string) => ({
+      id,
+      fullName,
+      email: `${fullName}@farmx.test`,
+      status: 'ACTIVE',
+      lastLoginAt: null,
+    });
+    const accessRepository = {
+      listActiveHolderIds: vi.fn(() => Promise.resolve([USER])),
+      listPermissionHolderIds: vi.fn(() => Promise.resolve([USER, WAREHOUSE])),
+    };
+    a.diContainer.register({
+      accessRepository: asValue(accessRepository as never),
+      usersRepository: asValue({
+        teamFacts: (ids: string[]) =>
+          Promise.resolve(ids.map((id) => person(id, id === USER ? 'ravi' : 'asha'))),
+      } as never),
+      authRepository: asValue({
+        withVerifiedFactor: () => Promise.resolve(new Set([USER])),
+      } as never),
+    });
+    const get = (query: string) =>
+      a.inject({ method: 'GET', url: `/internal/access/staff${query}`, headers: internal });
+    const holders = await get('?permission=accounting.manage');
+    expect(holders.statusCode, holders.body).toBe(200);
+    expect(holders.json<{ data: object[] }>().data).toEqual([
+      { ...person(WAREHOUSE, 'asha'), mfa: false },
+      { ...person(USER, 'ravi'), mfa: true },
+    ]);
+    expect(dataOf(await get('?roleKey=chartered_accountant'))).toHaveLength(1);
+    expect(accessRepository.listActiveHolderIds.mock.calls[0]).toContain('chartered_accountant');
+    for (const query of ['', '?permission=accounting.manage&roleKey=chartered_accountant'])
+      expect((await get(query)).statusCode).toBe(422);
   });
 
   it('recipients: holders at GLOBAL / warehouse scope, filtered to ACTIVE staff', async () => {

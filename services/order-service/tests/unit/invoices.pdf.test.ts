@@ -6,6 +6,13 @@ import { describe, expect, it } from 'vitest';
 import { renderCombinedPdf, renderInvoicePdf } from '../../src/features/invoices/invoices.pdf.js';
 import type { InvoiceSnapshot, SnapshotLine } from '../../src/features/invoices/invoices.types.js';
 
+const IRN = {
+  irn: '0f'.repeat(32),
+  ackNo: '112610012345678',
+  ackDate: new Date('2026-11-25T06:00:00.000Z'),
+  signedQr: `h.${'x'.repeat(1100)}.s`,
+};
+
 const line = (n: number, over: Partial<SnapshotLine> = {}): SnapshotLine => ({
   lineNo: n,
   kind: 'GOODS',
@@ -148,6 +155,19 @@ describe('invoice PDF', () => {
     expect(text).toMatch(/Page 1 of [2-9]/);
     expect(text).toContain('IGST');
     expect(text).not.toContain('SGST');
+  });
+
+  it('D-84: IRN, ack and QR on the page once they are known; still deterministic', async () => {
+    const s = snapshot([line(1)]);
+    const pdf = await renderInvoicePdf(s, {}, IRN);
+    const text = await textOf(pdf);
+    expect(text).toContain(IRN.irn);
+    expect(text).toContain(IRN.ackNo);
+    expect(text).toContain('Page 1 of 1');
+    expect(pdf.length).toBeGreaterThan((await renderInvoicePdf(s)).length + 500); // the QR image
+    expect(sha(pdf)).toBe(sha(await renderInvoicePdf(s, {}, IRN)));
+    const none = { irn: null, ackNo: null, ackDate: null, signedQr: null };
+    expect(sha(await renderInvoicePdf(s, {}, none))).toBe(sha(await renderInvoicePdf(s)));
   });
 
   it('bill of supply and credit note wording', async () => {

@@ -8,6 +8,9 @@ export type AuditTarget =
   | 'statement'
   | 'tax_invoice'
   | 'payee'
+  | 'payee_change'
+  | 'payment_return'
+  | 'bill'
   | 'exposure'
   // D-79 vendor platform
   | 'profile'

@@ -2,27 +2,11 @@ import { AppError, ErrorCode, ServiceUnavailableError } from '@farmx/common/erro
 import type { Logger } from '@farmx/common/logger';
 import { INTERNAL_TOKEN_HEADER } from '@farmx/common/middleware';
 
-/** A 4xx answer from another service: its business reason travels with it. */
-export class UpstreamRefusal extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-    message: string,
-    readonly details: unknown,
-  ) {
-    super(message);
-    this.name = 'UpstreamRefusal';
-  }
-
-  get reason(): string | undefined {
-    return (this.details as { reason?: string } | undefined)?.reason;
-  }
-
-  toAppError(): AppError {
-    const code = (Object.values(ErrorCode) as string[]).includes(this.code)
-      ? (this.code as ErrorCode)
-      : ErrorCode.CONFLICT;
-    return new AppError(code, this.message, this.status, { details: this.details });
+/** A 4xx answer from another service: its business reason travels with it to the user. */
+export class UpstreamRefusal extends AppError {
+  constructor(status: number, code: string, message: string, details: unknown) {
+    const known = (Object.values(ErrorCode) as string[]).includes(code);
+    super(known ? (code as ErrorCode) : ErrorCode.CONFLICT, message, status, { details });
   }
 }
 
@@ -89,6 +73,9 @@ export async function callInternalEnvelope(
       if (attempt < 2 && res.status !== 429) continue;
       throw new ServiceUnavailableError(`${target.service} is unavailable; try again`);
     }
+    // Our own token was refused: nothing the user can fix, and no reason to sign them out.
+    if (res.status === 401 || res.status === 403)
+      throw new ServiceUnavailableError(`${target.service} does not accept our service token`);
     throw new UpstreamRefusal(
       res.status,
       json.error?.code ?? 'CONFLICT',

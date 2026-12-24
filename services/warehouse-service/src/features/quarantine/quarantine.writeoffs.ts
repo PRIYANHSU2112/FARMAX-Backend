@@ -2,7 +2,6 @@ import { AppError, ConflictError, ErrorCode, ForbiddenError, NotFoundError } fro
 import type { Tx } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
-import { emitWarehouseEvent } from '../../adapters/events.js';
 import { uuidv7 } from '../../adapters/uuid.js';
 import type { Caller } from '../../middleware/guards.js';
 import type { Paging } from '../../middleware/paging.js';
@@ -20,8 +19,10 @@ export interface StockPick {
 }
 export interface UnitCost {
   unitCostPaise: bigint;
-  basis: 'WAC' | 'PO_PRICE' | 'MANUAL';
+  basis: 'WAC' | 'PO_PRICE' | 'MANUAL' | 'BOOKED';
 }
+/** D-84: returned units whose cost is in the books as a loss already. */
+const BOOKED: UnitCost = { unitCostPaise: 0n, basis: 'BOOKED' };
 
 const actorOf = (c: Caller) => ({ userId: c.userId, ip: c.ip, requestId: c.requestId });
 const conflict = (message: string, reason: string, extra: Record<string, unknown> = {}) =>
@@ -40,7 +41,8 @@ const LABEL: Record<string, string> = {
 /**
  * D-77 W14.09 write-offs (WO-). Maker → QA (GLOBAL quality.deviation_close) → Finance (WRITE_OFF
  * tier, GLOBAL) → destruction certificate posts it (stock → WRITTEN_OFF). Maker ≠ QA ≠ Finance.
- * Who pays is per line from the reason (Decision 10); vendor-borne lines raise a vendor charge.
+ * Who pays is per line from the reason (Decision 10). A vendor-borne line has no money side: the
+ * goods were the vendor's and are never paid for (D-84: no vendor charge on top of that).
  * Lock order: write-off, then hold (dispositionDone), then stock positions.
  */
 export class QuarantineWriteOffs {
@@ -68,16 +70,13 @@ export class QuarantineWriteOffs {
 
   /**
    * Unit cost, read before any transaction: the one valuation cost (latest WAC, else last PO price;
-   * to valuation), else the hand-entered one (flagged), else 422 COST_REQUIRED.
+   * to valuation), else the hand-entered one (flagged), else null (`createInTx` asks for it when a
+   * line needs one).
    */
-  async unitCost(warehouseId: string, variantId: string, manualPaise?: number): Promise<UnitCost> {
+  async unitCost(warehouseId: string, variantId: string, manualPaise?: number): Promise<UnitCost | null> {
     const c = (await this.deps.valuationService.unitCosts([warehouseId], [variantId])).get(`${warehouseId}:${variantId}`);
     if (c !== undefined) return { unitCostPaise: BigInt(toPaise(c.rupees)), basis: c.basis };
-    if (manualPaise === undefined)
-      throw new AppError(ErrorCode.VALIDATION_ERROR, 'No purchase price for this SKU here: enter the unit cost', 422, {
-        details: { reason: 'COST_REQUIRED' },
-      });
-    return { unitCostPaise: BigInt(manualPaise), basis: 'MANUAL' };
+    return manualPaise === undefined ? null : { unitCostPaise: BigInt(manualPaise), basis: 'MANUAL' };
   }
 
   /**
@@ -87,13 +86,15 @@ export class QuarantineWriteOffs {
   async freePicks(
     tx: Tx,
     f: { warehouseId: string; batchId: string; binId?: string | null; fromStatus: PickStatus; qty?: number },
+    /** D-84: units booked as a loss are not the vendor's any more, so they never go back to it. */
+    toVendor = false,
   ): Promise<StockPick[]> {
     const col = COLUMN[f.fromStatus];
     const positions = await this.deps.stockRepository.lockBatchPositions(tx, f.warehouseId, f.batchId, f.binId);
     const claimed = await this.repo.claimed(tx, positions.map((p) => p.id));
     const rows = positions
       .map((p) => ({ id: p.id, have: p[col] - (claimed.get(p.id) ?? 0) }))
-      .filter((r) => r.have > 0)
+      .filter((r) => r.have > 0 && !(toVendor && positions.some((p) => p.id === r.id && p.ownerType === 'LOSS_BOOKED')))
       .sort((a, b) => b.have - a.have);
     const free = rows.reduce((s, r) => s + r.have, 0);
     const want = f.qty ?? free;
@@ -135,7 +136,7 @@ export class QuarantineWriteOffs {
       reasonCode: string;
       reason: string;
       picks: readonly StockPick[];
-      cost: UnitCost;
+      cost: UnitCost | null;
       evidenceKeys: string[];
     },
   ): Promise<string> {
@@ -143,7 +144,11 @@ export class QuarantineWriteOffs {
     const lines = d.picks.map((pk, i) => {
       const p = byId.get(pk.positionId);
       if (p === undefined) throw new Error('pick without position');
-      const valuePaise = d.cost.unitCostPaise * BigInt(pk.qty);
+      const cost = p.ownerType === 'LOSS_BOOKED' ? BOOKED : d.cost;
+      if (cost === null)
+        throw new AppError(ErrorCode.VALIDATION_ERROR, 'No purchase price for this SKU here: enter the unit cost', 422, {
+          details: { reason: 'COST_REQUIRED' },
+        });
       return {
         lineNo: i + 1,
         positionId: p.id,
@@ -151,9 +156,9 @@ export class QuarantineWriteOffs {
         ownerType: p.ownerType,
         vendorId: p.vendorId,
         qty: pk.qty,
-        unitCostPaise: d.cost.unitCostPaise,
-        costBasis: d.cost.basis,
-        valuePaise,
+        unitCostPaise: cost.unitCostPaise,
+        costBasis: cost.basis,
+        valuePaise: cost.unitCostPaise * BigInt(pk.qty),
         borneBy: borneBy(d.reasonCode as WriteOffReason, p.ownerType),
       };
     });
@@ -172,7 +177,7 @@ export class QuarantineWriteOffs {
       qty: lines.reduce((s, l) => s + l.qty, 0),
       valuePaise: lines.reduce((s, l) => s + l.valuePaise, 0n),
       vendorBornePaise: lines.filter((l) => l.borneBy === 'VENDOR').reduce((s, l) => s + l.valuePaise, 0n),
-      manualCost: d.cost.basis === 'MANUAL',
+      manualCost: lines.some((l) => l.costBasis === 'MANUAL'),
       evidenceKeys: d.evidenceKeys,
       createdBy: caller.userId,
       lines: { create: lines },
@@ -297,7 +302,7 @@ export class QuarantineWriteOffs {
     return this.get(caller, id);
   }
 
-  /** Destruction certificate → POSTED: stock → WRITTEN_OFF, hold closed, vendor charges raised. */
+  /** Destruction certificate → POSTED: stock → WRITTEN_OFF, hold closed, FarmX-borne vendor units paid. */
   async certificate(caller: Caller, id: string, input: { expectedVersion: number; receipt: string }) {
     const pre = await this.visible(caller, id);
     caller.access.require('quality.hold_create', pre.warehouseId);
@@ -339,33 +344,7 @@ export class QuarantineWriteOffs {
           .filter((l) => l.borneBy === 'FARMX')
           .map((l) => ({ key: `line:${String(l.lineNo)}`, ownerType: l.ownerType, vendorId: l.vendorId, variantId: w.variantId, batchId: w.batchId, qty: l.qty })),
       });
-      const now = new Date();
-      await this.repo.updateWriteOff(tx, id, { status: 'POSTED', certificateKey: file.key, postedBy: caller.userId, postedAt: now });
-      const byVendor = new Map<string, { paise: bigint; qty: number }>();
-      for (const l of w.lines)
-        if (l.borneBy === 'VENDOR' && l.vendorId !== null) {
-          const v = byVendor.get(l.vendorId) ?? { paise: 0n, qty: 0 };
-          byVendor.set(l.vendorId, { paise: v.paise + l.valuePaise, qty: v.qty + l.qty });
-        }
-      for (const [vendorId, v] of byVendor)
-        await emitWarehouseEvent(
-          tx,
-          'warehouse.vendor_charge_raised.v1',
-          {
-            kind: 'WRITE_OFF',
-            sourceRef: `${w.woNo}:${vendorId}`,
-            sourceId: w.id,
-            sourceNo: w.woNo,
-            vendorId,
-            warehouseId: w.warehouseId,
-            variantId: w.variantId,
-            qty: v.qty,
-            amountPaise: v.paise.toString(),
-            reasonCode: w.reasonCode,
-            raisedAt: now.toISOString(),
-          },
-          caller.requestId,
-        );
+      await this.repo.updateWriteOff(tx, id, { status: 'POSTED', certificateKey: file.key, postedBy: caller.userId, postedAt: new Date() });
       return 'write_off.posted';
     });
     return this.get(caller, id);

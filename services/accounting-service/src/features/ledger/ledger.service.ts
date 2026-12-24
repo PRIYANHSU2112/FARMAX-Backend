@@ -73,10 +73,12 @@ export interface LedgerQuery extends LedgerScope {
 }
 
 const FAR = '2099-12-31';
+/** Lines of one entry a page shows. */
+export const SHOWN_LINES = 200;
 
 /** The general ledger. `post` is the ONLY way anything enters it. */
 export class LedgerService {
-  constructor(private readonly deps: Pick<Cradle, 'ledgerRepository'>) {}
+  constructor(private readonly deps: Pick<Cradle, 'ledgerRepository' | 'documentsService'>) {}
 
   private get repo() {
     return this.deps.ledgerRepository;
@@ -143,7 +145,7 @@ export class LedgerService {
     entries: readonly Entry[],
   ): Promise<{ id: string; journalNo: string; sourceKey: string }[]> {
     if (entries.length === 0) return [];
-    const books = await this.repo.gate(tx);
+    const { startsOn } = await this.repo.gate(tx);
     await this.repo.postingLock(tx);
     const done = await this.repo.bySourceKeys(
       tx,
@@ -161,16 +163,7 @@ export class LedgerService {
     );
     for (const e of fresh) {
       this.verify(e.lines, facts, false);
-      this.assertOpen(e.entryDate, locked);
-      if (
-        books.ledgerMode === 'LIVE' &&
-        books.booksStartDate !== null &&
-        e.entryDate < fromDateColumn(books.booksStartDate)
-      )
-        throw conflict(
-          'BEFORE_BOOKS_START',
-          `The books start on ${fromDateColumn(books.booksStartDate)}; earlier entries are in the opening balances`,
-        );
+      this.assertOpen(e.entryDate, locked, startsOn);
     }
 
     const next = new Map<string, number>();
@@ -222,8 +215,26 @@ export class LedgerService {
     ];
   }
 
-  /** 409 when the day is in a locked month (or before one). */
-  assertOpen(day: string, lockedThrough: string | null): void {
+  /** The bank or cash account money moved on; without a choice the bank account of the chart. */
+  async moneyAccount(tx: Tx, accountId: string | null | undefined): Promise<string> {
+    if (accountId == null)
+      return found((await this.repo.systemAccounts(tx)).get('BANK') ?? null, 'Bank account');
+    const [a] = await this.repo.accounts(tx, [accountId]);
+    if (a?.groupName !== 'Cash and bank' || !a.active)
+      throw new ValidationError([
+        { path: 'accountId', message: 'Choose a bank or cash account that is in use' },
+      ]);
+    return a.id;
+  }
+
+  /** 409 when the day is in a locked month (or before one), or before the books begin. */
+  assertOpen(day: string, lockedThrough: string | null, startsOn: string | null): void {
+    if (startsOn !== null && day < startsOn)
+      throw conflict(
+        'BEFORE_BOOKS_START',
+        `The books start on ${startsOn}; earlier entries are in the opening balances`,
+        { startsOn },
+      );
     if (lockedThrough !== null && monthOf(day) <= lockedThrough)
       throw conflict(
         'MONTH_LOCKED',
@@ -243,10 +254,12 @@ export class LedgerService {
   }
 
   async journal(id: string) {
-    const { lines, ...j } = found(await this.repo.journal(id), 'Journal');
+    const { lines, _count, ...j } = found(await this.repo.journal(id, SHOWN_LINES), 'Journal');
     return {
       ...plain(j),
+      lineCount: _count.lines,
       entryDate: fromDateColumn(j.entryDate),
+      document: await this.deps.documentsService.behind(j.sourceKey),
       lines: lines.map((line) => ({
         ...plain(omit(line, 'account', 'party', 'journalId', 'entryDate', 'id')),
         id: line.id.toString(),

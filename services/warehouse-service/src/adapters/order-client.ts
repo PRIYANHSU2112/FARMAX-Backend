@@ -1,4 +1,11 @@
-import { AppError, ErrorCode } from '@farmx/common/errors';
+import {
+  AppError,
+  ConflictError,
+  ErrorCode,
+  NotFoundError,
+  ValidationError,
+  type ValidationIssue,
+} from '@farmx/common/errors';
 import type { Logger } from '@farmx/common/logger';
 import { INTERNAL_TOKEN_HEADER } from '@farmx/common/middleware';
 import type { WarehouseConfig } from '../config/index.js';
@@ -54,6 +61,9 @@ export interface FulfilmentFacts {
     cancelledQty: number;
     unitPrice: string;
     lineTotal: string;
+    /** D-84, whole line, before GST: the membership saving, and offers per paying vendor. */
+    memberDiscount?: string;
+    vendorDiscounts?: Record<string, string>;
   }[];
   payment: {
     method: string;
@@ -86,6 +96,15 @@ export interface ShipmentInvoice {
   /** D-84: buyer GSTIN (B2B) and the IRN once it is entered. */
   buyerGstin?: string | null;
   irn?: string | null;
+}
+
+/** D-84: the IRN of a shipment's active invoice (order-service owns it). */
+export interface ShipmentIrn {
+  docNo: string;
+  buyerGstin: string | null;
+  irn: string | null;
+  ackNo: string | null;
+  ackDate: string | null;
 }
 
 /** Internal calls to order-service (service token). `null` = unavailable (callers retry later). */
@@ -212,6 +231,39 @@ export class OrderClient {
         reason: e?.details?.reason ?? 'REFUSED',
         message: e?.message ?? 'Void refused',
       };
+    }
+    throw new AppError(ErrorCode.SERVICE_UNAVAILABLE, 'Invoice service unavailable', 503, {
+      details: { reason: 'INVOICE_UNAVAILABLE' },
+    });
+  }
+
+  /** D-84: null = no invoice, or order-service did not answer in 1.5 s (the page still opens). */
+  async shipmentIrn(orderId: string, shipmentId: string): Promise<ShipmentIrn | null> {
+    const path = `/internal/orders/${orderId}/shipments/${shipmentId}/invoice/irn`;
+    const r = await this.send('GET', path, undefined, 1_500);
+    return r.kind === 'ok' ? (r.body as { data: ShipmentIrn | null }).data : null;
+  }
+
+  /** D-84: the IRN typed in by the warehouse. order-service checks it against the signed QR. */
+  async enterShipmentIrn(
+    orderId: string,
+    shipmentId: string,
+    body: { irn: string; ackNo: string; ackDate: string; signedQr: string; by: string },
+  ): Promise<void> {
+    const path = `/internal/orders/${orderId}/shipments/${shipmentId}/invoice/irn`;
+    const r = await this.send('POST', path, body, 5_000);
+    if (r.kind === 'ok') return;
+    if (r.kind === 'error' && [404, 409, 422].includes(r.status)) {
+      const e = (r.body as { error?: { message?: string; details?: object } } | null)?.error;
+      const message = e?.message ?? 'Refused';
+      if (r.status === 422)
+        throw new ValidationError(
+          (e?.details as { issues?: ValidationIssue[] }).issues ?? [],
+          message,
+        );
+      if (r.status === 404)
+        throw new NotFoundError('E-invoice of this shipment', { details: e?.details });
+      throw new ConflictError(message, { details: e?.details });
     }
     throw new AppError(ErrorCode.SERVICE_UNAVAILABLE, 'Invoice service unavailable', 503, {
       details: { reason: 'INVOICE_UNAVAILABLE' },

@@ -11,6 +11,7 @@ import type {
   DownloadTarget,
   DraftLine,
   InvoiceSearch,
+  IrnColumns,
   IssuedDocument,
   TaxDocumentSummary,
   TaxDocumentType,
@@ -69,6 +70,10 @@ const DOWNLOAD_SELECT = {
   pdfSha256: true,
   snapshot: true,
   snapshotSha256: true,
+  irn: true,
+  ackNo: true,
+  ackDate: true,
+  signedQr: true,
 } as const;
 
 /** A document id is generated in the issuing transaction, milliseconds from `issuedAt`. */
@@ -378,23 +383,23 @@ export class InvoicesRepository {
     );
   }
 
-  /** Every document of one buyer's order for the combined PDF (bounded). */
-  /** The identity of an order's document set (ids + snapshot hashes; no JSON): the cache key. */
+  /** The identity of an order's document set (ids + snapshot hashes + IRN; no JSON): the cache key. */
   docKeysForOrder(
     orderId: string,
     userId: string,
     limit: number,
-  ): Promise<{ id: string; snapshotSha256: string }[]> {
+  ): Promise<{ id: string; snapshotSha256: string; irn: string | null }[]> {
     return withPrismaErrors(() =>
       this.db.taxDocument.findMany({
         where: { orderId, userId },
         orderBy: { issuedAt: 'asc' },
-        select: { id: true, snapshotSha256: true },
+        select: { id: true, snapshotSha256: true, irn: true },
         take: limit,
       }),
     );
   }
 
+  /** Every document of one buyer's order for the combined PDF (bounded). */
   snapshotsForOrder(orderId: string, userId: string, limit: number): Promise<DownloadTarget[]> {
     return withPrismaErrors(() =>
       this.db.taxDocument.findMany({
@@ -628,13 +633,20 @@ export class InvoicesRepository {
     return r.count;
   }
 
-  /** IRN, ack and signed QR land on the document (mutable columns of its immutability trigger). */
+  /**
+   * IRN, ack and signed QR land on the document, once; in the same UPDATE its PDF goes back to the
+   * queue to be made with them. The attempt count stays, so a render already running loses.
+   */
   async setIrn(
     tx: Tx,
     id: string,
     irn: { irn: string; ackNo: string; ackDate: Date; signedQr: string },
   ) {
-    await tx.taxDocument.update({ where: { id }, data: irn, select: { id: true } });
+    await tx.taxDocument.update({
+      where: { id },
+      data: { ...irn, pdfStatus: 'PENDING', pdfKey: null, pdfSha256: null },
+      select: { id: true },
+    });
   }
 
   irnOf(id: string) {
@@ -646,6 +658,7 @@ export class InvoicesRepository {
           ackNo: true,
           ackDate: true,
           signedQr: true,
+          buyerGstin: true,
           sellerGstin: true,
           fy: true,
           docType: true,
@@ -687,7 +700,8 @@ export class InvoicesRepository {
           LIMIT ${limit}
           FOR UPDATE SKIP LOCKED
         )
-        RETURNING "id", "docNo", "fy", "snapshot", "snapshotSha256", "pdfAttempts"`,
+        RETURNING "id", "docNo", "fy", "snapshot", "snapshotSha256", "pdfAttempts",
+                  "irn", "ackNo", "ackDate", "signedQr"`,
     );
   }
 
@@ -718,7 +732,7 @@ export class InvoicesRepository {
   }
 }
 
-export interface RenderJob {
+export interface RenderJob extends IrnColumns {
   id: string;
   docNo: string;
   fy: string;

@@ -2,12 +2,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
 import PDFDocument from 'pdfkit';
+import QRCode from 'qrcode';
 
-import type { InvoiceSnapshot, SnapshotLine } from './invoices.types.js';
+import type { InvoiceSnapshot, IrnColumns, SnapshotLine } from './invoices.types.js';
 
 /**
- * A4 GST document from the IMMUTABLE snapshot only (never the live order). Deterministic: the PDF
- * dates are the issue time, so the same snapshot always renders the same bytes (stable SHA-256).
+ * A4 GST document from the IMMUTABLE snapshot only (never the live order), plus the IRN and signed
+ * QR once they are on the document. Deterministic: the PDF dates are the issue time, so the same
+ * snapshot always renders the same bytes (stable SHA-256).
  * DejaVu Sans is embedded (subset) because it has the ₹ sign; the standard PDF fonts do not.
  */
 
@@ -24,6 +26,8 @@ const INK = '#1f2937';
 const MUTED = '#6b7280';
 const RULE = '#d1d5db';
 const SHADE = '#f3f4f6';
+/** The signed QR is about 1,000 characters: smaller than this it does not scan from paper. */
+const QR_SIZE = 110;
 
 const TITLES: Record<InvoiceSnapshot['document']['docType'], string> = {
   TAX_INVOICE: 'TAX INVOICE',
@@ -113,18 +117,34 @@ const footer = (doc: PDFKit.PDFDocument, docNo: string, start: number, count: nu
   }
 };
 
+interface IrnBlock extends IrnColumns {
+  qr: Buffer | null;
+}
+const irnBlock = async (i: IrnColumns | undefined): Promise<IrnBlock | null> =>
+  i?.irn == null
+    ? null
+    : {
+        ...i,
+        qr:
+          i.signedQr === null
+            ? null
+            : await QRCode.toBuffer(i.signedQr, { margin: 1, scale: 4, errorCorrectionLevel: 'L' }),
+      };
+
 /** One document (single PDF): the stored, hashed artefact of the render job. */
-export function renderInvoicePdf(
+export async function renderInvoicePdf(
   snap: InvoiceSnapshot,
   options: RenderOptions = {},
+  irn?: IrnColumns,
 ): Promise<Buffer> {
+  const einvoice = await irnBlock(irn);
   const { doc, done } = createDoc({
     title: `${TITLES[snap.document.docType]} ${snap.document.docNo}`,
     author: snap.seller.legalName ?? 'FarmX',
     subject: `Order ${snap.order.orderNo}`,
     at: new Date(snap.document.issuedAt),
   });
-  drawDocument(doc, snap, options);
+  drawDocument(doc, snap, options, einvoice);
   footer(doc, snap.document.docNo, 0, doc.bufferedPageRange().count);
   doc.end();
   return done;
@@ -135,12 +155,14 @@ export function renderInvoicePdf(
  * page with its own page numbering. Deterministic (dates = the latest issue time). Rendered on
  * request from the immutable snapshots, never stored.
  */
-export function renderCombinedPdf(
+export async function renderCombinedPdf(
   snaps: readonly InvoiceSnapshot[],
   options: RenderOptions = {},
+  irns: readonly IrnColumns[] = [],
 ): Promise<Buffer> {
   const first = snaps[0];
   if (first === undefined) throw new Error('renderCombinedPdf: no documents');
+  const einvoices = await Promise.all(snaps.map((_, i) => irnBlock(irns[i])));
   const latest = snaps.reduce(
     (max, s) => (s.document.issuedAt > max ? s.document.issuedAt : max),
     first.document.issuedAt,
@@ -155,7 +177,7 @@ export function renderCombinedPdf(
   snaps.forEach((snap, i) => {
     if (i > 0) doc.addPage();
     const start = doc.bufferedPageRange().count - 1;
-    drawDocument(doc, snap, options);
+    drawDocument(doc, snap, options, einvoices[i] ?? null);
     ranges.push({
       docNo: snap.document.docNo,
       start,
@@ -168,7 +190,12 @@ export function renderCombinedPdf(
 }
 
 /** Draws one GST document starting at the top of the CURRENT page. */
-function drawDocument(doc: PDFKit.PDFDocument, snap: InvoiceSnapshot, options: RenderOptions) {
+function drawDocument(
+  doc: PDFKit.PDFDocument,
+  snap: InvoiceSnapshot,
+  options: RenderOptions,
+  einvoice: IrnBlock | null,
+) {
   const text = (
     s: string,
     x: number,
@@ -198,6 +225,7 @@ function drawDocument(doc: PDFKit.PDFDocument, snap: InvoiceSnapshot, options: R
     doc.y + 2,
     { width: 330 },
   );
+  const sellerEnd = doc.y;
   text(TITLES[snap.document.docType], M + 330, M, {
     size: 16,
     bold: true,
@@ -209,6 +237,18 @@ function drawDocument(doc: PDFKit.PDFDocument, snap: InvoiceSnapshot, options: R
     align: 'right',
     color: MUTED,
   });
+  if (einvoice !== null) {
+    const top = M + 36;
+    if (einvoice.qr !== null)
+      doc.image(einvoice.qr, M + WIDTH - QR_SIZE, top, { fit: [QR_SIZE, QR_SIZE] });
+    text(
+      `IRN: ${einvoice.irn ?? ''}\nAck no.: ${einvoice.ackNo ?? '—'}   Ack date: ${date(einvoice.ackDate?.toISOString() ?? null)}`,
+      M,
+      sellerEnd + 6,
+      { width: WIDTH - QR_SIZE - 16, size: 7.5 },
+    );
+    doc.y = Math.max(doc.y, einvoice.qr === null ? 0 : top + QR_SIZE);
+  }
   y = Math.max(doc.y, M + 60) + 10;
   doc
     .moveTo(M, y)

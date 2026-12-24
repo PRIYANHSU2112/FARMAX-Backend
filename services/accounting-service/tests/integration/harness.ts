@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 
 import type { AuthUser } from '@farmx/common/types';
 import { asValue } from 'awilix';
@@ -13,6 +13,7 @@ import { buildApp } from '../../src/app.js';
  * Skipped when the variable is not set. The books must be in TEST mode: some tests rebuild them.
  */
 export const DB_URL = process.env.ACCOUNTING_IT_DATABASE_URL;
+export const INTERNAL_TOKEN = 'accounting-test-internal-token-0123456789';
 
 /** Strings with TTL + NX: idempotency and rate limits. */
 class MemoryRedis {
@@ -85,6 +86,7 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
     LOG_LEVEL: process.env.ACCOUNTING_IT_LOG ?? 'silent',
     DATABASE_URL: DB_URL,
     DB_POOL_SIZE: '12',
+    INTERNAL_SERVICE_TOKEN: INTERNAL_TOKEN,
   });
   app.diContainer.register({
     redis: asValue(new MemoryRedis() as never),
@@ -120,6 +122,64 @@ export const call = (
 // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- typed test reads
 export const data = <T = Record<string, unknown>>(res: LightMyRequestResponse) =>
   res.json<{ data: T }>().data;
+
+/** What is in the books: per account (+ debit, − credit) of the entries with these keys, and their day. */
+export const booksOf = (app: FastifyInstance) => {
+  const db = app.diContainer.resolve('db');
+  return {
+    booked: async (...keys: string[]): Promise<Record<string, number>> => {
+      const lines = await db.accJournalLine.findMany({
+        where: { journal: { sourceKey: { in: keys } } },
+        include: { account: { select: { systemKey: true } } },
+      });
+      const sums: Record<string, number> = {};
+      for (const l of lines) {
+        const key = l.account.systemKey ?? '?';
+        sums[key] = (sums[key] ?? 0) + Number(l.debitPaise) - Number(l.creditPaise);
+      }
+      return Object.fromEntries(Object.entries(sums).filter(([, v]) => v !== 0));
+    },
+    dayOf: async (key: string): Promise<string | undefined> =>
+      (await db.accJournal.findUnique({ where: { sourceKey: key } }))?.entryDate
+        .toISOString()
+        .slice(0, 10),
+    /** Debits − credits of one party on one account. */
+    owes: async (type: string, refId: string, systemKey: string): Promise<number> => {
+      const sum = await db.accJournalLine.aggregate({
+        where: { account: { systemKey }, party: { type, refId } },
+        _sum: { debitPaise: true, creditPaise: true },
+      });
+      return Number(sum._sum.debitPaise ?? 0) - Number(sum._sum.creditPaise ?? 0);
+    },
+  };
+};
+
+/** An upload as media-service signs it for the person who sent the file. */
+export const upload = (
+  uploaderId: string,
+  purpose: 'bank_proof' | 'vendor_document',
+  fileName = 'scan.pdf',
+): string => {
+  const body = Buffer.from(
+    JSON.stringify({
+      purpose,
+      key: `private/${purpose}/${randomUUID()}.pdf`,
+      uploaderId,
+      mime: 'application/pdf',
+      size: 1_000,
+      fileName,
+      scanStatus: 'CLEAN',
+      exp: Math.floor(Date.now() / 1_000) + 600,
+    }),
+  ).toString('base64url');
+  return `${body}.${createHmac('sha256', INTERNAL_TOKEN).update(body).digest('base64url')}`;
+};
+
+export const issuesOf = (res: LightMyRequestResponse): string[] =>
+  (
+    res.json<{ error?: { details?: { issues?: { path: string }[] } } }>().error?.details?.issues ??
+    []
+  ).map((i) => i.path);
 
 export const reasonOf = (res: LightMyRequestResponse): string | undefined =>
   res.json<{ error?: { details?: { reason?: string } } }>().error?.details?.reason;

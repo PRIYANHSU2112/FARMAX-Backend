@@ -1,9 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
+import type { Sheet } from '@farmx/common/sheets';
 import PDFDocument from 'pdfkit';
-
-import type { Sheet } from '../../adapters/xlsx.js';
 
 /**
  * A4 landscape PDF of the same sheets the XLSX export holds: one table per sheet, first row bold,

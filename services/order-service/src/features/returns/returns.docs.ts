@@ -237,7 +237,7 @@ export const RETURN_DOCS = {
   }),
   settle: ret({
     summary: 'Settle a return: refund / credit (W17.09)',
-    description: `Creates a **credit-note request** in PENDING_APPROVAL for the eligible units (customer return: graded \`acceptedQty\`, after INSPECTED; RTO: \`receivedQty\`, from RECEIVED) → the return is SETTLEMENT_PENDING. Approving the request (another person) issues the credit note and the refund. **409 QTY_NOT_ELIGIBLE** with \`eligible\`.\n\n**Failed-delivery charge (D-80):** for an RTO with \`buyerFault: true\` settled as REFUND, the share of the delivery fee before discounts shown at checkout (60 %) + GST is taken from the refund, once per order; \`waiveCharge: true\` skips it (give the reason).${VERSION_NOTE}`,
+    description: `Creates a **credit-note request** in PENDING_APPROVAL for the eligible units (customer return: graded \`acceptedQty\`, after INSPECTED; RTO: \`qty\`, all units sent out, from RECEIVED) → the return is SETTLEMENT_PENDING. Approving the request (another person) issues the credit note and the refund. **409 QTY_NOT_ELIGIBLE** with \`eligible\`.\n\n**Failed-delivery charge (D-80):** for an RTO with \`buyerFault: true\` settled as REFUND, the share of the delivery fee before discounts shown at checkout (60 %) + GST is taken from the refund, once per order; \`waiveCharge: true\` skips it (give the reason).${VERSION_NOTE}`,
     permission: 'returns.manage',
     requestExample: {
       expectedVersion: 3,

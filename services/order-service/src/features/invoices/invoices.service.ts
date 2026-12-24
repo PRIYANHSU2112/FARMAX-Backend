@@ -31,6 +31,7 @@ import type {
   InvoiceDraft,
   InvoiceOrderFacts,
   InvoiceSearch,
+  IrnColumns,
   InvoiceSnapshot,
   IssuedDocument,
   SellerInfo,
@@ -72,9 +73,9 @@ const COMBINED_CACHE_ENTRIES = 100;
 /** The GST register export covers at most this many days. */
 export const EXPORT_MAX_DAYS = 31;
 
-/** invoices/2627/FX-2627-0000123.pdf (private object; never a public URL). */
-export const pdfObjectKey = (fy: string, docNo: string) =>
-  `invoices/${fy}/${docNo.replaceAll('/', '-')}.pdf`;
+/** invoices/2627/FX-2627-0000123.pdf (private object; never a public URL); -irn = made again with the IRN. */
+export const pdfObjectKey = (fy: string, docNo: string, irn: string | null = null) =>
+  `invoices/${fy}/${docNo.replaceAll('/', '-')}${irn === null ? '' : '-irn'}.pdf`;
 
 /** `YYYY-MM` in India time. */
 const istMonth = (at: Date): string =>
@@ -559,9 +560,9 @@ export class InvoicesService {
   private async renderOne(job: RenderJob): Promise<void> {
     const { objectStore, invoicesRepository: repo, logger } = this.deps;
     const snap = this.verifiedSnapshot(job);
-    const pdf = await this.render(snap);
+    const pdf = await this.render(snap, job);
     const sha256 = createHash('sha256').update(pdf).digest('hex');
-    const key = pdfObjectKey(job.fy, job.docNo);
+    const key = pdfObjectKey(job.fy, job.docNo, job.irn);
     await objectStore.put({
       key,
       body: pdf,
@@ -573,9 +574,9 @@ export class InvoicesService {
       logger.warn({ docNo: job.docNo }, 'invoice PDF claim lost to another renderer (same bytes)');
   }
 
-  private render(snap: InvoiceSnapshot): Promise<Buffer> {
+  private render(snap: InvoiceSnapshot, irn: IrnColumns): Promise<Buffer> {
     return withTimeout(
-      renderInvoicePdf(snap, { logoPath: this.deps.config.INVOICE_LOGO_PATH }),
+      renderInvoicePdf(snap, { logoPath: this.deps.config.INVOICE_LOGO_PATH }, irn),
       RENDER_TIMEOUT_MS,
       `render ${snap.document.docNo}`,
     );
@@ -605,7 +606,7 @@ export class InvoicesService {
         this.deps.logger.warn({ err, docNo: t.docNo }, 'stored invoice PDF unreadable; rendering');
       }
     }
-    return this.render(snap);
+    return this.render(snap, t);
   }
 
   /** Signed URL (prod) or bytes (local dev store) of a READY document; 409 while rendering. */
@@ -650,7 +651,7 @@ export class InvoicesService {
         `More than ${String(COMBINED_MAX_DOCS)} documents: download them one by one`,
         { details: { reason: 'TOO_MANY_DOCUMENTS' } },
       );
-    const cacheKey = `${orderId}|${keys.map((k) => `${k.id}:${k.snapshotSha256}`).join(',')}`;
+    const cacheKey = `${orderId}|${keys.map((k) => `${k.id}:${k.snapshotSha256}:${k.irn ?? ''}`).join(',')}`;
     const hit = this.combinedCache.get(cacheKey);
     if (hit !== undefined) {
       this.combinedCache.delete(cacheKey); // refresh LRU position
@@ -660,7 +661,7 @@ export class InvoicesService {
     const rows = await repo.snapshotsForOrder(orderId, userId, COMBINED_MAX_DOCS + 1);
     const snaps = rows.map((r) => this.verifiedSnapshot(r));
     const file = await withTimeout(
-      renderCombinedPdf(snaps, { logoPath: this.deps.config.INVOICE_LOGO_PATH }),
+      renderCombinedPdf(snaps, { logoPath: this.deps.config.INVOICE_LOGO_PATH }, rows),
       RENDER_TIMEOUT_MS,
       'combined PDF',
     );

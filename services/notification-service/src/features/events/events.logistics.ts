@@ -57,6 +57,8 @@ const STATEMENT_TEMPLATE: Readonly<Record<string, string>> = {
   PAID: 'logistics.statement_paid',
   ON_HOLD: 'logistics.statement_on_hold',
   PAYOUT_FAILED: 'logistics.statement_payout_failed',
+  // D-84: the bank sent a payment back; the driver checks the account, the warehouse pays again.
+  PAYMENT_RETURNED: 'logistics.statement_payout_failed',
 };
 
 const BANK_TEMPLATE: Readonly<Record<string, string>> = {
@@ -147,7 +149,8 @@ export const LOGISTICS_RULES: Readonly<Record<string, Rule>> = {
             dedupeKey: `logistics.statement:${d.statementId}:${d.status}:${event.id}`,
             templateKey,
             category: 'PAYMENT',
-            priority: d.status === 'PAYOUT_FAILED' ? 'HIGH' : 'NORMAL',
+            priority:
+              d.status === 'PAYOUT_FAILED' || d.status === 'PAYMENT_RETURNED' ? 'HIGH' : 'NORMAL',
             vars: { date: d.date, amount: rupees(d.payablePaise) },
           },
         ),

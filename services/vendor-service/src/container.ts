@@ -6,6 +6,7 @@ import { type Redis, createCacheClient } from '@farmx/infra/redis';
 import type { Cradle } from '@fastify/awilix';
 import { type AwilixContainer, asFunction, asValue, createContainer } from 'awilix';
 
+import { AccountingClient } from './adapters/accounting-client.js';
 import { AccessClient, buildTokenVerifier } from './adapters/auth.js';
 import { EventsRuntime } from './adapters/events.js';
 import { JobsRuntime } from './adapters/jobs.js';
@@ -32,6 +33,8 @@ declare module '@fastify/awilix' {
     /** D-79: warehouse / ads / auth / catalog / farm internal routes (sagas, master data, backfill). */
     upstreams: Upstreams;
     mediaFiles: MediaFiles;
+    /** D-84: the TDS rule in force (accounting-service). */
+    accountingClient: AccountingClient;
     /** Vendor payout account cipher (VENDOR_PAYEE_KEYS, VENDOR_PAYEE_KID). */
     payeeCipher: PayeeCipher;
     /** Outbox relay + warehouse-event consumer (server.ts starts it when EVENTS_ENABLED). */
@@ -66,6 +69,7 @@ export function createAppContainer({ config, logger }: ContainerDeps): AwilixCon
     warehouseClient: asFunction((cradle: Cradle) => new WarehouseClient({ config: cradle.config, logger: cradle.logger })).singleton(),
     upstreams: asFunction((cradle: Cradle) => new Upstreams({ config: cradle.config, logger: cradle.logger })).singleton(),
     mediaFiles: asFunction((cradle: Cradle) => new MediaFiles({ config: cradle.config, logger: cradle.logger })).singleton(),
+    accountingClient: asFunction((cradle: Cradle) => new AccountingClient({ config: cradle.config, logger: cradle.logger })).singleton(),
     payeeCipher: asFunction(({ config: cfg }: Cradle) => new PayeeCipher(cfg.VENDOR_PAYEE_KEYS, cfg.VENDOR_PAYEE_KID)).singleton(),
     jobsRuntime: asFunction((cradle: Cradle) => new JobsRuntime(cradle))
       .singleton()

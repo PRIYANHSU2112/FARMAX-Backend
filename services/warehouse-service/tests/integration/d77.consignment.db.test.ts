@@ -20,8 +20,8 @@ import {
 
 /**
  * D-77 W19 vendor stock: ownership rule versions (SoD, approve race, supersede, mirror), title
- * events at the rule's trigger (replay-safe), reversal on RTO / customer return, LOSS once per
- * source key, SOR return window job (hold + RTV once), firstReceivedAt kept on re-receipt.
+ * events at the rule's trigger (replay-safe), reversal once a returned unit is back in stock, LOSS
+ * once per source key, SOR return window job (hold + RTV once), dates kept on re-receipt.
  */
 let app: FastifyInstance;
 const ALL = [
@@ -129,7 +129,11 @@ const activeRule = async (titleTrigger: string) => {
 };
 
 /** order → picked, packed, staged → trip departed (as the returns test). */
-const dispatched = async (qty: number, buyer: string) => {
+const dispatched = async (
+  qty: number,
+  buyer: string,
+  offers?: { memberDiscount: string; vendorDiscounts: Record<string, string> },
+) => {
   const orderId = randomUUID();
   const orderNo = `ORD-26-${String(Math.floor(Math.random() * 9_000_000) + 1_000_000)}`;
   const reservationId = randomUUID();
@@ -189,6 +193,15 @@ const dispatched = async (qty: number, buyer: string) => {
     }),
   );
   await db().wmsTrip.update({ where: { id: trip.id }, data: { flowVersion: 0 } });
+  if (offers !== undefined)
+    expect(
+      (
+        await db().wmsFulfilmentOrderLine.updateMany({
+          where: { orderId },
+          data: { qty, ...offers },
+        })
+      ).count,
+    ).toBe(1);
   const dep = await call(app, 'POST', `/wms/dispatch/trips/${trip.id}/depart`, admin, {});
   expect(dep.statusCode, dep.body).toBe(200);
   await call(app, 'POST', `/wms/fulfilment/shipments/${sid}/out-for-delivery`, admin);
@@ -218,6 +231,24 @@ const receive = async (batchNo: string, qty: number, binId: string) => {
   });
   expect(rel.statusCode, rel.body).toBe(200);
   return l?.batchId ?? '';
+};
+
+/** Every unit of a received return is good and goes back to the vendor's stock. */
+const restock = async (returnId: string) => {
+  let r = data<{ version: number; units: { id: string }[] }>(
+    await call(app, 'GET', `/wms/returns/${returnId}`, admin),
+  );
+  for (const [step, unit] of [
+    ['inspect', { grade: 'RESELLABLE' }],
+    ['disposition', { action: 'RESTOCK', note: 'Sealed, back to stock' }],
+  ] as const) {
+    const res = await call(app, 'POST', `/wms/returns/${returnId}/${step}`, admin, {
+      expectedVersion: r.version,
+      units: r.units.map((u) => ({ unitId: u.id, ...unit })),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    r = data(res);
+  }
 };
 
 describe.skipIf(DB_URL === undefined)('D-77 W19 consignment (Postgres)', () => {
@@ -388,7 +419,7 @@ describe.skipIf(DB_URL === undefined)('D-77 W19 consignment (Postgres)', () => {
     expect(active).toBe(1);
   });
 
-  it('title passes at the rule trigger (DISPATCH) once; RTO reverses it once', async () => {
+  it('title passes at the rule trigger (DISPATCH) once; an RTO reverses it once the units are back in stock', async () => {
     const d = await dispatched(3, customer());
     let rows = await titles(d.shipmentId);
     expect(rows).toHaveLength(1);
@@ -427,16 +458,42 @@ describe.skipIf(DB_URL === undefined)('D-77 W19 consignment (Postgres)', () => {
       },
     );
     expect(back.statusCode, back.body).toBe(200);
+    // D-84: who pays is not known before the units are looked at.
+    expect(await titles(d.shipmentId)).toHaveLength(1);
+    const [rto] = await db().wmsReturn.findMany({ where: { shipmentId: d.shipmentId } });
+    await restock(rto?.id ?? '');
     rows = await titles(d.shipmentId);
     expect(rows).toHaveLength(2);
     expect(rows[1]).toMatchObject({
       kind: 'REVERSAL',
-      sourceType: 'ALLOCATION',
-      eventKey: 'REVERSAL',
+      sourceType: 'RTO',
       qty: 3,
+      borneBy: null,
       reversesId: rows[0]?.id,
     });
     expect(await emitted('warehouse.title_reversed.v1', rows[1]?.id)).toBe(1);
+    await call(app, 'POST', `/wms/dispatch/trips/${d.tripId}/complete`, admin, {
+      closureNote: 'Closed by the consignment test',
+    });
+  });
+
+  it('D-84: the title carries what the vendor and FarmX paid of the offers on its order line', async () => {
+    const d = await dispatched(3, customer(), {
+      memberDiscount: '30.00',
+      vendorDiscounts: { [vendorId]: '10.00', [randomUUID()]: '99.00' },
+    });
+    const [t] = await titles(d.shipmentId);
+    const res = await app.inject({
+      method: 'GET',
+      url: `/internal/wms/title-events/${t?.id ?? ''}`,
+      headers: { 'x-internal-token': INTERNAL_TOKEN },
+    });
+    expect(data(res)).toMatchObject({
+      vendorDiscountPaise: '1000',
+      farmxDiscountPaise: '3000',
+      hsnCode: '2309',
+      warehouseGstin: null,
+    });
     await call(app, 'POST', `/wms/dispatch/trips/${d.tripId}/complete`, admin, {
       closureNote: 'Closed by the consignment test',
     });
@@ -543,6 +600,8 @@ describe.skipIf(DB_URL === undefined)('D-77 W19 consignment (Postgres)', () => {
       ],
     });
     expect(got.statusCode, got.body).toBe(200);
+    expect(await titles(d.shipmentId)).toHaveLength(1);
+    await restock(ret?.id ?? '');
     rows = await titles(d.shipmentId);
     expect(rows).toHaveLength(2);
     expect(rows[1]).toMatchObject({
@@ -626,12 +685,16 @@ describe.skipIf(DB_URL === undefined)('D-77 W19 consignment (Postgres)', () => {
     });
   });
 
-  it('SOR window: past day 180 → DUE flag, hold + RTV draft once; re-receipt keeps the first receipt date', async () => {
+  it('SOR window: past day 180 of the challan → DUE flag, hold + RTV draft once; re-receipt keeps the dates', async () => {
     const batchId = await receive(`S9-${TAG}`, 6, bins[1] ?? '');
-    const old = new Date(Date.now() - 200 * 86_400_000);
+    const old = new Date(Date.now() - 190 * 86_400_000);
+    // D-84: the six months run from the vendor's challan, whatever day the goods were received.
+    const challanDate = new Date(
+      new Date(Date.now() - 200 * 86_400_000).toISOString().slice(0, 10),
+    );
     await db().wmsStockPosition.updateMany({
       where: { warehouseId: W, batchId },
-      data: { firstReceivedAt: old },
+      data: { firstReceivedAt: old, challanDate },
     });
 
     const due = data<{ batchId: string; state: string; daysLeft: number }[]>(
@@ -671,9 +734,36 @@ describe.skipIf(DB_URL === undefined)('D-77 W19 consignment (Postgres)', () => {
       ),
     ).toBe(true);
 
-    // Same batch received again into another bin: the new position keeps the first receipt date.
+    // Same batch received again into another bin: the new position keeps the first dates.
     await receive(`S9-${TAG}`, 2, bins[0] ?? '');
     const positions = await db().wmsStockPosition.findMany({ where: { warehouseId: W, batchId } });
-    for (const p of positions) expect(p.firstReceivedAt.getTime()).toBe(old.getTime());
+    expect(positions.length).toBeGreaterThan(1);
+    for (const p of positions)
+      expect([p.firstReceivedAt, p.challanDate]).toEqual([old, challanDate]);
+  });
+
+  it('SOR window: 30 days left = alert only, 10 days left = goes back; 11 days left does not', async () => {
+    const day = (n: number) =>
+      new Date(new Date(Date.now() + 330 * 60_000 - n * 86_400_000).toISOString().slice(0, 10));
+    const ages = { 149: 'none', 150: 'DUE', 169: 'DUE', 170: 'DUE,RTV' } as const;
+    const lots = new Map<string, string>();
+    for (const [age, flags] of Object.entries(ages)) {
+      const batchId = await receive(`W${age}-${TAG}`, 1, bins[1] ?? '');
+      await db().wmsStockPosition.updateMany({
+        where: { warehouseId: W, batchId },
+        data: { challanDate: day(Number(age)) },
+      });
+      lots.set(batchId, flags);
+    }
+    await app.diContainer.resolve('sorAgeing').run();
+    for (const [batchId, flags] of lots) {
+      const rows = await db().wmsSorFlag.findMany({ where: { warehouseId: W, batchId } });
+      expect(
+        rows
+          .map((f) => f.kind)
+          .sort()
+          .join() || 'none',
+      ).toBe(flags);
+    }
   });
 });

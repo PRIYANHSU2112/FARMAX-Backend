@@ -459,6 +459,11 @@ describe.skipIf(DB_URL === undefined)('D-57b delivery against Postgres', () => {
       where: { warehouseId_variantId: { warehouseId: W, variantId: A } },
     });
     expect((after?.returned ?? 0) - (before?.returned ?? 0)).toBe(3);
+    // The goods are back, so nobody has to answer "try again or return?" any more.
+    const issues = await app.diContainer.resolve('db').wmsException.findMany({
+      where: { shipmentId: d2.shipmentId, type: 'DELIVERY' },
+    });
+    expect(issues.map((e) => e.status)).toEqual(['RESOLVED']);
     await closeTrip(d2.tripId);
   });
 

@@ -22,6 +22,7 @@ import { buildApp } from '../../src/app.js';
  * id; farm-service, auth contacts and media-service are stubs.
  */
 export const DB_URL = process.env.VET_IT_DATABASE_URL;
+const INTERNAL_TOKEN = 'it-internal-token-0123456789abcdef0123456789';
 
 const users = new Map<string, { user: AuthUser; grants: Grants }>();
 /** auth-service contacts the stub answers (every registered user gets one). */
@@ -255,7 +256,7 @@ export const buildTestApp = async (env: Record<string, string> = {}): Promise<Fa
     LOG_LEVEL: process.env.IT_LOG_LEVEL ?? 'silent',
     DATABASE_URL: DB_URL,
     DB_POOL_SIZE: '20',
-    INTERNAL_SERVICE_TOKEN: 'it-internal-token-0123456789abcdef0123456789',
+    INTERNAL_SERVICE_TOKEN: INTERNAL_TOKEN,
     REALTIME_TRANSPORT: 'local',
     VET_TELEPHONY_WEBHOOK_SECRET: TELEPHONY_SECRET,
     // D-81 P4: in-app calls off unless a suite turns them on (VIDEO stays unbookable).
@@ -285,6 +286,8 @@ export const buildTestApp = async (env: Record<string, string> = {}): Promise<Fa
         stats.farmLookups += 1;
         return Promise.resolve(farms.get(farmId) ?? null);
       },
+      batch: (ids: readonly string[]) =>
+        Promise.resolve(new Map([...farms].filter(([id]) => ids.includes(id)))),
     } as never),
     productClient: asValue({
       clinical: (ids: readonly string[]) =>
@@ -439,6 +442,24 @@ export const call = (
     headers: { ...(token === null ? {} : { authorization: `Bearer ${token}` }), ...headers },
     ...(payload === undefined ? {} : { payload: payload as object }),
   });
+
+/** D-84: what accounting-service reads for these consultations or lab bookings. */
+export const booksOf = async (
+  app: FastifyInstance,
+  feed: 'consultations' | 'lab-bookings',
+  ids: string[],
+) => {
+  const out = new Map<string, Record<string, unknown>>();
+  for (let after = ''; ;) {
+    const url = `/internal/vet/accounting/${feed}?limit=500${after}`;
+    const page = data<{ items: { id: string }[]; nextCursor: string | null }>(
+      await call(app, 'GET', url, null, undefined, { 'x-internal-token': INTERNAL_TOKEN }),
+    );
+    for (const row of page.items) if (ids.includes(row.id)) out.set(row.id, row);
+    if (page.nextCursor === null) return ids.map((id) => out.get(id));
+    after = `&after=${encodeURIComponent(page.nextCursor)}`;
+  }
+};
 
 // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- typed test reads
 export const data = <T = Record<string, unknown>>(res: LightMyRequestResponse) =>

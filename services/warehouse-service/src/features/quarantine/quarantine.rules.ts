@@ -3,6 +3,8 @@
  * near-expiry ladder, hold reasons. Fixed in code (rules are not configurable, §19 preamble).
  */
 
+import { isVendorOwned } from '../stock/index.js';
+
 export const WRITE_OFF_REASONS = ['EXPIRY', 'AGEING', 'VENDOR_CAUSED', 'DAMAGE', 'LOSS'] as const;
 export type WriteOffReason = (typeof WRITE_OFF_REASONS)[number];
 
@@ -14,7 +16,7 @@ const VENDOR_RISK: ReadonlySet<WriteOffReason> = new Set(['EXPIRY', 'AGEING', 'V
  * owns; FarmX for its own stock and for damage / loss in its custody (Decision 10).
  */
 export const borneBy = (reason: WriteOffReason, ownerType: string): 'FARMX' | 'VENDOR' =>
-  ownerType !== 'FARMX' && VENDOR_RISK.has(reason) ? 'VENDOR' : 'FARMX';
+  isVendorOwned(ownerType) && VENDOR_RISK.has(reason) ? 'VENDOR' : 'FARMX';
 
 export const HOLD_REASONS = [
   'DAMAGE',
@@ -73,4 +75,3 @@ export const spread = <T extends { id: string; have: number }>(
   }
   return left === 0 ? out : [];
 };
-

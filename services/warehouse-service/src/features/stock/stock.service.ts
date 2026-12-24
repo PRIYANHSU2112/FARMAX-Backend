@@ -28,7 +28,8 @@ import {
   docNo,
   fefoCompare,
   isColumn,
-  periodOf,
+  isVendorOwned,
+  docPeriod,
   qrPrefix,
 } from './stock.rules.js';
 import type {
@@ -713,6 +714,16 @@ export class StockService {
         { path: 'body.from', message: 'must be a status stock can sit in' },
       ]);
     const p = await this.mustPosition(caller, input.positionId, 'warehouse.view');
+    // D-84: these two settle somebody's money, so they go through their own flow only.
+    if (input.from === 'RETURNED')
+      throw new ConflictError('Decide returned units on their return (Returns, disposition)', {
+        details: { reason: 'USE_RETURN' },
+      });
+    if (input.to === 'WRITTEN_OFF' && isVendorOwned(p.ownerType))
+      throw new ConflictError(
+        'Vendor-owned stock is written off with a write-off, so that the right party pays',
+        { details: { reason: 'USE_WRITE_OFF' } },
+      );
     return this.runInTransaction(async (tx) => {
       const type: StockMove['type'] =
         input.to === 'DAMAGED'
@@ -721,9 +732,7 @@ export class StockService {
             ? 'QUARANTINE'
             : input.to === 'WRITTEN_OFF'
               ? 'WRITE_OFF'
-              : input.from === 'RETURNED' && input.to === 'AVAILABLE'
-                ? 'RESTOCK'
-                : 'STATUS_CHANGE';
+              : 'STATUS_CHANGE';
       const res = await this.engine.apply(
         tx,
         [{ type, from: input.from, to: input.to, qty: input.qty, source: { id: p.id } }],
@@ -1148,6 +1157,10 @@ export class StockService {
 
   async fixOwner(caller: Caller, positionId: string, input: OwnerFixInput) {
     const p = await this.mustPosition(caller, positionId, 'inventory.adjust');
+    if (p.ownerType === 'LOSS_BOOKED')
+      throw new ConflictError('The loss of these units is in the books; their owner is final', {
+        details: { reason: 'LOSS_BOOKED' },
+      });
     if (input.ownerType !== 'FARMX' && (input.vendorId ?? null) === null)
       throw new ValidationError([
         { path: 'body.vendorId', message: 'vendor-owned stock needs the vendor' },
@@ -1474,9 +1487,9 @@ export class StockService {
 
   // ── helpers used by other features (restock, fulfilment) ──
 
-  /** Next document number `<kind>-YYMM-####` (CN, RT, TR, RST …), inside the caller's tx. */
+  /** Next document number `<kind>-YYMM-####` (challans: `<kind>-<FY>-####`), inside the caller's tx. */
   async nextDocNo(tx: Tx, kind: DocKind): Promise<string> {
-    const period = periodOf(new Date());
+    const period = docPeriod(kind, new Date());
     return this.repo.nextFreeDocNo(tx, kind, period, (n) => docNo(kind, period, n));
   }
 

@@ -3,6 +3,7 @@ import { statsQuery } from '@farmx/common/stats';
 import Joi from 'joi';
 
 import { ID, PAGE, idParams } from '../../middleware/http.js';
+import { irnBody } from '../invoices/index.js';
 
 export const checkoutSchema = {
   body: Joi.object({
@@ -275,6 +276,12 @@ export const shipmentVoidSchema = {
     reason: Joi.string().trim().min(5).max(300).required(),
     by: ID.allow(null).default(null),
   }),
+};
+
+/** D-84: the IRN the warehouse typed in for a shipment's active invoice. */
+export const shipmentIrnSchema = {
+  params: Joi.object({ id: ID.required(), shipmentId: ID.required() }),
+  body: irnBody.keys({ by: ID.required() }),
 };
 
 export const shipmentPdfSchema = {

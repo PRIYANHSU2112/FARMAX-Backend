@@ -144,6 +144,7 @@ export interface OrderLineRow {
   igst: Money;
   lineTotal: Money;
   allocations: unknown;
+  memberDiscount: Money;
 }
 
 export interface OrderWithLines extends OrderRow {

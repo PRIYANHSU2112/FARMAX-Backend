@@ -25,6 +25,12 @@ export interface VendorConfig extends BaseConfig {
   PRODUCT_SERVICE_URL: string;
   /** D-79 P8: liquidation programmes become order-service promotions. */
   ORDER_SERVICE_URL: string;
+  /** D-84: the CA's TDS rule for goods. Unset (tests) = no TDS. */
+  ACCOUNTING_SERVICE_URL?: string;
+  /** D-84: who the daily vendor bills are made out to (the GSTIN of a warehouse without its own). */
+  SELLER_GSTIN?: string;
+  SELLER_LEGAL_NAME?: string;
+  SELLER_ADDRESS?: string;
   /** D-79 private vendor files (tax invoices, KYC): receipts verified locally, reads by signed URL. */
   MEDIA_SERVICE_URL: string;
   /** redis-queue (BullMQ): payable pricing, the daily run, the 15-min sweep. */
@@ -41,9 +47,7 @@ export interface VendorConfig extends BaseConfig {
   SETTLEMENT_DUAL_CONTROL_PAISE: number;
   /** Unpaid vendor money (paise) above which finance is alerted once a day. */
   SETTLEMENT_EXPOSURE_CEILING_PAISE: number;
-  /** D-79: a vendor with this many runs on hold opens a finance alert task (nothing is auto-blocked). */
-  SETTLEMENT_HELD_ALERT: number;
-  /** D-79: a vendor tax invoice matches when its total is within this many paise of the sold amount. */
+  /** D-79: a vendor tax invoice matches when its total is within this many paise of its daily bills. */
   SETTLEMENT_INVOICE_TOLERANCE_PAISE: number;
   /** D-79 onboarding: HMAC key of applicant session / resume tokens (≥ 32 chars; required in dev/prod). */
   VENDOR_APPLICATION_SECRET: string;
@@ -87,6 +91,13 @@ const schema = Joi.object<VendorConfig>({
   PRODUCT_SERVICE_URL: HTTP_URL.default('http://localhost:3005'),
   ORDER_SERVICE_URL: HTTP_URL.default('http://localhost:3007'),
   MEDIA_SERVICE_URL: HTTP_URL.default('http://localhost:3002'),
+  ACCOUNTING_SERVICE_URL: HTTP_URL.when('NODE_ENV', {
+    is: 'test',
+    otherwise: Joi.string().default('http://localhost:3021'),
+  }),
+  SELLER_GSTIN: Joi.string().length(15).empty(''),
+  SELLER_LEGAL_NAME: Joi.string().max(120).empty(''),
+  SELLER_ADDRESS: Joi.string().max(300).empty(''),
   REDIS_QUEUE_URL: Joi.string()
     .uri({ scheme: ['redis', 'rediss'] })
     .default('redis://localhost:6380'),
@@ -114,7 +125,6 @@ const schema = Joi.object<VendorConfig>({
     .default('17:00'),
   SETTLEMENT_DUAL_CONTROL_PAISE: Joi.number().integer().min(1).default(50_000_000),
   SETTLEMENT_EXPOSURE_CEILING_PAISE: Joi.number().integer().min(1).default(500_000_000),
-  SETTLEMENT_HELD_ALERT: Joi.number().integer().min(1).default(3),
   SETTLEMENT_INVOICE_TOLERANCE_PAISE: Joi.number().integer().min(0).default(100),
   VENDOR_APPLICATION_SECRET: Joi.string()
     .min(32)

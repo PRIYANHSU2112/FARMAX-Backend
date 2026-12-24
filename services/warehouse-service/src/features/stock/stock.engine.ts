@@ -83,6 +83,14 @@ const frozen = (mode: WritesMode) =>
   );
 
 const OUT_OF_WAREHOUSE: ReadonlySet<StockStatus> = new Set(['IN_TRANSIT']);
+/** D-84: where units may go whose cost is booked as a loss already: they wait for disposal, nothing else. */
+const LOSS_BOOKED_TO: ReadonlySet<StockStatus> = new Set([
+  'RETURNED',
+  'DAMAGED',
+  'EXPIRED',
+  'QUARANTINED',
+  'WRITTEN_OFF',
+]);
 
 const binFrozen = (binIds: readonly string[]) =>
   new AppError(ErrorCode.CONFLICT, 'A bin is frozen for a cycle count', 423, {
@@ -225,6 +233,10 @@ export class StockEngine {
     for (const m of moves) {
       const src = isColumn(m.from) ? need(m.source, 'source') : undefined;
       const dst = isColumn(m.to) ? need(m.target ?? m.source, 'target') : undefined;
+      if (src?.ownerType === 'LOSS_BOOKED' && !LOSS_BOOKED_TO.has(m.to))
+        throw new ConflictError('These units are booked as a loss; they can only be disposed of', {
+          details: { reason: 'LOSS_BOOKED', positionId: src.id },
+        });
       if (src !== undefined) {
         const col = COLUMN[m.from as keyof typeof COLUMN];
         const have = (balance.get(src.id) as unknown as Quantities)[col];

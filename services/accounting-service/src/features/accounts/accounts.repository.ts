@@ -104,6 +104,19 @@ export class AccountsRepository {
     return this.db.accParty.findUnique({ where: { id } });
   }
 
+  /** Debit − credit per party over all accounts (negative = FarmX owes). */
+  async partyTotals(ids: string[]): Promise<Map<string, number>> {
+    if (ids.length === 0) return new Map();
+    const rows = await this.db.accPartyBalance.groupBy({
+      by: ['partyId'],
+      where: { partyId: { in: ids } },
+      _sum: { debitPaise: true, creditPaise: true },
+    });
+    return new Map(
+      rows.map((r) => [r.partyId, Number((r._sum.debitPaise ?? 0n) - (r._sum.creditPaise ?? 0n))]),
+    );
+  }
+
   /** What the party owes (positive) or is owed (negative), per account. */
   partyBalances(partyId: string) {
     return this.db.$queryRaw<
@@ -119,6 +132,40 @@ export class AccountsRepository {
              SUM(b."debitPaise")::text AS "debitPaise", SUM(b."creditPaise")::text AS "creditPaise"
       FROM "acc_party_balances" b JOIN "acc_accounts" a ON a."id" = b."accountId"
       WHERE b."partyId" = ${partyId}::uuid GROUP BY a."id" ORDER BY a."code"`;
+  }
+
+  /**
+   * Vets and labs with what we owe them. "On bills" is approved and not paid yet; "on the way" is in a
+   * payment that is not made yet; the rest was earned and no approved bill has it.
+   */
+  providers(q: { q?: string; cursor?: string; limit: number }) {
+    return this.db.$queryRaw<
+      {
+        id: string;
+        refId: string | null;
+        name: string;
+        gstin: string | null;
+        active: boolean;
+        owedPaise: bigint;
+        onBillsPaise: bigint;
+        onTheWayPaise: bigint;
+        unbilledPaise: bigint;
+      }[]
+    >`
+      SELECT x.*, x."owedPaise" - x."onBillsPaise" - x."onTheWayPaise" AS "unbilledPaise" FROM (
+        SELECT p."id", p."refId", p."name", p."gstin", p."active",
+          COALESCE((SELECT SUM(b."creditPaise" - b."debitPaise") FROM "acc_party_balances" b
+            JOIN "acc_accounts" a ON a."id" = b."accountId" AND a."systemKey" = 'PROVIDER_PAYABLE'
+            WHERE b."partyId" = p."id"), 0)::bigint AS "owedPaise",
+          COALESCE((SELECT SUM(d."duePaise" - d."paidPaise") FROM "acc_documents" d
+            WHERE d."partyId" = p."id" AND d."type" = 'PROVIDER_BILL' AND d."duePaise" <> d."paidPaise"), 0)::bigint AS "onBillsPaise",
+          COALESCE((SELECT SUM(y."amountPaise") FROM "acc_payments" y
+            WHERE y."partyId" = p."id" AND y."status" IN ('PENDING_APPROVAL', 'APPROVED')), 0)::bigint AS "onTheWayPaise"
+        FROM "acc_parties" p
+        WHERE p."type" = 'PROVIDER'
+          ${q.q === undefined ? Prisma.empty : Prisma.sql`AND p."name" ILIKE ${`%${q.q}%`}`}
+          ${q.cursor === undefined ? Prisma.empty : Prisma.sql`AND p."id" < ${q.cursor}::uuid`}
+        ORDER BY p."id" DESC LIMIT ${q.limit + 1}) x`;
   }
 
   async lockParty(tx: Tx, id: string) {

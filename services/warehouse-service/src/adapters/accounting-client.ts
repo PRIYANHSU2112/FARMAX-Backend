@@ -13,6 +13,9 @@ export interface DraftLot {
   sku: string | null;
   qty: number;
   unitPricePaise: number;
+  /** For the whole `qty`, before GST: offers this vendor pays for, and the membership saving. */
+  vendorDiscountPaise: number;
+  farmxDiscountPaise: number;
   gstRate: string | null;
   /** The purchase posts with the sale only when title passes at dispatch. */
   atDispatch: boolean;

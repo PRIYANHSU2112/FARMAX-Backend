@@ -13,6 +13,8 @@ const INVOICE = {
   advertiserId: true,
   bookingId: true,
   invoiceId: true,
+  paymentId: true,
+  adjustmentId: true,
   issuedAt: true,
   buyer: true,
   placeOfSupply: true,
@@ -26,6 +28,7 @@ const INVOICE = {
   sgstPaise: true,
   igstPaise: true,
   totalPaise: true,
+  advanceTaxPaise: true,
   creditedPaise: true,
   reason: true,
   createdBy: true,
@@ -76,13 +79,20 @@ export class InvoicesRepository {
   async creditedParts(tx: Tx, invoiceId: string) {
     const sum = await tx.adInvoice.aggregate({
       where: { invoiceId, kind: 'CREDIT_NOTE' },
-      _sum: { taxablePaise: true, cgstPaise: true, sgstPaise: true, igstPaise: true },
+      _sum: {
+        taxablePaise: true,
+        cgstPaise: true,
+        sgstPaise: true,
+        igstPaise: true,
+        advanceTaxPaise: true,
+      },
     });
     return {
       taxablePaise: sum._sum.taxablePaise ?? 0n,
       cgstPaise: sum._sum.cgstPaise ?? 0n,
       sgstPaise: sum._sum.sgstPaise ?? 0n,
       igstPaise: sum._sum.igstPaise ?? 0n,
+      advanceTaxPaise: sum._sum.advanceTaxPaise ?? 0n,
     };
   }
 
@@ -94,7 +104,7 @@ export class InvoicesRepository {
   async list(query: {
     from: Date;
     to: Date;
-    kind?: 'INVOICE' | 'CREDIT_NOTE';
+    kind?: InvoiceRow['kind'];
     advertiserId?: string;
     bookingId?: string;
     cursor?: string;

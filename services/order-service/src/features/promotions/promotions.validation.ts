@@ -69,6 +69,7 @@ const fields = {
   shipMaxDistanceKm: Joi.number().integer().min(1).max(5_000).allow(null),
   shipIncludeCold: Joi.boolean(),
   monthlyDeliveryBudget: MONEY.greater(0).allow(null),
+  fundedByVendorId: ID.allow(null),
   scope: Joi.string().valid(...SCOPES),
   minOrderAmount: MONEY,
   startAt: Joi.date().iso(),

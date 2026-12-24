@@ -293,6 +293,7 @@ export class FulfilmentReadRepository {
     f: ProcessingFilter,
     statuses: readonly string[],
     page: { limit: number; offset: number | null; after: unknown[] | null },
+    ewayPaise: number,
   ) {
     const after =
       page.after === null || page.offset !== null
@@ -328,9 +329,19 @@ export class FulfilmentReadRepository {
         picked: number;
         packed: number;
         ordered: number;
+        invoiceDocNo: string | null;
+        invoiceIssuedAt: Date | null;
+        draftInvoiceNo: string | null;
+        invoiceError: string | null;
+        invoiceVoidMonth: string | null;
+        ewayMissing: boolean;
       }[]
     >`
       SELECT s."id", s."shipmentNo", s."orderId", o."orderNo", s."warehouseId", s."status"::text AS status,
+        s."invoiceDocNo", s."invoiceIssuedAt", s."draftInvoiceNo", s."invoiceError", s."invoiceVoidMonth",
+        (s."status" = 'READY_TO_DISPATCH' AND ROUND(s."value" * 100) > ${ewayPaise}
+          AND NOT EXISTS (SELECT 1 FROM "warehouse_shipment_documents" d WHERE d."shipmentId" = s."id"
+            AND d."docType" = 'EWAY_BILL' AND d."status" = 'ACTIVE' AND d."validUntil" > now())) AS "ewayMissing",
         s."priority"::text AS priority, s."holdActive", s."atRisk", s."coldRequired", s."slaDueAt", s."releasedAt", s."lineCount",
         s."unitCount", s."weightKg", s."stagingAreaId", s."routeId", o."customerName", o."farmName", o."segment",
         t."id" AS "taskId", t."assigneeUserId", t."pickBatchId",

@@ -14,13 +14,14 @@ import { emitWarehouseEvent } from '../../adapters/events.js';
 import { uuidv7 } from '../../adapters/uuid.js';
 import type { Caller } from '../../middleware/guards.js';
 import { type Paging, decodeCursor, offsetOf, toPageResult } from '../../middleware/paging.js';
-import type { StockMove } from '../stock/index.js';
+import type { OwnerType, StockMove } from '../stock/index.js';
 import type { RequestRow, TransferRow } from './restock.repository.js';
 
 const actorOf = (c: Caller) => ({ userId: c.userId, ip: c.ip, requestId: c.requestId });
 type Actor = ReturnType<typeof actorOf>;
 /** D-79 P6: vendor-visible PO money stays the stored rupee string (2 dp). */
-const money = (v: { toString(): string } | null) => (v === null ? null : Number(v.toString()).toFixed(2));
+const money = (v: { toString(): string } | null) =>
+  v === null ? null : Number(v.toString()).toFixed(2);
 const ymd = (d: Date | null) => (d === null ? null : d.toISOString().slice(0, 10));
 const monthStart = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
 /** Money in integer paise (Decimal(14,2) columns) so totals never drift. */
@@ -171,14 +172,23 @@ export class RestockService {
    * Idempotent on sourceRef: a retry returns the same PO. The accepting staff user is the maker,
    * so another person must submit-approve it (SoD in decide).
    */
-  async createFromSource(input: RequestInput, sourceRef: string, userId: string, requestId: string) {
+  async createFromSource(
+    input: RequestInput,
+    sourceRef: string,
+    userId: string,
+    requestId: string,
+  ) {
     const [w] = await this.deps.warehousesService.findMany([input.destWarehouseId]);
     if (w === undefined)
       throw new ValidationError([{ path: 'body.destWarehouseId', message: 'unknown warehouse' }]);
     let r = await this.repo.requestBySource(sourceRef);
     if (r === null) {
       try {
-        await this.insert({ userId, ip: null, requestId }, { ...input, type: 'PROCUREMENT' }, { sourceRef });
+        await this.insert(
+          { userId, ip: null, requestId },
+          { ...input, type: 'PROCUREMENT' },
+          { sourceRef },
+        );
       } catch (error) {
         if (!isUniqueViolation(error)) throw error;
       }
@@ -218,7 +228,11 @@ export class RestockService {
         createdBy: actor.userId,
         sourceRef: opts.sourceRef ?? null,
         ...(opts.submit === true
-          ? { status: 'PENDING_APPROVAL' as const, submittedAt: new Date(), submittedBy: actor.userId }
+          ? {
+              status: 'PENDING_APPROVAL' as const,
+              submittedAt: new Date(),
+              submittedBy: actor.userId,
+            }
           : {}),
       });
       await this.repo.replaceLines(
@@ -236,7 +250,12 @@ export class RestockService {
         action: 'restock.created',
         targetType: 'restock_request',
         targetId: r.id,
-        after: { requestNo, type: input.type, lines: input.lines.length, sourceRef: opts.sourceRef ?? null },
+        after: {
+          requestNo,
+          type: input.type,
+          lines: input.lines.length,
+          sourceRef: opts.sourceRef ?? null,
+        },
       });
       await opts.inTx?.(tx, r.id);
       return r.id;
@@ -351,7 +370,10 @@ export class RestockService {
       if (!caller.access.isGlobal('inventory.restock_approve')) throw new ForbiddenError();
       if (r.status !== 'PENDING_APPROVAL')
         throw this.state(`The request is ${STATUS_LABEL[r.status] ?? r.status}`);
-      if (!isSuperAdmin(caller) && (r.createdBy === caller.userId || r.submittedBy === caller.userId))
+      if (
+        !isSuperAdmin(caller) &&
+        (r.createdBy === caller.userId || r.submittedBy === caller.userId)
+      )
         throw new ForbiddenError('Another person must review this request (segregation of duties)');
       await this.repo.updateRequest(tx, id, {
         status: 'DRAFT',
@@ -386,7 +408,10 @@ export class RestockService {
       if (r === null) throw new NotFoundError('Restock request');
       if (r.status !== 'PENDING_APPROVAL')
         throw this.state(`The request is ${STATUS_LABEL[r.status] ?? r.status}`);
-      if (!isSuperAdmin(caller) && (r.createdBy === caller.userId || r.submittedBy === caller.userId))
+      if (
+        !isSuperAdmin(caller) &&
+        (r.createdBy === caller.userId || r.submittedBy === caller.userId)
+      )
         throw new ForbiddenError(
           'Another person must approve this request (segregation of duties)',
         );
@@ -571,7 +596,15 @@ export class RestockService {
 
   async list(
     caller: Caller,
-    q: { month?: string; status?: string; type?: string; warehouseId?: string; priority?: string; mine?: boolean; q?: string },
+    q: {
+      month?: string;
+      status?: string;
+      type?: string;
+      warehouseId?: string;
+      priority?: string;
+      mine?: boolean;
+      q?: string;
+    },
     p: Paging,
   ) {
     if (q.warehouseId !== undefined) caller.access.require('inventory.view', q.warehouseId);
@@ -601,13 +634,18 @@ export class RestockService {
       page.items.flatMap((r) => [r.destWarehouseId, r.sourceWarehouseId]),
     );
     const extras = await this.requestExtras(page.items);
-    return { ...page, items: page.items.map((r) => ({ ...this.summaryView(r, whs), ...extras(r) })) };
+    return {
+      ...page,
+      items: page.items.map((r) => ({ ...this.summaryView(r, whs), ...extras(r) })),
+    };
   }
 
   /** D-78 C32: who raised it and when the goods are expected (transfer ETA; else the PO's required-by date). */
   private async requestExtras(rows: readonly RequestRow[]) {
     const [names, etas] = await Promise.all([
-      this.deps.authClient.contacts([...new Set(rows.map((r) => r.createdBy))]).catch(() => new Map<string, { fullName: string }>()),
+      this.deps.authClient
+        .contacts([...new Set(rows.map((r) => r.createdBy))])
+        .catch(() => new Map<string, { fullName: string }>()),
       this.repo.etaByRequest(rows.filter((r) => r.type === 'TRANSFER').map((r) => r.id)),
     ]);
     return (r: RequestRow) => ({
@@ -619,18 +657,38 @@ export class RestockService {
   /** D-78 N16: request and PO counts of a plan month (default: this month). */
   async requestKpis(caller: Caller, q: { warehouseId?: string; month?: string }) {
     if (q.warehouseId !== undefined) caller.access.require('inventory.view', q.warehouseId);
-    const month = q.month === undefined ? monthStart(new Date()) : new Date(`${q.month}-01T00:00:00.000Z`);
+    const month =
+      q.month === undefined ? monthStart(new Date()) : new Date(`${q.month}-01T00:00:00.000Z`);
     const prevMonth = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() - 1, 1));
-    const k = await this.repo.requestKpis(caller.access.scope('inventory.view'), q.warehouseId, month, prevMonth);
+    const k = await this.repo.requestKpis(
+      caller.access.scope('inventory.view'),
+      q.warehouseId,
+      month,
+      prevMonth,
+    );
     const n = (v: number | undefined) => v ?? 0;
     const previous = n(k?.previous);
     return {
       month: month.toISOString().slice(0, 7),
-      requests: { total: n(k?.total), draft: n(k?.draft), underReview: n(k?.underReview), approved: n(k?.approved), rejected: n(k?.rejected) },
-      pos: { created: n(k?.created), inTransit: n(k?.inTransit), received: n(k?.received), cancelled: n(k?.cancelled) },
+      requests: {
+        total: n(k?.total),
+        draft: n(k?.draft),
+        underReview: n(k?.underReview),
+        approved: n(k?.approved),
+        rejected: n(k?.rejected),
+      },
+      pos: {
+        created: n(k?.created),
+        inTransit: n(k?.inTransit),
+        received: n(k?.received),
+        cancelled: n(k?.cancelled),
+      },
       expectedNext7d: n(k?.expectedNext7d),
       pendingValuePaise: paise(k?.pendingValue ?? 0) ?? 0,
-      delta: { requestsPct: previous === 0 ? null : Math.round(((n(k?.total) - previous) / previous) * 1000) / 10 },
+      delta: {
+        requestsPct:
+          previous === 0 ? null : Math.round(((n(k?.total) - previous) / previous) * 1000) / 10,
+      },
     };
   }
 
@@ -723,7 +781,7 @@ export class RestockService {
         lineNo: number;
         variantId: string;
         batchId: string;
-        ownerType: 'SOR' | 'FARMX' | 'JIT';
+        ownerType: OwnerType;
         vendorId: string | null;
         qty: number;
         sourcePositionId: string;
@@ -979,7 +1037,12 @@ export class RestockService {
             : 'The transfer is already closed',
         );
       // D-77 W12.06: no lines typed = receive what was scanned in and not received yet.
-      const lines: { lineNo: number; receivedQty: number; damagedQty?: number; binId?: string | null }[] =
+      const lines: {
+        lineNo: number;
+        receivedQty: number;
+        damagedQty?: number;
+        binId?: string | null;
+      }[] =
         input.lines.length > 0
           ? input.lines
           : t.lines
@@ -1239,7 +1302,9 @@ export class RestockService {
     const rows = await this.repo.transfers(caller.access.scope('inventory.view'), {
       ...rest,
       ...(from === undefined ? {} : { from: new Date(`${from}T00:00:00+05:30`) }),
-      ...(to === undefined ? {} : { to: new Date(Date.parse(`${to}T00:00:00+05:30`) + 86_400_000) }),
+      ...(to === undefined
+        ? {}
+        : { to: new Date(Date.parse(`${to}T00:00:00+05:30`) + 86_400_000) }),
       ...(typeof after === 'string' ? { cursor: after } : {}),
       limit: p.limit,
     });
@@ -1248,7 +1313,11 @@ export class RestockService {
       page.items.flatMap((t) => [t.sourceWarehouseId, t.destWarehouseId]),
     );
     const first = new Map(
-      (await this.deps.stockService.projection(page.items.flatMap((t) => (t.lines[0] === undefined ? [] : [t.lines[0].variantId])))).map((v) => [v.variantId, v]),
+      (
+        await this.deps.stockService.projection(
+          page.items.flatMap((t) => (t.lines[0] === undefined ? [] : [t.lines[0].variantId])),
+        )
+      ).map((v) => [v.variantId, v]),
     );
     return {
       ...page,
@@ -1258,7 +1327,15 @@ export class RestockService {
           ...this.transferSummary(t, whs),
           type: t.restockRequestId === null ? t.origin : 'REFILL',
           itemsCount: t.lines.length,
-          firstProduct: v === undefined ? null : { variantId: v.variantId, sku: v.sku, name: v.name, moreCount: Math.max(0, t.lines.length - 1) },
+          firstProduct:
+            v === undefined
+              ? null
+              : {
+                  variantId: v.variantId,
+                  sku: v.sku,
+                  name: v.name,
+                  moreCount: Math.max(0, t.lines.length - 1),
+                },
         };
       }),
     };
@@ -1423,7 +1500,8 @@ export class RestockService {
   /** One PO of the vendor with its lines and SKU facts (404 for another vendor's). */
   async vendorPo(vendorId: string, id: string) {
     const r = await this.repo.request(id);
-    if (r?.type !== 'PROCUREMENT' || r.vendorId !== vendorId) throw new NotFoundError('Purchase order');
+    if (r?.type !== 'PROCUREMENT' || r.vendorId !== vendorId)
+      throw new NotFoundError('Purchase order');
     const [names, facts, people] = await Promise.all([
       this.names([r.destWarehouseId]),
       this.deps.stockService.projection(r.lines.map((l) => l.variantId)),
@@ -1447,7 +1525,12 @@ export class RestockService {
           receivedQty: l.receivedQty,
           acceptedQty: l.acceptedQty,
           unitPrice: money(l.unitPrice),
-          gstRate: l.gstRate === null ? (v?.gstRate === null || v?.gstRate === undefined ? null : Number(v.gstRate)) : Number(l.gstRate),
+          gstRate:
+            l.gstRate === null
+              ? v?.gstRate === null || v?.gstRate === undefined
+                ? null
+                : Number(v.gstRate)
+              : Number(l.gstRate),
           lineTotal: money(l.lineTotal),
         };
       }),

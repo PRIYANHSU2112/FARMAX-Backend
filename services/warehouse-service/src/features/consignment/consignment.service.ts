@@ -11,6 +11,7 @@ import type { Cradle } from '@fastify/awilix';
 
 import type { Caller } from '../../middleware/guards.js';
 import { type Paging, decodeCursor, encodeCursor, toPageResult } from '../../middleware/paging.js';
+import { SOR_ALERT_BEFORE, SOR_MAX_DAYS, SOR_RETURN_BEFORE } from '../stock/index.js';
 import type { OwnershipRuleRow, TitleEventRow } from './consignment.repository.js';
 import { deliveredShares } from './consignment.titles.js';
 
@@ -52,6 +53,7 @@ const titleView = (t: TitleEventRow) => ({
   ruleId: t.ruleId,
   titleTrigger: t.titleTrigger,
   reversesId: t.reversesId,
+  borneBy: t.borneBy,
   occurredAt: t.occurredAt,
   reviewedBy: t.reviewedBy,
   reviewedAt: t.reviewedAt,
@@ -120,7 +122,7 @@ export class ConsignmentService {
           variantId: input.variantId,
           model: input.model,
           titleTrigger: input.titleTrigger ?? 'FULFILMENT',
-          returnWindowDays: input.returnWindowDays ?? 180,
+          returnWindowDays: input.returnWindowDays ?? SOR_MAX_DAYS,
           note: input.note ?? null,
           makerId: caller.userId,
         });
@@ -314,18 +316,23 @@ export class ConsignmentService {
   async internalTitle(id: string) {
     const t = await this.repo.titleEvent(id);
     if (t === null) throw new NotFoundError('Title event');
-    const [v, delivered] = await Promise.all([
+    const [v, delivered, warehouseGstin] = await Promise.all([
       this.repo.variantFacts(t.variantId),
       this.deliveredOf(t),
+      this.repo.warehouseGstin(t.warehouseId),
     ]);
     return {
       ...t,
       delivered,
       unitPricePaise: t.unitPricePaise?.toString() ?? null,
       listPricePaise: t.listPricePaise?.toString() ?? null,
+      vendorDiscountPaise: t.vendorDiscountPaise.toString(),
+      farmxDiscountPaise: t.farmxDiscountPaise.toString(),
       sku: v?.sku ?? null,
       productName: v?.name ?? null,
       gstRate: v?.gstRate ?? null,
+      hsnCode: v?.hsnCode ?? null,
+      warehouseGstin,
     };
   }
 
@@ -417,7 +424,7 @@ export class ConsignmentService {
     const c = decodeCursor(p.cursor) as [string, string, string, string] | null;
     const rows = await this.repo.sorDue(
       caller.access.scope('inventory.view'),
-      { ...f, dueWithinDays: f.dueWithin ?? 30 },
+      { ...f, dueWithinDays: f.dueWithin ?? SOR_ALERT_BEFORE },
       p.limit,
       c,
     );
@@ -435,7 +442,9 @@ export class ConsignmentService {
         return {
           ...r,
           daysLeft,
-          state: daysLeft < 0 ? 'OVERDUE' : daysLeft === 0 ? 'DUE_TODAY' : 'DUE_SOON',
+          returnBy: new Date(r.dueOn.getTime() - SOR_RETURN_BEFORE * 86_400_000),
+          state:
+            daysLeft < 0 ? 'OVERDUE' : daysLeft <= SOR_RETURN_BEFORE ? 'RETURN_NOW' : 'DUE_SOON',
           alertedAt: mine.find((x) => x.kind === 'DUE')?.flaggedAt ?? null,
           rtvId: mine.find((x) => x.kind === 'RTV')?.rtvId ?? null,
         };

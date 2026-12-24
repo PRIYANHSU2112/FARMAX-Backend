@@ -1,18 +1,26 @@
-// accounting-service feature: vouchers. Entries people make: manual journals and opening balances.
-// Nothing reaches the ledger before a SECOND person approves (Super Admin included). A rebuild of
-// the test books posts the APPROVED ones again.
+// accounting-service features: vouchers, bills, payments. Entries people make: manual journals, opening
+// balances, bills, invoices for other sales. Nothing reaches the ledger before a SECOND person approves
+// (Super Admin included). A rebuild of the test books posts the APPROVED ones again.
 
 model AccVoucher {
   id           String    @id @default(uuid(7)) @db.Uuid
   voucherNo    String    @unique @db.VarChar(24)
-  /// MANUAL · OPENING
-  kind         String    @db.VarChar(8)
+  /// MANUAL · OPENING · EXPENSE_BILL · PROVIDER_BILL · INVOICE · CREDIT_NOTE · RECEIPT
+  kind         String    @db.VarChar(16)
   /// OPENING: always the books start date
   entryDate    DateTime  @db.Date
   narration    String    @db.VarChar(500)
   /// [{ accountId, debitPaise, creditPaise, partyId, gstin, warehouseId, note }]
   lines        Json
   totalPaise   BigInt
+  /// Bills and invoices: who it is about
+  partyId      String?   @db.Uuid
+  /// The number printed on the supplier's own bill
+  reference    String?   @db.VarChar(40)
+  /// Bills and invoices: the register document it becomes when approved
+  doc          Json?
+  /// Scans: [{ key, mime, size, fileName }]
+  files        Json      @default("[]")
   /// PENDING_APPROVAL · APPROVED · REJECTED · CANCELLED
   status       String    @default("PENDING_APPROVAL") @db.VarChar(16)
   /// The approved voucher this one takes back
@@ -27,5 +35,43 @@ model AccVoucher {
 
   @@index([kind, status, id(sort: Desc)])
   @@index([kind, id(sort: Desc)])
+  @@index([partyId, id(sort: Desc)])
   @@map("acc_vouchers")
+}
+
+/// Money paid by hand for the bills of one party. One person makes it, another approves it, someone
+/// other than the approver enters the bank transfer; what the bank sent back is confirmed by two people.
+model AccPayment {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  paymentNo        String    @unique @db.VarChar(24)
+  partyId          String    @db.Uuid
+  /// [{ documentId, type, docNo, reference, amountPaise }]; a debit note is minus
+  bills            Json
+  amountPaise      BigInt
+  /// PENDING_APPROVAL · APPROVED · REJECTED · CANCELLED · PAID · RETURN_REPORTED · RETURNED
+  status           String    @default("PENDING_APPROVAL") @db.VarChar(16)
+  note             String?   @db.VarChar(500)
+  makerId          String    @db.Uuid
+  decidedBy        String?   @db.Uuid
+  decidedAt        DateTime?
+  decisionNote     String?   @db.VarChar(500)
+  /// The bank transfer
+  accountId        String?   @db.Uuid
+  paidOn           DateTime? @db.Date
+  utr              String?   @unique @db.VarChar(40)
+  proof            Json?
+  paidBy           String?   @db.Uuid
+  /// The bank sent it back
+  returnedOn       DateTime? @db.Date
+  returnReason     String?   @db.VarChar(300)
+  returnProof      Json?
+  returnReportedBy String?   @db.Uuid
+  returnDecidedBy  String?   @db.Uuid
+  version          Int       @default(0)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([status, id(sort: Desc)])
+  @@index([partyId, id(sort: Desc)])
+  @@map("acc_payments")
 }

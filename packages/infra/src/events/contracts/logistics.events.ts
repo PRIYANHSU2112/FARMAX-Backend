@@ -126,6 +126,7 @@ export interface LogisticsStatementStatusChangedV1 {
   userId: string | null;
   /** Shift date (YYYY-MM-DD, Asia/Kolkata). */
   date: string;
+  /** The statement's status, or PAYMENT_RETURNED: the bank sent a payment back (it is due again). */
   status: string;
   payablePaise: number;
   at: string;

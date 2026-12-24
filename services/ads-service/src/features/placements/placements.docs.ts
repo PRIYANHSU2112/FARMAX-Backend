@@ -88,6 +88,7 @@ export const CONFIG_EXAMPLE = {
   frequencyCap: 3,
   holdMinutes: 15,
   topUpBonus: { minRupees: 100000, percent: 5 },
+  gstOnTopUp: false,
   launchPartnerPercent: 25,
   workingHours: {
     timezone: 'Asia/Kolkata',

@@ -5,10 +5,12 @@ import { runCron } from '../../src/adapters/jobs.js';
 import { PayeeCipher } from '../../src/adapters/payee-cipher.js';
 import {
   divRound,
+  fyStart,
   gstBpsOf,
   price,
   reverse,
   split,
+  tdsOn,
 } from '../../src/features/settlement/settlement.pricing.js';
 
 const term = (over: object) => ({
@@ -49,6 +51,32 @@ describe('settlement pricing (paise)', () => {
       ok: false,
       reason: 'NO_RATE',
     });
+  });
+
+  it('D-84 offers: the vendor pays its own, never FarmX’s; nothing goes below zero', () => {
+    const lot = { qty: 10, unitPricePaise: 85000n, skuGstBps: 500 };
+    const off = { vendorDiscountPaise: 100000n, farmxDiscountPaise: 50000n };
+    expect(price({ ...lot, ...off }, term({ ratePaise: 90000n }))).toMatchObject({
+      grossPaise: 800000n,
+      gstPaise: 40000n,
+    });
+    const share = term({ basis: 'COMMISSION', commissionBps: 1000 });
+    expect(price({ ...lot, ...off }, share)).toMatchObject({
+      grossPaise: 800000n,
+      commissionPaise: 80000n,
+    });
+    expect(
+      price({ ...lot, vendorDiscountPaise: 10_000_000n }, term({ ratePaise: 90000n })),
+    ).toMatchObject({ grossPaise: 0n, amountPaise: 0n });
+  });
+
+  it('D-84 TDS: only what goes above the limit of the financial year, taken back on returns', () => {
+    expect([fyStart('2027-03-31'), fyStart('2027-04-01')]).toEqual(['2026-04-01', '2027-04-01']);
+    const rule = { bps: 10, limitPaise: 500_000_000 };
+    expect(tdsOn(0n, 500_000_000n, rule)).toBe(0n);
+    expect(tdsOn(490_000_000n, 20_000_000n, rule)).toBe(10_000n);
+    expect(tdsOn(600_000_000n, 20_000_000n, rule)).toBe(20_000n);
+    expect(tdsOn(510_000_000n, -20_000_000n, rule)).toBe(-10_000n);
   });
 
   it('COMMISSION: the larger of % and min fee × qty, never above gross; no price → NO_PRICE; no term → NO_TERM', () => {

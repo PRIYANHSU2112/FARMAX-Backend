@@ -4,7 +4,7 @@
 // Ladder change: PENDING → APPROVED (applied to the ladder) | REJECTED | WITHDRAWN (a newer change).
 // Programme: PENDING_APPROVAL → APPROVED (order-service promotion live; SCHEDULED / LIVE / ENDED by
 // date) ⇄ PAUSED; PENDING_APPROVAL → REJECTED; APPROVED / PAUSED → ENDED (staff end early).
-// Day-180 decision: SUBMITTED → APPROVED (EXTEND) / EXECUTED (RETURN · DESTROY, staff link the
+// Day-180 decision (RETURN · DESTROY): SUBMITTED → APPROVED → EXECUTED (staff link the
 // document) | REJECTED.
 
 /// The vendor's expiry discount ladder for one category (three tiers, inside the guardrails).
@@ -105,9 +105,9 @@ model VndDay180Decision {
   warehouseId String    @db.Uuid
   variantId   String    @db.Uuid
   units       Int
-  /// RETURN · EXTEND · DESTROY
+  /// RETURN · DESTROY (EXTEND: rows from before D-84, no longer possible)
   choice      String    @db.VarChar(8)
-  /// EXTEND: days asked for
+  /// old EXTEND rows: days asked for
   extendDays  Int?
   note        String?   @db.VarChar(500)
   /// SUBMITTED · APPROVED · EXECUTED · REJECTED

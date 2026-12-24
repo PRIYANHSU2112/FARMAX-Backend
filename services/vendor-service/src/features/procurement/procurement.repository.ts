@@ -108,7 +108,7 @@ export class ProcurementRepository {
 
   /** Serialises papers and dispatches of one PO (transaction-scoped advisory lock). */
   async lockPo(tx: Tx, poId: string): Promise<void> {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`vnd-po:${poId}`}, 0))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`vnd-po:${poId}`}, 0))`;
   }
 
   documents(poId: string, tx?: Tx): Promise<DocumentRow[]> {

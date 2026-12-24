@@ -12,6 +12,7 @@ import {
   type OwnerType,
   type Quantities,
   type StockStatus,
+  isVendorOwned,
 } from './stock.rules.js';
 
 type Db = Cradle['db'];
@@ -362,7 +363,7 @@ export class StockRepository {
     await tx.$executeRaw`
       INSERT INTO "warehouse_stock_positions"
         ("id", "warehouseId", "variantId", "batchId", "binId", "ownerType", "vendorId",
-         "expiryDate", "reviewFields", "receivedAt", "firstReceivedAt", "updatedAt")
+         "expiryDate", "reviewFields", "receivedAt", "firstReceivedAt", "challanDate", "updatedAt")
       VALUES (${uuidv7()}::uuid, ${d.warehouseId}::uuid, ${d.variantId}::uuid, ${d.batchId}::uuid,
         ${d.binId}::uuid, ${d.ownerType}::"WmsOwnerType", ${d.vendorId}::uuid,
         ${extra.expiryDate}::date, ${extra.reviewFields ?? []}::text[], now(),
@@ -370,6 +371,10 @@ export class StockRepository {
         COALESCE((SELECT MIN(f."firstReceivedAt") FROM "warehouse_stock_positions" f
           WHERE f."batchId" = ${d.batchId}::uuid AND f."ownerType" = ${d.ownerType}::"WmsOwnerType"
             AND f."vendorId" IS NOT DISTINCT FROM ${d.vendorId}::uuid), now()),
+        -- D-84: so does the vendor's challan date (goods without one count from today)
+        CASE WHEN ${isVendorOwned(d.ownerType)}::boolean THEN COALESCE((SELECT MIN(f."challanDate") FROM "warehouse_stock_positions" f
+          WHERE f."batchId" = ${d.batchId}::uuid AND f."ownerType" = ${d.ownerType}::"WmsOwnerType"
+            AND f."vendorId" IS NOT DISTINCT FROM ${d.vendorId}::uuid), (now() AT TIME ZONE 'Asia/Kolkata')::date) END,
         now())
       ON CONFLICT ("warehouseId", "batchId", "binId", "ownerType", "vendorId") DO NOTHING`;
     const rows = await tx.$queryRaw<{ id: string }[]>`
@@ -381,6 +386,29 @@ export class StockRepository {
     const id = rows[0]?.id;
     if (id === undefined) throw new Error('position upsert returned no row');
     return id;
+  }
+
+  /** D-84: is anything of this vendor's batch still in a warehouse? */
+  async hasStock(tx: Tx, b: { batchId: string; ownerType: OwnerType; vendorId: string }) {
+    const rows = await tx.$queryRaw<unknown[]>`
+      SELECT 1 FROM "warehouse_stock_positions"
+      WHERE "batchId" = ${b.batchId}::uuid AND "ownerType" = ${b.ownerType}::"WmsOwnerType"
+        AND "vendorId" = ${b.vendorId}::uuid
+        AND ("qcHold" + "available" + "reserved" + "picked" + "packed" + "quarantined" + "damaged" + "expired" + "returned") > 0
+      LIMIT 1`;
+    return rows.length > 0;
+  }
+
+  /** D-84: a new consignment of a batch that had none left: its six months start on this challan. */
+  startClock(
+    tx: Tx,
+    b: { batchId: string; ownerType: OwnerType; vendorId: string },
+    challanDate: Date,
+  ) {
+    return tx.wmsStockPosition.updateMany({
+      where: { batchId: b.batchId, ownerType: b.ownerType, vendorId: b.vendorId },
+      data: { challanDate },
+    });
   }
 
   /** Row locks in id order (no deadlocks between concurrent commands). */
@@ -1046,7 +1074,14 @@ export class StockRepository {
     return withPrismaErrors(() =>
       this.db.wmsVendor.findMany({
         where: { id: { in: [...new Set(ids)] } },
-        select: { id: true, code: true, name: true, defaultOwnership: true, status: true },
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          gstin: true,
+          defaultOwnership: true,
+          status: true,
+        },
       }),
     );
   }

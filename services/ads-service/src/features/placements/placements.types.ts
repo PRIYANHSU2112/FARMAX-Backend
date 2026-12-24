@@ -49,6 +49,8 @@ export interface RateCardConfig {
   frequencyCap: number;
   holdMinutes: number;
   topUpBonus: { minRupees: number; percent: number };
+  /** D-84: GST is charged when a vendor tops up (the CA decides); absent = no, at the booking. */
+  gstOnTopUp?: boolean;
   launchPartnerPercent: number;
   /** Review working time (SLA clock). Weekdays: 1 = Monday … 7 = Sunday. */
   workingHours: { timezone: 'Asia/Kolkata'; weekdays: number[]; start: string; end: string };

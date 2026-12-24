@@ -173,7 +173,7 @@ export const SETUP_DOCS = {
   inbox: {
     ...base(
       'My approval requests',
-      'D-78 N03. The caller\'s own requests across stock adjustments, receiving variances, debit notes, GRN approvals, refill requests, write-offs, transfer claims, label reprints, put-away overrides and weighbridge overrides, newest first. status PENDING | APPROVED | REJECTED (sent back counts as rejected) | CANCELLED. approverRole: ADMIN (approval matrix), QA_THEN_FINANCE, SUPERVISOR. Numbered pages up to 500 rows deep; total is exact.',
+      'D-78 N03. The caller\'s own requests across stock adjustments, receiving variances, debit notes, GRN approvals, refill requests, write-offs, transfer claims, label reprints, put-away overrides, weighbridge overrides and lost-goods cases, newest first. status PENDING | APPROVED | REJECTED (sent back counts as rejected) | CANCELLED. approverRole: ADMIN (approval matrix), QA_THEN_FINANCE, SUPERVISOR. Numbered pages up to 500 rows deep; total is exact.',
     ),
     success: { status: 200, description: 'Requests', paginated: true, data: Joi.array().items(any), meta: PAGE_META },
     errors: [422],
@@ -194,7 +194,7 @@ export const SETUP_DOCS = {
     errors: [422],
   } satisfies RouteDocs,
   numbering: {
-    ...base('Number series', 'D-78 N29. Read-only: key, label, prefix, example of the next number this month, resetsEvery (MONTH; pick waves DAY).'),
+    ...base('Number series', 'D-78 N29. Read-only: key, label, prefix, example of the next number this month, resetsEvery (MONTH; pick waves DAY; delivery challans, stock-transfer invoices and vendor-return challans YEAR = financial year).'),
     success: { status: 200, description: 'Series', data: Joi.array().items(any) },
   } satisfies RouteDocs,
 };

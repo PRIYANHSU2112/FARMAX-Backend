@@ -18,6 +18,7 @@ export interface IssueInput {
 export interface IssueQuery {
   status?: string;
   kind?: string;
+  ownerId?: string;
   cursor?: string;
   limit: number;
 }
@@ -90,15 +91,17 @@ export class SyncRepository {
     return this.db.accDispatchDraft.findMany({ where: { shipmentId: { in: [...ids] } } });
   }
 
-  /** Left more than two hours ago and still without a sale in the books. */
+  /** Left more than two hours ago and still without a sale in the books or their opening balances. */
   unsold(before: Date, limit: number) {
     return this.db.$queryRaw<
       { shipmentId: string; shipmentNo: string; dispatchedAt: Date; invoiceNo: string }[]
     >`
       SELECT d."shipmentId", d."shipmentNo", d."dispatchedAt", d."invoiceNo" FROM "acc_dispatch_drafts" d
       WHERE d."dispatchedAt" < ${before} AND NOT EXISTS (
-        SELECT 1 FROM "acc_documents" i JOIN "acc_journals" j ON j."sourceKey" = i."postKey"
-        WHERE i."shipmentId" = d."shipmentId" AND i."type" = 'SALES_INVOICE')
+        SELECT 1 FROM "acc_documents" i
+        WHERE i."shipmentId" = d."shipmentId" AND i."type" = 'SALES_INVOICE' AND (
+          EXISTS (SELECT 1 FROM "acc_journals" j WHERE j."sourceKey" = i."postKey")
+          OR EXISTS (SELECT 1 FROM "acc_opening_keys" k WHERE k."sourceKey" = i."postKey")))
       ORDER BY d."dispatchedAt" LIMIT ${limit}`;
   }
 
@@ -167,6 +170,15 @@ export class SyncRepository {
     });
   }
 
+  /** Opens an issue unless it was ever raised: one a person closed stays closed. */
+  async raiseOnce(tx: Tx, i: IssueInput): Promise<void> {
+    const known = await tx.accIssue.findUnique({
+      where: { kind_refKey: { kind: i.kind, refKey: i.refKey } },
+      select: { id: true },
+    });
+    if (known === null) await this.raise(tx, i);
+  }
+
   async clear(tx: Tx, kind: string, refKeys: readonly string[]): Promise<void> {
     if (refKeys.length === 0) return;
     await tx.accIssue.updateMany({
@@ -204,7 +216,7 @@ export class SyncRepository {
 
   issues(q: IssueQuery) {
     return this.db.accIssue.findMany({
-      where: { status: q.status, kind: q.kind },
+      where: { status: q.status, kind: q.kind, ownerId: q.ownerId },
       orderBy: { id: 'desc' },
       ...cursorArgs(q),
       omit: { payload: true },
@@ -236,6 +248,13 @@ export class SyncRepository {
   async lockIssue(tx: Tx, id: string): Promise<IssueRow | null> {
     await tx.$queryRaw`SELECT 1 FROM "acc_issues" WHERE "id" = ${id}::uuid FOR UPDATE`;
     return tx.accIssue.findUnique({ where: { id } });
+  }
+
+  assign(tx: Tx, id: string, ownerId: string | null) {
+    return tx.accIssue.update({
+      where: { id },
+      data: { ownerId, version: { increment: 1 } },
+    });
   }
 
   close(tx: Tx, id: string, by: string, note: string) {

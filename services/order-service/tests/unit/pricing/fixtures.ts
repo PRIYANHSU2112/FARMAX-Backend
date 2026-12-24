@@ -56,6 +56,7 @@ export function promo(over: Partial<PromoDef> & Pick<PromoDef, 'kind' | 'benefit
     shipMaxDistanceKm: null,
     shipIncludeCold: true,
     deliveryBudgetLeft: null,
+    fundedByVendorId: null,
     scope: 'PLATFORM_WIDE',
     targets: [],
     rules: [],

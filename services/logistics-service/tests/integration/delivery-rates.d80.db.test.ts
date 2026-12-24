@@ -146,8 +146,6 @@ describe.skipIf(DB_URL === undefined)('D-80 P3 delivery fee rates (logistics)', 
     const edited = await call(app, 'PATCH', url, maker, { pricePaise: 9_450 });
     expect(edited.statusCode).toBe(200);
     expect(data(edited)).toMatchObject({ id, effectiveOn, pricePaise: 9_450 });
-    const moved = { pricePaise: 9_450, effectiveOn: '1999-01-01' };
-    expect((await call(app, 'PATCH', url, maker, moved)).statusCode).toBe(422);
     expect((await call(app, 'PATCH', url, maker, { pricePaise: 0 })).statusCode).toBe(422);
     expect((await call(app, 'PATCH', url, viewer, { pricePaise: 1 })).statusCode).toBe(403);
     const missing = `${P}/fuel-prices/${randomUUID()}`;

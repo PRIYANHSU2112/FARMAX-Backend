@@ -34,6 +34,7 @@ const fields = (over: Partial<PromotionFields> = {}): PromotionFields => ({
   shipMaxDistanceKm: null,
   shipIncludeCold: false,
   monthlyDeliveryBudget: null,
+  fundedByVendorId: null,
   scope: 'PLATFORM_WIDE',
   minOrderAmount: 10_000,
   startAt: new Date('2026-11-01T00:00:00Z'),
@@ -205,6 +206,12 @@ describe('D-80 free-delivery controls', () => {
         fields({ freeShipping: false, shipMaxDistanceKm: 50, monthlyDeliveryBudget: 1 }),
       ).map((i) => i.path),
     ).toEqual(['body.shipMaxDistanceKm', 'body.monthlyDeliveryBudget']);
+  });
+
+  it('D-84: a vendor pays for a lower price, never for delivery', () => {
+    const vendor = { fundedByVendorId: '0199a000-0000-7000-8000-000000000001' };
+    expect(promotionIssues(fields(vendor))).toEqual([]);
+    expect(promotionIssues(ship(vendor)).map((i) => i.path)).toEqual(['body.fundedByVendorId']);
   });
 
   it('the minimum order changes on a PAUSED delivery offer, never on an ACTIVE one or a coupon', () => {

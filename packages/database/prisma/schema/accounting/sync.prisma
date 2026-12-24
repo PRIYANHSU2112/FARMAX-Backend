@@ -5,42 +5,50 @@
 
 /// One document of the registers. Holds no bank account, phone or email: nothing to mask later.
 model AccDocument {
-  id            String   @id @default(uuid(7)) @db.Uuid
-  /// SALES_INVOICE · CREDIT_NOTE · DELIVERY_INVOICE · SERVICE_INVOICE · AD_INVOICE · RECEIPT · REFUND ·
-  /// VENDOR_BILL · SUPPLIER_BILL · DEBIT_NOTE · EXPENSE_BILL · PROVIDER_BILL · PAYOUT · STATEMENT · TRANSFER
-  type          String   @db.VarChar(20)
+  id            String    @id @default(uuid(7)) @db.Uuid
+  /// SALES_INVOICE · CREDIT_NOTE · SERVICE_INVOICE · OTHER_INVOICE · AD_INVOICE · RECEIPT · REFUND ·
+  /// VENDOR_BILL · SUPPLIER_BILL · DEBIT_NOTE · EXPENSE_BILL · PROVIDER_BILL · SERVICE_FEE · PAYOUT ·
+  /// STATEMENT · TRANSFER · SETTLEMENT
+  type          String    @db.VarChar(20)
   /// Id of the record in the service that owns it.
-  refId         String   @db.VarChar(80)
-  docNo         String   @db.VarChar(40)
-  docDate       DateTime @db.Date
-  status        String   @db.VarChar(20)
-  partyId       String?  @db.Uuid
-  partyName     String?  @db.VarChar(160)
-  partyGstin    String?  @db.VarChar(15)
+  refId         String    @db.VarChar(80)
+  docNo         String    @db.VarChar(40)
+  docDate       DateTime  @db.Date
+  status        String    @db.VarChar(20)
+  partyId       String?   @db.Uuid
+  partyName     String?   @db.VarChar(160)
+  partyGstin    String?   @db.VarChar(15)
   /// Our GSTIN on the document.
-  gstin         String?  @db.VarChar(15)
-  placeOfSupply String?  @db.VarChar(2)
-  /// GSTR-1 table: B2B · B2CL · B2CS · CDNR · CDNUR.
-  section       String?  @db.VarChar(8)
+  gstin         String?   @db.VarChar(15)
+  placeOfSupply String?   @db.VarChar(2)
+  /// GSTR-1 table (B2B · B2CL · B2CS · CDNR · CDNUR); vendor bill or charge: its kind.
+  section       String?   @db.VarChar(16)
   /// The document this one corrects (refId).
-  originalRef   String?  @db.VarChar(80)
-  orderId       String?  @db.Uuid
-  orderNo       String?  @db.VarChar(24)
-  shipmentId    String?  @db.Uuid
-  warehouseId   String?  @db.Uuid
-  taxablePaise  BigInt   @default(0)
-  cgstPaise     BigInt   @default(0)
-  sgstPaise     BigInt   @default(0)
-  igstPaise     BigInt   @default(0)
-  roundOffPaise BigInt   @default(0)
-  totalPaise    BigInt   @default(0)
-  lines         Json     @default("[]")
+  originalRef   String?   @db.VarChar(80)
+  orderId       String?   @db.Uuid
+  orderNo       String?   @db.VarChar(24)
+  shipmentId    String?   @db.Uuid
+  warehouseId   String?   @db.Uuid
+  taxablePaise  BigInt    @default(0)
+  cgstPaise     BigInt    @default(0)
+  sgstPaise     BigInt    @default(0)
+  igstPaise     BigInt    @default(0)
+  roundOffPaise BigInt    @default(0)
+  totalPaise    BigInt    @default(0)
+  /// Bills: what we owe on it after TDS; a debit note: minus.
+  duePaise      BigInt    @default(0)
+  /// Paid, or in a payment that is on its way.
+  paidPaise     BigInt    @default(0)
+  dueOn         DateTime? @db.Date
+  lines         Json      @default("[]")
   /// Facts of one type only (payment method, IRN, UTR …).
-  meta          Json     @default("{}")
+  meta          Json      @default("{}")
+  /// The other number people look it up by: the vendor's own invoice, the bank UTR.
+  reference     String?   @db.VarChar(40)
   /// Source key of its journal; the document is in the books once that journal exists.
-  postKey       String?  @db.VarChar(120)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  postKey       String?   @db.VarChar(120)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
   @@unique([type, refId])
   @@index([type, docDate(sort: Desc), id(sort: Desc)])
@@ -101,6 +109,8 @@ model AccIssue {
   resolvedBy String?   @db.Uuid
   resolvedAt DateTime?
   note       String?   @db.VarChar(500)
+  /// Who takes care of it
+  ownerId    String?   @db.Uuid
   version    Int       @default(0)
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt

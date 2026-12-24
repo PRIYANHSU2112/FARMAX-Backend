@@ -1,7 +1,7 @@
 import Joi from 'joi';
 import { ID } from '../../middleware/http.js';
 import { PAGING } from '../../middleware/paging.js';
-import { OWNER_TYPES, STOCK_STATUSES } from './stock.rules.js';
+import { OWNER_FILTERS, STOCK_STATUSES } from './stock.rules.js';
 
 const DATE = Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/);
 const FRESH = Joi.boolean().truthy('1').falsy('0').default(false);
@@ -73,7 +73,7 @@ export const ownershipAgeingQuery = {
   querystring: Joi.object({
     warehouseId: ID,
     owner: Joi.string()
-      .valid(...OWNER_TYPES)
+      .valid(...OWNER_FILTERS)
       .default('SOR'),
     buckets: BUCKETS.default('30,60,90'),
     fresh: FRESH,
@@ -83,7 +83,7 @@ export const ownershipVendorsQuery = {
   querystring: Joi.object({
     warehouseId: ID,
     owner: Joi.string()
-      .valid(...OWNER_TYPES)
+      .valid(...OWNER_FILTERS)
       .default('SOR'),
     q: Q,
     cursor: PAGING.cursor,
@@ -111,7 +111,7 @@ export const productsQuery = {
     tab: Joi.string().valid('in', 'low', 'out').description('03.49 tabs; wins over stockState'),
     sort: Joi.string().valid('name', 'available', 'onHand').default('name'),
     velocityClass: Joi.string().valid('FAST', 'MODERATE', 'SLOW', 'DEAD'),
-    ownerType: Joi.string().valid(...OWNER_TYPES),
+    ownerType: Joi.string().valid(...OWNER_FILTERS),
     ...PAGING,
   }),
 };
@@ -134,7 +134,7 @@ export const recordsQuery = {
     from: DATE,
     to: DATE,
     warehouseId: ID,
-    ownerType: Joi.string().valid(...OWNER_TYPES),
+    ownerType: Joi.string().valid(...OWNER_FILTERS),
     sort: Joi.string().valid('expiry', 'available', 'onHand', 'received').default('expiry'),
     ...PAGING,
   }),
@@ -234,7 +234,7 @@ export const idParam = { params: Joi.object({ id: ID.required() }) };
 
 export const ownershipQuery = {
   querystring: Joi.object({
-    model: Joi.string().valid(...OWNER_TYPES),
+    model: Joi.string().valid(...OWNER_FILTERS),
     vendorId: ID,
     q: Q,
     warehouseId: ID,

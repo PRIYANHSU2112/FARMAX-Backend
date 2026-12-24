@@ -36,7 +36,7 @@ export const bookingsAdminModule = defineModule({
 
 export type { BookingRow, InsightFilter, SpendRow } from './bookings.repository.js';
 export { TRANSITIONS, gateOf, scopeKeyOf, toBookingView } from './bookings.service.js';
-export { type RefundParts, refundParts } from './bookings.pricing.js';
+export { type RefundParts, refundParts, taxBackOf } from './bookings.pricing.js';
 export { PAUSE_CAUSES, type PauseCause, SYSTEM_CAUSES } from './bookings.downtime.js';
 export { GATE_STATUS, type AudienceInput, type BookingView, type Gate } from './bookings.types.js';
 export { AUDIENCE } from './bookings.validation.js';

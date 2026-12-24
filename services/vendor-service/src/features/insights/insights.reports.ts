@@ -1,10 +1,10 @@
 import { ForbiddenError, NotFoundError, ValidationError } from '@farmx/common/errors';
+import { type Cell, workbook } from '@farmx/common/sheets';
 import type { Cradle } from '@fastify/awilix';
 
 import { istAt, istDay } from '../../adapters/clock.js';
 import { renderDocPdf } from '../../adapters/doc-pdf.js';
 import { emitVendorEvent } from '../../adapters/events.js';
-import { type Cell, workbook } from '../../adapters/xlsx.js';
 import type { VendorCaller } from '../../middleware/guards.js';
 import { conflict, found } from '../../shared/helpers.js';
 import type { ExportHead, ScheduleRow } from './insights.repository.js';

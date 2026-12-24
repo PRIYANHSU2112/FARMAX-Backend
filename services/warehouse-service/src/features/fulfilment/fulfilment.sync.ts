@@ -205,6 +205,8 @@ export class FulfilmentSync {
           cancelledQty: Math.min(l.qty, l.cancelledQty + c),
           unitPrice: l.unitPrice,
           lineTotal: l.lineTotal,
+          memberDiscount: l.memberDiscount,
+          vendorDiscounts: l.vendorDiscounts ?? {},
         };
       });
       await this.repo.replaceOrderLines(tx, d.orderId, lines);
@@ -539,6 +541,8 @@ export class FulfilmentSync {
         cancelledQty: l.cancelledQty,
         unitPrice: l.unitPrice,
         lineTotal: l.lineTotal,
+        memberDiscount: l.memberDiscount ?? 0,
+        vendorDiscounts: l.vendorDiscounts ?? {},
       }));
       const data = {
         orderNo: f.orderNo,

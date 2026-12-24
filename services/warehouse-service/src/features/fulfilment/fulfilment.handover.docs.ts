@@ -71,6 +71,18 @@ export const handoverDocs = (aud: 'panel' | 'admin') => {
         receipt: null,
       },
     }),
+    enterIrn: d('Enter the IRN of the invoice', 'logistics.dispatch_assign', {
+      data: documents,
+      errors: [404, 409, 422],
+      description:
+        'D-84: for a B2B invoice that staff uploaded on the government portal. order-service keeps the IRN, prints it and the QR on the invoice PDF, and refuses a QR of another document (409 QR_MISMATCH). The same IRN again changes nothing. 404 = no invoice yet, or not a B2B invoice.',
+      requestExample: {
+        irn: '3f7a1c0e9b24d5f8a6c1e0b2d4f6a8c0e2b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1',
+        ackNo: '112610012345678',
+        ackDate: '2026-12-23T10:15:00.000Z',
+        signedQr: 'eyJhbGciOiJSUzI1NiJ9.…',
+      },
+    }),
     cancelDocument: d('W11.05 cancel a document', 'logistics.dispatch_assign', {
       data: documents,
       errors: [404, 409, 422],

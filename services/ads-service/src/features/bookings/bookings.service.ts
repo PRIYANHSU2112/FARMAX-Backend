@@ -21,15 +21,19 @@ import {
   PAYMENT_WINDOW_MS,
   type PaymentRow,
 } from '../payments/index.js';
+import { buyerOf } from '../invoices/index.js';
 import type { PlacementCode, PricedCode, RateCardConfig } from '../placements/index.js';
 import type { SeatKey } from '../seats/index.js';
+import { taxTaken } from '../wallet/index.js';
 import {
   type Money,
   type PricedDay,
   type RefundParts,
-  moneyOf,
+  gstOf,
+  payingMoney,
   priceDays,
   refundParts,
+  taxBackOf,
 } from './bookings.pricing.js';
 import type {
   AdBookingStatus,
@@ -853,12 +857,7 @@ export class BookingsService {
       launchPartnerUntil: advertiser.launchPartnerUntil,
     });
     const full = sorted.filter((d) => loads.get(d)?.full === true);
-    const money = moneyOf(
-      priced,
-      BigInt(wallet.bonusPaise),
-      advertiser.stateCode,
-      this.deps.config.SELLER_STATE_CODE,
-    );
+    const { money } = this.payNow(priced, wallet, advertiser.stateCode);
     return {
       placementCode: code,
       rateCardRevision: card.revision,
@@ -960,12 +959,7 @@ export class BookingsService {
         launchPartnerUntil: advertiser.launchPartnerUntil,
       });
       const wallet = await this.deps.walletService.view(vendor.advertiserId);
-      const money = moneyOf(
-        priced,
-        BigInt(wallet.bonusPaise),
-        advertiser.stateCode,
-        this.deps.config.SELLER_STATE_CODE,
-      );
+      const { money } = this.payNow(priced, wallet, advertiser.stateCode);
       await this.deps.bookingsRepository.replaceDays(tx, b.id, priced.map(dayRowOf));
       return this.transition(tx, b, 'HELD', {
         action: 'HELD',
@@ -1067,6 +1061,30 @@ export class BookingsService {
     }));
   }
 
+  /**
+   * What paying takes now. From the wallet when its cash (with the bonus after it) is enough, else by
+   * card; the two can differ, because a card payment uses a bonus only when no paid credit is left.
+   */
+  private payNow(
+    days: Parameters<typeof payingMoney>[0],
+    view: { cashPaise: number; bonusPaise: number },
+    buyerState: string,
+  ) {
+    const wallet = { cashPaise: BigInt(view.cashPaise), bonusPaise: BigInt(view.bonusPaise) };
+    const seller = this.deps.config.SELLER_STATE_CODE;
+    const byWallet = payingMoney(days, wallet, 'WALLET', buyerState, seller);
+    const byCard = payingMoney(days, wallet, 'RAZORPAY', buyerState, seller);
+    const possible = byWallet.totalPaise <= wallet.cashPaise;
+    return {
+      money: possible ? byWallet : byCard,
+      byCard,
+      payFromWallet: {
+        possible,
+        shortBy: rupees(possible ? 0n : byWallet.totalPaise - wallet.cashPaise),
+      },
+    };
+  }
+
   /** Step 5: the held booking, its fares and what paying takes now (bonus as of now). */
   async review(vendor: VendorActor, id: string) {
     const b = await this.own(vendor.advertiserId, id);
@@ -1076,33 +1094,17 @@ export class BookingsService {
       this.deps.advertisersService.get(vendor.advertiserId),
       this.deps.placementsService.cardInForce(),
     ]);
-    const money =
-      days.length === 0
-        ? null
-        : moneyOf(
-            days,
-            BigInt(wallet.bonusPaise),
-            advertiser.stateCode,
-            this.deps.config.SELLER_STATE_CODE,
-          );
+    const pay = days.length === 0 ? null : this.payNow(days, wallet, advertiser.stateCode);
     const placements = await this.deps.placementsService.listPlacements();
     const active = placements.some((p) => p.code === b.placementCode && p.status === 'ACTIVE');
     return {
       booking: toBookingView(b),
       slotDays: days.map(toDayView),
-      money: money === null ? null : moneyViewOf(money),
+      money: pay === null ? null : moneyViewOf(pay.money),
+      /** The same days paid by card or UPI. */
+      byCard: pay === null ? null : moneyViewOf(pay.byCard),
       wallet: { cash: wallet.cash, bonus: wallet.bonus },
-      payFromWallet:
-        money === null
-          ? null
-          : {
-              possible: BigInt(wallet.cashPaise) >= money.totalPaise,
-              shortBy: rupees(
-                money.totalPaise > BigInt(wallet.cashPaise)
-                  ? money.totalPaise - BigInt(wallet.cashPaise)
-                  : 0n,
-              ),
-            },
+      payFromWallet: pay?.payFromWallet ?? null,
       problems:
         b.status === 'DRAFT' ? this.problems(b, card, active, await this.creativeProblems(b)) : [],
     };
@@ -1128,17 +1130,20 @@ export class BookingsService {
         const wallet = await this.deps.walletService.lock(tx, vendor.advertiserId);
         if (wallet.closedAt !== null) throw conflict('The ad wallet is closed', 'WALLET_CLOSED');
         const days = await this.deps.bookingsRepository.days(b.id, tx);
-        const money = moneyOf(
+        const money = payingMoney(
           days,
-          wallet.bonusPaise,
+          wallet,
+          'WALLET',
           advertiser.stateCode,
           this.deps.config.SELLER_STATE_CODE,
         );
+        const taxPaid = taxTaken(wallet, money.totalPaise, gstOf(money));
         await this.deps.walletService.post(tx, vendor.advertiserId, [
           {
             bucket: 'CASH',
             kind: 'BOOKING',
             amountPaise: -money.totalPaise,
+            taxPaise: -taxPaid,
             entryKey: `pay:${b.id}:${String(b.editVersion)}`,
             bookingId: b.id,
             createdBy: vendor.userId,
@@ -1161,6 +1166,7 @@ export class BookingsService {
           'WALLET',
           vendor.userId,
           vendor.requestId ?? b.id,
+          { advanceTaxPaise: taxPaid },
         );
       });
       await this.scheduleSla(row);
@@ -1174,9 +1180,10 @@ export class BookingsService {
       const advertiser = await this.deps.advertisersService.lockActive(tx, vendor.advertiserId);
       const wallet = await this.deps.walletService.lock(tx, vendor.advertiserId);
       const days = await this.deps.bookingsRepository.days(b.id, tx);
-      const money = moneyOf(
+      const money = payingMoney(
         days,
-        wallet.closedAt === null ? wallet.bonusPaise : 0n,
+        wallet.closedAt === null ? wallet : { cashPaise: 0n, bonusPaise: 0n },
+        'RAZORPAY',
         advertiser.stateCode,
         this.deps.config.SELLER_STATE_CODE,
       );
@@ -1329,7 +1336,7 @@ export class BookingsService {
       'RAZORPAY',
       null,
       correlationId,
-      quote.rateCardId,
+      { advanceTaxPaise: 0n, rateCardId: quote.rateCardId },
     );
     return 'APPLIED';
   }
@@ -1344,11 +1351,19 @@ export class BookingsService {
     paidVia: PayMethod,
     actorId: string | null,
     correlationId: string,
-    rateCardId?: string | null,
+    paid: { advanceTaxPaise: bigint; rateCardId?: string | null },
   ): Promise<BookingRow> {
     await this.sell(tx, b, days);
     await this.deps.bookingsRepository.setDaysStatus(tx, b.id, 'SOLD');
-    const invoice = await this.issueInvoice(tx, b, advertiser, money, days.length, actorId);
+    const invoice = await this.issueInvoice(
+      tx,
+      b,
+      advertiser,
+      money,
+      paid.advanceTaxPaise,
+      days.length,
+      actorId,
+    );
     const creative =
       b.creativeId === null
         ? null
@@ -1372,7 +1387,7 @@ export class BookingsService {
         gateEnteredAt: now,
         slaDueAt,
         slaBreachedAt: null,
-        ...(rateCardId === undefined ? {} : { rateCardId }),
+        ...(paid.rateCardId === undefined ? {} : { rateCardId: paid.rateCardId }),
       },
     });
   }
@@ -1383,6 +1398,7 @@ export class BookingsService {
     b: BookingRow,
     advertiser: AdvertiserView,
     money: Money,
+    advanceTaxPaise: bigint,
     dayCount: number,
     actorId: string | null,
   ): Promise<{ id: string; number: string }> {
@@ -1392,12 +1408,7 @@ export class BookingsService {
     return this.deps.invoicesService.issueInvoice(tx, {
       advertiserId: b.advertiserId,
       bookingId: b.id,
-      buyer: {
-        legalName: advertiser.legalName,
-        gstin: advertiser.gstin,
-        stateCode: advertiser.stateCode,
-        address: advertiser.billingAddress as unknown as Record<string, unknown>,
-      },
+      buyer: buyerOf(advertiser),
       lines: [
         {
           label: `${placement?.name ?? String(b.placementCode)} · ${String(b.seatMandals.length)} mandal(s) · ${b.bookingNo}`,
@@ -1413,6 +1424,7 @@ export class BookingsService {
         sgstPaise: money.sgstPaise,
         igstPaise: money.igstPaise,
       },
+      advanceTaxPaise,
       createdBy: actorId,
     });
   }
@@ -1584,9 +1596,12 @@ export class BookingsService {
       withBonus: true,
     });
     if (parts.totalPaise === 0n && parts.bonusPaise === 0n) return parts;
+    // Paid from money that had its GST: it goes back into the wallet with that GST still paid.
+    const taxBack = taxBackOf(parts, billed, credited);
     const note = await invoicesService.issueCreditNote(tx, {
       invoiceId: b.invoiceId,
       parts,
+      advanceTaxPaise: taxBack,
       reason: `${b.bookingNo}: ${o.reason}`.slice(0, 500),
       createdBy: o.actorId,
     });
@@ -1609,6 +1624,7 @@ export class BookingsService {
         bucket: 'CASH',
         kind: 'REFUND',
         amountPaise: payment === null ? parts.totalPaise : 0n,
+        taxPaise: taxBack,
         entryKey: `refund:${b.id}:${key}`,
         bookingId: b.id,
         invoiceId: note?.id ?? null,

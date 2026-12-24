@@ -4,10 +4,21 @@ import { ok } from '@farmx/common/response';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import Joi from 'joi';
 
+import { decodeCursor, encodeCursor } from '../../middleware/paging.js';
+import { CONSIGNMENT_STATES, type ConsignmentFilter } from './accounting.types.js';
+
+const consignmentFilter = {
+  vendorId: Joi.string().guid(),
+  warehouseId: Joi.string().guid(),
+  q: Joi.string().trim().min(2).max(60),
+  state: Joi.string().valid(...CONSIGNMENT_STATES),
+};
+
 /**
  * D-84 accounting-service reads (service token, never routed by the gateway, not in Swagger):
- * feeds in change order (shipments that left, vendor master), the warehouses with their GSTIN, and the
- * month-end list with "Run now".
+ * feeds in change order (shipments that left, vendor master, transfers between two GSTINs; for FarmX's
+ * own stock the supplier bills, debit notes, month values, losses and claims), the warehouses with their GSTIN,
+ * the consignment register, what waits for a decision, and the month-end list with "Run now".
  */
 export const accountingInternalRoutes: FastifyPluginAsync = async (app) => {
   const token = app.diContainer.resolve('config').INTERNAL_SERVICE_TOKEN;
@@ -26,6 +37,13 @@ export const accountingInternalRoutes: FastifyPluginAsync = async (app) => {
 
   feed('dispatches', (req, q) => repo(req).dispatches(feedPosition(q.after), q.limit));
   feed('vendors', (req, q) => repo(req).vendorMaster(feedPosition(q.after), q.limit));
+  feed('supplier-invoices', (req, q) => repo(req).supplierInvoices(feedPosition(q.after), q.limit));
+  feed('debit-notes', (req, q) => repo(req).debitNotes(feedPosition(q.after), q.limit));
+  feed('valuations', (req, q) => repo(req).valuations(feedPosition(q.after), q.limit));
+  feed('transfer-invoices', (req, q) => repo(req).transferInvoices(feedPosition(q.after), q.limit));
+  feed('stock-losses', (req, q) =>
+    req.diScope.resolve('accountingService').stockLosses(feedPosition(q.after), q.limit),
+  );
   app.get<{ Querystring: { ids?: string } }>(
     '/vendor-skus',
     {
@@ -45,6 +63,56 @@ export const accountingInternalRoutes: FastifyPluginAsync = async (app) => {
         stateCode: w.stateCode,
       })),
     ),
+  );
+  app.get<{ Querystring: ConsignmentFilter & { cursor?: string; limit: number } }>(
+    '/consignment',
+    {
+      schema: {
+        hide: true,
+        querystring: Joi.object({
+          ...consignmentFilter,
+          cursor: Joi.string().max(200),
+          limit: Joi.number().integer().min(1).max(100).default(20),
+        }),
+      },
+      onRequest,
+      logLevel: 'warn',
+    },
+    async (req) => {
+      const { cursor, limit, ...f } = req.query;
+      const rows = await repo(req).consignment(
+        f,
+        decodeCursor(cursor) as [string, string] | null,
+        limit + 1,
+      );
+      const items = rows.slice(0, limit);
+      const last = items.at(-1);
+      return ok({
+        items,
+        nextCursor:
+          rows.length > limit && last !== undefined
+            ? encodeCursor([last.dueOn ?? 'infinity', last.id])
+            : null,
+      });
+    },
+  );
+  app.get<{ Querystring: ConsignmentFilter }>(
+    '/consignment/totals',
+    {
+      schema: { hide: true, querystring: Joi.object(consignmentFilter) },
+      onRequest,
+      logLevel: 'warn',
+    },
+    async (req) => ok(await repo(req).consignmentTotals(req.query)),
+  );
+  app.get<{ Querystring: { before: Date } }>(
+    '/waiting',
+    {
+      schema: { hide: true, querystring: Joi.object({ before: Joi.date().iso().required() }) },
+      onRequest,
+      logLevel: 'warn',
+    },
+    async (req) => ok(await repo(req).waiting(req.query.before, 500)),
   );
   app.get('/month-end', { schema: { hide: true }, onRequest, logLevel: 'warn' }, async (req) =>
     ok(await req.diScope.resolve('fulfilmentMonthEnd').pending()),

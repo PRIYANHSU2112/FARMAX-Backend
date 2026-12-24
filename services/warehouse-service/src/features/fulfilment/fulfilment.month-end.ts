@@ -43,12 +43,12 @@ export class FulfilmentMonthEnd {
   }
 
   /** Warehouses that invoice at READY_TO_DISPATCH, with their cut-off time. */
-  private async nodes(): Promise<{ id: string; cutoff: string }[]> {
-    const out: { id: string; cutoff: string }[] = [];
-    for (const { id } of await this.deps.warehousesService.visible('ALL')) {
+  private async nodes(): Promise<{ id: string; name: string; cutoff: string }[]> {
+    const out: { id: string; name: string; cutoff: string }[] = [];
+    for (const { id, name } of await this.deps.warehousesService.visible('ALL')) {
       const s = await this.deps.fulfilmentSettings.all(id);
       if (s['fulfilment.invoiceAt'] === 'READY_TO_DISPATCH')
-        out.push({ id, cutoff: s['fulfilment.monthEndCutoff'] });
+        out.push({ id, name, cutoff: s['fulfilment.monthEndCutoff'] });
     }
     return out;
   }
@@ -154,6 +154,7 @@ export class FulfilmentMonthEnd {
       );
       out.push({
         warehouseId: n.id,
+        warehouseName: n.name,
         ...m,
         cutoff: n.cutoff,
         shipments: rows.map((r) => ({

@@ -89,7 +89,11 @@ export class JobsRuntime {
     await this.queue.upsertJobScheduler(
       'settlement-run',
       { pattern: runCron(config.SETTLEMENT_CUTOFF_IST), tz: 'Asia/Kolkata' },
-      { name: 'settlement-run' },
+      // Tried again for half an hour when the database or the TDS rule cannot be read.
+      {
+        name: 'settlement-run',
+        opts: { attempts: 5, backoff: { type: 'exponential', delay: 120_000 } },
+      },
     );
     this.worker = new Worker(
       JOBS_QUEUE,
@@ -123,6 +127,7 @@ export class JobsRuntime {
           case 'saga-run':
             return c.sagasService.run((job.data as { sagaId: string }).sagaId);
           case 'vendor-daily':
+            await c.settlementBills.closeDays();
             await c.applicationsService.abandonIdle();
             await c.profilesService.dailyRecompute();
             await c.agreementsService.daily();

@@ -30,6 +30,11 @@ export const handoverRoutes =
         ),
     );
     app.post(
+      '/fulfilment/shipments/:id/irn',
+      { schema: { ...V.enterIrn, ...routeDocs(D.enterIrn) }, preHandler: W },
+      async (req) => ok(await svc(req).enterIrn(callerOf(req), p(req).id ?? '', req.body as never)),
+    );
+    app.post(
       '/fulfilment/shipments/:id/documents/:docId/cancel',
       { schema: { ...V.cancelDocument, ...routeDocs(D.cancelDocument) }, preHandler: W },
       async (req) =>

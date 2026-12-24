@@ -50,6 +50,12 @@ const staff = (c: Caller): FlowActor => ({
  * Who delivers: a staff user (with grants), a 3PL driver trip link, or (D-67) a driver-app driver
  * through logistics-service (trip ownership checked by dispatch).
  */
+/** D-84: units of one shipped lot that came back. */
+export interface CountedLot {
+  allocationId: string;
+  qty: number;
+}
+
 export type DeliveryActor =
   | { kind: 'staff'; caller: Caller }
   | { kind: 'driver'; tripId: string }
@@ -97,6 +103,7 @@ export class FulfilmentDelivery {
       | 'fulfilmentHandover'
       | 'stockQuality'
       | 'wmsReturns'
+      | 'lossCases'
     >,
   ) {}
 
@@ -603,11 +610,13 @@ export class FulfilmentDelivery {
   async returnToWarehouse(
     caller: Caller,
     shipmentId: string,
-    input: { reason: string; buyerFault?: boolean },
+    input: { reason: string; buyerFault?: boolean; lots?: CountedLot[] },
   ) {
     await this.deps.runInTransaction(async (tx) => {
       const s = await this.lock(tx, { kind: 'staff', caller }, shipmentId, 'inventory.receive');
-      await this.returnInTx(tx, caller, s, input.reason, input.buyerFault ?? null);
+      await this.returnInTx(tx, caller, s, input.reason, input.buyerFault ?? null, input.lots);
+      const { reason, ...params } = input;
+      await this.deps.fulfilmentExceptions.returnedInTx(tx, caller, s.id, params, reason);
     });
     return this.state(shipmentId);
   }
@@ -616,6 +625,8 @@ export class FulfilmentDelivery {
    * D-75: the RETURN decision of a failed delivery runs this in the exception's transaction.
    * `buyerFault` (D-80): the warehouse's check of who caused it; true → order-service takes the
    * failed-delivery charge from the refund.
+   * D-84: `counted` = units that came back per lot (a lot left out came back in full); the missing
+   * ones become a loss case.
    */
   async returnInTx(
     tx: Tx,
@@ -623,6 +634,7 @@ export class FulfilmentDelivery {
     s: ShipmentRow,
     reason: string,
     buyerFault: boolean | null,
+    counted: readonly CountedLot[] = [],
   ) {
     caller.access.require('inventory.receive', s.warehouseId);
     if (s.status !== 'DELIVERY_FAILED')
@@ -630,29 +642,48 @@ export class FulfilmentDelivery {
         details: { reason: 'INVALID_STATE' },
       });
     const issued = (await this.repo.allocations(s.id, tx)).filter((a) => a.status === 'ISSUED');
+    for (const c of counted) {
+      const sent = issued.find((a) => a.id === c.allocationId)?.qty;
+      if (sent === undefined || c.qty > sent)
+        throw new ValidationError([
+          {
+            path: 'body.lots',
+            message:
+              sent === undefined
+                ? `lot ${c.allocationId} did not leave with this shipment`
+                : `at most ${String(sent)} units of this lot left`,
+          },
+        ]);
+    }
+    const lots = issued.map((a) => ({
+      ...a,
+      back: counted.find((c) => c.allocationId === a.id)?.qty ?? a.qty,
+    }));
     await this.deps.shipmentFlow.stock(
       tx,
       s,
-      issued.map((a) => ({
-        type: 'RETURN' as const,
-        from: 'DISPATCHED' as const,
-        to: 'RETURNED' as const,
-        qty: a.qty,
-        target: { id: a.positionId },
-        shipmentId: s.id,
-      })),
+      lots
+        .filter((a) => a.back > 0)
+        .map((a) => ({
+          type: 'RETURN' as const,
+          from: 'DISPATCHED' as const,
+          to: 'RETURNED' as const,
+          qty: a.back,
+          target: { id: a.positionId },
+          shipmentId: s.id,
+        })),
       'RETURN',
       staff(caller),
       reason,
     );
-    for (const a of issued)
+    for (const a of lots)
       await this.repo.updateAllocation(tx, a.id, {
         status: 'RELEASED',
         releasedAt: new Date(),
-        releaseReason: 'Returned to warehouse',
+        releaseReason: a.back === a.qty ? 'Returned to warehouse' : 'Returned with units missing',
       });
     // D-77 W17.04: the RTO record (RECEIVED) for grading / disposition and the order-side credit.
-    await this.deps.wmsReturns.rtoInTx(tx, caller, s, issued, buyerFault);
+    await this.deps.wmsReturns.rtoInTx(tx, caller, s, lots, buyerFault);
     await this.deps.shipmentFlow.move(
       tx,
       s,
@@ -666,7 +697,11 @@ export class FulfilmentDelivery {
       caller,
       'delivery.returned',
       s.id,
-      { units: issued.reduce((n, a) => n + a.qty, 0), buyerFault },
+      {
+        units: lots.reduce((n, a) => n + a.back, 0),
+        missing: lots.reduce((n, a) => n + a.qty - a.back, 0),
+        buyerFault,
+      },
       reason,
     );
   }
@@ -738,6 +773,12 @@ export class FulfilmentDelivery {
       const s = await this.lock(tx, { kind: 'staff', caller }, shipmentId, 'fulfilment.manage');
       const pod = await this.repo.pod(s.id, tx);
       if (input.resolution === 'CONFIRM_FULL') {
+        await this.deps.lossCases.deliveredInFullInTx(
+          tx,
+          { userId: caller.userId, ip: caller.ip, requestId: caller.requestId },
+          s.id,
+          s.lines.reduce((n, l) => n + l.dispatchedQty - l.deliveredQty, 0),
+        );
         for (const l of s.lines)
           await this.repo.updateLine(tx, s.id, l.lineNo, { deliveredQty: l.dispatchedQty });
         if (pod !== null)
@@ -1322,6 +1363,15 @@ export class FulfilmentDelivery {
         force: s.status === 'DISPATCHED',
         data: { deliveryAttempts: s.deliveryAttempts + 1, coaComplete },
       },
+    );
+    // D-84: who pays for the missing units is decided on their loss case.
+    await this.deps.lossCases.shortInTx(
+      tx,
+      actor.kind === 'staff'
+        ? { userId: actor.caller.userId, ip: actor.caller.ip, requestId: actor.caller.requestId }
+        : { userId: d.overrideBy ?? null, ip: null, requestId: d.sourceRef ?? null },
+      s,
+      new Map(received.map((r) => [r.lineNo, r.delivered])),
     );
     if (onTime === true) {
       // OTIF (01.08): on time AND every line received in full.

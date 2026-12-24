@@ -49,7 +49,8 @@ export const deliveryDocs = (aud: 'panel' | 'admin') => {
     returned: d('Return to warehouse', 'inventory.receive', {
       data: any,
       errors: [404, 409, 422],
-      description: 'Failed delivery comes back: units land in RETURNED (inspection then restocks).',
+      description:
+        'Failed delivery comes back: units land in RETURNED (inspection then restocks). `lots` = units counted back per lot (D-84); a lot left out came back in full, missing units open a loss case. The buyer is credited for every unit sent. The open DELIVERY exception of the shipment is resolved with it.',
     }),
     fulfil: d('Confirm final quantities (fulfil)', 'fulfilment.manage', {
       data: any,

@@ -5,6 +5,7 @@ import { type Tx, cursorArgs, isUniqueViolation, toPage, withPrismaErrors } from
 import type { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
 
+import type { UnsettledRow, UnsettledTotal } from '../payments/index.js';
 import type { RefundListQuery, RefundRow, RefundStatus } from './refunds.types.js';
 
 /** Only place that touches `refunds`. Changes run under `lock` (or a SKIP LOCKED claim). */
@@ -52,6 +53,53 @@ export class RefundsRepository {
       ).map((p) => [p.id, p]),
     );
     return rows.map((r) => ({ ...r, payment: payments.get(r.paymentId) ?? null }));
+  }
+
+  /** D-84: paid back through the gateway and taken off no settlement yet, the longest waiting first. */
+  unsettled(after: FeedPosition, limit: number, before = new Date()): Promise<UnsettledRow[]> {
+    return this.db.$queryRaw<UnsettledRow[]>`
+      SELECT r."id", r."refundNo" AS "no", p."orderNo", p."purpose", p."provider",
+        r."providerRefundId" AS "entityId", p."method", r."amountPaise", r."processedAt" AS "at"
+      FROM "refunds" r JOIN "payments" p ON p."id" = r."paymentId"
+      WHERE r."settlementId" IS NULL AND r."status" = 'PROCESSED' AND r."providerRefundId" LIKE 'rfnd%'
+        AND (r."processedAt", r."id") > (${after.at}, ${after.id}::uuid) AND r."processedAt" < ${before}
+      ORDER BY r."processedAt", r."id" LIMIT ${limit}`;
+  }
+
+  async unsettledTotal(lateBefore: Date): Promise<UnsettledTotal> {
+    const [r] = await this.db.$queryRaw<UnsettledTotal[]>`
+      SELECT count(*)::int AS "count", COALESCE(sum("amountPaise"), 0)::bigint AS "amountPaise",
+        min("processedAt") AS "oldestAt",
+        (count(*) FILTER (WHERE "processedAt" < ${lateBefore}))::int AS "lateCount",
+        COALESCE(sum("amountPaise") FILTER (WHERE "processedAt" < ${lateBefore}), 0)::bigint AS "latePaise"
+      FROM "refunds"
+      WHERE "settlementId" IS NULL AND "status" = 'PROCESSED' AND "providerRefundId" LIKE 'rfnd%'`;
+    if (r === undefined) throw new Error('no totals');
+    return r;
+  }
+
+  byProviderIds(tx: Tx, ids: readonly string[]) {
+    return tx.refund.findMany({
+      where: { providerRefundId: { in: [...ids] } },
+      select: { id: true, providerRefundId: true, amountPaise: true },
+    });
+  }
+
+  /** See `paymentsRepository.setSettlement`. */
+  async setSettlement(tx: Tx, ids: readonly string[], settlementId: string, paid: boolean) {
+    await (paid
+      ? tx.$executeRaw`UPDATE "refunds" SET "settlementId" = ${settlementId}::uuid WHERE "id" = ANY(${[...ids]}::uuid[])`
+      : tx.$executeRaw`UPDATE "refunds" SET "settlementId" = NULL WHERE "id" = ANY(${[...ids]}::uuid[]) AND "settlementId" = ${settlementId}::uuid`);
+  }
+
+  /** D-84: promised to customers and not with them yet (a failed one is still owed). */
+  async owed(): Promise<{ count: number; amountPaise: bigint }> {
+    const r = await this.db.refund.aggregate({
+      where: { status: { notIn: ['PROCESSED', 'CLOSED'] } },
+      _count: { _all: true },
+      _sum: { amountPaise: true },
+    });
+    return { count: r._count._all, amountPaise: r._sum.amountPaise ?? 0n };
   }
 
   /** D-76 #74: refunds that waited for approval (entered = raised, decided = approved). */

@@ -21,14 +21,33 @@ export const STOCK_STATUSES = [
 ] as const;
 export type StockStatus = (typeof STOCK_STATUSES)[number];
 
+/** Owners a person may choose. */
 export const OWNER_TYPES = ['SOR', 'FARMX', 'JIT'] as const;
-export type OwnerType = (typeof OWNER_TYPES)[number];
+/**
+ * D-84: `LOSS_BOOKED` = units whose cost is already in the books as a loss. Set by the system only;
+ * they are worth ₹0, stay out of the valuation and can only be disposed of.
+ */
+export type OwnerType = (typeof OWNER_TYPES)[number] | 'LOSS_BOOKED';
+/** Owner filters of the stock screens. */
+export const OWNER_FILTERS: readonly OwnerType[] = [...OWNER_TYPES, 'LOSS_BOOKED'];
+/** Still the vendor's property (consigned or just-in-time). */
+export const isVendorOwned = (ownerType: string): boolean =>
+  ownerType === 'SOR' || ownerType === 'JIT';
 
 export const OWNER_LABEL: Record<OwnerType, string> = {
   SOR: 'Vendor-owned (SOR)',
   FARMX: 'FarmX-owned',
   JIT: 'Vendor-title (JIT)',
+  LOSS_BOOKED: 'Loss already booked (₹0)',
 };
+
+/**
+ * D-84, goods on sale or return (GST section 31(7)): never kept past six months from the date of the
+ * vendor's delivery challan. Alert on day 150, on the way back by day 170, no extension.
+ */
+export const SOR_MAX_DAYS = 180;
+export const SOR_ALERT_BEFORE = 30;
+export const SOR_RETURN_BEFORE = 10;
 
 /** At-rest statuses → position / summary column. Others are moves into or out of the warehouse. */
 export const COLUMN = {
@@ -122,7 +141,21 @@ export const periodOf = (d: Date): number => {
   return (ist.getUTCFullYear() % 100) * 100 + (ist.getUTCMonth() + 1);
 };
 
-/** CN-2611-0001, ADJ-2611-0007, RST-2611-0003, TR-2611-0041. */
+/** GST papers that travel with goods run in one series per financial year (D-84). */
+const YEARLY: ReadonlySet<string> = new Set(['DC', 'STI', 'RDC']);
+
+/** Number period of a series: YYMM, or the financial year (2026-27 → 2627, which is no YYMM). */
+export const docPeriod = (kind: DocKind, d: Date): number => {
+  const ym = periodOf(d);
+  if (!YEARLY.has(kind)) return ym;
+  const start = Math.trunc(ym / 100) - (ym % 100 >= 4 ? 0 : 1);
+  return start * 100 + ((start + 1) % 100);
+};
+/** When the numbers of a series start again at 1. */
+export const docResets = (kind: DocKind): 'DAY' | 'MONTH' | 'YEAR' =>
+  kind === 'WV' ? 'DAY' : YEARLY.has(kind) ? 'YEAR' : 'MONTH';
+
+/** CN-2611-0001, ADJ-2611-0007, RST-2611-0003, TR-2611-0041, DC-2627-0012. */
 /** Document kinds: receipt CN, customer return RT, adjustment ADJ, restock RST, transfer TR. */
 export type DocKind =
   | 'CN'
@@ -183,8 +216,10 @@ export type DocKind =
   | 'EXC'
   | 'WO'
   | 'RTV'
-  // D-77 W17: customer return / RTO record.
+  // D-77 W17: customer return / RTO record. D-84: loss case, delivery challan of a vendor return.
   | 'RX'
+  | 'LC'
+  | 'RDC'
   // D-77 W19.02: ownership rule version.
   | 'OWR'
   // D-79 P7: damage incident on vendor-owned stock.
@@ -241,6 +276,8 @@ export const DOC_SERIES: Record<DocKind, string> = {
   WO: 'Write-off',
   RTV: 'Return to vendor',
   RX: 'Customer return / RTO',
+  LC: 'Lost / short delivery case',
+  RDC: 'Delivery challan (return to vendor)',
   OWR: 'Ownership rule version',
   DMG: 'Vendor damage incident',
 };
@@ -300,6 +337,8 @@ export const DOC_COLUMN: Record<DocKind, readonly [table: string, column: string
   WO: ['warehouse_write_offs', 'woNo'],
   RTV: ['warehouse_vendor_returns', 'rtvNo'],
   RX: ['warehouse_returns', 'returnNo'],
+  LC: ['warehouse_loss_cases', 'caseNo'],
+  RDC: ['warehouse_vendor_returns', 'challanNo'],
   OWR: ['warehouse_ownership_rules', 'ruleNo'],
   DMG: ['warehouse_damage_incidents', 'incidentNo'],
 };

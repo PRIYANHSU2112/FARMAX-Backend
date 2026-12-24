@@ -15,7 +15,7 @@ declare module '@fastify/awilix' {
 }
 
 export type { Fact, Leg, PartyType } from './ledger.posting.js';
-export type { Entry, EntryLine } from './ledger.service.js';
+export { type Entry, type EntryLine, SHOWN_LINES } from './ledger.service.js';
 
 /** Journals and the general ledger. */
 export const ledgerModule = defineModule({

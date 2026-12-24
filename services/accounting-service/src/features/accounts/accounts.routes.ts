@@ -1,3 +1,4 @@
+import { type LookupQuery, lookupQuery, splitIds } from '@farmx/common/lookup';
 import { ok, paginated } from '@farmx/common/response';
 import { routeDocs } from '@farmx/common/server';
 import type { FastifyPluginAsync } from 'fastify';
@@ -169,7 +170,10 @@ const D = {
     'List parties',
     'Vendors, suppliers, service providers, drivers and others that entries name.',
     'accounting.view',
-    Joi.object(party).meta({ className: 'AccountingParty' }),
+    Joi.object({
+      ...party,
+      balancePaise: balance.description('all accounts together; negative = FarmX owes the party'),
+    }).meta({ className: 'AccountingParty' }),
     {
       paginated: true,
     },
@@ -198,6 +202,28 @@ const D = {
     partyDetail,
     { write: true },
   ),
+  warehouses: docOf(
+    'Warehouses and their GSTIN',
+    'Names for the lists and forms of the books, also for people who may open nothing else.',
+    'accounting.view',
+    Joi.array().items(
+      Joi.object({
+        id,
+        code: Joi.string(),
+        name: Joi.string(),
+        gstin: Joi.string().allow(null).description('on its papers; null = none is set'),
+        stateCode: Joi.string(),
+      }).meta({ className: 'AccountingWarehouse' }),
+    ),
+  ),
+  staff: docOf(
+    'Names of FarmX staff',
+    'Who made, approved or changed something in the books. Staff only: ids of customers, vendors and drivers are left out.',
+    'accounting.view',
+    Joi.array().items(
+      Joi.object({ id, fullName: Joi.string() }).meta({ className: 'AccountingStaffName' }),
+    ),
+  ),
 };
 
 interface Id {
@@ -207,6 +233,40 @@ interface Id {
 export const accountsRoutes: FastifyPluginAsync = async (app) => {
   const view = admin('accounting.view');
   const manage = adminWrite('accounting.manage');
+
+  app.get('/warehouses', { schema: routeDocs(D.warehouses), preHandler: view }, async (req) => {
+    const { upstreams } = req.diScope.cradle;
+    const rows = [...(await upstreams.warehouseFacts()).values()];
+    return ok(
+      await Promise.all(
+        rows.map(async (w) => ({
+          id: w.id,
+          code: w.code,
+          name: w.name,
+          gstin: await upstreams.gstinOf(w.id),
+          stateCode: w.stateCode,
+        })),
+      ),
+    );
+  });
+  app.get<{ Querystring: LookupQuery }>(
+    '/staff',
+    {
+      schema: { querystring: lookupQuery, ...routeDocs(D.staff) },
+      preValidation: splitIds,
+      preHandler: view,
+    },
+    async (req) => {
+      const { contacts } = await req.diScope.cradle.upstreams.post<{
+        contacts: { id: string; userType: string; fullName: string }[];
+      }>('auth', '/internal/users/contacts', { ids: req.query.ids });
+      return ok(
+        contacts
+          .filter((c) => c.userType === 'INTERNAL')
+          .map(({ id: userId, fullName }) => ({ id: userId, fullName })),
+      );
+    },
+  );
 
   app.get<{ Querystring: AccountQuery }>(
     '/accounts',

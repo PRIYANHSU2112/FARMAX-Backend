@@ -555,6 +555,43 @@ export const monthEnd = (
   };
 };
 
+/**
+ * D-84: why a READY_TO_DISPATCH shipment cannot leave yet, in the order the gate checks it; null =
+ * nothing is known to stop it. For the screens only: the gate always decides again.
+ */
+export const leaveBlock = (
+  s: {
+    status: string;
+    holdActive: boolean;
+    invoiceDocNo: string | null;
+    invoiceIssuedAt: Date | null;
+    draftInvoiceNo: string | null;
+    invoiceError: string | null;
+    invoiceVoidMonth: string | null;
+  },
+  at: InvoiceAt,
+  missing: { eway: boolean; irn: boolean },
+  now = new Date(),
+): { reason: string; message: string } | null => {
+  const why = (reason: string, message: string) => ({ reason, message });
+  if (s.status !== 'READY_TO_DISPATCH') return null;
+  if (s.holdActive) return why('ON_HOLD', 'The shipment is on hold');
+  if (at === 'READY_TO_DISPATCH') {
+    if (s.invoiceVoidMonth !== null)
+      return why('INVOICE_VOIDING', 'Its invoice is being replaced for the new month');
+    if (s.invoiceDocNo === null || s.draftInvoiceNo !== s.invoiceDocNo)
+      return s.invoiceError === null
+        ? why('INVOICE_NOT_READY', 'Its invoice is being made')
+        : why(s.invoiceDocNo === null ? 'INVOICE_FAILED' : 'DRAFT_FAILED', s.invoiceError);
+    if (s.invoiceError !== null) return why('INVOICE_FAILED', s.invoiceError);
+    if (s.invoiceIssuedAt !== null && istMonth(s.invoiceIssuedAt) !== istMonth(now))
+      return why('INVOICE_OLD_MONTH', 'Its invoice is of an earlier month and is being replaced');
+  }
+  if (missing.irn) return why('IRN_MISSING', 'Enter the IRN of its invoice');
+  if (missing.eway) return why('EWAY_BILL_MISSING', 'Enter its e-way bill number');
+  return null;
+};
+
 /** What a shipment's invoice bills at gate-out: order line + packed qty. */
 export const invoiceLinesOf = (
   lines: readonly { orderLineNo: number | null; packedQty: number }[],

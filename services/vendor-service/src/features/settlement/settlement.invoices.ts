@@ -1,152 +1,141 @@
-import { ValidationError } from '@farmx/common/errors';
+import { NotFoundError, ValidationError } from '@farmx/common/errors';
 import { type Tx, advisoryXactLock, isUniqueViolation, toPage } from '@farmx/database';
 import type { Cradle } from '@fastify/awilix';
 
-import { istAt, istDay, toDateColumn } from '../../adapters/clock.js';
+import { fromDateColumn, istDay, toDateColumn } from '../../adapters/clock.js';
 import { emitVendorEvent } from '../../adapters/events.js';
 import type { Caller, VendorCaller } from '../../middleware/guards.js';
+import type { BillRow } from './settlement.bills.repository.js';
 import type { Page, TaxInvoiceRow } from './settlement.repository.js';
-import { actorOf, atVersion, conflict, found, inStatus, plain } from './settlement.shared.js';
+import {
+  type ActorRef,
+  actorOf,
+  atVersion,
+  conflict,
+  found,
+  inStatus,
+  plain,
+  samePerson,
+} from './settlement.shared.js';
 import { inr, invoiceView } from './settlement.vendor.js';
 
 export interface InvoiceInput {
   number: string;
   invoiceDate: string;
-  from: string;
-  to: string;
+  /** Daily bills of one kind and one FarmX GSTIN. */
+  billIds: string[];
   units: number;
   amountPaise: number;
   receipt: string;
 }
 
-const MAX_DAYS = 92;
-const UNPAID = ['DRAFT', 'PENDING_APPROVAL', 'PENDING_DUAL', 'APPROVED'];
-const nextDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
 const money = (paise: bigint) => `₹${inr(paise)}`;
 
-/**
- * Invoice vs what FarmX recorded as sold in the period: units must be equal and the total within
- * the tolerance. Sales still waiting for a price keep the invoice CHECKING (no hold: the gap is
- * FarmX's, not the vendor's). Exported for unit tests.
- */
-export function compareInvoice(
+/** Invoice (or credit note) vs the bills it covers: equal units, total within the tolerance; null = it matches. */
+export function mismatchOf(
   inv: { units: number; amountPaise: bigint },
-  sold: { units: number; paise: bigint; unpriced: number },
+  billed: { units: number; paise: bigint },
   tolerancePaise: number,
-): { status: 'CHECKING' | 'MATCHED' | 'MISMATCH'; mismatch: string | null } {
-  if (sold.unpriced > 0) return { status: 'CHECKING', mismatch: `${String(sold.unpriced)} sale(s) in this period are not priced yet; FarmX checks again once they are` };
+): string | null {
   const gaps: string[] = [];
-  if (inv.units !== sold.units) gaps.push(`${String(inv.units)} units invoiced, ${String(sold.units)} sold`);
-  const diff = inv.amountPaise - sold.paise;
-  if ((diff < 0n ? -diff : diff) > BigInt(tolerancePaise)) gaps.push(`${money(inv.amountPaise)} invoiced, ${money(sold.paise)} due for the sales`);
-  return gaps.length === 0 ? { status: 'MATCHED', mismatch: null } : { status: 'MISMATCH', mismatch: gaps.join('; ') };
+  if (inv.units !== billed.units)
+    gaps.push(`${String(inv.units)} units invoiced, ${String(billed.units)} on the bill`);
+  const diff = inv.amountPaise - billed.paise;
+  if ((diff < 0n ? -diff : diff) > BigInt(tolerancePaise))
+    gaps.push(`${money(inv.amountPaise)} invoiced, ${money(billed.paise)} on the bill`);
+  return gaps.length === 0 ? null : gaps.join('; ');
 }
 
 /**
- * D-79 vendor tax invoices (#84, #85, admin mismatch queue). A mismatch holds only that vendor's
- * UNPAID runs holding the period's sales and its period sales not in a run yet; later daily runs
- * keep running (they take ACCRUED payables only, so nothing is paid twice). Runs already paid get a
- * recovery task (manual deduction). Staff resolve and release by hand; nothing auto-releases.
+ * Vendor tax invoices, checked against the daily bills they cover (D-84). A match releases the GST of
+ * those bills; a mismatch holds nothing but that GST (the value was paid at delivery). The vendor
+ * uploads a corrected invoice (it replaces the one that did not match), or finance accepts the
+ * difference or sends the invoice back. Old period invoices (no bills) are only closed here.
  */
 export class SettlementInvoices {
   constructor(
-    private readonly deps: Pick<Cradle, 'settlementRepository' | 'runInTransaction' | 'auditService' | 'tasksService' | 'mediaFiles' | 'config' | 'logger'>,
+    private readonly deps: Pick<
+      Cradle,
+      | 'settlementRepository'
+      | 'settlementBillsRepository'
+      | 'runInTransaction'
+      | 'auditService'
+      | 'mediaFiles'
+      | 'config'
+    >,
   ) {}
 
   private get repo() {
     return this.deps.settlementRepository;
   }
 
-  private async views(rows: readonly TaxInvoiceRow[]) {
-    const runs = await this.repo.runNos([...new Set(rows.flatMap((r) => r.heldRunIds))]);
-    const nos = new Map(runs.map((r) => [r.id, r.runNo]));
-    return rows.map((r) => invoiceView(r, nos));
+  private get bills() {
+    return this.deps.settlementBillsRepository;
   }
+
+  private async billNos(rows: readonly TaxInvoiceRow[]) {
+    const bills = await this.bills.billNos([...new Set(rows.flatMap((r) => r.billIds))]);
+    return new Map(bills.map((b) => [b.id, b.billNo]));
+  }
+
+  // ── vendor ──
 
   async vendorList(vendorId: string, q: Page) {
     const p = toPage(await this.repo.invoices({ vendorId }, q), q.limit);
-    return { ...p, items: await this.views(p.items) };
+    const nos = await this.billNos(p.items);
+    return { ...p, items: p.items.map((r) => invoiceView(r, nos)) };
   }
 
   async upload(vc: VendorCaller, input: InvoiceInput) {
-    const today = istDay();
-    if (input.from > input.to) throw new ValidationError([{ path: 'from', message: 'must be on or before `to`' }]);
-    if (input.to > today) throw new ValidationError([{ path: 'to', message: 'must not be in the future' }]);
-    if (input.invoiceDate > today) throw new ValidationError([{ path: 'invoiceDate', message: 'must not be in the future' }]);
-    if ((Date.parse(input.to) - Date.parse(input.from)) / 86_400_000 >= MAX_DAYS) throw new ValidationError([{ path: 'to', message: `at most ${String(MAX_DAYS)} days` }]);
-    const file = this.deps.mediaFiles.verify(input.receipt, vc.userId, 'receipt', 'vendor_document');
-    const number = input.number.trim().toUpperCase();
-    const from = istAt(input.from, '00:00');
-    const to = istAt(nextDay(input.to), '00:00');
-    try {
-      const row = await this.deps.runInTransaction(async (tx) => {
-        // Two uploads of one vendor check one after the other (holds see each other's rows).
-        await advisoryXactLock(tx, `vendor-invoice:${vc.vendorId}`);
-        const sold = await this.repo.soldIn(tx, vc.vendorId, from, to);
-        const verdict = compareInvoice({ units: input.units, amountPaise: BigInt(input.amountPaise) }, sold, this.deps.config.SETTLEMENT_INVOICE_TOLERANCE_PAISE);
-        const invNo = await this.repo.nextNo(tx, 'VIN');
-        const { holdNote, heldRunIds, paidRunIds, heldPayables } = await this.hold(tx, vc.vendorId, `Invoice ${number} (${invNo})`, from, to, verdict);
-        const inv = await this.repo.createInvoice(tx, {
-          invNo,
-          vendorId: vc.vendorId,
-          number,
-          invoiceDate: toDateColumn(input.invoiceDate),
-          fromDay: toDateColumn(input.from),
-          toDay: toDateColumn(input.to),
-          units: input.units,
-          amountPaise: BigInt(input.amountPaise),
-          fileKey: file.key,
-          fileName: file.fileName,
-          fileSha256: file.sha256,
-          status: verdict.status,
-          soldUnits: sold.units,
-          soldPaise: sold.paise,
-          unpriced: sold.unpriced,
-          mismatch: verdict.mismatch,
-          holdNote,
-          heldRunIds,
-          heldPayables,
-          paidRunIds,
-          uploadedBy: vc.userId,
-          checkedAt: new Date(),
-        });
-        await this.deps.auditService.record(tx, { userId: vc.userId, ip: vc.ip, requestId: vc.requestId }, {
-          action: 'invoice.upload',
-          targetType: 'tax_invoice',
-          targetId: inv.id,
-          after: { invNo, status: inv.status, units: inv.units, amountPaise: inv.amountPaise.toString(), soldUnits: sold.units, soldPaise: sold.paise.toString(), heldRuns: heldRunIds.length, heldPayables, paidRuns: paidRunIds.length },
-        });
-        if (holdNote !== null) await this.afterHold(tx, inv);
-        await emitVendorEvent(tx, 'vendor.notice.v1', this.notice(inv), inv.id);
-        return inv;
-      });
-      const [view] = await this.views([row]);
-      return view;
-    } catch (err) {
-      if (isUniqueViolation(err)) throw conflict('DUPLICATE_INVOICE', 'This invoice number is already uploaded');
-      throw err;
-    }
+    const row = await this.enter(
+      { userId: vc.userId, ip: vc.ip, requestId: vc.requestId },
+      vc.vendorId,
+      vc.userId,
+      input,
+    );
+    return invoiceView(row, await this.billNos([row]));
   }
 
-  /** D-79 P4 scorecard: invoices that matched the sales vs those checked (RESOLVED = was a mismatch). */
-  async matchCounts(vendorId: string, from: Date, to: Date): Promise<{ matched: number; checked: number }> {
-    const c = await this.deps.settlementRepository.invoiceStatusCounts(vendorId, from, to);
+  /** D-79 P4 scorecard: invoices that matched at once vs all that were checked. */
+  async matchCounts(
+    vendorId: string,
+    from: Date,
+    to: Date,
+  ): Promise<{ matched: number; checked: number }> {
+    const c = await this.repo.invoiceStatusCounts(vendorId, from, to);
     const matched = c.MATCHED ?? 0;
-    return { matched, checked: matched + (c.MISMATCH ?? 0) + (c.RESOLVED ?? 0) };
+    const failed = ['MISMATCH', 'RESOLVED', 'REJECTED', 'REPLACED'].reduce(
+      (n, s) => n + (c[s] ?? 0),
+      0,
+    );
+    return { matched, checked: matched + failed };
   }
 
   // ── staff ──
 
+  /** Finance enters the invoice a vendor sent by mail or on paper. */
+  async enterForVendor(c: Caller, billId: string, input: Omit<InvoiceInput, 'billIds'>) {
+    const bill = found(await this.bills.bill(billId), 'Bill');
+    const row = await this.enter(actorOf(c), bill.vendorId, c.userId, {
+      ...input,
+      billIds: [billId],
+    });
+    return this.view(row, await this.billNos([row]));
+  }
+
   async list(q: Page & { status?: string; vendorId?: string }) {
-    const rows = await this.repo.invoices({ vendorId: q.vendorId, status: q.status === undefined ? undefined : [q.status] }, q);
+    const rows = await this.repo.invoices(
+      { vendorId: q.vendorId, status: q.status === undefined ? undefined : [q.status] },
+      q,
+    );
     const p = toPage(rows, q.limit);
-    return { ...p, items: p.items.map((r) => ({ ...plain(r), fileKey: undefined })) };
+    const nos = await this.billNos(p.items);
+    return { ...p, items: p.items.map((r) => this.view(r, nos)) };
   }
 
   async get(id: string) {
     const r = found(await this.repo.invoice(id), 'Tax invoice');
-    const [view] = await this.views([r]);
-    return { ...plain(r), fileKey: undefined, heldRunNos: view?.heldRuns ?? [] };
+    return this.view(r, await this.billNos([r]));
   }
 
   async file(id: string) {
@@ -155,118 +144,224 @@ export class SettlementInvoices {
     return { name: r.fileName ?? r.invNo, ...f };
   }
 
-  /** CHECKING → compare again once the period's sales are priced (a mismatch then holds, as on upload). */
-  recheck(c: Caller, id: string, input: { expectedVersion: number }) {
-    return this.deps.runInTransaction(async (tx) => {
-      const before = inStatus(atVersion((await this.repo.lock(tx, 'invoice', id)) ? await this.repo.invoice(id, tx) : null, input.expectedVersion, 'Tax invoice'), ['CHECKING']);
-      await advisoryXactLock(tx, `vendor-invoice:${before.vendorId}`);
-      const from = istAt(before.fromDay.toISOString().slice(0, 10), '00:00');
-      const to = istAt(nextDay(before.toDay.toISOString().slice(0, 10)), '00:00');
-      const sold = await this.repo.soldIn(tx, before.vendorId, from, to);
-      const verdict = compareInvoice(before, sold, this.deps.config.SETTLEMENT_INVOICE_TOLERANCE_PAISE);
-      const { holdNote, heldRunIds, paidRunIds, heldPayables } = await this.hold(tx, before.vendorId, `Invoice ${before.number} (${before.invNo})`, from, to, verdict);
-      const row = await this.repo.updateInvoice(tx, id, {
-        status: verdict.status,
-        soldUnits: sold.units,
-        soldPaise: sold.paise,
-        unpriced: sold.unpriced,
-        mismatch: verdict.mismatch,
-        holdNote,
-        heldRunIds,
-        heldPayables,
-        paidRunIds,
-        checkedAt: new Date(),
-      });
-      await this.deps.auditService.record(tx, actorOf(c), {
-        action: 'invoice.recheck',
-        targetType: 'tax_invoice',
-        targetId: id,
-        before: { status: before.status },
-        after: { status: row.status, heldRuns: heldRunIds.length, heldPayables, paidRuns: paidRunIds.length },
-      });
-      if (holdNote !== null) await this.afterHold(tx, row);
-      if (row.status !== 'CHECKING') await emitVendorEvent(tx, 'vendor.notice.v1', this.notice(row), id);
-      return { ...plain(row), fileKey: undefined };
-    });
+  /** The invoice behind a daily bill, for the accounting details (another service asks: base64). */
+  async ofBill(billId: string) {
+    const bill = found(await this.bills.bill(billId), 'Bill');
+    const f = await this.file(found(bill.invoiceId, 'Invoice'));
+    return { fileName: f.name, mime: f.mime, base64: f.body.toString('base64') };
   }
 
   /**
-   * MISMATCH → RESOLVED with a reason (a corrected invoice, a credit note, or an accepted gap).
-   * `releaseRuns` gives back exactly what this invoice held (runs to their previous status,
-   * payables to ACCRUED); runs paid meanwhile stay paid. Manual, audited.
+   * An invoice that did not match: `accept` takes the difference (its bills are closed and their GST
+   * is paid), else it goes back to the vendor and the bills wait for a new one.
    */
-  resolve(c: Caller, id: string, input: { expectedVersion: number; note: string; releaseRuns: boolean }) {
+  resolve(
+    c: Caller,
+    id: string,
+    input: { expectedVersion: number; note: string; accept: boolean },
+  ) {
     return this.deps.runInTransaction(async (tx) => {
-      const before = inStatus(atVersion((await this.repo.lock(tx, 'invoice', id)) ? await this.repo.invoice(id, tx) : null, input.expectedVersion, 'Tax invoice'), ['MISMATCH']);
-      await advisoryXactLock(tx, `vendor-invoice:${before.vendorId}`);
-      const released = input.releaseRuns && before.holdNote !== null ? await this.repo.releaseHeld(tx, before.vendorId, before.heldRunIds, before.holdNote) : { runs: 0, payables: 0 };
-      const row = await this.repo.updateInvoice(tx, id, { status: 'RESOLVED', resolvedBy: c.userId, resolvedAt: new Date(), resolveNote: input.note });
+      const seen = found(await this.repo.invoice(id, tx), 'Tax invoice');
+      await advisoryXactLock(tx, `vendor-invoice:${seen.vendorId}`);
+      const locked = (await this.repo.lock(tx, 'invoice', id))
+        ? await this.repo.invoice(id, tx)
+        : null;
+      const before = inStatus(atVersion(locked, input.expectedVersion, 'Tax invoice'), [
+        'MISMATCH',
+        'CHECKING',
+      ]);
+      if (input.accept && before.uploadedBy === c.userId)
+        throw samePerson('Someone other than the person who entered it must accept the difference');
+      const now = new Date();
+      await this.bills.setBills(
+        tx,
+        { id: { in: before.billIds }, invoiceId: id },
+        input.accept
+          ? { status: 'ACCEPTED', invoiceId: id, settledAt: now }
+          : { status: 'WAITING', invoiceId: null, settledAt: null },
+      );
+      if (input.accept) await this.bills.releaseGst(tx, before.billIds);
+      const row = await this.repo.updateInvoice(tx, id, {
+        status: input.accept ? 'RESOLVED' : 'REJECTED',
+        resolvedBy: c.userId,
+        resolvedAt: now,
+        resolveNote: input.note,
+      });
       await this.deps.auditService.record(tx, actorOf(c), {
-        action: 'invoice.resolve',
+        action: input.accept ? 'invoice.accept' : 'invoice.reject',
         targetType: 'tax_invoice',
         targetId: id,
         before: { status: before.status },
-        after: { status: 'RESOLVED', releasedRuns: released.runs, releasedPayables: released.payables },
+        after: { status: row.status, bills: before.billIds.length },
         reason: input.note,
       });
-      await emitVendorEvent(tx, 'vendor.notice.v1', this.notice(row, released.runs + released.payables > 0), id);
-      return { ...plain(row), fileKey: undefined, released };
+      await this.notice(tx, row);
+      return this.view(row, await this.billNos([row]));
     });
   }
 
-  /** A mismatch holds the period's unpaid runs and its sales not in a run yet; paid runs are only listed. */
-  private async hold(tx: Tx, vendorId: string, ref: string, from: Date, to: Date, verdict: { status: string; mismatch: string | null }) {
-    if (verdict.status !== 'MISMATCH') return { holdNote: null, heldRunIds: [], paidRunIds: [], heldPayables: 0 };
-    const holdNote = `${ref} does not match: ${verdict.mismatch ?? ''}`.slice(0, 300);
-    const runs = await this.repo.lockRunsOfSales(tx, vendorId, from, to);
-    const heldRunIds = runs.filter((r) => UNPAID.includes(r.status)).map((r) => r.id);
-    const paidRunIds = runs.filter((r) => r.status === 'PAID').map((r) => r.id);
-    if (heldRunIds.length > 0) await this.repo.holdRuns(tx, heldRunIds, holdNote);
-    const heldPayables = await this.repo.holdUnclaimed(tx, vendorId, from, to, holdNote);
-    return { holdNote, heldRunIds, paidRunIds, heldPayables };
-  }
-
-  /** Recovery task for paid runs; a finance alert at SETTLEMENT_HELD_ALERT held runs (nothing auto-blocked). */
-  private async afterHold(tx: Tx, inv: TaxInvoiceRow) {
-    if (inv.paidRunIds.length > 0)
-      await this.deps.tasksService.open(tx, {
-        kind: 'INVOICE_RECOVERY',
-        vendorId: inv.vendorId,
-        refId: inv.id,
-        dedupeKey: `invoice-recovery:${inv.id}`,
-        title: `Invoice ${inv.number} (${inv.invNo}) does not match sales already paid in ${String(inv.paidRunIds.length)} run(s): recover by a manual deduction if needed`,
-        payload: { invoiceId: inv.id, paidRunIds: inv.paidRunIds, mismatch: inv.mismatch },
+  /** One invoice for one or several daily bills, checked at once. */
+  private async enter(
+    actor: ActorRef,
+    vendorId: string,
+    userId: string,
+    input: InvoiceInput,
+  ): Promise<TaxInvoiceRow> {
+    const today = istDay();
+    if (input.invoiceDate > today)
+      throw new ValidationError([{ path: 'invoiceDate', message: 'must not be in the future' }]);
+    const file = this.deps.mediaFiles.verify(input.receipt, userId, 'receipt', 'vendor_document');
+    const number = input.number.trim().toUpperCase();
+    try {
+      return await this.deps.runInTransaction(async (tx) => {
+        // Uploads of one vendor and its payout run go one after the other.
+        await advisoryXactLock(tx, `vendor-invoice:${vendorId}`);
+        const bills = await this.bills.lockBills(tx, vendorId, input.billIds);
+        this.checkBills(bills, input.billIds.length, today);
+        const sign = bills[0]?.kind === 'CREDIT_NOTE' ? -1 : 1;
+        const billed = {
+          units: sign * bills.reduce((n, b) => n + b.units, 0),
+          paise: BigInt(sign) * bills.reduce((n, b) => n + b.valuePaise + b.gstPaise, 0n),
+        };
+        const amountPaise = BigInt(input.amountPaise);
+        const mismatch = mismatchOf(
+          { units: input.units, amountPaise },
+          billed,
+          this.deps.config.SETTLEMENT_INVOICE_TOLERANCE_PAISE,
+        );
+        await this.replaceOpen(tx, vendorId, number, input.billIds);
+        const days = bills.map((b) => b.billDate);
+        const now = new Date();
+        const inv = await this.repo.createInvoice(tx, {
+          invNo: await this.repo.nextNo(tx, 'VIN'),
+          vendorId,
+          number,
+          invoiceDate: toDateColumn(input.invoiceDate),
+          fromDay: days[0] ?? toDateColumn(today),
+          toDay: days.at(-1) ?? toDateColumn(today),
+          billIds: input.billIds,
+          units: input.units,
+          amountPaise,
+          fileKey: file.key,
+          fileName: file.fileName,
+          fileSha256: file.sha256,
+          status: mismatch === null ? 'MATCHED' : 'MISMATCH',
+          soldUnits: billed.units,
+          soldPaise: billed.paise,
+          mismatch: mismatch?.slice(0, 300) ?? null,
+          uploadedBy: userId,
+          checkedAt: now,
+        });
+        await this.bills.setBills(
+          tx,
+          { id: { in: input.billIds } },
+          { status: inv.status, invoiceId: inv.id, settledAt: mismatch === null ? now : null },
+        );
+        if (mismatch === null) await this.bills.releaseGst(tx, input.billIds);
+        await this.deps.auditService.record(tx, actor, {
+          action: 'invoice.upload',
+          targetType: 'tax_invoice',
+          targetId: inv.id,
+          after: {
+            invNo: inv.invNo,
+            status: inv.status,
+            bills: bills.map((b) => b.billNo),
+            units: inv.units,
+            amountPaise: inv.amountPaise,
+            billedUnits: billed.units,
+            billedPaise: billed.paise,
+          },
+        });
+        await this.notice(tx, inv);
+        return inv;
       });
-    const held = await this.repo.heldRunCount(tx, inv.vendorId);
-    if (held < this.deps.config.SETTLEMENT_HELD_ALERT) return;
-    await this.deps.tasksService.open(tx, {
-      kind: 'HELD_RUNS',
-      vendorId: inv.vendorId,
-      dedupeKey: `held-runs:${inv.vendorId}`,
-      title: `${String(held)} payout runs of this vendor are on hold: review the vendor's invoices`,
-      payload: { held },
-    });
+    } catch (err) {
+      if (isUniqueViolation(err))
+        throw conflict('DUPLICATE_INVOICE', 'This invoice number is already used');
+      throw err;
+    }
   }
 
-  private notice(inv: TaxInvoiceRow, released = false) {
+  private checkBills(bills: readonly BillRow[], asked: number, today: string): void {
+    if (bills.length !== asked) throw new NotFoundError('Bill');
+    const same = (of: (b: BillRow) => string) => new Set(bills.map(of)).size === 1;
+    if (!same((b) => `${b.kind}:${b.buyerGstin}`))
+      throw new ValidationError([
+        {
+          path: 'billIds',
+          message: 'One invoice covers bills of one kind and one FarmX GSTIN',
+        },
+      ]);
+    if (bills.some((b) => fromDateColumn(b.billDate) >= today))
+      throw conflict('BILL_OPEN', "Today's bill is not final yet; send its invoice tomorrow");
+    const settled = bills.find((b) => b.settledAt !== null);
+    if (settled !== undefined)
+      throw conflict('BILL_SETTLED', `${settled.billNo} already has its invoice`);
+  }
+
+  /** The invoices that did not match and that this one corrects; bills it leaves out wait again. */
+  private async replaceOpen(tx: Tx, vendorId: string, number: string, billIds: readonly string[]) {
+    for (const old of await this.bills.openInvoices(tx, vendorId, number, billIds)) {
+      await this.repo.updateInvoice(tx, old.id, { status: 'REPLACED' });
+      await this.bills.setBills(
+        tx,
+        { invoiceId: old.id, settledAt: null },
+        { status: 'WAITING', invoiceId: null, settledAt: null },
+      );
+    }
+  }
+
+  private view(r: TaxInvoiceRow, nos: ReadonlyMap<string, string>) {
+    return {
+      ...plain(r),
+      fileKey: undefined,
+      holdNote: undefined,
+      heldRunIds: undefined,
+      heldPayables: undefined,
+      paidRunIds: undefined,
+      unpriced: undefined,
+      billNos: r.billIds.map((id) => nos.get(id) ?? id),
+    };
+  }
+
+  private notice(tx: Tx, inv: TaxInvoiceRow): Promise<void> {
     const ref = `Invoice ${inv.number}`;
     const text: Record<string, { title: string; body: string }> = {
-      MATCHED: { title: `${ref} matches your sales`, body: 'No action needed. Payouts continue as usual.' },
-      MISMATCH: {
-        title: `${ref} does not match your sales`,
-        body: `${inv.mismatch ?? ''}. Unpaid payouts for ${inv.fromDay.toISOString().slice(0, 10)} to ${inv.toDay.toISOString().slice(0, 10)} are on hold until FarmX finance reviews it. Upload a corrected invoice if yours is wrong.`,
+      MATCHED: {
+        title: `${ref} matches your daily bill`,
+        body: 'The GST part is paid with your next payout.',
       },
-      CHECKING: { title: `${ref} received`, body: 'Some sales in this period are still being priced; FarmX checks the invoice once they are.' },
-      RESOLVED: { title: `${ref} reviewed by FarmX finance`, body: released ? 'The payouts held for it are released.' : 'FarmX finance closed the review.' },
+      MISMATCH: {
+        title: `${ref} does not match your daily bill`,
+        body: `${inv.mismatch ?? ''}. The GST part waits. Upload a corrected invoice, or FarmX finance reviews this one.`,
+      },
+      RESOLVED: {
+        title: `${ref} accepted by FarmX finance`,
+        body: 'The GST part is paid with your next payout.',
+      },
+      REJECTED: {
+        title: `${ref} was sent back`,
+        body: `${inv.resolveNote ?? ''} Upload a corrected invoice; the GST part waits until then.`,
+      },
     };
     const t = text[inv.status] ?? { title: `${ref} updated`, body: '' };
-    return {
-      vendorId: inv.vendorId,
-      kind: 'tax_invoice',
-      permission: 'vendor_finance.view',
-      ref: inv.id,
-      key: `invoice:${inv.id}:${inv.status}`,
-      vars: { title: t.title, body: t.body.slice(0, 500), link: '/settlements', high: inv.status === 'MISMATCH' ? 1 : 0 },
-    };
+    return emitVendorEvent(
+      tx,
+      'vendor.notice.v1',
+      {
+        vendorId: inv.vendorId,
+        kind: 'tax_invoice',
+        permission: 'vendor_finance.view',
+        ref: inv.id,
+        key: `invoice:${inv.id}:${inv.status}`,
+        vars: {
+          title: t.title,
+          body: t.body.slice(0, 500),
+          link: '/settlements',
+          high: inv.status === 'MISMATCH' || inv.status === 'REJECTED' ? 1 : 0,
+        },
+      },
+      inv.id,
+    );
   }
 }

@@ -12,7 +12,14 @@ declare module '@fastify/awilix' {
   }
 }
 
-export type { DocumentInput, DocumentLine, DocumentRow } from './documents.repository.js';
+export {
+  OPEN_ACCOUNT,
+  type DocumentInput,
+  type DocumentLine,
+  type DocumentRow,
+  type DocumentType,
+} from './documents.repository.js';
+export type { OpenItem, BillChoice } from './documents.service.js';
 
 /** The registers (sales, purchases, …) and the read-only details behind every ledger line. */
 export const documentsModule = defineModule({

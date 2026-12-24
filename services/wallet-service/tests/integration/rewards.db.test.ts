@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   DB_URL,
+  booksOf,
   buildTestApp,
   call,
   customer,
@@ -182,6 +183,21 @@ describe.skipIf(DB_URL === undefined)('reward points against Postgres (D-54 W4)'
     });
     expect(await ledgerOf(app, user)).toMatchObject({ balance: 50_000n, unbalanced: 0 });
     await expectConsistent(user);
+
+    // D-84: what the books read. The customer's 1,000 points left are part of the points' value.
+    expect(await booksOf(app, user)).toMatchObject([
+      { id: wallet.id, kind: 'POINTS_CONVERSION', amountPaise: 50_000 },
+    ]);
+    const totals = async (at: Date) =>
+      data<{ walletsPaise: number; pointsPaise: number }>(
+        await call(app, 'GET', `/internal/wallet/accounting/totals?at=${at.toISOString()}`, {
+          internal: true,
+        }),
+      );
+    const now = await totals(new Date(Date.now() + 1_000));
+    expect(now.walletsPaise).toBeGreaterThanOrEqual(50_000);
+    expect(now.pointsPaise).toBeGreaterThanOrEqual(10_000);
+    expect((await totals(new Date(0))).pointsPaise).toBe(0);
   });
 
   it('10 parallel conversions of 1,000 against 3,000 points: exactly 3 land', async () => {

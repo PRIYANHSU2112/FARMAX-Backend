@@ -5,10 +5,16 @@ import { crc32, deflateRawSync } from 'node:zlib';
  * from `vendor-portal/scripts/workbook.mjs`. Numbers are numeric cells; null leaves a cell empty.
  */
 export type Cell = string | number | null;
-export interface Sheet {
+/** A cell with a look of its own: rupees with two decimals, a total in bold. */
+export interface Styled {
+  value: Cell;
+  bold?: boolean;
+  money?: boolean;
+}
+export interface Sheet<C = Cell> {
   /** ≤ 31 characters, none of `[]:*?/\`. */
   name: string;
-  rows: readonly (readonly Cell[])[];
+  rows: readonly (readonly C[])[];
 }
 
 const xml = (v: string) =>
@@ -29,18 +35,28 @@ const MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const PKG = 'http://schemas.openxmlformats.org/package/2006/relationships';
 
-function sheetXml(rows: Sheet['rows']): string {
+const styled = (c: Cell | Styled | undefined): Styled =>
+  c !== null && typeof c === 'object' ? c : { value: c ?? null };
+/** Index into `cellXfs` below. */
+const styleOf = (c: Styled): number => (c.money === true ? 2 : 0) + (c.bold === true ? 1 : 0);
+
+function sheetXml(rows: Sheet<Cell | Styled>['rows']): string {
   const width = Math.max(1, ...rows.map((r) => r.length));
   const widths = Array.from({ length: width }, (_, c) =>
-    Math.min(50, Math.max(8, ...rows.slice(0, 200).map((r) => String(r[c] ?? '').length + 2))),
+    Math.min(
+      50,
+      Math.max(8, ...rows.slice(0, 200).map((r) => String(styled(r[c]).value ?? '').length + 2)),
+    ),
   );
   const body = rows
     .map((r, ri) => {
       const cells = r
-        .map((v, ci) => {
+        .map((given, ci) => {
+          const c = styled(given);
+          const v = c.value;
           if (v === null || v === '') return '';
           const ref = `${colName(ci)}${String(ri + 1)}`;
-          const s = ri === 0 ? 1 : 0;
+          const s = ri === 0 ? 4 : styleOf(c);
           if (typeof v === 'number' && Number.isFinite(v))
             return `<c r="${ref}" s="${String(s)}"><v>${String(v)}</v></c>`;
           return `<c r="${ref}" s="${String(s)}" t="inlineStr"><is><t xml:space="preserve">${xml(String(v))}</t></is></c>`;
@@ -60,22 +76,26 @@ function sheetXml(rows: Sheet['rows']): string {
 
 const STYLES =
   `${HEAD}<styleSheet xmlns="${MAIN}">` +
+  `<numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.00"/></numFmts>` +
   `<fonts count="2"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="10"/><name val="Calibri"/></font></fonts>` +
   `<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>` +
   `<fill><patternFill patternType="solid"><fgColor rgb="FFE7E5DF"/></patternFill></fill></fills>` +
   `<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>` +
   `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
-  `<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>` +
+  `<cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>` +
+  `<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>` +
+  `<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>` +
+  `<xf numFmtId="164" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyNumberFormat="1"/>` +
   `<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs>` +
   `<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
 
-/** Stored zip (deflate) with a fixed date, so the same sheets give the same bytes. */
-function zip(files: readonly (readonly [string, string])[]): Buffer {
+/** A zip (deflate) with a fixed date, so the same files give the same bytes. */
+export function zip(files: readonly (readonly [string, string | Buffer])[]): Buffer {
   const local: Buffer[] = [];
   const central: Buffer[] = [];
   let offset = 0;
-  for (const [name, text] of files) {
-    const data = Buffer.from(text, 'utf8');
+  for (const [name, content] of files) {
+    const data = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
     const packed = deflateRawSync(data);
     const nameBuf = Buffer.from(name, 'utf8');
     const crc = crc32(data);
@@ -115,7 +135,7 @@ function zip(files: readonly (readonly [string, string])[]): Buffer {
   return Buffer.concat([...local, ...central, end]);
 }
 
-export function workbook(sheets: readonly Sheet[]): Buffer {
+export function workbook(sheets: readonly Sheet<Cell | Styled>[]): Buffer {
   const n = (i: number) => String(i + 1);
   return zip([
     [

@@ -36,6 +36,63 @@ export interface GatewayRefund {
   refundId: string | null;
 }
 
+/** One bank transfer of the gateway to FarmX (D-84). */
+export interface GatewaySettlement {
+  id: string;
+  status: 'CREATED' | 'PROCESSED' | 'FAILED';
+  amountPaise: number;
+  utr: string | null;
+  at: Date;
+}
+
+/** What a settlement is made of: payments, refunds, disputes … */
+export interface GatewaySettlementLine {
+  /** pay_… · rfnd_… · adj_… */
+  entityId: string;
+  type: string;
+  /** + came from the customer, − went back. */
+  grossPaise: number;
+  /** Charges without GST, and the GST on them. */
+  feePaise: number;
+  taxPaise: number;
+  at: Date;
+  method: string | null;
+  description: string | null;
+  disputeId: string | null;
+}
+
+/**
+ * One row of a gateway report, whose "fee" column holds GST or not depending on the report. The charge
+ * is therefore what is missing between the amount and what was really credited or debited.
+ */
+export const settlementLine = (r: {
+  entityId: string;
+  type: string;
+  amountPaise: number;
+  debitPaise: number;
+  creditPaise: number;
+  taxPaise: number;
+  at: Date;
+  method: string | null;
+  description: string | null;
+  disputeId: string | null;
+}): GatewaySettlementLine => {
+  const net = r.creditPaise - r.debitPaise;
+  const minus = r.type === 'refund' || (r.type !== 'payment' && net < 0);
+  const grossPaise = minus ? -r.amountPaise : r.amountPaise;
+  return {
+    entityId: r.entityId,
+    type: r.type,
+    grossPaise,
+    feePaise: grossPaise - net - r.taxPaise,
+    taxPaise: r.taxPaise,
+    at: r.at,
+    method: r.method,
+    description: r.description,
+    disputeId: r.disputeId,
+  };
+};
+
 /** A gateway call failed. `retryable` = network / timeout / 5xx / 429 (try again later). */
 export class GatewayError extends Error {
   constructor(
@@ -72,6 +129,10 @@ export interface PaymentGateway {
   }): Promise<GatewayRefund>;
   fetchRefund(paymentId: string, providerRefundId: string): Promise<GatewayRefund>;
   listRefunds(paymentId: string): Promise<GatewayRefund[]>;
+  /** Settlements made between two moments, oldest first. */
+  settlements(from: Date, to: Date): Promise<GatewaySettlement[]>;
+  /** What the settlements of one day (IST, `YYYY-MM-DD`) are made of, per settlement id. */
+  settlementLines(day: string): Promise<Map<string, GatewaySettlementLine[]>>;
 }
 
 export const hmacHex = (secret: string, data: string | Buffer): string =>

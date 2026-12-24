@@ -54,6 +54,7 @@ const DEFAULTS: Omit<PromotionFields, 'title' | 'kind' | 'benefitType' | 'startA
   shipMaxDistanceKm: null,
   shipIncludeCold: false,
   monthlyDeliveryBudget: null,
+  fundedByVendorId: null,
   scope: 'PLATFORM_WIDE',
   minOrderAmount: 0,
   isAutoApply: false,
@@ -94,6 +95,7 @@ const fieldsOf = (r: Rec): PromotionFields => ({
   shipMaxDistanceKm: r.shipMaxDistanceKm,
   shipIncludeCold: r.shipIncludeCold,
   monthlyDeliveryBudget: num(r.monthlyDeliveryBudget),
+  fundedByVendorId: r.fundedByVendorId,
   scope: r.scope,
   minOrderAmount: Number(r.minOrderAmount),
   startAt: r.startAt,
@@ -134,6 +136,7 @@ export const toView = (r: Rec, now: Date = new Date()): PromotionView => ({
   shipMaxDistanceKm: r.shipMaxDistanceKm,
   shipIncludeCold: r.shipIncludeCold,
   monthlyDeliveryBudget: r.monthlyDeliveryBudget,
+  fundedByVendorId: r.fundedByVendorId,
   scope: r.scope,
   targets: r.targets,
   rules: r.rules,
@@ -212,6 +215,7 @@ export const toPromoDef = (r: Rec): PromoDef => {
       r.monthlyDeliveryBudget === null
         ? null
         : Math.max(0, toPaise(r.monthlyDeliveryBudget) - toPaise(r.budgetSpent)),
+    fundedByVendorId: r.fundedByVendorId,
     scope: r.scope,
     targets: r.targets,
     rules: r.rules,

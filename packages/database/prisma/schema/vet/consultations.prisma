@@ -145,6 +145,8 @@ model Consultation {
   @@index([status, firstQueuedAt])
   @@index([status, slotStart])
   @@index([createdAt, status])
+  /// Accounting feed (D-84).
+  @@index([updatedAt, id])
   @@map("consultations")
 }
 

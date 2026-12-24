@@ -9,8 +9,6 @@ export const RED_DAYS = 90;
 export const AMBER_DAYS = 180;
 /** A bin not scanned for this long is "stale" (cycle-count window). */
 export const CYCLE_DAYS = 30;
-/** Day-150 alert = this many days before the SOR return window (same as the W19.06 job). */
-export const DUE_BEFORE_DAYS = 30;
 /** A consignment received within this many days carries the "new" flag. */
 export const NEW_DAYS = 7;
 /** Weekly off-take = sales of the last 4 weeks / 4. */
@@ -119,10 +117,10 @@ export type Responsibility = 'VENDOR' | 'FARMX' | 'CARRIER';
 /** What the incident does to the vendor's money (shown in the portal). */
 export const settlementEffect = (r: Responsibility, o: { freight: string; fee: string }): string =>
   r === 'VENDOR'
-    ? `Your cost: return freight Rs ${o.freight} or destruction fee Rs ${o.fee}, recovered through the return's debit note or the write-off`
+    ? `Your cost: the goods, and return freight Rs ${o.freight} or a destruction fee of Rs ${o.fee}; what is charged comes off a payout`
     : r === 'FARMX'
       ? 'FarmX bears this loss: you are paid for these units'
-      : 'Claimed from the carrier: no change to your payout';
+      : 'Claimed from the carrier: you are paid for these units if they were already in the care of FarmX';
 
 /** Bin colour for the vendor's own stock in it (worst state wins); other bins are blank. */
 export const binState = (o: { quarantined: number; tiers: readonly (Tier | null)[] }): 'GREEN' | 'AMBER' | 'RED' | 'QUARANTINE' =>

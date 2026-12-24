@@ -1,6 +1,15 @@
 import Joi from 'joi';
 
-import { DATE, ID, PAGE, REASON } from '../../middleware/http.js';
+import { DATE, ID, PAGE, RECEIPT, REASON as TEXT } from '../../middleware/http.js';
+
+/** The columns of this feature hold 300 characters. */
+const REASON = TEXT.max(300);
+/** Bank reference (UTR) from the bank's confirmation. */
+const REFERENCE = Joi.string()
+  .trim()
+  .uppercase()
+  .pattern(/^[A-Z0-9/-]{4,40}$/)
+  .messages({ 'string.pattern.base': 'letters, digits, / and - (4–40), e.g. the UTR' });
 
 const STATUS = Joi.string().valid(
   'DRAFT',
@@ -46,16 +55,31 @@ export const tdsExemptBody = {
 export const markPaidBody = {
   ...statementParams,
   body: Joi.object({
-    reference: Joi.string()
-      .trim()
-      .uppercase()
-      .pattern(/^[A-Z0-9/-]{4,40}$/)
-      .required()
-      .messages({ 'string.pattern.base': 'letters, digits, / and - (4–40), e.g. the UTR' }),
+    reference: REFERENCE.required(),
     method: Joi.string().valid('BANK_TRANSFER', 'UPI').required(),
     paidOn: DATE.required(),
     note: Joi.string().trim().max(300),
   }),
+};
+
+export const paymentReturnedBody = {
+  ...statementParams,
+  body: Joi.object({
+    returnedOn: DATE.required(),
+    reference: REFERENCE,
+    reason: REASON.required(),
+    proofReceipt: RECEIPT.required(),
+  }),
+};
+export const paymentReturnsQuery = {
+  querystring: Joi.object({
+    status: Joi.string().valid('REQUESTED', 'RETURNED', 'REJECTED'),
+    ...PAGE,
+  }),
+};
+export const returnApproveBody = {
+  ...statementParams,
+  body: Joi.object({ note: Joi.string().trim().max(300) }).default({}),
 };
 
 export const tdsReportQuery = {

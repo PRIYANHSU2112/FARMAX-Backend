@@ -34,7 +34,7 @@ export const consignmentDocs = (aud: 'panel' | 'admin') => {
     titleEvents: d('Title events', 'inventory.view', {
       ...list,
       description:
-        'W19.03 TRANSFER (the shipment reached the rule trigger; realised unit price), REVERSAL (cancelled, returned to warehouse, or customer return received), LOSS (FarmX-borne write-off or transit loss of SOR / JIT units; list price snapshot — the vendor is still paid). Filters vendorId, warehouseId, kind, reviewed, from / to (IST dates). Newest first, keyset paging. Each new event goes to vendor-service (`warehouse.title_transferred.v1` / `title_reversed.v1`).',
+        'W19.03 TRANSFER (the shipment reached the rule trigger; realised unit price), REVERSAL (cancelled, or a returned / lost unit decided as good or as the vendor\'s fault), KEPT (D-84: a returned / lost unit FarmX or the carrier pays for; the vendor keeps the sale), LOSS (FarmX-borne write-off or transit loss of SOR / JIT units whose title had not passed; list price snapshot — the vendor is still paid). `borneBy` = VENDOR / FARMX / LOGISTICS. Filters vendorId, warehouseId, kind, reviewed, from / to (IST dates). Newest first, keyset paging. Each new event goes to vendor-service (`warehouse.title_transferred.v1` / `title_reversed.v1`).',
     }),
     timeline: d('Title timeline of a shipment or batch', 'inventory.view', {
       data: any,
@@ -55,7 +55,7 @@ export const consignmentDocs = (aud: 'panel' | 'admin') => {
     sorDue: d('SOR returns due', 'inventory.view', {
       ...list,
       description:
-        'W19.06 SOR stock per warehouse × vendor × batch (vendorName, sku, productName, batchNo) whose return window (active ownership rule, default 180 days, from the first receipt) ends within `dueWithin` days (default 30; overdue included): units, available, value (selling price, else MRP), dueOn, daysLeft, state OVERDUE / DUE_TODAY / DUE_SOON, alertedAt and the return drafted by the daily job (rtvId). Keyset paging.',
+        'W19.06 SOR stock per warehouse × vendor × batch (vendorName, sku, productName, batchNo) whose return window (active ownership rule, at most 180 days, counted from the date of the vendor\'s delivery challan: GST section 31(7)) ends within `dueWithin` days (default 30; overdue included): units, available, value (selling price, else MRP), challanDate, dueOn (day 180), returnBy (day 170: the return must be on its way), daysLeft, state OVERDUE / RETURN_NOW / DUE_SOON, alertedAt and the return drafted by the daily job (rtvId). Keyset paging.',
     }),
   };
 };

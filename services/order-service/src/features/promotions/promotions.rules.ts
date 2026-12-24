@@ -85,6 +85,8 @@ export function promotionIssues(p: PromotionFields, now?: Date): ValidationIssue
       if (p[key] !== null) add(key, 'is only for SHIPPING or a coupon / bonus with freeShipping');
   if (p.kind !== 'SHIPPING' && p.monthlyDeliveryBudget !== null)
     add('monthlyDeliveryBudget', 'is only for SHIPPING');
+  if (p.fundedByVendorId !== null && (p.kind === 'SHIPPING' || p.benefitType === 'FREE_SHIPPING'))
+    add('fundedByVendorId', 'FarmX pays for delivery; a vendor pays only for a lower price');
   if (p.benefitType !== 'BUNDLE_PAIR' && p.targets.some((t) => t.bundleQty != null))
     add('targets', 'bundleQty is only for BUNDLE_PAIR');
 

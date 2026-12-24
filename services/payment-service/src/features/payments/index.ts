@@ -46,5 +46,5 @@ export const paymentsInternalModule = defineModule({
 
 export type { PaymentsService } from './payments.service.js';
 export { newNumber } from './payments.service.js';
-export type { PaymentRow } from './payments.types.js';
+export type { PaymentRow, UnsettledRow, UnsettledTotal } from './payments.types.js';
 export { ADMIN_PAYMENTS_TAG, PAYMENTS_TAG } from './payments.docs.js';

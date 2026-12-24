@@ -57,7 +57,8 @@ function unzip(buf: Buffer, wanted: (name: string) => boolean): Map<string, Buff
   const count = buf.readUInt16LE(eocd + 10);
   let p = buf.readUInt32LE(eocd + 16);
   for (let n = 0; n < count; n++) {
-    if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) throw new SheetError('The XLSX file is damaged');
+    if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50)
+      throw new SheetError('The XLSX file is damaged');
     const method = buf.readUInt16LE(p + 10);
     const compressed = buf.readUInt32LE(p + 20);
     const nameLen = buf.readUInt16LE(p + 28);
@@ -67,7 +68,8 @@ function unzip(buf: Buffer, wanted: (name: string) => boolean): Map<string, Buff
     const name = buf.toString('utf8', p + 46, p + 46 + nameLen);
     p += 46 + nameLen + extraLen + commentLen;
     if (!wanted(name)) continue;
-    if (local + 30 > buf.length || buf.readUInt32LE(local) !== 0x04034b50) throw new SheetError('The XLSX file is damaged');
+    if (local + 30 > buf.length || buf.readUInt32LE(local) !== 0x04034b50)
+      throw new SheetError('The XLSX file is damaged');
     const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
     const data = buf.subarray(start, start + compressed);
     if (method === 0) out.set(name, data);
@@ -94,7 +96,8 @@ const unescapeXml = (s: string) =>
     return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
   });
 /** Text of all <t> runs inside one fragment (rich text has several). */
-const textOf = (xml: string) => [...xml.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((m) => unescapeXml(m[1] ?? '')).join('');
+const textOf = (xml: string) =>
+  [...xml.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((m) => unescapeXml(m[1] ?? '')).join('');
 /** "BC12" → 54 (0-based column). */
 const columnOf = (ref: string) => {
   let n = 0;
@@ -104,8 +107,13 @@ const columnOf = (ref: string) => {
 
 /** First worksheet of an XLSX as text cells (shared, inline and number cells; formulas give their cached value). */
 export function readXlsx(buf: Buffer): Grid {
-  if (buf.length < 4 || buf.readUInt32LE(0) !== 0x04034b50) throw new SheetError('Not an XLSX file');
-  const meta = unzip(buf, (n) => n === 'xl/workbook.xml' || n === 'xl/_rels/workbook.xml.rels' || n === 'xl/sharedStrings.xml');
+  if (buf.length < 4 || buf.readUInt32LE(0) !== 0x04034b50)
+    throw new SheetError('Not an XLSX file');
+  const meta = unzip(
+    buf,
+    (n) =>
+      n === 'xl/workbook.xml' || n === 'xl/_rels/workbook.xml.rels' || n === 'xl/sharedStrings.xml',
+  );
   const workbook = meta.get('xl/workbook.xml')?.toString('utf8') ?? '';
   const rid = /<sheet\b[^>]*\br:id="([^"]+)"/.exec(workbook)?.[1];
   const rels = meta.get('xl/_rels/workbook.xml.rels')?.toString('utf8') ?? '';
@@ -116,9 +124,13 @@ export function readXlsx(buf: Buffer): Grid {
       if (tag.includes(`Id="${rid}"`)) target = /Target="([^"]+)"/.exec(tag)?.[1] ?? target;
     }
   const sheetName = target.startsWith('/') ? target.slice(1) : `xl/${target.replace(/^\.\//, '')}`;
-  const sheet = unzip(buf, (n) => n === sheetName).get(sheetName)?.toString('utf8');
+  const sheet = unzip(buf, (n) => n === sheetName)
+    .get(sheetName)
+    ?.toString('utf8');
   if (sheet === undefined) throw new SheetError('The XLSX file has no worksheet');
-  const shared = [...(meta.get('xl/sharedStrings.xml')?.toString('utf8') ?? '').matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => textOf(m[1] ?? ''));
+  const shared = [
+    ...(meta.get('xl/sharedStrings.xml')?.toString('utf8') ?? '').matchAll(/<si>([\s\S]*?)<\/si>/g),
+  ].map((m) => textOf(m[1] ?? ''));
 
   const rows: Grid = [];
   for (const r of sheet.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
@@ -147,3 +159,7 @@ export function readXlsx(buf: Buffer): Grid {
   }
   return rows;
 }
+
+/** An uploaded table, whichever way it was saved: XLSX, or CSV. */
+export const readSheet = (buf: Buffer): Grid =>
+  buf.length >= 4 && buf.readUInt32LE(0) === 0x04034b50 ? readXlsx(buf) : readCsv(buf);

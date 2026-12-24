@@ -2,7 +2,7 @@ import { defineModule } from '@farmx/common/server';
 import { asClass } from 'awilix';
 
 import { RulesRepository } from './rules.repository.js';
-import { rulesRoutes } from './rules.routes.js';
+import { rulesInternalRoutes, rulesRoutes } from './rules.routes.js';
 import { RulesService } from './rules.service.js';
 
 declare module '@fastify/awilix' {
@@ -26,4 +26,11 @@ export const rulesModule = defineModule({
     });
   },
   routes: rulesRoutes,
+});
+
+export const rulesInternalModule = defineModule({
+  name: 'rules-internal',
+  prefix: '/internal/accounting',
+  register: () => undefined,
+  routes: rulesInternalRoutes,
 });

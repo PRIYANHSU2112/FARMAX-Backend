@@ -27,7 +27,7 @@ export class WmsReturnsRepository {
     this.db = db;
   }
 
-  /** Insert once per source (`ret:<order return>` · `rto:<shipment>`); null when it exists. */
+  /** Insert once per source (`ret:<order return>` · `rto:<shipment>` · `found:<case>:<n>`); null when it exists. */
   async create(tx: Tx, data: Prisma.WmsReturnUncheckedCreateInput): Promise<WmsReturnRow | null> {
     const rows = await tx.wmsReturn.createManyAndReturn({ data: [data], skipDuplicates: true });
     return rows[0] ?? null;
@@ -48,6 +48,21 @@ export class WmsReturnsRepository {
       throw error;
     }
     return tx.wmsReturn.findUnique({ where: { id } });
+  }
+
+  /** D-84: units already back per lot, from the other returns of the same shipment. */
+  async unitsBack(
+    tx: Tx,
+    r: Pick<WmsReturnRow, 'id' | 'orderId' | 'shipmentId'>,
+  ): Promise<Map<string, number>> {
+    const rows = await tx.wmsReturn.findMany({
+      where: { orderId: r.orderId, shipmentId: r.shipmentId, id: { not: r.id } },
+      select: { units: true },
+    });
+    const back = new Map<string, number>();
+    for (const u of rows.flatMap((x) => x.units as { allocationId?: string; qty: number }[]))
+      if (u.allocationId !== undefined) back.set(u.allocationId, (back.get(u.allocationId) ?? 0) + u.qty);
+    return back;
   }
 
   find(id: string, tx?: Tx): Promise<WmsReturnRow | null> {
@@ -130,8 +145,10 @@ export class WmsReturnsRepository {
       where: {
         ...(warehouseId !== undefined ? { warehouseId } : scope === 'ALL' ? {} : { warehouseId: { in: [...scope] } }),
         createdAt: { gte: from, lt: to },
+        // D-84: found units belong to a delivery already counted as short or returned.
+        type: { not: 'FOUND' },
       },
-      select: { id: true, type: true, status: true, shipmentId: true, orderId: true, lines: true, units: true, createdAt: true, closedAt: true },
+      select: { id: true, type: true, status: true, reasonCode: true, shipmentId: true, orderId: true, lines: true, units: true, createdAt: true, closedAt: true },
       take: 20_000,
     });
   }

@@ -13,8 +13,9 @@ const RUN = DB_URL !== undefined && process.env.VENDOR_P95 !== undefined;
 
 describe.skipIf(!RUN)('D-77 settlement read p95 (in-process)', () => {
   let app: FastifyInstance;
+  const wh = new FakeWarehouse();
   beforeAll(async () => {
-    app = await buildTestApp({ warehouseClient: new FakeWarehouse() });
+    app = await buildTestApp({ warehouseClient: wh });
   });
   afterAll(() => app.close());
 
@@ -24,8 +25,20 @@ describe.skipIf(!RUN)('D-77 settlement read p95 (in-process)', () => {
     const span = `from=${day.slice(0, 8)}01&to=${day}`;
     const db = app.diContainer.resolve('db');
     const run = await db.vndRun.findFirst({ orderBy: { createdAt: 'desc' }, select: { id: true } });
+    const bill = await db.vndBill.findFirst({
+      orderBy: { id: 'desc' },
+      select: { id: true, vendorId: true },
+    });
+    const id = bill?.vendorId ?? '';
+    wh.vendors.set(id, { id, code: 'V-P95', name: 'P95', gstin: null, status: 'ACTIVE' });
     const paths: [string, string][] = [
       ['kpis (W19.05)', '/admin/settlements/kpis'],
+      ['positions (D-84)', '/admin/settlements/positions'],
+      ['daily bills (D-84)', '/admin/settlements/bills'],
+      ['daily bill detail', `/admin/settlements/bills/${bill?.id ?? ''}`],
+      ['vendor invoices', '/admin/settlements/invoices'],
+      ['returned payments', '/admin/settlements/payment-returns'],
+      ['bank changes', '/admin/settlements/payee-changes'],
       ['metrics #21 #47 #48', `/admin/settlements/metrics?${span}`],
       ['metrics #51 reversals', `/admin/settlements/metrics/reversals?${span}`],
       ['payables (W19.04)', '/admin/settlements/payables'],

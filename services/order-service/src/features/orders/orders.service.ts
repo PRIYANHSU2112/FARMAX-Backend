@@ -104,6 +104,15 @@ const LEFT_WAREHOUSE = new Set([
 const refusal = (message: string, reason: string, extra: object = {}) =>
   new ConflictError(message, { details: { reason, ...extra } });
 
+/** D-84: what each vendor pays of a line's offers, before GST (FarmX's own offers are left out). */
+const vendorDiscounts = (allocations: unknown): Record<string, string> => {
+  const paise = new Map<string, number>();
+  for (const a of allocations as { amount: string; vendorId?: string }[])
+    if (a.vendorId !== undefined)
+      paise.set(a.vendorId, (paise.get(a.vendorId) ?? 0) + toPaise(a.amount));
+  return Object.fromEntries([...paise].map(([vendorId, sum]) => [vendorId, fromPaise(sum)]));
+};
+
 /**
  * Checkout + order reads (D-34…D-44). Checkout is RESUMABLE: the order row is written first (one
  * transaction: cart lock, price, offers, order + lines + status event + outbox), then reserve and
@@ -313,7 +322,9 @@ export class OrdersService {
             allocations: l.allocations.map((a) => ({
               promotionId: a.promotionId,
               amount: fromPaise(a.amount),
+              ...(a.vendorId === null ? {} : { vendorId: a.vendorId }),
             })),
+            memberDiscount: fromPaise(l.memberDiscount),
             rxId: rxOf.get(l.variantId)?.rxId ?? null,
             rxItemId: rxOf.get(l.variantId)?.rxItemId ?? null,
             categoryPath: factsById.get(l.variantId)?.categoryPath ?? [],
@@ -958,6 +969,8 @@ export class OrdersService {
         cancelledQty: l.cancelledQty,
         unitPrice: m(l.unitPrice),
         lineTotal: m(l.lineTotal),
+        memberDiscount: m(l.memberDiscount),
+        vendorDiscounts: vendorDiscounts(l.allocations),
       })),
       payment: {
         method: o.paymentMethod,

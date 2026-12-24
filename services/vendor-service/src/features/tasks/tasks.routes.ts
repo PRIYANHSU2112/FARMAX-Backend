@@ -16,6 +16,7 @@ const KINDS = [
   'REGISTRY_CHECK',
   'AGREEMENT_COUNTERSIGN',
   'AGREEMENT_DECLINED',
+  // Only on tasks from before D-84: an invoice no longer holds a payout run.
   'HELD_RUNS',
   'INVOICE_RECOVERY',
   'OTP_CAP_ALERT',

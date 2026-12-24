@@ -2,6 +2,7 @@ import type { Cradle } from '@fastify/awilix';
 
 import { emitWarehouseEvent } from '../../adapters/events.js';
 import { uuidv7 } from '../../adapters/uuid.js';
+import { SOR_ALERT_BEFORE, SOR_RETURN_BEFORE } from '../stock/index.js';
 import type { SorDueRow } from './consignment.repository.js';
 
 /** RTV drafts made by the job carry this creator (no staff user; audit shows the system). */
@@ -12,10 +13,11 @@ const BATCH = 500;
 const istToday = () => new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
 
 /**
- * D-77 W19.06 daily SOR ageing (03:15 IST), per warehouse × vendor × batch, each step once
- * (WmsSorFlag): 30 days before the return window → DUE alert; at the window → the vendor's
- * available units are held (QH, SOR_AGEING) and a return to vendor is drafted (approve → debit
- * note, as any RTV); past window + 15 days grace → a daily storage charge (only when a rate is set).
+ * D-77 W19.06 daily SOR ageing (03:15 IST), per warehouse × vendor × batch. D-84: day 0 is the date of
+ * the vendor's challan and nothing stays past day 180. Day 150 → DUE alert (once); day 170 → the
+ * vendor's available units are held (QH, SOR_AGEING) and a return to vendor is drafted (approve →
+ * delivery challan, as any RTV), again for units that become available later (a customer return);
+ * day 180 + 15 days grace → a daily storage charge (only when a rate is set).
  */
 export class SorAgeing {
   constructor(
@@ -49,7 +51,7 @@ export class SorAgeing {
     const storage = new Map<string, { vendorId: string; warehouseId: string; variantId: string; units: number }>();
     let after: [string, string, string, string] | null = null;
     for (;;) {
-      const rows = await this.deps.consignmentRepository.sorDue('ALL', { dueWithinDays: 30 }, BATCH, after);
+      const rows = await this.deps.consignmentRepository.sorDue('ALL', { dueWithinDays: SOR_ALERT_BEFORE }, BATCH, after);
       for (const r of rows.slice(0, BATCH)) {
         const daysLeft = Math.round((r.dueOn.getTime() - todayMs) / 86_400_000);
         const key = { warehouseId: r.warehouseId, batchId: r.batchId, vendorId: r.vendorId };
@@ -58,7 +60,7 @@ export class SorAgeing {
           out.due += 1;
           note(r, 'DUE', null);
         }
-        if (daysLeft <= 0 && r.available > 0) {
+        if (daysLeft <= SOR_RETURN_BEFORE && r.available > 0) {
           const rtvId = await this.returnToVendor(r).catch((err: unknown) => {
             this.deps.logger.warn({ err, batchId: r.batchId, vendorId: r.vendorId }, 'SOR return draft failed');
             return null;
@@ -111,14 +113,13 @@ export class SorAgeing {
   }
 
   /** Hold the vendor's available units of the batch here, then draft the RTV from that hold (one tx). */
-  private async returnToVendor(r: SorDueRow): Promise<string | null> {
+  private async returnToVendor(r: SorDueRow): Promise<string> {
     const costs = await this.deps.vendorReturns.costs(r.warehouseId, [r.variantId]);
     return this.deps.runInTransaction(async (tx) => {
       const key = { warehouseId: r.warehouseId, batchId: r.batchId, vendorId: r.vendorId };
-      if (!(await this.deps.consignmentRepository.flag(tx, { ...key, kind: 'RTV', variantId: r.variantId, units: r.available, windowDays: r.windowDays })))
-        return null;
+      await this.deps.consignmentRepository.flag(tx, { ...key, kind: 'RTV', variantId: r.variantId, units: r.available, windowDays: r.windowDays });
       const requestId = uuidv7();
-      const reason = `SOR return window (${String(r.windowDays)} days) reached on ${r.dueOn.toISOString().slice(0, 10)}`;
+      const reason = `Goods on sale or return must be back with the vendor by ${r.dueOn.toISOString().slice(0, 10)} (${String(r.windowDays)} days from the challan of ${r.challanDate.toISOString().slice(0, 10)})`;
       const holdId = await this.deps.quarantineService.holdInTx(
         tx,
         { userId: null, ip: null, requestId },

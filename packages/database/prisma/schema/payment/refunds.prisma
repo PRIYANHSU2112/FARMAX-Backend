@@ -46,6 +46,8 @@ model Refund {
   expectedBy       DateTime?
   processedAt      DateTime?
   failedAt         DateTime?
+  /// The gateway settlement it was taken off (D-84); empty = not settled yet.
+  settlementId     String?               @db.Uuid
   version          Int                   @default(0)
   createdAt        DateTime              @default(now())
   updatedAt        DateTime              @default(now()) @updatedAt

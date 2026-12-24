@@ -2,10 +2,15 @@
 // payment captures) and the credit notes that lower it (cancel, reject, release, credits). Gapless
 // numbers per financial year (ADV/2026-27/000123, credit notes ADC/…). Immutable once issued
 // except `creditedPaise` (DB trigger), which a CHECK keeps ≤ the total. SAC 998365.
+// D-84: when GST is due at the top-up (rate card `gstOnTopUp`), a receipt voucher (ADR/…) charges it
+// and a refund voucher (ADF/…) gives it back; the booking's invoice then only charges the rest.
 
 enum AdInvoiceKind {
   INVOICE
   CREDIT_NOTE
+  /// GST on a wallet top-up (rule 50), and its return when the money goes back to the bank (rule 51).
+  RECEIPT_VOUCHER
+  REFUND_VOUCHER
 }
 
 model AdInvoice {
@@ -15,9 +20,14 @@ model AdInvoice {
   /// Financial year "2026-27".
   fy              String        @db.VarChar(7)
   advertiserId    String        @db.Uuid
-  bookingId       String        @db.Uuid
+  /// null on vouchers.
+  bookingId       String?       @db.Uuid
   /// CREDIT_NOTE: the invoice it lowers.
   invoiceId       String?       @db.Uuid
+  /// RECEIPT_VOUCHER: the top-up.
+  paymentId       String?       @unique @db.Uuid
+  /// REFUND_VOUCHER: the wallet refund.
+  adjustmentId    String?       @unique @db.Uuid
   issuedAt        DateTime      @default(now())
   /// { legalName, gstin, stateCode, address }
   buyer           Json
@@ -34,6 +44,8 @@ model AdInvoice {
   sgstPaise       BigInt
   igstPaise       BigInt
   totalPaise      BigInt
+  /// GST that receipt vouchers already charged: INVOICE taken from the top-up, CREDIT_NOTE back to it.
+  advanceTaxPaise BigInt        @default(0)
   /// INVOICE: total of its credit notes.
   creditedPaise   BigInt        @default(0)
   /// CREDIT_NOTE: why (CANCELLED, REJECTED, RELEASED, CREDIT …).
@@ -47,7 +59,7 @@ model AdInvoice {
   @@map("ad_invoices")
 }
 
-/// Next number per series (ADV, ADC) and financial year; locked FOR UPDATE: gapless.
+/// Next number per series (ADV, ADC, ADR, ADF) and financial year; locked FOR UPDATE: gapless.
 model AdInvoiceSequence {
   series String @db.VarChar(8)
   fy     String @db.VarChar(7)

@@ -7,6 +7,8 @@ import type {
 } from '@farmx/infra/events';
 import type { Cradle } from '@fastify/awilix';
 
+import type { TdsRule } from '../../adapters/accounting-client.js';
+import { istAt, istDay } from '../../adapters/clock.js';
 import type { EventHandlerMap } from '../../adapters/events.js';
 import { UpstreamRefusal } from '../../adapters/internal-http.js';
 import type { TitleFacts } from '../../adapters/warehouse-client.js';
@@ -15,10 +17,13 @@ import { SYSTEM_ACTOR } from '../audit/index.js';
 import {
   type Amounts,
   type TermBasis,
+  divRound,
+  fyStart,
   gstBpsOf,
   price,
   reverse,
   split,
+  tdsOn,
 } from './settlement.pricing.js';
 import type {
   JsonValue,
@@ -39,6 +44,11 @@ interface Facts {
   ruleId: string | null;
   titleTrigger: string | null;
   sourceType?: string;
+  /** D-84, for all units: offers this vendor pays for, and the membership saving FarmX pays for. */
+  vendorDiscountPaise?: string;
+  farmxDiscountPaise?: string;
+  hsnCode?: string | null;
+  warehouseGstin?: string | null;
 }
 interface Snapshot {
   facts: Facts;
@@ -83,12 +93,17 @@ const undueOf = (parts: readonly PayableRow[]) =>
       (p.status === 'ACCRUED' || p.status === 'ON_HOLD'),
   );
 
+/** Title events about units of an earlier sale. */
+const ofSale = (kind: string) => kind === 'REVERSAL' || kind === 'KEPT';
+
 export interface QuoteLot {
   allocationId: string;
   vendorId: string;
   variantId: string;
   qty: number;
   unitPricePaise: number | null;
+  vendorDiscountPaise: number;
+  farmxDiscountPaise: number;
   gstRate: string | null;
 }
 export type QuoteResult = { allocationId: string } & (
@@ -104,8 +119,41 @@ const moneyOf = (
   amountPaise: Number(a.amountPaise),
 });
 
+/**
+ * D-84: how the GST part of a payable is paid. WAITING = held until the vendor's invoice matches the
+ * daily bill; WITH_VALUE = priced before daily bills existed.
+ */
+export const gstStatusOf = (
+  p: Pick<PayableRow, 'status' | 'gstPaise' | 'billId' | 'gstRunId' | 'gstReleasedAt'>,
+): 'NONE' | 'WITH_VALUE' | 'WAITING' | 'RELEASED' | 'IN_PAYOUT' =>
+  p.gstPaise === 0n || p.status === 'CLOSED'
+    ? 'NONE'
+    : p.billId === null
+      ? 'WITH_VALUE'
+      : p.gstRunId !== null
+        ? 'IN_PAYOUT'
+        : p.gstReleasedAt !== null
+          ? 'RELEASED'
+          : 'WAITING';
+
+/** A loss the vendor does not bear: what the units cost FarmX; the vendor's money does not change. */
+const costOf = (back: Amounts): Amounts => ({
+  ...back,
+  grossPaise: -back.grossPaise,
+  commissionPaise: -back.commissionPaise,
+  gstPaise: -back.gstPaise,
+  amountPaise: 0n,
+});
+
 type Outcome =
-  | { kind: 'ACCRUED' | 'CLOSED'; amounts: Amounts; term: TermRow | null; basis: string | null }
+  | {
+      kind: 'ACCRUED' | 'CLOSED';
+      amounts: Amounts;
+      term: TermRow | null;
+      basis: string | null;
+      /** REVERSAL, KEPT: the units of the sale it is about. */
+      sale?: PayableRow;
+    }
   | { kind: 'WAIT'; reason: string }
   | { kind: 'HOLD'; reason: string };
 
@@ -113,8 +161,11 @@ type Outcome =
  * Payables: one per warehouse title event (TRANSFER pays, LOSS pays FarmX-borne loss, REVERSAL
  * takes back pro rata). PENDING_PRICING → ACCRUED → IN_RUN → SETTLED; ACCRUED ⇄ ON_HOLD.
  * D-84: a run takes a payable only once it is due (`dueAt`). LOSS and titles that pass at delivery or
- * later are due at once; a title that passed earlier is due for its delivered units, and the reversal
- * of a sale that was never due closes with it (both CLOSED), so no other payout pays for it.
+ * later are due at once; a title that passed earlier is due for its delivered units. Units that never
+ * got there: a reversal closes with them (both CLOSED), so no other payout pays for it; when FarmX or
+ * the carrier lost them (KEPT) they are due from that decision, and the KEPT row itself moves no
+ * money: it only tells the books what the loss cost.
+ * Pricing also puts the units on the vendor's daily bill; their GST waits for the vendor's invoice.
  * The event only inserts the row; pricing reads the title facts over HTTP outside any transaction
  * (job per event + the 15-min sweep), then writes under a row lock and a status guard.
  */
@@ -123,9 +174,11 @@ export class SettlementPayables {
     private readonly deps: Pick<
       Cradle,
       | 'settlementRepository'
+      | 'settlementBills'
       | 'runInTransaction'
       | 'auditService'
       | 'warehouseClient'
+      | 'accountingClient'
       | 'jobsRuntime'
       | 'logger'
     >,
@@ -181,12 +234,18 @@ export class SettlementPayables {
       },
       q,
     );
-    return pageOf(rows, q.limit);
+    const gst = new Map(rows.map((r) => [r.id, gstStatusOf(r)]));
+    const p = pageOf(rows, q.limit);
+    return { ...p, items: p.items.map((r) => ({ ...r, gstStatus: gst.get(r.id) ?? 'NONE' })) };
   }
 
   async get(id: string) {
     const p = found(await this.repo.payable(id), 'Payable');
-    return { ...plain(p), history: await this.deps.auditService.history(id) };
+    return {
+      ...plain(p),
+      gstStatus: gstStatusOf(p),
+      history: await this.deps.auditService.history(id),
+    };
   }
 
   async priceByTitle(titleEventId: string): Promise<void> {
@@ -218,6 +277,8 @@ export class SettlementPayables {
           qty: l.qty,
           unitPricePaise: big(l.unitPricePaise?.toString()),
           skuGstBps: gstBpsOf(l.gstRate),
+          vendorDiscountPaise: BigInt(l.vendorDiscountPaise),
+          farmxDiscountPaise: BigInt(l.farmxDiscountPaise),
         },
         term,
       );
@@ -290,23 +351,43 @@ export class SettlementPayables {
         (reached?.qty ?? 0) - parts.reduce((n, p) => n + (p.dueAt === null ? 0 : p.qty), 0);
       if (reached === null || units <= 0) return false;
       const dueAt = new Date(reached.at);
-      let after: PayableUpdate = { dueAt };
-      if (units < open.qty) {
-        const { part, rest } = split(open, units);
-        await this.repo.insertRest(tx, open, { qty: open.qty - units, ...rest });
-        after = { dueAt, qty: units, ...part };
-      }
-      await this.repo.updatePayable(tx, open.id, after);
-      await this.deps.auditService.record(tx, SYSTEM_ACTOR, {
-        action: 'payable.due',
-        targetType: 'payable',
-        targetId: open.id,
-        before: { qty: open.qty, amountPaise: open.amountPaise },
-        after,
-      });
+      await this.makeDue(tx, open, units, dueAt);
       return true;
     });
     if (!changed) await this.repo.touchUndue(titleEventId);
+  }
+
+  /** Cuts `units` out of an undue payable; the others stay undue as a part of their own. */
+  private async cut(tx: Tx, open: PayableRow, units: number): Promise<PayableUpdate> {
+    if (units >= open.qty) return {};
+    const { part, rest } = split(open, units);
+    const tds =
+      open.tdsPaise === null ? null : divRound(open.tdsPaise * BigInt(units), BigInt(open.qty));
+    await this.repo.insertRest(tx, open, {
+      qty: open.qty - units,
+      ...rest,
+      tdsPaise: tds === null ? null : (open.tdsPaise ?? 0n) - tds,
+    });
+    return { qty: units, ...part, tdsPaise: tds };
+  }
+
+  private async makeDue(
+    tx: Tx,
+    open: PayableRow,
+    units: number,
+    dueAt: Date,
+    reason?: string,
+  ): Promise<void> {
+    const after = { dueAt, ...(await this.cut(tx, open, units)) };
+    await this.repo.updatePayable(tx, open.id, after);
+    await this.deps.auditService.record(tx, SYSTEM_ACTOR, {
+      action: 'payable.due',
+      targetType: 'payable',
+      targetId: open.id,
+      before: { qty: open.qty, amountPaise: open.amountPaise },
+      after,
+      reason,
+    });
   }
 
   /** Safety net of the delivery event: undue payables nobody looked at for 6 hours, oldest first. */
@@ -353,6 +434,10 @@ export class SettlementPayables {
           ruleId: t.ruleId,
           titleTrigger: t.titleTrigger,
           sourceType: t.sourceType,
+          vendorDiscountPaise: t.vendorDiscountPaise ?? '0',
+          farmxDiscountPaise: t.farmxDiscountPaise ?? '0',
+          hsnCode: t.hsnCode ?? null,
+          warehouseGstin: t.warehouseGstin ?? null,
         },
       };
       columns = {
@@ -366,21 +451,27 @@ export class SettlementPayables {
         qty: t.qty,
         occurredAt: new Date(t.occurredAt),
         sourceId: t.sourceId,
+        borneBy: t.borneBy ?? null,
       };
     }
     const row = { ...p, ...(columns as Partial<PayableRow>) };
-    const sale = row.kind === 'REVERSAL' ? row.reversesTitleId : null;
-    // A return of delivered goods can arrive before their delivery was noticed here.
+    const sale = ofSale(row.kind) ? row.reversesTitleId : null;
+    // Returned or lost units can arrive before the delivery of the others was noticed here.
     if (sale !== null) await this.dueByTitle(sale);
     const facts = snap;
+    const tds = await this.deps.accountingClient.tds(istDay());
     await this.deps.runInTransaction(async (tx) => {
-      // The sale is locked first: its due date and its reversal are never decided at the same time.
+      // The sale is locked first: its due date and what came back of it are never decided at once.
       if (sale !== null) await this.repo.lockTitle(tx, sale);
       if (!(await this.repo.lock(tx, 'payable', id))) return;
       const cur = await this.repo.payable(id, tx);
       if (cur?.status !== 'PENDING_PRICING') return;
       const outcome = await this.outcome(row, facts, null, tx);
-      await this.repo.updatePayable(tx, id, { ...columns, ...this.apply(row, outcome, facts) });
+      await this.repo.updatePayable(tx, id, {
+        ...columns,
+        ...this.apply(row, outcome, facts),
+        ...(await this.book(tx, row, outcome, facts, tds)),
+      });
       if (outcome.kind === 'HOLD')
         await this.deps.auditService.record(tx, SYSTEM_ACTOR, {
           action: 'payable.hold',
@@ -388,27 +479,46 @@ export class SettlementPayables {
           targetId: id,
           reason: outcome.reason,
         });
-      if (outcome.kind === 'CLOSED' && sale !== null) await this.closeSale(tx, sale, id);
+      await this.settleSale(tx, row, outcome);
     });
     if (waitsForDelivery({ ...row, titleTrigger: snap.facts.titleTrigger }))
       await this.dueByTitle(p.titleEventId);
   }
 
-  /** The goods came back before anything was due: the sale and its reversal close, neither is ever paid. */
-  private async closeSale(tx: Tx, saleTitleId: string, reversalId: string): Promise<void> {
-    const sale = await this.repo.payableByTitle(saleTitleId, tx);
-    if (sale === null) return;
-    await this.repo.updatePayable(tx, sale.id, {
+  /**
+   * What a reversal or a loss does to units of its sale that were never due. Reversed: as many units of
+   * the sale close with it, neither is ever paid. Kept by the vendor (FarmX or the carrier lost them, or
+   * the buyer has them after all): they are due from that decision. A reversal of more units than are
+   * left undue is a deduction, so the units it takes back must be due as well.
+   */
+  private async settleSale(tx: Tx, p: PayableRow, o: Outcome): Promise<void> {
+    if (o.kind === 'WAIT' || o.kind === 'HOLD') return;
+    const open = o.sale;
+    if (open?.dueAt !== null || open.status === 'CLOSED') return;
+    if (p.kind === 'KEPT' || o.kind === 'ACCRUED') {
+      const reason = p.borneBy === 'BUYER' ? 'Delivered after all' : 'Loss not borne by the vendor';
+      await this.makeDue(
+        tx,
+        open,
+        p.qty,
+        p.occurredAt ?? new Date(),
+        p.kind === 'KEPT' ? reason : undefined,
+      );
+      return;
+    }
+    await this.repo.updatePayable(tx, open.id, {
+      ...(await this.cut(tx, open, p.qty)),
       status: 'CLOSED',
       prevStatus: null,
       holdReason: null,
+      gstReleasedAt: null,
     });
-    for (const targetId of [sale.id, reversalId])
+    for (const targetId of [open.id, p.id])
       await this.deps.auditService.record(tx, SYSTEM_ACTOR, {
         action: 'payable.close',
         targetType: 'payable',
         targetId,
-        after: { status: 'CLOSED', saleId: sale.id, reversalId },
+        after: { status: 'CLOSED', qty: p.qty, saleId: open.id, reversalId: p.id },
         reason: 'Goods came back before delivery',
       });
   }
@@ -445,10 +555,16 @@ export class SettlementPayables {
     id: string,
     input: { expectedVersion: number; reason: string; unitPricePaise?: number },
   ) {
+    const tds =
+      input.unitPricePaise === undefined ? null : await this.deps.accountingClient.tds(istDay());
     const released = await this.deps.runInTransaction(async (tx) => {
+      // Same lock order as pricing: the sale first, then what came back of it.
+      const saleTitleId = (await this.repo.payable(id, tx))?.reversesTitleId ?? null;
+      if (saleTitleId !== null) await this.repo.lockTitle(tx, saleTitleId);
       const p = inStatus(atVersion(await this.lockRow(tx, id), input.expectedVersion, 'Payable'), [
         'ON_HOLD',
       ]);
+      let priced: Outcome | null = null;
       let change: PayableUpdate = {
         status: p.prevStatus ?? 'ACCRUED',
         prevStatus: null,
@@ -463,8 +579,10 @@ export class SettlementPayables {
             throw new ValidationError([
               { path: 'unitPricePaise', message: `Cannot price this payable: ${outcome.reason}` },
             ]);
+          priced = outcome;
           change = {
             ...this.apply(p, outcome, { ...snap, manualUnitPaise: manual.toString() }),
+            ...(await this.book(tx, p, outcome, snap, tds)),
             prevStatus: null,
             holdReason: null,
           };
@@ -480,8 +598,7 @@ export class SettlementPayables {
           { path: 'unitPricePaise', message: 'Only a payable that was never priced takes a price' },
         ]);
       const row = await this.repo.updatePayable(tx, id, change);
-      if (row.status === 'CLOSED' && p.reversesTitleId !== null)
-        await this.closeSale(tx, p.reversesTitleId, id);
+      if (priced !== null) await this.settleSale(tx, p, priced);
       await this.deps.auditService.record(tx, actorOf(c), {
         action: 'payable.release',
         targetType: 'payable',
@@ -511,21 +628,34 @@ export class SettlementPayables {
     manualUnit: bigint | null,
     tx?: Tx,
   ): Promise<Outcome> {
-    if (p.kind === 'REVERSAL' && p.reversesTitleId !== null) {
-      const orig = await this.repo.payableByTitle(p.reversesTitleId, tx);
-      const early = EARLY.has(snap.facts.titleTrigger ?? '');
-      if (orig?.status === 'PENDING_PRICING' || (orig === null && early))
+    const kept = p.kind === 'KEPT';
+    if (ofSale(p.kind) && p.reversesTitleId !== null) {
+      const parts = await this.repo.payableParts(p.reversesTitleId, tx);
+      const first = parts[0];
+      if (
+        first?.status === 'PENDING_PRICING' ||
+        (first === undefined && EARLY.has(snap.facts.titleTrigger ?? ''))
+      )
         return { kind: 'WAIT', reason: 'ORIGINAL_PENDING' };
-      const neverDue = orig !== null && orig.dueAt === null;
-      if (neverDue && snap.facts.sourceType === 'RETURN')
+      // Units the buyer had come off the due part, units that never got there off the undue one.
+      const undue = parts.find((x) => x.dueAt === null && x.status !== 'CLOSED');
+      const due = parts.find((x) => x.dueAt !== null);
+      const delivered = snap.facts.sourceType === 'RETURN';
+      if (delivered && due === undefined && first !== undefined)
         return { kind: 'WAIT', reason: 'ORIGINAL_NOT_DUE' };
-      if (orig !== null && (neverDue || orig.accruedAt !== null)) {
-        const term = orig.termId === null ? null : await this.repo.term(orig.termId, tx);
+      const sale = delivered ? due : (undue ?? due ?? first);
+      // Held without a price: the books need the cost of what was lost, a deduction needs its amount.
+      if (sale?.accruedAt === null && (kept || p.qty > sale.qty))
+        return { kind: 'WAIT', reason: 'ORIGINAL_PENDING' };
+      if (sale !== undefined && (sale.accruedAt !== null || sale.dueAt === null)) {
+        const back = reverse(sale, p.qty);
+        const closed = kept || (sale.dueAt === null && p.qty <= sale.qty);
         return {
-          kind: neverDue ? 'CLOSED' : 'ACCRUED',
-          amounts: reverse(orig, p.qty),
-          term,
-          basis: orig.basis,
+          kind: closed ? 'CLOSED' : 'ACCRUED',
+          amounts: { ...(kept ? costOf(back) : back), gstBps: snapshotOf(sale)?.gstBps ?? 0 },
+          term: sale.termId === null ? null : await this.repo.term(sale.termId, tx),
+          basis: sale.basis,
+          sale,
         };
       }
     }
@@ -545,7 +675,13 @@ export class SettlementPayables {
     const unit =
       manualUnit ?? big(p.kind === 'LOSS' ? snap.facts.listPricePaise : snap.facts.unitPricePaise);
     const priced = price(
-      { qty: p.qty, unitPricePaise: unit, skuGstBps: gstBpsOf(snap.facts.gstRate) },
+      {
+        qty: p.qty,
+        unitPricePaise: unit,
+        skuGstBps: gstBpsOf(snap.facts.gstRate),
+        vendorDiscountPaise: big(snap.facts.vendorDiscountPaise) ?? 0n,
+        farmxDiscountPaise: big(snap.facts.farmxDiscountPaise) ?? 0n,
+      },
       term,
     );
     if (!priced.ok)
@@ -563,7 +699,53 @@ export class SettlementPayables {
             amountPaise: -priced.amountPaise,
           }
         : priced;
-    return { kind: 'ACCRUED', amounts, term, basis: term?.basis ?? null };
+    return {
+      kind: kept ? 'CLOSED' : 'ACCRUED',
+      amounts: kept ? { ...amounts, amountPaise: 0n } : amounts,
+      term,
+      basis: term?.basis ?? null,
+    };
+  }
+
+  /**
+   * D-84: priced units go on the vendor's bill of the day. The GST of a sale waits for the vendor's
+   * invoice; the GST of a return is taken back as soon as that of its sale may be paid. TDS is set
+   * here only when the CA's rule takes it as the goods leave.
+   */
+  private async book(
+    tx: Tx,
+    p: PayableRow,
+    o: Outcome,
+    snap: Snapshot,
+    rule: TdsRule | null,
+  ): Promise<PayableUpdate> {
+    if (o.kind === 'WAIT' || o.kind === 'HOLD' || p.kind === 'KEPT') return {};
+    const isReturn = p.kind === 'REVERSAL';
+    const value = o.amounts.grossPaise - o.amounts.commissionPaise;
+    const billId = await this.deps.settlementBills.put(tx, {
+      vendorId: p.vendorId,
+      buyerGstin: snap.facts.warehouseGstin ?? null,
+      isReturn,
+      saleBillId: o.sale?.billId ?? null,
+      units: isReturn ? -p.qty : p.qty,
+      valuePaise: value,
+      gstPaise: o.amounts.gstPaise,
+    });
+    const paidWithSale =
+      isReturn && (o.sale === undefined || o.sale.billId === null || o.sale.gstReleasedAt !== null);
+    let tdsPaise: bigint | null = null;
+    if (isReturn) {
+      if (o.sale !== undefined && o.sale.tdsPaise !== null)
+        tdsPaise = -divRound(o.sale.tdsPaise * BigInt(p.qty), BigInt(Math.max(o.sale.qty, 1)));
+    } else if (rule?.atDispatch === true) {
+      const from = istAt(fyStart(istDay()), '00:00');
+      tdsPaise = tdsOn(await this.repo.accruedValue(tx, p.vendorId, from), value, rule);
+    }
+    return {
+      billId,
+      tdsPaise,
+      gstReleasedAt: paidWithSale && o.kind === 'ACCRUED' ? new Date() : null,
+    };
   }
 
   private apply(p: PayableRow, o: Outcome, snap: Snapshot): PayableUpdate {

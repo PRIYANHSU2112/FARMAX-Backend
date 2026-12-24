@@ -208,11 +208,12 @@ const valued = (rows: readonly WriteOffGroup[], costs: ReadonlyMap<string, strin
     return {
       ...r,
       paise: cost === undefined ? 0 : paise(cost) * r.units,
-      unvalued: cost === undefined ? r.units : 0,
+      // Units whose loss is booked cost nothing more when they are destroyed.
+      unvalued: cost === undefined && r.ownerType !== 'LOSS_BOOKED' ? r.units : 0,
     };
   });
 
-/** D-77: FarmX-borne SOR / JIT loss per node (vendor LOSS payables). null = vendor-service down. */
+/** D-77: FarmX-borne SOR / JIT loss per node (vendor LOSS payables, D-84: and units it kept). null = vendor-service down. */
 export interface LossTotals {
   cur: readonly NodeLoss[] | null;
   prev: readonly NodeLoss[] | null;

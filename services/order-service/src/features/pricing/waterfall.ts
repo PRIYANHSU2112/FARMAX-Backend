@@ -144,6 +144,7 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
   // D-80: place of supply = delivery address state (the farm state when unknown), GST-coded.
   const supply = toGstStateCode(buyer.deliveryStateCode ?? buyer.stateCode);
   const interState = supply !== null && supply !== (delivery?.stateCode ?? config.sellerStateCode);
+  const payer = new Map(input.promotions.map((p) => [p.id, p.fundedByVendorId]));
   const lines: PricedLine[] = linesA.map((l, i) => {
     const lineOfferDiscount = l.bundleDiscount + l.offerDiscount;
     const couponDiscount = couponShares[i] ?? 0;
@@ -161,7 +162,7 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
       ...(stack.bonus !== null && autoBonusDiscount > 0
         ? [{ promotionId: stack.bonus.promo.id, amount: autoBonusDiscount }]
         : []),
-    ];
+    ].map((a) => ({ ...a, vendorId: payer.get(a.promotionId) ?? null }));
     return {
       variantId: l.line.variantId,
       sku: l.line.sku,

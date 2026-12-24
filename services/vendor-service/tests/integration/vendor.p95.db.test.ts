@@ -25,9 +25,11 @@ const upstreams = {
   call: (_service: string, _method: string, path: string) =>
     Promise.resolve(
       path.endsWith('/position') ? { position: [], openCount: 0, capped: false }
-        : path.includes('/ads/') && path.endsWith('/summary') ? { walletBalance: '0.00', liveBookings: 0, nextPremium: [] }
-          : path.endsWith('/summary') ? { openLeads: 0, leads: [] }
-            : [],
+        : path.includes('/sor-lots') ? { storageRatePaise: 0, graceDays: 0, lots: [] }
+          : path.includes('/search-docs') ? { docs: [], nextAfter: null }
+            : path.includes('/ads/') && path.endsWith('/summary') ? { walletBalance: '0.00', liveBookings: 0, nextPremium: [] }
+              : path.endsWith('/summary') ? { openLeads: 0, leads: [] }
+                : [],
     ),
   page: () => Promise.resolve({ items: [], nextCursor: null }),
 };

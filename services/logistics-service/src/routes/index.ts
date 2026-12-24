@@ -2,6 +2,7 @@ import type { DocsOptions, ServiceModule } from '@farmx/common/server';
 
 import type { LogisticsConfig } from '../config/index.js';
 import { DRIVER_TAG, tagOf } from '../docs/shared.js';
+import { accountingInternalModule } from '../features/accounting/index.js';
 import { AUDIT_AREA, auditModule } from '../features/audit/index.js';
 import { CHECKLISTS_AREA, checklistsModule } from '../features/checklists/index.js';
 import { BANK_AREA, bankAdminModule, driverBankModule } from '../features/bank/index.js';
@@ -66,6 +67,7 @@ import {
  *   /v1/driver-app/*         → /driver-app/*         driver app (own data only)
  *   /v1/logistics/*          → /logistics/*          warehouse panel (scoped to the caller's warehouses)
  *   /v1/admin/logistics/*    → /admin/logistics/*    admin panel (GLOBAL grants), same handlers
+ * `/internal/logistics/*` is for other services only (service token, never in the gateway).
  */
 export const features: readonly ServiceModule[] = [
   auditModule,
@@ -103,6 +105,7 @@ export const features: readonly ServiceModule[] = [
   metricsModule,
   deliveryRatesModule,
   deliveryCostsModule,
+  accountingInternalModule,
 ];
 
 const DRIVER_AREAS: [string, string][] = [

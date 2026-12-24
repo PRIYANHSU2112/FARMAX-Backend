@@ -36,35 +36,41 @@ model WmsOwnershipRule {
 /// or transit loss (the vendor is still paid, list price snapshot). One row per
 /// (sourceType, sourceId, eventKey) — retries and replays insert nothing.
 model WmsTitleEvent {
-  id             String       @id @default(uuid(7)) @db.Uuid
-  /// TRANSFER · REVERSAL · LOSS
-  kind           String       @db.VarChar(8)
-  /// ALLOCATION · RETURN · WRITE_OFF · TRANSFER_CLAIM
-  sourceType     String       @db.VarChar(16)
-  sourceId       String       @db.Uuid
-  eventKey       String       @db.VarChar(40)
-  vendorId       String       @db.Uuid
-  ownerType      WmsOwnerType
-  warehouseId    String       @db.Uuid
-  variantId      String       @db.Uuid
-  batchId        String       @db.Uuid
-  qty            Int
-  shipmentId     String?      @db.Uuid
-  orderId        String?      @db.Uuid
-  orderLineNo    Int?
+  id                  String       @id @default(uuid(7)) @db.Uuid
+  /// TRANSFER · REVERSAL · LOSS · KEPT (D-84: sold units that came to harm; the vendor keeps the sale)
+  kind                String       @db.VarChar(8)
+  /// ALLOCATION · RETURN · RTO · LOSS_CASE · WRITE_OFF · TRANSFER_CLAIM
+  sourceType          String       @db.VarChar(16)
+  sourceId            String       @db.Uuid
+  eventKey            String       @db.VarChar(40)
+  vendorId            String       @db.Uuid
+  ownerType           WmsOwnerType
+  warehouseId         String       @db.Uuid
+  variantId           String       @db.Uuid
+  batchId             String       @db.Uuid
+  qty                 Int
+  shipmentId          String?      @db.Uuid
+  orderId             String?      @db.Uuid
+  orderLineNo         Int?
   /// Realised unit price of the shipment line (TRANSFER / REVERSAL).
-  unitPricePaise BigInt?
+  unitPricePaise      BigInt?
   /// LOSS: selling price, else MRP, at the loss.
-  listPricePaise BigInt?
-  ruleId         String?      @db.Uuid
-  titleTrigger   String?      @db.VarChar(12)
-  /// REVERSAL: the TRANSFER it reverses.
-  reversesId     String?      @db.Uuid
-  refNo          String?      @db.VarChar(20)
-  occurredAt     DateTime     @default(now())
-  reviewedBy     String?      @db.Uuid
-  reviewedAt     DateTime?
-  reviewRemarks  String?      @db.VarChar(500)
+  listPricePaise      BigInt?
+  /// D-84, for the whole `qty`: offers this vendor pays for (lower its price) …
+  vendorDiscountPaise BigInt       @default(0)
+  /// … and the membership saving FarmX pays for (never lowers the vendor's price).
+  farmxDiscountPaise  BigInt       @default(0)
+  ruleId              String?      @db.Uuid
+  titleTrigger        String?      @db.VarChar(12)
+  /// REVERSAL / KEPT: the TRANSFER its units belong to.
+  reversesId          String?      @db.Uuid
+  /// D-84: who bears it: VENDOR · FARMX · LOGISTICS (null = nobody: goods back in vendor stock).
+  borneBy             String?      @db.VarChar(10)
+  refNo               String?      @db.VarChar(20)
+  occurredAt          DateTime     @default(now())
+  reviewedBy          String?      @db.Uuid
+  reviewedAt          DateTime?
+  reviewRemarks       String?      @db.VarChar(500)
 
   @@unique([sourceType, sourceId, eventKey])
   @@index([vendorId, occurredAt(sort: Desc), id])

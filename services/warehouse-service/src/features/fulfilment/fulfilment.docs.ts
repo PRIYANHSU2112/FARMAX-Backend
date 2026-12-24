@@ -296,7 +296,7 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
       paginated: true,
       data: list,
       meta: PAGE_META,
-      description: `D-78: filter packerId; rows add packer, priorityBand, packReadiness. D-74 rows add routeName, skuCount, totalKg and eta; D-75 adds coldRequired, zoneCodes (zones still to visit), assigneeName and packs. Stage tabs all · allocated · picking · picked (= waiting to pack) · packing · qc · ready; filters: search, release date, warehouse, customer, priority, operator, staging bay, type (cold | normal). SLA order. ${PAGED}`,
+      description: `D-84: blockReason says why a READY_TO_DISPATCH shipment cannot leave yet (null = nothing known), invoiceNo is its current invoice. D-78: filter packerId; rows add packer, priorityBand, packReadiness. D-74 rows add routeName, skuCount, totalKg and eta; D-75 adds coldRequired, zoneCodes (zones still to visit), assigneeName and packs. Stage tabs all · allocated · picking · picked (= waiting to pack) · packing · qc · ready; filters: search, release date, warehouse, customer, priority, operator, staging bay, type (cold | normal). SLA order. ${PAGED}`,
     }),
     ordersCsv: L('D-74 01.10 Export orders CSV (processing filters)', 'fulfilment.view', {
       description:
@@ -336,7 +336,7 @@ export const fulfilmentDocs = (aud: 'panel' | 'admin') => {
       data: any,
       errors: [404, 409, 422],
       description:
-        'REALLOCATE {warehouseId} (saga) · RETRY_ALLOCATION (FEFO again) · RESTOCK / WRITE_OFF {positionId, qty, from?} (lifecycle move) · SPLIT / BACKORDER / PARTIAL_SHIP (planning, Phase 5) · CANCEL_LINES (use the order cancellation) · NO_ACTION · REATTEMPT {slotStart, slotEnd} · RETURN {buyerFault?} (failed delivery; `buyerFault: true` = the buyer caused it, checked by the warehouse → the failed-delivery charge is taken from the refund).',
+        'REALLOCATE {warehouseId} (saga) · RETRY_ALLOCATION (FEFO again) · RESTOCK / WRITE_OFF {positionId, qty, from?} (lifecycle move, from QUARANTINED / DAMAGED by default; returned units are decided on their return, 409 USE_RETURN) · SPLIT / BACKORDER / PARTIAL_SHIP (planning, Phase 5) · CANCEL_LINES (use the order cancellation) · NO_ACTION · REATTEMPT {slotStart, slotEnd} · RETURN {buyerFault?, lots?: [{allocationId, qty}]} (failed delivery; `buyerFault: true` = the buyer caused it, checked by the warehouse → the failed-delivery charge is taken from the refund; `lots` = units counted back per lot, missing ones open a loss case).',
     }),
     exBulk: E('Mass re-route / hold / close / assign', 'fulfilment.manage', {
       data: any,

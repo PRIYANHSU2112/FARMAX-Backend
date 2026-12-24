@@ -74,6 +74,10 @@ export const holdDisposition = {
     unitCostPaise: PAISE.when('type', { is: 'DISPOSAL', otherwise: Joi.forbidden() }).description(
       'Only when the SKU has no purchase price here (flagged as manual)',
     ),
+    borneBy: Joi.string()
+      .valid('VENDOR', 'FARMX', 'LOGISTICS')
+      .when('type', { is: 'DISPOSAL', otherwise: Joi.forbidden() })
+      .description('D-84: who pays for a returned unit; needed when the return left it open'),
     evidenceKeys: EVIDENCE,
   }),
 };

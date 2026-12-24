@@ -120,7 +120,9 @@ const vendorReturn = Joi.object({
   valuePaise: Joi.number().integer(),
   ewayRequired: Joi.boolean(),
   ewayNo: Joi.string().allow(null),
-  debitNoteId: Joi.string().allow(null),
+  debitNoteId: Joi.string().allow(null).description('FarmX-owned lines only (D-84)'),
+  challanNo: Joi.string().allow(null).example('RDC-2627-0001').description('Delivery challan of the vendor-owned lines, issued at approval (D-84)'),
+  challanAt: Joi.string().allow(null),
   vendorRef: Joi.string().allow(null),
   lines: Joi.array().items(any),
   version: Joi.number().integer(),
@@ -233,14 +235,14 @@ export const quarantineDocs = (aud: 'panel' | 'admin') => {
     writeOffCertificate: wo(
       'Destruction certificate → post the write-off',
       'quality.hold_create',
-      `APPROVED → POSTED: stock → WRITTEN_OFF, the hold closes, vendor-borne lines raise warehouse.vendor_charge_raised.v1 (one per vendor). ${VERSIONED}`,
+      `APPROVED → POSTED: stock → WRITTEN_OFF, the hold closes, the vendor is paid for its units that FarmX lost (LOSS title event). Vendor-borne lines have no money side: those goods are simply never paid for (D-84). ${VERSIONED}`,
     ),
     vendorReturns: d('W14.10 Returns to vendor', 'quality.view', { paginated: true, data: Joi.array().items(vendorReturn) }),
     vendorReturn: d('W14.10 Return-to-vendor detail', 'quality.view', { data: vendorReturn, errors: [404] }),
     vendorReturnApprove: rtv(
       'Approve a return to vendor',
       'receiving.debit_note_approve (GLOBAL)',
-      `DRAFT → APPROVED and a debit-note draft at cost (DN-). The maker may approve unless the DEBIT_NOTE approval tier (units / ₹ value) is 2 or higher (then 403 SOD_VIOLATION; Super Admin exempt). ${VERSIONED}`,
+      `DRAFT → APPROVED with the papers: a delivery challan (RDC-, per financial year) for goods the vendor owns, a debit-note draft at cost (DN-) for FarmX-owned ones. The maker may approve unless the DEBIT_NOTE approval tier (units / ₹ value) is 2 or higher (then 403 SOD_VIOLATION; Super Admin exempt). ${VERSIONED}`,
     ),
     vendorReturnDispatch: rtv(
       'Dispatch a return to vendor',
@@ -253,6 +255,6 @@ export const quarantineDocs = (aud: 'panel' | 'admin') => {
       'receiving.debit_note_manage',
       `DRAFT / APPROVED → CANCELLED (cancel its debit note first, 409 DEBIT_NOTE_OPEN). ${VERSIONED}`,
     ),
-    vendorReturnPdf: d('Return-to-vendor PDF', 'quality.view', { errors: [404], description: 'application/pdf.' }),
+    vendorReturnPdf: d('Return-to-vendor PDF', 'quality.view', { errors: [404], description: 'application/pdf. The delivery challan once it has a number.' }),
   };
 };

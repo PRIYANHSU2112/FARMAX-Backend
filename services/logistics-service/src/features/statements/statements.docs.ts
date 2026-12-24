@@ -57,10 +57,56 @@ const detail = {
   tdsBasePaise: 149_710,
   tds: { section: '194C', basis: 'ANNUAL', ratePct: 1, tdsPaise: 1_500, panVerified: true },
   carryForwardPaise: 0,
+  payments: [
+    {
+      paymentId: IDS.checklist,
+      attempt: 1,
+      amountPaise: 148_210,
+      utr: 'SBIN326120312345',
+      method: 'BANK_TRANSFER',
+      paidAt: '2026-12-04T00:00:00.000Z',
+      paidBy: IDS.staff,
+      note: null,
+      returnStatus: null,
+      returnedOn: null,
+      returnReference: null,
+      returnReason: null,
+      reportedBy: null,
+      reportedAt: null,
+      decidedBy: null,
+      decidedAt: null,
+      decisionNote: null,
+    },
+  ],
+};
+/** One reported payment (the statement's payment row with its statement and driver). */
+const returned = {
+  paymentId: IDS.checklist,
+  attempt: 1,
+  amountPaise: 148_210,
+  utr: 'SBIN326120312345',
+  method: 'BANK_TRANSFER',
+  paidAt: '2026-12-04T00:00:00.000Z',
+  paidBy: IDS.staff,
+  note: null,
+  returnedOn: '2026-12-05',
+  returnReference: 'SBINR52026120500012345',
+  returnReason: 'Account closed; NEFT returned by the bank',
+  reportedBy: IDS.staff,
+  reportedAt: '2026-12-05T05:10:00.000Z',
+  decidedBy: null,
+  decidedAt: null,
+  decisionNote: null,
+  status: 'REQUESTED',
+  statementId: IDS.document,
+  statementNo: 'ES-261203-3C4D9C01',
+  date: '2026-12-03',
+  driverId: IDS.driver,
+  warehouseId: IDS.warehouse,
 };
 
 const STATUSES =
-  'DRAFT ("Calculating", rebuilt with late data) → AWAITING_APPROVAL (settled ≥ 6 h after the day\'s last shift, every stop resolved, asset returns confirmed or 24 h passed) ⇄ ON_HOLD (finance, or `NO_RATE_CARD` by the system) → APPROVED → PAYOUT_PROCESSING → PAID / PAYOUT_FAILED (retry); REJECTED.';
+  'DRAFT ("Calculating", rebuilt with late data) → AWAITING_APPROVAL (settled ≥ 6 h after the day\'s last shift, every stop resolved, asset returns confirmed or 24 h passed) ⇄ ON_HOLD (finance, or `NO_RATE_CARD` by the system) → APPROVED → PAYOUT_PROCESSING → PAID / PAYOUT_FAILED (retry); PAID → APPROVED when the bank sent the payment back; REJECTED.';
 
 export const walletDocs: Record<'wallet' | 'chart' | 'transactions' | 'statement', RouteDocs> = {
   wallet: {
@@ -138,7 +184,27 @@ const RELEASE_AUTH = (aud: Audience) =>
 
 export const statementsDocs = (
   aud: Audience,
-): Record<'list' | 'detail' | 'payee' | 'markPaid', RouteDocs> => ({
+): Record<'list' | 'detail' | 'payee' | 'markPaid' | 'paymentReturned', RouteDocs> => ({
+  paymentReturned: {
+    tag: tagOf(aud, STATEMENTS_AREA),
+    summary: 'Report a returned payment',
+    description:
+      "The bank sent a payment made by hand back (closed account, wrong number): report the last payment of a PAID statement with the date, the bank's reference, a reason and a proof (photo or PDF of the bank message; upload with `purpose=bank_proof`). The statement stays PAID until **another person** confirms it in finance (`/v1/admin/logistics/payment-returns`). 409 `INVALID_STATE` / `RETURN_EXISTS` / `PAID_BY_RAZORPAYX` / `NOTHING_PAID`. Audited.",
+    auth: RELEASE_AUTH(aud),
+    rateLimit: '60 writes per user per minute',
+    requestExample: {
+      returnedOn: '2026-12-05',
+      reference: 'SBINR52026120500012345',
+      reason: 'Account closed; NEFT returned by the bank',
+      proofReceipt: 'eyJrZXkiOiJ...sig',
+    },
+    success: {
+      status: 200,
+      description: 'Reported',
+      example: { success: true, data: { ...returned, proofUrl: 'https://…' } },
+    },
+    errors: [403, 404, 409, 422],
+  },
   payee: {
     tag: tagOf(aud, STATEMENTS_AREA),
     summary: 'Pay to (driver account)',
@@ -175,7 +241,7 @@ export const statementsDocs = (
     tag: tagOf(aud, STATEMENTS_AREA),
     summary: 'Mark paid (manual payout)',
     description:
-      'After paying the driver from FarmX\'s bank (transfer or UPI), record it: APPROVED → PAID with the bank reference (UTR), method and date; the driver gets the "paid" push and sees the reference in the wallet. Four eyes: never by the person who approved or adjusted it (403 `SAME_PERSON`). Only into the driver\'s ACTIVE account (409 `BANK_NOT_VERIFIED` / `BANK_CHANGE_PENDING`); once (409 `INVALID_STATE`). 409 `PAYOUT_MODE_AUTOMATIC` when payouts go through RazorpayX. Audited.',
+      'After paying the driver from FarmX\'s bank (transfer or UPI), record it: APPROVED → PAID with the bank reference (UTR), method and date; the driver gets the "paid" push and sees the reference in the wallet. Four eyes: never by the person who approved or adjusted it (403 `SAME_PERSON`). Only into the driver\'s ACTIVE account (409 `BANK_NOT_VERIFIED` / `BANK_CHANGE_PENDING`); once (409 `INVALID_STATE`). After the bank sent a payment back it is paid again under a new reference (409 `REFERENCE_USED` for the old one). 409 `PAYOUT_MODE_AUTOMATIC` when payouts go through RazorpayX. Audited.',
     auth: RELEASE_AUTH(aud),
     rateLimit: '60 writes per user per minute',
     requestExample: {
@@ -238,13 +304,73 @@ const write = (
 });
 
 export const financeDocs: Record<
-  'approve' | 'hold' | 'release' | 'reject' | 'adjust' | 'retry' | 'tdsExempt' | 'tdsReport',
+  | 'approve'
+  | 'hold'
+  | 'release'
+  | 'reject'
+  | 'adjust'
+  | 'retry'
+  | 'returns'
+  | 'returnDetail'
+  | 'returnApprove'
+  | 'returnReject'
+  | 'tdsExempt'
+  | 'tdsReport',
   RouteDocs
 > = {
+  returns: {
+    tag: TAG,
+    summary: 'Returned driver payments',
+    description:
+      'Payments the bank sent back, newest report first: REQUESTED (waits for a decision) → RETURNED (the statement is paid again) or REJECTED (the driver did get it). `logistics.statements_view` (GLOBAL).',
+    auth: AUTH_GLOBAL,
+    rateLimit: 'none',
+    success: { status: 200, description: 'Page', example: { success: true, data: [returned] } },
+    errors: [403, 422],
+  },
+  returnDetail: {
+    tag: TAG,
+    summary: 'Returned payment with its proof',
+    description:
+      'The report and a 5-minute link to the proof. `logistics.statements_view` (GLOBAL).',
+    auth: AUTH_GLOBAL,
+    rateLimit: 'none',
+    success: {
+      status: 200,
+      description: 'Returned payment',
+      example: { success: true, data: { ...returned, proofUrl: 'https://…' } },
+    },
+    errors: [403, 404],
+  },
+  returnApprove: {
+    ...write(
+      'Confirm a returned payment',
+      "The money is back in FarmX's account: the statement is APPROVED again and is paid under a new bank reference; the driver is told to check the account. Never by the person who reported it (403 `SAME_PERSON`, Super Admin included).",
+      { note: 'Seen on the bank statement of 5 Dec' },
+    ),
+    success: {
+      status: 200,
+      description: 'Confirmed',
+      example: { success: true, data: { ...returned, status: 'RETURNED', proofUrl: null } },
+    },
+  },
+  returnReject: {
+    ...write(
+      'Refuse a returned payment',
+      'The driver did get the money: the statement stays PAID. Never by the person who reported it (403 `SAME_PERSON`).',
+      { reason: 'The credit is on the bank statement of the driver' },
+      [403, 404, 409, 422],
+    ),
+    success: {
+      status: 200,
+      description: 'Refused',
+      example: { success: true, data: { ...returned, status: 'REJECTED', proofUrl: null } },
+    },
+  },
   approve: {
     ...write(
       'Approve statements for payout',
-      "Up to 100 AWAITING_APPROVAL statements in one transaction (409 `INVALID_STATE` lists the others). TDS becomes final here, under each driver's row lock (financial-year totals include statements approved earlier in the same batch). The approver must not have adjusted any of them (403 `SAME_PERSON`). Payouts start right after (RazorpayX, to the verified bank).",
+      "Up to 100 AWAITING_APPROVAL statements in one transaction (409 `INVALID_STATE` lists the others). TDS becomes final here, under each driver's row lock (financial-year totals include statements approved earlier in the same batch). The approver must not have adjusted any of them (403 `SAME_PERSON`, Super Admin included). Payouts start right after (RazorpayX, to the verified bank).",
       { statementIds: [IDS.document] },
       [403, 404, 409, 422],
     ),

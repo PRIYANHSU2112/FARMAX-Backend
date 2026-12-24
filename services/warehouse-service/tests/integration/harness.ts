@@ -201,9 +201,27 @@ export const orderService = {
   refuseOnce: new Set<string>(),
   /** Invoices issued per shipment id (the stub's "order-service"). */
   invoices: new Map<string, { docNo: string; linesHash: string }>(),
+  issued: 0,
+  /** Grand total of every fake invoice; above ₹50,000 the gate wants an e-way bill. */
+  invoicePaise: 4_000_000,
+  /** D-84: what the next invoices carry besides their number. */
+  invoiceExtra: {} as { buyerGstin?: string; irn?: string | null; issuedAt?: string },
+  /** D-84 void-only calls, and a refusal to answer with. */
+  voids: [] as { shipmentId: string; month: string }[],
+  voidAnswer: null as { reason: string; message: string } | 'UNAVAILABLE' | null,
 };
 
 /** inventory reservation stub (D-57b): reallocate answers + held lines per warehouse. */
+/** D-84 accounting-service: the drafts asked for, and why it would refuse one. */
+export const accounting = {
+  drafts: [] as {
+    shipmentId: string;
+    invoiceNo: string;
+    lots: { allocationId: string; atDispatch: boolean }[];
+  }[],
+  refusal: null as string | null,
+};
+
 export const inventoryReservations = {
   reallocate: [] as { reservationId: string; key: string; moves: unknown[] }[],
   answer: { ok: true, replayed: false } as
@@ -310,6 +328,14 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
         Promise.resolve({ status: b.status }),
       ...teamStub,
     } as never),
+    accountingClient: asValue({
+      draft: (body: (typeof accounting.drafts)[number]) => {
+        if (accounting.refusal !== null)
+          return Promise.resolve({ ok: false, message: accounting.refusal });
+        accounting.drafts.push(body);
+        return Promise.resolve({ ok: true });
+      },
+    } as never),
     // Category checks are skipped when the catalog cannot be read (null).
     catalogClient: asValue({ categories: () => Promise.resolve(null) } as never),
     orderClient: asValue({
@@ -340,7 +366,7 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
         const replayed = prev?.linesHash === body.linesHash;
         const docNo = replayed
           ? prev.docNo
-          : 'FX/2627/' + String(orderService.invoices.size + 1).padStart(7, '0');
+          : 'FX/2627/' + String((orderService.issued += 1)).padStart(7, '0');
         orderService.invoices.set(shipmentId, { docNo, linesHash: body.linesHash });
         return Promise.resolve({
           ok: true,
@@ -348,14 +374,39 @@ export const buildTestApp = async (): Promise<FastifyInstance> => {
             docId: shipmentId,
             docNo,
             docType: 'TAX_INVOICE',
-            grandTotalPaise: 6_000_000,
-            grandTotal: '60000.00',
+            grandTotalPaise: orderService.invoicePaise,
+            grandTotal: (orderService.invoicePaise / 100).toFixed(2),
             issuedAt: new Date().toISOString(),
+            ...orderService.invoiceExtra,
             linesHash: body.linesHash,
             replayed,
             voidedDocNo: prev !== undefined && !replayed ? prev.docNo : null,
           },
         });
+      },
+      shipmentIrn: (_orderId: string, shipmentId: string) => {
+        const inv = orderService.invoices.get(shipmentId);
+        const { buyerGstin = null, irn = null } = orderService.invoiceExtra;
+        return Promise.resolve(
+          inv === undefined
+            ? null
+            : { docNo: inv.docNo, buyerGstin, irn, ackNo: null, ackDate: null },
+        );
+      },
+      enterShipmentIrn: (_orderId: string, _shipmentId: string, body: { irn: string }) => {
+        orderService.invoiceExtra.irn = body.irn;
+        return Promise.resolve();
+      },
+      voidShipmentInvoice: (_orderId: string, shipmentId: string, body: { month: string }) => {
+        const a = orderService.voidAnswer;
+        if (a === 'UNAVAILABLE') return Promise.reject(new Error('Invoice service unavailable'));
+        if (a !== null) return Promise.resolve({ ok: false, ...a });
+        const inv = orderService.invoices.get(shipmentId);
+        if (inv === undefined) return Promise.resolve({ ok: true, voidedDocNo: null });
+        orderService.voids.push({ shipmentId, month: body.month });
+        // The next issue is a new number, whatever lines it bills.
+        orderService.invoices.set(shipmentId, { docNo: inv.docNo, linesHash: 'void' });
+        return Promise.resolve({ ok: true, voidedDocNo: inv.docNo });
       },
       shipmentInvoicePdf: (_orderId: string, shipmentId: string) => {
         const inv = orderService.invoices.get(shipmentId);
@@ -491,6 +542,27 @@ export const WEEK = [1, 2, 3, 4, 5, 6, 7].map((isoDay) => ({
   opensAt: isoDay < 7 ? '06:00' : null,
   closesAt: isoDay < 7 ? '22:00' : null,
 }));
+
+/** D-84: every row of a feed accounting-service reads, page by page as the reader does. */
+export const feedRows = async <T = Record<string, unknown>>(
+  app: FastifyInstance,
+  path: string,
+  limit = 500,
+): Promise<T[]> => {
+  const out: T[] = [];
+  for (let after = ''; ;) {
+    const r = await app.inject({
+      method: 'GET',
+      url: `/internal/wms/accounting/${path}?limit=${String(limit)}${after}`,
+      headers: { 'x-internal-token': INTERNAL_TOKEN },
+    });
+    if (r.statusCode !== 200) throw new Error(r.body);
+    const page = data<{ items: T[]; nextCursor: string | null }>(r);
+    out.push(...page.items);
+    if (page.nextCursor === null) return out;
+    after = `&after=${encodeURIComponent(page.nextCursor)}`;
+  }
+};
 
 /** Storage + calendar steps of the activation checklist (one zone, weekly hours). */
 export const prepareSetup = async (app: FastifyInstance, user: string, id: string) => {

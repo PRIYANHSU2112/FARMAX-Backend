@@ -14,6 +14,7 @@ import {
   vendorWrite,
 } from '../../middleware/guards.js';
 import { requireIdempotencyKey, sendIdempotent } from '../../middleware/idempotency.js';
+import { plain } from '../../shared/helpers.js';
 import type { DeductionInput } from './settlement.deductions.js';
 import {
   SETTLEMENT_DOCS as D,
@@ -24,6 +25,7 @@ import type { InvoiceInput } from './settlement.invoices.js';
 import type { QuoteLot } from './settlement.payables.js';
 import type { PayeeInput } from './settlement.payees.js';
 import type { Page } from './settlement.repository.js';
+import type { ReturnInput } from './settlement.returns.js';
 import type { TermInput, TermPatch } from './settlement.terms.js';
 import * as V from './settlement.validation.js';
 
@@ -40,6 +42,13 @@ interface Q<T> {
 
 const money = (permission: string) => [...adminWrite(permission), requireIdempotencyKey];
 const r = (req: FastifyRequest) => req.diScope.cradle;
+
+const sendFile = (reply: FastifyReply, f: { name: string; mime: string; body: Buffer }) =>
+  reply
+    .header('content-type', f.mime)
+    .header('content-disposition', `attachment; filename="${f.name.replaceAll('"', '')}"`)
+    .header('cache-control', 'private, no-store')
+    .send(f.body);
 
 /** Mounted at `/admin/settlements` (gateway `/v1/admin/settlements`): W19.04/.05/.07/.08 + terms, payees, KPIs. */
 export const settlementRoutes: FastifyPluginAsync = async (app) => {
@@ -65,6 +74,35 @@ export const settlementRoutes: FastifyPluginAsync = async (app) => {
     '/history/:id',
     { schema: { ...V.idSchema, ...routeDocs(D.history) }, preHandler: view },
     async (req) => ok(await r(req).auditService.history(req.params.id)),
+  );
+
+  app.get<Q<{ vendorId?: string }>>(
+    '/positions',
+    { schema: { ...V.positionsSchema, ...routeDocs(D.positions) }, preHandler: view },
+    async (req) => paginated(await r(req).settlementBills.positions(req.query)),
+  );
+
+  // ── D-84 daily bills ──
+  app.get<Q<{ vendorId?: string; status?: string; kind?: string; from?: string; to?: string }>>(
+    '/bills',
+    { schema: { ...V.listBillsSchema, ...routeDocs(D.listBills) }, preHandler: view },
+    async (req) => paginated(await r(req).settlementBills.list(req.query)),
+  );
+  app.get<Id>(
+    '/bills/:id',
+    { schema: { ...V.idSchema, ...routeDocs(D.getBill) }, preHandler: view },
+    async (req) => ok(await r(req).settlementBills.get(req.params.id)),
+  );
+  app.post<Id & { Body: Omit<InvoiceInput, 'billIds'> }>(
+    '/bills/:id/invoice',
+    {
+      schema: { ...V.enterInvoiceSchema, ...routeDocs(ID.enter) },
+      preHandler: money('settlements.manage'),
+    },
+    (req, reply) =>
+      sendIdempotent(req, reply, 'bill.invoice', 201, () =>
+        r(req).settlementInvoices.enterForVendor(callerOf(req), req.params.id, req.body),
+      ),
   );
 
   // ── terms ──
@@ -227,6 +265,17 @@ export const settlementRoutes: FastifyPluginAsync = async (app) => {
         r(req).settlementRuns.generate(callerOf(req), req.body),
       ),
   );
+  app.post<{ Body: { ids: string[]; note?: string | null } }>(
+    '/runs/approve',
+    {
+      schema: { ...V.approveRunsSchema, ...routeDocs(D.approveRuns) },
+      preHandler: money('settlements.approve'),
+    },
+    (req, reply) =>
+      sendIdempotent(req, reply, 'run.approve-many', 200, () =>
+        r(req).settlementRuns.approveMany(callerOf(req), req.body),
+      ),
+  );
   app.post<Id & { Body: Decide }>(
     '/runs/:id/submit',
     {
@@ -267,7 +316,7 @@ export const settlementRoutes: FastifyPluginAsync = async (app) => {
     );
   app.post<
     Id & {
-      Body: { expectedVersion: number; utr: string; paidAt: string; proofKey?: string | null };
+      Body: { expectedVersion: number; utr: string; paidAt: string; proofReceipt?: string | null };
     }
   >(
     '/runs/:id/mark-paid',
@@ -290,6 +339,61 @@ export const settlementRoutes: FastifyPluginAsync = async (app) => {
       void reply.header('cache-control', 'no-store');
       return ok(await r(req).settlementPayees.forRun(callerOf(req), req.params.id));
     },
+  );
+  app.get<Id>(
+    '/payments/:id/file',
+    { schema: { ...V.idSchema, ...routeDocs(D.paymentFile) }, preHandler: view },
+    async (req, reply) => sendFile(reply, await r(req).settlementRuns.paymentProof(req.params.id)),
+  );
+
+  // ── D-84 returned payments ──
+  app.post<Id & { Body: ReturnInput }>(
+    '/runs/:id/payment-returned',
+    {
+      schema: { ...V.raiseReturnSchema, ...routeDocs(D.raiseReturn) },
+      preHandler: money('settlements.manage'),
+    },
+    (req, reply) =>
+      sendIdempotent(req, reply, 'payment-return.raise', 201, () =>
+        r(req).settlementReturns.raise(callerOf(req), req.params.id, req.body),
+      ),
+  );
+  app.get<Q<{ status?: string; vendorId?: string; runId?: string }>>(
+    '/payment-returns',
+    { schema: { ...V.listReturnsSchema, ...routeDocs(D.listReturns) }, preHandler: view },
+    async (req) => paginated(await r(req).settlementReturns.list(req.query)),
+  );
+  app.get<Id>(
+    '/payment-returns/:id',
+    { schema: { ...V.idSchema, ...routeDocs(D.getReturn) }, preHandler: view },
+    async (req) => ok(await r(req).settlementReturns.get(req.params.id)),
+  );
+  app.get<Id>(
+    '/payment-returns/:id/file',
+    { schema: { ...V.idSchema, ...routeDocs(D.returnFile) }, preHandler: view },
+    async (req, reply) => sendFile(reply, await r(req).settlementReturns.file(req.params.id)),
+  );
+  app.post<Id & { Body: Decide }>(
+    '/payment-returns/:id/approve',
+    {
+      schema: { ...V.decideSchema, ...routeDocs(D.approveReturn) },
+      preHandler: money('settlements.approve'),
+    },
+    (req, reply) =>
+      sendIdempotent(req, reply, 'payment-return.approve', 200, () =>
+        r(req).settlementReturns.approve(callerOf(req), req.params.id, req.body),
+      ),
+  );
+  app.post<Id & { Body: Decide }>(
+    '/payment-returns/:id/reject',
+    {
+      schema: { ...V.decideWithReasonSchema, ...routeDocs(D.rejectReturn) },
+      preHandler: money('settlements.approve'),
+    },
+    (req, reply) =>
+      sendIdempotent(req, reply, 'payment-return.reject', 200, () =>
+        r(req).settlementReturns.reject(callerOf(req), req.params.id, req.body),
+      ),
   );
 
   // ── reversals ──
@@ -402,7 +506,47 @@ export const settlementRoutes: FastifyPluginAsync = async (app) => {
     },
     (req, reply) =>
       sendIdempotent(req, reply, 'payee.put', 200, () =>
-        r(req).settlementPayees.put(callerOf(req), req.params.vendorId, req.body),
+        r(req).settlementPayees.request(callerOf(req), req.params.vendorId, req.body),
+      ),
+  );
+  app.get<Q<{ status?: string; vendorId?: string }>>(
+    '/payee-changes',
+    {
+      schema: { ...V.listPayeeChangesSchema, ...routeDocs(D.listPayeeChanges) },
+      preHandler: view,
+    },
+    async (req) => paginated(await r(req).settlementPayees.changes(req.query)),
+  );
+  app.get<Id>(
+    '/payee-changes/:id',
+    { schema: { ...V.idSchema, ...routeDocs(D.getPayeeChange) }, preHandler: view },
+    async (req) => ok(await r(req).settlementPayees.change(req.params.id)),
+  );
+  app.get<Id>(
+    '/payee-changes/:id/file',
+    { schema: { ...V.idSchema, ...routeDocs(D.payeeChangeFile) }, preHandler: view },
+    async (req, reply) => sendFile(reply, await r(req).settlementPayees.changeFile(req.params.id)),
+  );
+  app.post<Id & { Body: { expectedVersion: number; note: string } }>(
+    '/payee-changes/:id/approve',
+    {
+      schema: { ...V.approvePayeeChangeSchema, ...routeDocs(D.approvePayeeChange) },
+      preHandler: money('settlements.approve'),
+    },
+    (req, reply) =>
+      sendIdempotent(req, reply, 'payee-change.approve', 200, () =>
+        r(req).settlementPayees.approve(callerOf(req), req.params.id, req.body),
+      ),
+  );
+  app.post<Id & { Body: { expectedVersion: number; note: string } }>(
+    '/payee-changes/:id/reject',
+    {
+      schema: { ...V.decideWithReasonSchema, ...routeDocs(D.rejectPayeeChange) },
+      preHandler: money('settlements.approve'),
+    },
+    (req, reply) =>
+      sendIdempotent(req, reply, 'payee-change.reject', 200, () =>
+        r(req).settlementPayees.reject(callerOf(req), req.params.id, req.body),
       ),
   );
 };
@@ -456,6 +600,49 @@ export const settlementInternalRoutes: FastifyPluginAsync = async (app) => {
         ),
       ),
   );
+  for (const [name, read] of [
+    ['bills', 'billFeed'],
+    ['runs', 'runFeed'],
+    ['deductions', 'deductionFeed'],
+  ] as const)
+    app.get<{ Querystring: FeedQuery }>(
+      `/accounting/${name}`,
+      {
+        schema: { querystring: feedQuery, hide: true },
+        onRequest: [internalAuth(token)],
+        logLevel: 'warn',
+      },
+      async (req) =>
+        ok(
+          feedPage(
+            await r(req).settlementBillsRepository[read](
+              feedPosition(req.query.after),
+              req.query.limit,
+            ),
+          ),
+        ),
+    );
+  app.get<Id>(
+    '/accounting/bills/:id/file',
+    { schema: { ...V.idSchema, hide: true }, onRequest: [internalAuth(token)] },
+    async (req) => ok(await r(req).settlementInvoices.ofBill(req.params.id)),
+  );
+  app.get<{ Querystring: { sourceId?: string; id?: string; titleEventId?: string } }>(
+    '/accounting/bill-of',
+    { schema: { ...V.billOfSchema, hide: true }, onRequest: [internalAuth(token)] },
+    async (req) => ok(await r(req).settlementBillsRepository.billOf(req.query)),
+  );
+  app.get(
+    '/accounting/balances',
+    { schema: { hide: true }, onRequest: [internalAuth(token)], logLevel: 'warn' },
+    async (req) => ok((await r(req).settlementBillsRepository.balances()).map(plain)),
+  );
+  app.get<{ Querystring: { before: Date } }>(
+    '/accounting/unpaid-since',
+    { schema: { ...V.unpaidSinceSchema, hide: true }, onRequest: [internalAuth(token)] },
+    async (req) =>
+      ok((await r(req).settlementBillsRepository.unpaidSince(req.query.before)).map(plain)),
+  );
   // D-79 P7: warehouse-service vendor consignment view (settled ⊂ sold per batch).
   app.post<{ Body: { vendorId: string; batchIds: string[] } }>(
     '/settled-units',
@@ -470,13 +657,6 @@ export const settlementInternalRoutes: FastifyPluginAsync = async (app) => {
 };
 
 // ── D-79 vendor portal (#79–#86): one vendor's own money, read-only except the invoice upload ──
-
-const sendFile = (reply: FastifyReply, f: { name: string; mime: string; body: Buffer }) =>
-  reply
-    .header('content-type', f.mime)
-    .header('content-disposition', `attachment; filename="${f.name.replaceAll('"', '')}"`)
-    .header('cache-control', 'private, no-store')
-    .send(f.body);
 
 /** Mounted at `/vendor/settlements` (gateway `/v1/vendor/settlements`). */
 export const settlementVendorRoutes: FastifyPluginAsync = async (app) => {
@@ -505,6 +685,16 @@ export const settlementVendorRoutes: FastifyPluginAsync = async (app) => {
     { schema: { ...V.vendorMonthSchema, ...routeDocs(VD.deductions) }, preHandler: view },
     async (req) => ok(await r(req).settlementVendor.deductions(me(req), req.query.month)),
   );
+  app.get<Q<{ status?: string; kind?: string; from?: string; to?: string }>>(
+    '/bills',
+    { schema: { ...V.vendorBillsSchema, ...routeDocs(VD.bills) }, preHandler: view },
+    async (req) => paginated(await r(req).settlementBills.vendorList(me(req), req.query)),
+  );
+  app.get<Id>(
+    '/bills/:id',
+    { schema: { ...V.idSchema, ...routeDocs(VD.bill) }, preHandler: view },
+    async (req) => ok(await r(req).settlementBills.vendorGet(me(req), req.params.id)),
+  );
   app.get<Q<object>>(
     '/invoices',
     { schema: { ...V.vendorPageSchema, ...routeDocs(VD.invoices) }, preHandler: view },
@@ -529,7 +719,7 @@ export const settlementVendorRoutes: FastifyPluginAsync = async (app) => {
   );
 };
 
-/** Mounted at `/admin/settlements/invoices`: the D-79 invoice-mismatch queue. */
+/** Mounted at `/admin/settlements/invoices`: vendor tax invoices, with the ones that do not match. */
 export const settlementInvoiceRoutes: FastifyPluginAsync = async (app) => {
   const view = admin('settlements.view');
   app.get<Q<{ status?: string; vendorId?: string }>>(
@@ -547,18 +737,7 @@ export const settlementInvoiceRoutes: FastifyPluginAsync = async (app) => {
     { schema: { ...V.idSchema, ...routeDocs(ID.file) }, preHandler: view },
     async (req, reply) => sendFile(reply, await r(req).settlementInvoices.file(req.params.id)),
   );
-  app.post<Id & { Body: { expectedVersion: number } }>(
-    '/:id/recheck',
-    {
-      schema: { ...V.recheckInvoiceSchema, ...routeDocs(ID.recheck) },
-      preHandler: adminWrite('settlements.manage'),
-    },
-    (req, reply) =>
-      sendIdempotent(req, reply, 'invoice.recheck', 200, () =>
-        r(req).settlementInvoices.recheck(callerOf(req), req.params.id, req.body),
-      ),
-  );
-  app.post<Id & { Body: { expectedVersion: number; note: string; releaseRuns: boolean } }>(
+  app.post<Id & { Body: { expectedVersion: number; note: string; accept: boolean } }>(
     '/:id/resolve',
     {
       schema: { ...V.resolveInvoiceSchema, ...routeDocs(ID.resolve) },

@@ -445,6 +445,164 @@ describe.skipIf(DB_URL === undefined)('logistics-service Phase 6 against Postgre
     expect((await row(b.statementId)).payeeBankAccountId).toBe(change.change.bankAccountId);
   });
 
+  it('D-84: the bank sends a payment back: reported with a proof, confirmed by someone else (Super Admin too), paid again under a new reference; the books read all of it', async () => {
+    await payoutMode('MANUAL');
+    const releaser = staff([], {
+      [W]: ['logistics.payout_release', 'logistics.statements_view', 'drivers.view'],
+    });
+    const boss = staff([...MONEY], {}, ['super_admin']);
+    const day = await approvedDay();
+    const mine = data<{ change: { bankAccountId: string } }>(
+      await bank(day.userId, 'Sanaka Ramesh'),
+    );
+    await call(
+      app,
+      'POST',
+      `/admin/logistics/bank-accounts/${mine.change.bankAccountId}/approve`,
+      finance,
+      {},
+    );
+    const url = `/logistics/statements/${day.statementId}`;
+    const pay = (reference: string, who = releaser) =>
+      call(app, 'POST', `${url}/mark-paid`, who, {
+        reference,
+        method: 'BANK_TRANSFER',
+        paidOn: today(),
+      });
+    const report = (over: object = {}, who = releaser) =>
+      call(app, 'POST', `${url}/payment-returned`, who, {
+        returnedOn: today(),
+        reference: 'sbinr520261205',
+        reason: 'Account closed, NEFT returned',
+        proofReceipt: rcpt(),
+        ...over,
+      });
+    expect(reasonOf(await report())).toBe('INVALID_STATE');
+    expect((await pay('SBIN0001')).statusCode).toBe(200);
+
+    expect((await report({ returnedOn: yesterday() })).statusCode).toBe(422);
+    const sent = await Promise.all(Array.from({ length: 6 }, () => report()));
+    expect(sent.filter((r) => r.statusCode === 200)).toHaveLength(1);
+    expect(sent.filter((r) => reasonOf(r) === 'RETURN_EXISTS')).toHaveLength(5);
+    const queue = data<{ paymentId: string; statementId: string; status: string }[]>(
+      await call(app, 'GET', '/admin/logistics/payment-returns?status=REQUESTED', finance),
+    );
+    const paymentId = queue.find((r) => r.statementId === day.statementId)?.paymentId ?? '';
+    const back = `/admin/logistics/payment-returns/${paymentId}`;
+    expect(data(await call(app, 'GET', back, finance))).toMatchObject({
+      status: 'REQUESTED',
+      utr: 'SBIN0001',
+      returnReference: 'SBINR520261205',
+      amountPaise: 91_860,
+      proofUrl: expect.stringContaining('https://signed.test/') as string,
+    });
+    // Still paid until a second person confirms; the driver did get it → stays paid.
+    expect(
+      data(await call(app, 'POST', `${back}/reject`, finance, { reason: 'Credit seen by driver' })),
+    ).toMatchObject({ status: 'REJECTED' });
+    const row = () =>
+      db().lgxEarningStatement.findUniqueOrThrow({ where: { id: day.statementId } });
+    expect((await row()).status).toBe('PAID');
+
+    // Reported again, by a Super Admin this time: they cannot confirm their own report.
+    expect(
+      (
+        await call(app, 'POST', `/admin${url}/payment-returned`, boss, {
+          returnedOn: today(),
+          reason: 'The bank shows the money back',
+          proofReceipt: rcpt(),
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(reasonOf(await call(app, 'POST', `${back}/approve`, boss, {}))).toBe('SAME_PERSON');
+    const ok = await Promise.all(
+      Array.from({ length: 6 }, () => call(app, 'POST', `${back}/approve`, finance, {})),
+    );
+    expect(ok.filter((r) => r.statusCode === 200)).toHaveLength(1);
+    expect(await row()).toMatchObject({ status: 'APPROVED', utr: null, paidAt: null });
+    const told = await db().outboxEvent.findMany({
+      where: { type: 'logistics.statement_status_changed.v1' },
+      orderBy: { createdAt: 'desc' },
+      take: 5,
+    });
+    expect(told.map((e) => (e.payload as { data: { status: string } }).data.status)).toContain(
+      'PAYMENT_RETURNED',
+    );
+
+    // What the books must agree with: owed again until it is paid again.
+    const owed = async () =>
+      data<{ driverId: string; duePaise: number }[]>(
+        await app.inject({
+          method: 'GET',
+          url: '/internal/logistics/accounting/balances',
+          headers: { 'x-internal-token': 'it-internal-token-0123456789abcdef0123456789' },
+        }),
+      ).find((d) => d.driverId === day.driverId)?.duePaise ?? 0;
+    expect(await owed()).toBe(91_860);
+    expect(reasonOf(await pay('SBIN0001'))).toBe('REFERENCE_USED');
+    expect((await pay('SBIN0002')).statusCode).toBe(200);
+    expect(await owed()).toBe(0);
+    const detail = data<{ payments: { attempt: number; utr: string; returnStatus: string }[] }>(
+      await call(app, 'GET', url, releaser),
+    );
+    expect(detail.payments.map((p) => [p.attempt, p.utr, p.returnStatus])).toEqual([
+      [1, 'SBIN0001', 'RETURNED'],
+      [2, 'SBIN0002', null],
+    ]);
+
+    // What accounting-service reads.
+    const feed = (token?: string) =>
+      app.inject({
+        method: 'GET',
+        url: `/internal/logistics/accounting/statements?limit=500&after=${new Date(
+          Date.now() - 600_000,
+        ).toISOString()}_00000000-0000-0000-0000-000000000000`,
+        headers: token === undefined ? {} : { 'x-internal-token': token },
+      });
+    expect((await feed()).statusCode).toBe(401);
+    const { items } = data<{ items: { id: string }[] }>(
+      await feed('it-internal-token-0123456789abcdef0123456789'),
+    );
+    expect(items.find((s) => s.id === day.statementId)).toMatchObject({
+      status: 'PAID',
+      driverId: day.driverId,
+      warehouseId: W,
+      earnedPaise: 91_860,
+      tdsPaise: 0,
+      payablePaise: 91_860,
+      payments: [
+        { attempt: 1, utr: 'SBIN0001', amountPaise: 91_860, returnedOn: today() },
+        { attempt: 2, utr: 'SBIN0002', amountPaise: 91_860, returnedOn: null },
+      ],
+    });
+  });
+
+  it('D-84: nobody approves or pays their own statement, Super Admin included', async () => {
+    const boss = staff([...MONEY], {}, ['super_admin']);
+    const day = await workDay();
+    await settle(day.statementId);
+    const url = `/admin/logistics/statements/${day.statementId}`;
+    await call(app, 'POST', `${url}/adjustments`, boss, {
+      amountPaise: 5_000,
+      reason: 'Night delivery incentive',
+    });
+    const approve = (who: string) =>
+      call(app, 'POST', '/admin/logistics/statements/approve', who, {
+        statementIds: [day.statementId],
+      });
+    expect(reasonOf(await approve(boss))).toBe('SAME_PERSON');
+    expect((await approve(approver)).statusCode).toBe(200);
+    expect(
+      reasonOf(
+        await call(app, 'POST', `${url}/mark-paid`, boss, {
+          reference: 'SBIN0003',
+          method: 'BANK_TRANSFER',
+          paidOn: today(),
+        }),
+      ),
+    ).toBe('SAME_PERSON');
+  });
+
   it('RazorpayX payouts (setting): held without a verified bank; name mismatch fails; paid once verified; queued / failed / retried by attempt', async () => {
     await payoutMode('RAZORPAYX');
     try {
@@ -529,6 +687,19 @@ describe.skipIf(DB_URL === undefined)('logistics-service Phase 6 against Postgre
     expect(await row(b.statementId)).toMatchObject({ status: 'PAID', payoutAttempt: 2 });
     await payoutEvent(1, 'FAILED'); // late event of the first attempt
     expect((await row(b.statementId)).status).toBe('PAID');
+    // The bank sends the second one back: that payment is marked, and it fails like any other.
+    await payoutEvent(2, 'REVERSED');
+    expect((await row(b.statementId)).status).toBe('PAYOUT_FAILED');
+    expect(
+      await db().lgxStatementPayment.findMany({ where: { statementId: b.statementId } }),
+    ).toMatchObject([
+      {
+        attempt: 1,
+        method: 'RAZORPAYX',
+        returnStatus: 'RETURNED',
+        returnReason: 'Beneficiary bank down',
+      },
+    ]);
 
     // Bank change: cooling + approval; payouts wait meanwhile.
     const change = data<{

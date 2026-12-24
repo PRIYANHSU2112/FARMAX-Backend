@@ -1,6 +1,7 @@
 import type { Tx } from '@farmx/database';
 import { Prisma } from '@farmx/database/client';
 import type { Cradle } from '@fastify/awilix';
+import { SOR_MAX_DAYS, SOR_RETURN_BEFORE } from './stock.rules.js';
 
 const NIL = '00000000-0000-0000-0000-000000000000';
 /** Same in / out sets as the end-of-day reconciliation (`StockInboundRepository.dayFlows`). */
@@ -267,7 +268,7 @@ export class StockRollupsRepository {
     return new Map(rows.map((r) => [r.b, { units: n(r.u), skus: n(r.n), value: r.v }]));
   }
 
-  /** D-77 W19.06: SOR units / value past the return window of their active ownership rule (default 180 days). */
+  /** D-77 W19.06, D-84: SOR units / value that have to be on their way back (10 days before the return window ends). */
   async sorReturnDue(ids: 'ALL' | readonly string[]) {
     const [r] = await this.db.$queryRaw<{ u: number; v: string }[]>(Prisma.sql`
       SELECT COALESCE(SUM(${PHYS_P}), 0)::int AS "u",
@@ -277,7 +278,7 @@ export class StockRollupsRepository {
         ON r."status" = 'ACTIVE' AND r."vendorId" = p."vendorId" AND r."variantId" = p."variantId"
       LEFT JOIN "warehouse_variant_projection" v ON v."variantId" = p."variantId"
       WHERE p."ownerType" = 'SOR' AND ${whIn(Prisma.sql`p."warehouseId"`, ids)}
-        AND p."firstReceivedAt" < (now() AT TIME ZONE 'UTC') - make_interval(days => COALESCE(r."returnWindowDays", 180))`);
+        AND p."challanDate" + LEAST(COALESCE(r."returnWindowDays", ${SOR_MAX_DAYS}::int), ${SOR_MAX_DAYS}::int) - ${SOR_RETURN_BEFORE}::int <= (now() AT TIME ZONE 'Asia/Kolkata')::date`);
     return { units: r?.u ?? 0, value: r?.v ?? '0' };
   }
 

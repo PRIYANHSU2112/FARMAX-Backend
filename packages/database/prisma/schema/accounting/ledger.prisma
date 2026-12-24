@@ -183,6 +183,13 @@ model AccSettings {
   @@map("acc_settings")
 }
 
+/// Entries that are inside the approved opening balances (their source keys): never posted again.
+model AccOpeningKey {
+  sourceKey String @id @db.VarChar(120)
+
+  @@map("acc_opening_keys")
+}
+
 /// Continuous numbers per kind and financial year.
 model AccSequence {
   kind String @db.VarChar(4)

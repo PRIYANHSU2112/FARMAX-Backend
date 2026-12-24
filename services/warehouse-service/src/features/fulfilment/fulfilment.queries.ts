@@ -14,11 +14,13 @@ import {
   FULFILMENT_SETTINGS,
   settingProblem,
   type FulfilmentSettingKey,
+  type InvoiceAt,
   STAGES,
   STRIP,
   addDays,
   istDay,
   istStart,
+  leaveBlock,
   pct,
 } from './fulfilment.rules.js';
 import { FULFILMENT_KEYS } from './fulfilment.settings.js';
@@ -120,6 +122,7 @@ export class FulfilmentQueries {
       | 'dispatchService'
       | 'fulfilmentPickingRepository'
       | 'authClient'
+      | 'config'
     >,
   ) {}
 
@@ -638,11 +641,13 @@ export class FulfilmentQueries {
       throw new ValidationError([{ path: 'querystring.stage', message: 'unknown stage' }]);
     const offset = offsetOf(p);
     const [rows, total] = await Promise.all([
-      this.read.processing(scope, f, statuses, {
-        limit: p.limit,
-        offset,
-        after: decodeCursor(p.cursor),
-      }),
+      this.read.processing(
+        scope,
+        f,
+        statuses,
+        { limit: p.limit, offset, after: decodeCursor(p.cursor) },
+        this.deps.config.EWAY_BILL_THRESHOLD_PAISE,
+      ),
       offset === null ? Promise.resolve(undefined) : this.read.processingCount(scope, f, statuses),
     ]);
     const page = toPageResult(rows, p, (r) => [r.slaDueAt?.toISOString() ?? null, r.id], total);
@@ -654,6 +659,9 @@ export class FulfilmentQueries {
       ).map((w) => [w.id, w]),
     );
     const ids = page.items.map((r) => r.id);
+    const invoiceAt = new Map<string, InvoiceAt>();
+    for (const id of whs.keys())
+      invoiceAt.set(id, await this.deps.fulfilmentSettings.get('fulfilment.invoiceAt', id));
     const [routes, bins, names] = await Promise.all([
       this.deps.dispatchService.routeNames(
         page.items.flatMap((r) => (r.routeId === null ? [] : [r.routeId])),
@@ -725,6 +733,13 @@ export class FulfilmentQueries {
         taskId: r.taskId,
         pickBatchId: r.pickBatchId,
         stagingAreaId: r.stagingAreaId,
+        invoiceNo: r.invoiceDocNo,
+        /** D-84: why it cannot leave yet (the IRN is only known on the documents page). */
+        blockReason:
+          leaveBlock(r, invoiceAt.get(r.warehouseId) ?? 'CONFIRMATION', {
+            eway: r.ewayMissing,
+            irn: false,
+          })?.message ?? null,
       })),
     };
   }

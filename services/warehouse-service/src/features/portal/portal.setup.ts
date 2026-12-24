@@ -3,7 +3,7 @@ import type { Cradle } from '@fastify/awilix';
 
 import type { Caller } from '../../middleware/guards.js';
 import type { InboxFilter, InboxRow } from '../approvals/index.js';
-import { DOC_SERIES, type DocKind, docNo, periodOf } from '../stock/index.js';
+import { DOC_SERIES, type DocKind, docNo, docPeriod, docResets } from '../stock/index.js';
 
 const DAY = 86_400_000;
 const MAX_ROWS = 500;
@@ -16,6 +16,7 @@ const SUBJECTS = {
   RESTOCK: 'ADMIN',
   WRITE_OFF: 'QA_THEN_FINANCE',
   TRANSFER_CLAIM: 'ADMIN',
+  LOSS_CASE: 'ADMIN',
   LABEL_REPRINT: 'ADMIN',
   PUTAWAY_OVERRIDE: 'SUPERVISOR',
   GATE_OVERRIDE: 'SUPERVISOR',
@@ -37,6 +38,7 @@ export class PortalSetup {
       | 'restockRepository'
       | 'quarantineRepository'
       | 'transfersRepository'
+      | 'lossCasesRepository'
       | 'labelsRepository'
       | 'floorRepository'
       | 'gateRepository'
@@ -82,6 +84,7 @@ export class PortalSetup {
       want('RESTOCK') ? d.restockRepository.inboxRows(f, take) : none,
       want('WRITE_OFF') ? d.quarantineRepository.inboxRows(f, take) : none,
       want('TRANSFER_CLAIM') ? d.transfersRepository.inboxRows(f, take) : none,
+      want('LOSS_CASE') ? d.lossCasesRepository.inboxRows(f, take) : none,
       want('LABEL_REPRINT') ? d.labelsRepository.inboxRows(f, take) : none,
       want('PUTAWAY_OVERRIDE') ? d.floorRepository.inboxRows(f, take) : none,
       want('GATE_OVERRIDE') ? d.gateRepository.inboxRows(f, take) : none,
@@ -212,17 +215,17 @@ export class PortalSetup {
   // ── N29 ──
 
   numbering() {
-    const period = periodOf(new Date());
+    const now = new Date();
     return (Object.entries(DOC_SERIES) as [DocKind, string][]).map(([key, label]) => ({
       key,
       label,
       prefix: `${key}-`,
-      // Pick waves restart daily (WV-YYMMDD-NN); every other series restarts monthly (YYMM).
+      // Pick waves restart daily (WV-YYMMDD-NN), challans yearly (D-84), every other series monthly.
       example:
         key === 'WV'
-          ? `WV-${new Date(Date.now() + 330 * 60_000).toISOString().slice(2, 10).replaceAll('-', '')}-01`
-          : docNo(key, period, 1),
-      resetsEvery: key === 'WV' ? 'DAY' : 'MONTH',
+          ? `WV-${new Date(now.getTime() + 330 * 60_000).toISOString().slice(2, 10).replaceAll('-', '')}-01`
+          : docNo(key, docPeriod(key, now), 1),
+      resetsEvery: docResets(key),
     }));
   }
 }

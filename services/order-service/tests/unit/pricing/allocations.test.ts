@@ -20,6 +20,7 @@ describe('per-promotion allocations (exact discount split per line)', () => {
       code: 'F100',
       flatAmount: 10_000,
       isStackable: true,
+      fundedByVendorId: 'vendor-1',
     });
     const bonus = promo({
       kind: 'AUTO_BONUS',
@@ -49,5 +50,12 @@ describe('per-promotion allocations (exact discount split per line)', () => {
       );
     expect(byPromo(coupon.id)).toBe(10_000);
     expect(byPromo(bonus.id)).toBe(3_000);
+    // D-84: a share says which vendor pays for it; the rest is FarmX's.
+    const paidBy = new Set(
+      r.lines.flatMap((l) => l.allocations.map((a) => `${a.promotionId}:${String(a.vendorId)}`)),
+    );
+    expect(paidBy).toEqual(
+      new Set([`${lineOffer.id}:null`, `${coupon.id}:vendor-1`, `${bonus.id}:null`]),
+    );
   });
 });

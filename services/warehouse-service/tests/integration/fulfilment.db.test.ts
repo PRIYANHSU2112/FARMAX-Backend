@@ -254,6 +254,8 @@ describe.skipIf(DB_URL === undefined)('D-57b fulfilment core against Postgres', 
       update: { value: 'WMS' },
     });
     inventoryCutover.mode = 'WMS';
+    // The invoice total becomes the shipment value: keep it below the "high value" limit.
+    orderService.invoicePaise = 60_000;
     // Shelf-life rules are global: start clean (an earlier failed run may have left one).
     await app.diContainer.resolve('db').wmsShelfLifeRule.deleteMany({});
     productFacts.set(A, facts(A, `LF-${A.slice(0, 4)}`, 'Layer Feed 50 kg'));

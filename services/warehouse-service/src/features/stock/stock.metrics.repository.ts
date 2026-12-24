@@ -208,6 +208,8 @@ export class StockMetricsRepository {
       FROM "warehouse_stock_movements" m
       WHERE m."toStatus" = 'WRITTEN_OFF' AND m."createdAt" >= ${gte} AND m."createdAt" < ${lt}
         AND m."refType" <> 'DSP'
+        -- D-84: booked when the return was decided (vendor-service reports that amount)
+        AND m."ownerType" <> 'LOSS_BOOKED'
         AND (m."ownerType" = 'FARMX'
           OR (m."fromStatus" IS DISTINCT FROM 'EXPIRED' AND (m."fromStatus" = 'DAMAGED' OR m."type" = 'ADJUSTMENT')))
       GROUP BY 1, 2, 3, 4`;

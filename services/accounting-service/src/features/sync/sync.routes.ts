@@ -11,9 +11,11 @@ import { sendIdempotent } from '../../middleware/idempotency.js';
 import type { DraftInput } from './sync.drafts.js';
 import type { IssueQuery } from './sync.repository.js';
 import { SOURCES } from './sync.sources.js';
+import type { MonthEndNode, MonthEndResult } from './sync.types.js';
 
 const KEYS = SOURCES.map((s) => s.key);
 export const ISSUE_KINDS = [
+  'CLAIM',
   'POSTING',
   'DRAFT',
   'RATE',
@@ -21,6 +23,7 @@ export const ISSUE_KINDS = [
   'SOURCE',
   'PAYABLE',
   'GST',
+  'GATEWAY',
   'BANK',
   'STOCK',
 ] as const;
@@ -40,7 +43,12 @@ const V = {
       ...PAGE,
       status: Joi.string().valid('OPEN', 'RESOLVED', 'CLOSED'),
       kind: Joi.string().valid(...ISSUE_KINDS),
+      ownerId: ID,
     }),
+  },
+  assign: {
+    ...idParams,
+    body: Joi.object({ expectedVersion: EXPECTED_VERSION, ownerId: ID.allow(null).required() }),
   },
   close: {
     ...idParams,
@@ -65,6 +73,8 @@ const V = {
             sku: Joi.string().allow(null).required(),
             qty: Joi.number().integer().min(1).required(),
             unitPricePaise: Joi.number().integer().min(0).required(),
+            vendorDiscountPaise: Joi.number().integer().min(0).default(0),
+            farmxDiscountPaise: Joi.number().integer().min(0).default(0),
             gstRate: Joi.string().allow(null).required(),
             atDispatch: Joi.boolean().required(),
           }),
@@ -91,6 +101,7 @@ const issue = Joi.object({
   detail: Joi.string(),
   attempts: Joi.number(),
   status: Joi.string().valid('OPEN', 'RESOLVED', 'CLOSED'),
+  ownerId: id.allow(null).description('who takes care of it'),
   resolvedBy: id.allow(null),
   resolvedAt: at.allow(null),
   note: Joi.string().allow(null),
@@ -98,7 +109,40 @@ const issue = Joi.object({
   createdAt: at,
   updatedAt: at,
 }).meta({ className: 'AccountingIssue' });
-const monthEnd = Joi.object().unknown(true);
+const monthEnd = Joi.array().items(
+  Joi.object({
+    warehouseId: id,
+    warehouseName: Joi.string(),
+    month: Joi.string().example('2026-12'),
+    lastDay: Joi.boolean(),
+    paused: Joi.boolean(),
+    voiding: Joi.boolean(),
+    cutoff: Joi.string().example('20:00'),
+    shipments: Joi.array().items(
+      Joi.object({
+        id,
+        shipmentNo: Joi.string(),
+        orderId: id,
+        warehouseId: id,
+        invoiceDocNo: Joi.string(),
+        invoiceIssuedAt: at,
+        invoiceMonth: Joi.string().allow(null),
+        late: Joi.boolean().description('its month is over'),
+      }),
+    ),
+  }).meta({ className: 'AccountingMonthEnd' }),
+);
+const monthEndResult = Joi.object({
+  voided: Joi.number(),
+  failed: Joi.array().items(
+    Joi.object({
+      shipmentId: id,
+      shipmentNo: Joi.string(),
+      warehouseId: id,
+      error: Joi.string(),
+    }),
+  ),
+});
 
 const D = {
   sources: docOf(
@@ -134,6 +178,21 @@ const D = {
     issue,
     { write: true },
   ),
+  assignees: docOf(
+    'Who can take care of an item',
+    'Active staff who may work on the books, for the choice on Needs attention.',
+    'accounting.view',
+    Joi.array().items(
+      Joi.object({ id, fullName: Joi.string() }).meta({ className: 'AccountingAssignee' }),
+    ),
+  ),
+  assign: docOf(
+    'Say who takes care of an item',
+    'One person per open item; `ownerId` null = nobody. They must be allowed to work on the books.',
+    'accounting.manage',
+    issue,
+    { write: true },
+  ),
   close: docOf(
     'Close an item with a note',
     'For something dealt with elsewhere. A record that did not post can never be closed this way. The item opens again if its facts change.',
@@ -154,7 +213,7 @@ const D = {
     'Run the month-end job now',
     'Voids the invoices of shipments that have not left (last evening of the month only), per warehouse or for all.',
     'accounting.manage',
-    monthEnd,
+    monthEndResult,
     { write: true },
   ),
 };
@@ -190,6 +249,22 @@ export const syncRoutes: FastifyPluginAsync = async (app) => {
         req.diScope.cradle.syncService.retryIssue(callerOf(req), req.params.id),
       ),
   );
+  app.get('/issues/assignees', { schema: routeDocs(D.assignees), preHandler: view }, async (req) =>
+    ok(
+      (await req.diScope.cradle.syncService.assignees()).map(({ id: userId, fullName }) => ({
+        id: userId,
+        fullName,
+      })),
+    ),
+  );
+  app.post<{ Params: { id: string }; Body: { expectedVersion: number; ownerId: string | null } }>(
+    '/issues/:id/assign',
+    { schema: { ...V.assign, ...routeDocs(D.assign) }, preHandler: manage },
+    (req, reply) =>
+      sendIdempotent(req, reply, 'issue.assign', 200, () =>
+        req.diScope.cradle.syncService.assignIssue(callerOf(req), req.params.id, req.body),
+      ),
+  );
   app.post<{ Params: { id: string }; Body: { expectedVersion: number; note: string } }>(
     '/issues/:id/close',
     { schema: { ...V.close, ...routeDocs(D.close) }, preHandler: manage },
@@ -200,7 +275,7 @@ export const syncRoutes: FastifyPluginAsync = async (app) => {
   );
   app.get('/month-end', { schema: routeDocs(D.monthEnd), preHandler: view }, async (req) =>
     ok(
-      await req.diScope.cradle.upstreams.get<object>(
+      await req.diScope.cradle.upstreams.get<MonthEndNode[]>(
         'warehouse',
         '/internal/wms/accounting/month-end',
       ),
@@ -211,7 +286,7 @@ export const syncRoutes: FastifyPluginAsync = async (app) => {
     { schema: { ...V.monthEnd, ...routeDocs(D.monthEndRun) }, preHandler: manage },
     (req, reply) =>
       sendIdempotent(req, reply, 'month-end.run', 200, () =>
-        req.diScope.cradle.upstreams.post<object>(
+        req.diScope.cradle.upstreams.post<MonthEndResult>(
           'warehouse',
           '/internal/wms/accounting/month-end/run',
           req.body,

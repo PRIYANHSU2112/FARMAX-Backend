@@ -461,12 +461,14 @@ export interface WarehouseAlertRaisedV1 {
 }
 
 /**
- * D-77 W14: a vendor-borne charge (expiry / ageing / vendor-caused write-off of SOR or JIT stock).
- * vendor-service turns it into one deduction per `sourceRef` (unique). Damage or loss in FarmX
- * custody never raises one. Money as integer paise text.
+ * D-77 W14: a charge to a vendor. vendor-service turns it into one deduction per `sourceRef`
+ * (unique). Money as integer paise text.
  */
 export interface WarehouseVendorChargeRaisedV1 {
-  /** WRITE_OFF (vendor-risk write-off) · STORAGE (SOR kept past its return window + grace, per day). */
+  /**
+   * STORAGE (SOR kept past its return window + grace, per day). WRITE_OFF is not sent any more
+   * (D-84): goods lost at the vendor's risk are never paid for, a charge would take them twice.
+   */
   kind: 'WRITE_OFF' | 'STORAGE';
   /** Dedupe key: `<docNo>:<vendorId>` · `storage:<vendorId>:<warehouseId>:<YYYY-MM-DD>`. */
   sourceRef: string;
@@ -481,10 +483,13 @@ export interface WarehouseVendorChargeRaisedV1 {
   raisedAt: string;
 }
 
-/** D-77 W19.03: ids only — vendor-service reads the event over `/internal/wms/title-events/:id`. */
+/**
+ * D-77 W19.03: ids only — vendor-service reads the event over `/internal/wms/title-events/:id`.
+ * KEPT (D-84): units came back or got lost at the cost of FarmX or the carrier; the sale stands.
+ */
 export interface WarehouseTitleEventV1 {
   titleEventId: string;
-  kind: 'TRANSFER' | 'REVERSAL' | 'LOSS';
+  kind: 'TRANSFER' | 'REVERSAL' | 'LOSS' | 'KEPT';
   vendorId: string;
 }
 
@@ -603,7 +608,10 @@ export interface WarehouseReturnUpdatedV1 {
   orderId: string;
   shipmentId: string;
   warehouseId: string;
-  /** receivedQty = units received; acceptedQty = received units graded eligible for credit. */
+  /**
+   * receivedQty = units received; acceptedQty = received units graded eligible for credit. RTO: qty =
+   * units sent out; fewer received = the rest is lost (the buyer is credited for all of them, D-84).
+   */
   lines: {
     orderLineNo: number;
     variantId: string;

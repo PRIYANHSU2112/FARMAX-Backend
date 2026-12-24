@@ -1,8 +1,10 @@
 /**
  * D-77 payable math, integer paise only (pure; unit-tested).
- *   RATE        gross = consignment rate × qty, no commission
- *   COMMISSION  gross = price × qty, commission = max(price × qty × bps, min fee × qty) (≤ gross)
+ *   RATE        gross = consignment rate × qty − offers this vendor pays for, no commission
+ *   COMMISSION  gross = price × qty (as if there were no membership price) − offers this vendor pays
+ *               for, commission = max(gross × bps, min fee × qty) (≤ gross)
  *   GST         on (gross − commission) at the term rate, else the SKU rate
+ * Offers FarmX pays for never lower the vendor's money (D-84).
  * TRANSFER prices at the order line price; LOSS at the list-price snapshot (selling price, else MRP).
  * shortcut: the GST basis of a commission payable needs CA sign-off (D-77 Future); computed as above.
  */
@@ -37,7 +39,14 @@ export const gstBpsOf = (rate: string | null): number | null =>
   rate === null ? null : Math.round(Number(rate) * 100);
 
 export const price = (
-  i: { qty: number; unitPricePaise: bigint | null; skuGstBps: number | null },
+  i: {
+    qty: number;
+    unitPricePaise: bigint | null;
+    skuGstBps: number | null;
+    /** Both for all `qty` units, before GST. */
+    vendorDiscountPaise?: bigint;
+    farmxDiscountPaise?: bigint;
+  },
   term: TermBasis | null,
 ): Priced => {
   if (term === null) return { ok: false, reason: 'NO_TERM' };
@@ -48,10 +57,12 @@ export const price = (
   if (term.basis === 'RATE') {
     if (term.ratePaise === null) return { ok: false, reason: 'NO_RATE' };
     unit = term.ratePaise;
-    gross = term.ratePaise * q;
+    gross = term.ratePaise * q - (i.vendorDiscountPaise ?? 0n);
+    if (gross < 0n) gross = 0n;
   } else {
     if (i.unitPricePaise === null) return { ok: false, reason: 'NO_PRICE' };
-    gross = i.unitPricePaise * q;
+    gross = i.unitPricePaise * q + (i.farmxDiscountPaise ?? 0n) - (i.vendorDiscountPaise ?? 0n);
+    if (gross < 0n) gross = 0n;
     const pct = divRound(gross * BigInt(term.commissionBps ?? 0), 10_000n);
     const min = (term.minFeePaise ?? 0n) * q;
     commission = pct > min ? pct : min;
@@ -68,6 +79,27 @@ export const price = (
     amountPaise: gross - commission + gst,
     gstBps,
   };
+};
+
+/** First day of the financial year (1 April) a day falls in. */
+export const fyStart = (day: string): string => {
+  const year = Number(day.slice(0, 4));
+  return `${String(day.slice(5, 7) >= '04' ? year : year - 1)}-04-01`;
+};
+
+/**
+ * D-84 TDS on goods: only the part of the year's purchases above the limit is taxed. `value` (before
+ * GST) can be negative (returns): then what was above the limit is taken back.
+ */
+export const tdsOn = (
+  before: bigint,
+  value: bigint,
+  rule: { bps: number; limitPaise: number },
+): bigint => {
+  const above = (v: bigint) => (v > BigInt(rule.limitPaise) ? v - BigInt(rule.limitPaise) : 0n);
+  const base = above(before + value) - above(before);
+  const tax = divRound((base < 0n ? -base : base) * BigInt(rule.bps), 10_000n);
+  return base < 0n ? -tax : tax;
 };
 
 type Money = Pick<Amounts, 'grossPaise' | 'commissionPaise' | 'gstPaise' | 'amountPaise'>;

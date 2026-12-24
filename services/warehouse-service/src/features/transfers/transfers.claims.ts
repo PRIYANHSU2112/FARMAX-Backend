@@ -32,7 +32,8 @@ const STATUS_LABEL: Record<string, string> = {
  * D-77 W12.10 transfer variance claims (TCL-). Short = never arrived, damaged = arrived unusable.
  * Approval (TRANSFER_CLAIM tier, GLOBAL, maker ≠ checker) moves the stock: short IN_TRANSIT →
  * DAMAGED → WRITTEN_OFF, damaged IN_TRANSIT → DAMAGED at the destination dock (its write-off is
- * W14). Transit loss is FarmX-borne: no vendor charge (LOSS title events for SOR / JIT come in P7).
+ * W14). Transit loss is FarmX-borne, never the vendor's: SOR / JIT units raise a LOSS title event, on
+ * the carrier's account when it is liable (D-84).
  * Lock order everywhere: transfer, then claim.
  */
 export class TransferClaims {
@@ -157,6 +158,7 @@ export class TransferClaims {
         sourceId: c.id,
         refNo: c.claimNo,
         warehouseId: t.destWarehouseId,
+        borneBy: c.liableParty === 'CARRIER' ? 'LOGISTICS' : 'FARMX',
         lines: c.lines.flatMap((cl) => {
           const line = t.lines.find((l) => l.lineNo === cl.lineNo);
           return cl.type !== 'SHORT' || line === undefined

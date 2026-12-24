@@ -68,6 +68,7 @@ interface Doc {
   status: string;
   version: number;
   debitNoteId?: string | null;
+  challanNo?: string | null;
   vendorBornePaise?: number;
   lines: { borneBy?: string; ownerType?: string }[];
 }
@@ -249,7 +250,7 @@ describe.skipIf(DB_URL === undefined)('D-77 W14 quarantine (Postgres)', () => {
     expect(await db().wmsExceptionLink.count({ where: { refType: 'QUALITY_HOLD', refId: h2.id } })).toBe(1);
   });
 
-  it('disposal of SOR expiry: QA → Finance (×10 race) → certificate posts, vendor pays', async () => {
+  it('disposal of SOR expiry: QA → Finance (×10 race) → certificate posts, the vendor bears it', async () => {
     const before = await summary();
     const h = await decided(batch.D1 ?? '', 6, 'DISPOSAL');
     const missing = await call(app, 'POST', `/wms/quarantine/holds/${h.id}/disposition`, maker, {
@@ -302,8 +303,9 @@ describe.skipIf(DB_URL === undefined)('D-77 W14 quarantine (Postgres)', () => {
     expect(data<Doc>(posted).status).toBe('POSTED');
     expect((await summary()).quarantined).toBe(before.quarantined);
     expect(await hold(h.id)).toMatchObject({ status: 'CLOSED', outcome: 'DISPOSED' });
-    const charges = (await outbox(app, 'warehouse.vendor_charge_raised.v1', W)).filter((e) => e.sourceId === woId);
-    expect(charges).toEqual([expect.objectContaining({ vendorId, amountPaise: '300000', qty: 6, kind: 'WRITE_OFF' })]);
+    // D-84: the goods were the vendor's and it is not paid for them. A charge on top made it pay twice.
+    expect((await outbox(app, 'warehouse.vendor_charge_raised.v1', W)).filter((e) => e.sourceId === woId)).toEqual([]);
+    expect(await db().wmsTitleEvent.count({ where: { sourceId: woId } })).toBe(0);
   });
 
   it('D-79 P11 damage incident from a hold: raise (×5 race) → vendor choice → carry out; cancel; FarmX stock refused', async () => {
@@ -366,7 +368,7 @@ describe.skipIf(DB_URL === undefined)('D-77 W14 quarantine (Postgres)', () => {
     ]);
   });
 
-  it('expired SOR stock → RTV (×5 race) → approve drafts a debit note → dispatch (×10 race) → close', async () => {
+  it('expired SOR stock → RTV (×5 race) → approve issues a delivery challan → dispatch (×10 race) → close', async () => {
     await db().wmsBatch.update({ where: { id: batch.E1 }, data: { expiryDate: new Date('2026-01-01T00:00:00Z') } });
     await db().wmsStockPosition.updateMany({ where: { batchId: batch.E1 }, data: { expiryDate: new Date('2026-01-01T00:00:00Z') } });
     await app.diContainer.resolve('stockJobs').expire();
@@ -389,7 +391,8 @@ describe.skipIf(DB_URL === undefined)('D-77 W14 quarantine (Postgres)', () => {
     expect(approved.statusCode, approved.body).toBe(200);
     rtv = data<Doc>(approved);
     expect(rtv.status).toBe('APPROVED');
-    expect(rtv.debitNoteId).toEqual(expect.any(String));
+    // D-84: the goods are still the vendor's, so they go back on a challan; nothing was bought.
+    expect(rtv).toMatchObject({ challanNo: expect.stringMatching(/^RDC-\d{4}-\d{4,}$/) as string, debitNoteId: null });
 
     const disp = await Promise.all(
       Array.from({ length: 10 }, () => call(app, 'POST', `/wms/quarantine/vendor-returns/${rtv.id}/dispatch`, maker, { expectedVersion: rtv.version })),

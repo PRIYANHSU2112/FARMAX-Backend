@@ -35,6 +35,7 @@ const SELECT = {
   shipMaxDistanceKm: true,
   shipIncludeCold: true,
   monthlyDeliveryBudget: true,
+  fundedByVendorId: true,
   scope: true,
   minOrderAmount: true,
   startAt: true,

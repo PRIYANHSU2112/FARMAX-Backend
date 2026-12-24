@@ -16,6 +16,7 @@ import {
   refundsModule,
 } from '../features/refunds/index.js';
 import { settingsModule } from '../features/settings/index.js';
+import { settlementsInternalModule } from '../features/settlements/index.js';
 import { WEBHOOKS_TAG, webhooksModule } from '../features/webhooks/index.js';
 
 /**
@@ -25,8 +26,9 @@ import { WEBHOOKS_TAG, webhooksModule } from '../features/webhooks/index.js';
  *   /v1/admin/payments/*  → /admin/payments/*  staff
  *   /v1/admin/refunds/*   → /admin/refunds/*   staff
  * `/internal/payments/*` (order-, wallet-, vet- and ads-service), `/internal/refunds/*` (ads-service:
- * close a refused refund, D-73) and `/internal/payouts/*` (logistics-service: driver bank
- * accounts + payouts, D-67) are never routed by the gateway.
+ * close a refused refund, D-73), `/internal/payouts/*` (logistics-service: driver bank
+ * accounts + payouts, D-67) and `/internal/payments/settlements/*` (accounting-service, D-84) are
+ * never routed by the gateway.
  */
 export const features: readonly ServiceModule[] = [
   auditModule,
@@ -37,6 +39,7 @@ export const features: readonly ServiceModule[] = [
   refundsModule,
   refundsInternalModule,
   payoutsInternalModule,
+  settlementsInternalModule,
   webhooksModule,
 ];
 

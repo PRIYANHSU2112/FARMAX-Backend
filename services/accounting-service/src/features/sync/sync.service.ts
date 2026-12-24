@@ -18,10 +18,11 @@ import {
 import { CannotPost, SyncContext } from './sync.context.js';
 import type { IssueQuery } from './sync.repository.js';
 import { SOURCES } from './sync.sources.js';
-import type { FeedRow, SyncSource } from './sync.types.js';
+import type { FeedRow, StaffRow, SyncSource } from './sync.types.js';
 
 const PAGE = 200;
-const CHUNK = 25;
+/** Small enough for one transaction on a database far away. */
+const CHUNK = 10;
 /** Two rows written in the same moment can become visible in either order: read a little again. */
 const OVERLAP_MS = 2 * 60_000;
 const DAY_MS = 86_400_000;
@@ -175,20 +176,35 @@ export class SyncService {
         total.down.push(s.key);
       }
     await this.deps.syncChecks.sources(this.late(await this.sources()));
+    await this.deps.syncChecks.hourly();
     return total;
   }
 
   /** Night run: re-reads three days, then the checks nobody waits for. */
   async daily(): Promise<void> {
-    await this.runAll(new Date(Date.now() - 3 * DAY_MS));
+    const { down } = await this.runAll(new Date(Date.now() - 3 * DAY_MS));
     await this.retryOpen();
-    await this.monthEnds(1);
+    // A dispatch nobody could read would look like goods that never left.
+    if (!down.includes('dispatches') && !down.includes('invoices')) await this.monthEnds(3);
+    if (!down.includes('wallet_entries')) await this.points(3);
     await this.deps.syncChecks.all();
+  }
+
+  /** After Rebuild: every record from the first one, then the entries of the past month ends. */
+  async readAll(): Promise<void> {
+    await this.runAll(new Date(0));
+    await this.monthEnds(60);
+    await this.points(60);
   }
 
   /** The GST of invoices that had not left by the end of the last `months` months. */
   async monthEnds(months: number): Promise<number> {
     return this.deps.syncChecks.undispatched(months, (work) => this.inContext(work));
+  }
+
+  /** Points as a liability, when the CA wants it. */
+  points(months: number): Promise<number> {
+    return this.deps.syncChecks.points(months, (work) => this.inContext(work));
   }
 
   async retryOpen(): Promise<{ tried: number; failed: number }> {
@@ -283,6 +299,45 @@ export class SyncService {
       }),
     );
     return this.issue(id);
+  }
+
+  /** Who takes care of it; null = nobody. */
+  async assignIssue(
+    c: Caller,
+    id: string,
+    input: { expectedVersion: number; ownerId: string | null },
+  ) {
+    if (
+      input.ownerId !== null &&
+      !(await this.assignees()).some((person) => person.id === input.ownerId)
+    )
+      throw new ValidationError([
+        { path: 'ownerId', message: 'Choose somebody who may work in Accounting' },
+      ]);
+    await this.deps.runInTransaction(async (tx) => {
+      const issue = inStatus(
+        atVersion(await this.repo.lockIssue(tx, id), input.expectedVersion, 'Item'),
+        ['OPEN'],
+      );
+      await this.repo.assign(tx, id, input.ownerId);
+      await this.deps.auditRepository.record(tx, actorOf(c), {
+        action: 'issue.assign',
+        targetType: 'issue',
+        targetId: id,
+        before: { ownerId: issue.ownerId },
+        after: { ownerId: input.ownerId },
+      });
+    });
+    return this.issue(id);
+  }
+
+  /** Active staff who may work on the books. */
+  async assignees(): Promise<StaffRow[]> {
+    const people = await this.deps.upstreams.get<StaffRow[]>(
+      'auth',
+      '/internal/access/staff?permission=accounting.manage',
+    );
+    return people.filter((p) => p.status === 'ACTIVE');
   }
 
   /** Closed by a person who dealt with it elsewhere; the note says how. */

@@ -300,6 +300,7 @@ export class ReturnsService {
             variantId: l.variantId,
             qty: l.qty,
           })),
+          reasonCode: r.reasonCode,
           approvedAt: now.toISOString(),
         },
         actor.requestId,
@@ -357,8 +358,8 @@ export class ReturnsService {
         });
       for (const l of input.lines) {
         const line = r.lines.find((x) => x.orderLineNo === l.orderLineNo);
-        const eligible =
-          line === undefined ? 0 : r.type === 'RTO' ? line.receivedQty : line.acceptedQty;
+        // A failed delivery is credited in full: units that did not come back never reached the buyer.
+        const eligible = line === undefined ? 0 : r.type === 'RTO' ? line.qty : line.acceptedQty;
         if (l.qty > eligible)
           throw conflict(
             `Line ${String(l.orderLineNo)}: only ${String(eligible)} units are eligible for credit`,

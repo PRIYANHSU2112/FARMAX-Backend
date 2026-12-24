@@ -20,6 +20,7 @@ import { addDays, todayIst } from '../../src/middleware/http.js';
 import {
   DB_URL,
   TELEPHONY_SECRET,
+  booksOf,
   buildTestApp,
   call,
   data,
@@ -765,6 +766,21 @@ suite('vet-service phase 3: booking, instant queue, calls (Postgres)', () => {
     expect(i.refundStatus).toBe('REQUESTED');
     expect(k.status).toBe('COMPLETED');
     expect(k.autoEnded).toBe(true);
+    // D-84: money of the first goes back in full, the second is income and a fee for its vet.
+    expect(await booksOf(app, 'consultations', [idle, active])).toMatchObject([
+      { done: false, closed: true, paymentId: i.paymentId, feePaise: 29_900, refundPaise: 29_900 },
+      {
+        no: k.consultNo,
+        done: true,
+        closed: true,
+        doneAt: k.endedAt?.toISOString(),
+        farmerUserId: b.f,
+        providerId: v2.vetId,
+        paymentId: k.paymentId,
+        feePaise: 29_900,
+        refundPaise: 0,
+      },
+    ]);
   });
 
   it('DB guards: an illegal raw status change is refused; numbers stay gap-free under ×10', async () => {
@@ -816,14 +832,14 @@ suite('vet-service phase 3: booking, instant queue, calls (Postgres)', () => {
         },
       });
     const [id1 = '', id2 = ''] = ids;
-    type Join = {
+    interface Join {
       sessionId: string;
       status: string;
       channel: string;
       uid: number;
       token: string;
       encryption: { key: string; salt: string };
-    };
+    }
     const ring = (as: string, id: string, mode = 'VOICE') =>
       call(app, 'POST', `/vet/doctor/consultations/${id}/rtc/ring`, as, { mode });
     const farmerStep = (id: string, step: string, sessionId: string) =>

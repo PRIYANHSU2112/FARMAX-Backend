@@ -1,10 +1,13 @@
-import { fromDateColumn, istDay, monthOf } from '../../shared/clock.js';
+import { fromDateColumn, istDay, lastDayOf, monthOf } from '../../shared/clock.js';
 import type { DocumentLine, DocumentRow } from '../documents/index.js';
 import type { Fact, Leg } from '../ledger/index.js';
 import type { SyncContext } from './sync.context.js';
 import type { DispatchRow, DraftPurchase, SyncSource, TaxDocumentRow } from './sync.types.js';
 
 const isVoid = (d: DocumentRow) => (d.meta as { void?: boolean }).void === true;
+/** The own invoice of a delivery that failed because of the buyer (D-80). */
+const isFailedDelivery = (d: DocumentRow) =>
+  (d.meta as { failedDelivery?: boolean }).failedDelivery === true;
 const issuedAt = (d: DocumentRow) => new Date((d.meta as { issuedAt: string }).issuedAt);
 
 /** Output GST of a document on our GSTIN; `sign` +1 = we owe it, −1 = taken back. */
@@ -20,8 +23,6 @@ const outputGst = (d: DocumentRow, sign: 1 | -1): Leg[] =>
 const linesOf = (d: DocumentRow) => d.lines as unknown as DocumentLine[];
 const taxable = (d: DocumentRow, freight: boolean) =>
   linesOf(d).reduce((sum, l) => sum + ((l.kind === 'FREIGHT') === freight ? l.taxablePaise : 0), 0);
-const lastDay = (month: string) =>
-  fromDateColumn(new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)));
 
 /**
  * An invoice whose goods had not left at month end stays in that month's GSTR-1: its GST is owed for
@@ -31,7 +32,7 @@ export const undispatchedFact = (inv: DocumentRow): Fact => ({
   key: `undispatched:${inv.refId}`,
   type: 'MONTH_END',
   no: inv.docNo,
-  date: lastDay(monthOf(fromDateColumn(inv.docDate))),
+  date: lastDayOf(monthOf(fromDateColumn(inv.docDate))),
   text: `GST on invoice ${inv.docNo}: goods had not left by the end of the month`,
   legs: [
     { account: 'GST_UNDISPATCHED', dr: taxOf(inv), gstin: inv.gstin, warehouseId: inv.warehouseId },
@@ -111,10 +112,12 @@ export const settleInvoice = async (ctx: SyncContext, inv: DocumentRow): Promise
 
   if (left === null || !current || (voidNote !== undefined && issuedAt(voidNote) < left)) {
     if (voidNote === undefined) return;
+    await ctx.documents.setStatus(ctx.tx, inv.id, 'VOID');
     if (shipment?.status === 'READY' && shipment.invoiceNo === inv.docNo)
       await ctx.dispatches.dropDraft(ctx.tx, shipment.shipmentId);
     const noteDay = fromDateColumn(voidNote.docDate);
-    if (monthOf(noteDay) === monthOf(docDay)) return;
+    if (monthOf(noteDay) === monthOf(docDay) && !(await ctx.isPosted(`undispatched:${inv.refId}`)))
+      return;
     ctx.post(undispatchedFact(inv), {
       key: `cn:${voidNote.refId}`,
       type: 'MONTH_END',
@@ -136,8 +139,9 @@ export const settleInvoice = async (ctx: SyncContext, inv: DocumentRow): Promise
 
   const day = istDay(left) > docDay ? istDay(left) : docDay;
   const warehouseId = shipment?.warehouseId ?? inv.warehouseId;
-  // The GST of an invoice of an earlier month was booked in that month.
-  const late = monthOf(day) !== monthOf(docDay);
+  // The GST of an invoice of an earlier month is booked in that month.
+  const late =
+    monthOf(day) !== monthOf(docDay) || (await ctx.isPosted(`undispatched:${inv.refId}`));
   if (late) ctx.post(undispatchedFact(inv));
   ctx.post({
     key: `sale:${inv.refId}`,
@@ -148,7 +152,11 @@ export const settleInvoice = async (ctx: SyncContext, inv: DocumentRow): Promise
     legs: [
       { account: 'CUSTOMER_ADVANCES', dr: Number(inv.totalPaise), partyId: inv.partyId },
       { account: 'SALES', cr: taxable(inv, false), warehouseId },
-      { account: 'DELIVERY_INCOME', cr: taxable(inv, true), warehouseId },
+      {
+        account: isFailedDelivery(inv) ? 'FAILED_DELIVERY_INCOME' : 'DELIVERY_INCOME',
+        cr: taxable(inv, true),
+        warehouseId,
+      },
       ...(late
         ? [
             {
@@ -225,6 +233,7 @@ export const putTaxDocument = async (ctx: SyncContext, d: TaxDocumentRow): Promi
       irn: d.irn,
       ackNo: d.ackNo,
       ...(d.idempotencyKey.startsWith('cn:void:') ? { void: true } : {}),
+      ...(d.idempotencyKey.startsWith('fd:') ? { failedDelivery: true } : {}),
     },
     postKey: `${note ? 'cn' : 'sale'}:${d.id}`,
   });

@@ -15,9 +15,10 @@ import { fromDateColumn, istDay, toDateColumn } from '../../adapters/clock.js';
 import { emitAdsEvent } from '../../adapters/events.js';
 import { rupees, toPaise } from '../../adapters/money.js';
 import { type Actor, SYSTEM_ACTOR } from '../audit/index.js';
-import { type BookingRow, refundParts } from '../bookings/index.js';
+import { type BookingRow, refundParts, taxBackOf } from '../bookings/index.js';
+import { buyerOf } from '../invoices/index.js';
 import type { VendorActor } from '../../middleware/guards.js';
-import { walletClosed } from '../wallet/index.js';
+import { taxInside, taxTaken, walletClosed } from '../wallet/index.js';
 import type { AdjustmentListQuery, AdjustmentRow } from './adjustments.repository.js';
 
 type StaffActor = Actor & { userId: string };
@@ -58,6 +59,8 @@ export interface AdjustmentView {
   kind: AdjustmentRow['kind'];
   bookingId: string | null;
   amount: string;
+  /** WALLET_REFUND, approved: GST already paid inside the amount, given back with it. */
+  taxPaid: string;
   target: AdjustmentRow['target'];
   days: string[];
   reason: string;
@@ -79,9 +82,10 @@ export interface AdjustmentView {
 
 const iso = (d: Date | null) => d?.toISOString() ?? null;
 
-const toView = ({ amountPaise, ...a }: AdjustmentRow): AdjustmentView => ({
+const toView = ({ amountPaise, taxPaise, ...a }: AdjustmentRow): AdjustmentView => ({
   ...a,
   amount: rupees(amountPaise),
+  taxPaid: rupees(taxPaise),
   days: a.days.map(fromDateColumn),
   decidedAt: iso(a.decidedAt),
   paidAt: iso(a.paidAt),
@@ -202,20 +206,24 @@ export class AdjustmentsService {
         throw new ForbiddenError('Someone other than the requester must approve', {
           details: { reason: 'SAME_PERSON' },
         });
+      let taxPaise = 0n;
       if (a.kind === 'CREDIT') await this.applyCredit(tx, actor, a);
-      else if (a.kind === 'WALLET_REFUND')
+      else if (a.kind === 'WALLET_REFUND') {
+        const wallet = await this.deps.walletService.lock(tx, a.advertiserId);
+        taxPaise = taxTaken(wallet, a.amountPaise, taxInside(a.amountPaise));
         await this.deps.walletService.post(tx, a.advertiserId, [
           {
             bucket: 'CASH',
             kind: 'PAYOUT',
             amountPaise: -a.amountPaise,
+            taxPaise: -taxPaise,
             entryKey: `payout:${a.id}`,
             adjustmentId: a.id,
             reason: 'WALLET_REFUND',
             createdBy: actor.userId,
           },
         ]);
-      else if (a.bookingId !== null)
+      } else if (a.bookingId !== null)
         await this.deps.bookingsLifecycle.createMakeGood(
           tx,
           a.bookingId,
@@ -224,6 +232,7 @@ export class AdjustmentsService {
         );
       const row = await this.deps.adjustmentsRepository.update(tx, a.id, {
         status: 'APPROVED',
+        taxPaise,
         decidedBy: actor.userId,
         decidedAt: new Date(),
         decisionNote: input.note ?? null,
@@ -255,7 +264,10 @@ export class AdjustmentsService {
     });
   }
 
-  /** WALLET_REFUND only: the bank transfer was made (UTR from the bank statement). */
+  /**
+   * WALLET_REFUND only: the bank transfer was made (UTR from the bank statement). GST that was paid at
+   * the top-up goes back with it, on a refund voucher (D-84).
+   */
   async markPaid(
     actor: StaffActor,
     id: string,
@@ -266,6 +278,15 @@ export class AdjustmentsService {
       if (a.kind !== 'WALLET_REFUND' || a.status !== 'APPROVED')
         throw new ConflictError('Only an approved wallet refund can be marked paid', {
           details: { reason: 'NOT_PAYABLE', status: a.status },
+        });
+      if (a.taxPaise > 0n)
+        await this.deps.invoicesService.issueVoucher(tx, {
+          of: { adjustmentId: a.id },
+          advertiserId: a.advertiserId,
+          buyer: buyerOf(await this.deps.advertisersService.get(a.advertiserId)),
+          amountPaise: a.amountPaise,
+          taxPaise: a.taxPaise,
+          createdBy: actor.userId,
         });
       const row = await this.deps.adjustmentsRepository.update(tx, a.id, {
         status: 'PAID',
@@ -303,6 +324,7 @@ export class AdjustmentsService {
             bucket: 'CASH',
             kind: 'PAYOUT',
             amountPaise: a.amountPaise,
+            taxPaise: a.taxPaise,
             entryKey: `payout-cancel:${a.id}`,
             adjustmentId: a.id,
             reason: 'PAYOUT_CANCELLED',
@@ -438,9 +460,12 @@ export class AdjustmentsService {
       throw new ConflictError('More than is left on the invoice', {
         details: { reason: 'OVER_CREDIT', left: rupees(billed.totalPaise - creditedTotal) },
       });
+    // Money back to the wallet keeps the GST that a top-up paid on it.
+    const taxBack = a.target === 'WALLET' ? taxBackOf(parts, billed, credited) : 0n;
     const note = await invoicesService.issueCreditNote(tx, {
       invoiceId,
       parts,
+      advanceTaxPaise: taxBack,
       reason: `${a.adjustmentNo}: ${a.reason}`.slice(0, 500),
       createdBy: actor.userId,
     });
@@ -473,6 +498,7 @@ export class AdjustmentsService {
           bucket: 'CASH',
           kind: 'CREDIT',
           amountPaise: a.amountPaise,
+          taxPaise: taxBack,
           entryKey: `credit:${a.id}`,
           bookingId: b.id,
           invoiceId: note?.id ?? null,
