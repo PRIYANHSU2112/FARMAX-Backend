@@ -359,25 +359,61 @@ describe.skipIf(DB_URL === undefined)('D-57a stock core against Postgres', () =>
       refLink: { type: string } | null;
     }
     const db = app.diContainer.resolve('db');
-    const pos = await db.wmsStockPosition.findFirstOrThrow({ where: { warehouseId: w, variantId: A, binId: bins[2] ?? null, available: { gt: 0 } } });
-    const moved = await call(app, 'POST', '/wms/stock/moves', admin, { positionId: pos.id, toBinId: bins[1], qty: 1 });
+    const pos = await db.wmsStockPosition.findFirstOrThrow({
+      where: { warehouseId: w, variantId: A, binId: bins[2] ?? null, available: { gt: 0 } },
+    });
+    const moved = await call(app, 'POST', '/wms/stock/moves', admin, {
+      positionId: pos.id,
+      toBinId: bins[1],
+      qty: 1,
+    });
     expect(moved.statusCode, moved.body).toBe(200);
-    const rows = data<Row[]>(await call(app, 'GET', `/wms/stock/movements?warehouseId=${w}&type=BIN_MOVE&limit=1`, admin));
+    const rows = data<Row[]>(
+      await call(app, 'GET', `/wms/stock/movements?warehouseId=${w}&type=BIN_MOVE&limit=1`, admin),
+    );
     expect(rows[0]).toMatchObject({ source: { binId: bins[2] }, destination: { binId: bins[1] } });
     expect(rows[0]?.source.label).toEqual(expect.any(String));
-    const inRows = data<Row[]>(await call(app, 'GET', `/wms/stock/movements?warehouseId=${w}&direction=in&limit=50`, admin));
+    const inRows = data<Row[]>(
+      await call(app, 'GET', `/wms/stock/movements?warehouseId=${w}&direction=in&limit=50`, admin),
+    );
     expect(inRows.length).toBeGreaterThan(0);
     expect(inRows.every((r) => r.source.binId === null && r.quantity > 0)).toBe(true);
     const zoneId = (await db.wmsBin.findUniqueOrThrow({ where: { id: bins[1] } })).zoneId;
-    expect(data<Row[]>(await call(app, 'GET', `/wms/stock/movements?warehouseId=${w}&zoneId=${zoneId}`, admin)).length).toBeGreaterThan(0);
-    expect(data<Row[]>(await call(app, 'GET', `/wms/stock/movements?warehouseId=${w}&actorId=${randomUUID()}`, admin))).toHaveLength(0);
+    expect(
+      data<Row[]>(
+        await call(app, 'GET', `/wms/stock/movements?warehouseId=${w}&zoneId=${zoneId}`, admin),
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      data<Row[]>(
+        await call(
+          app,
+          'GET',
+          `/wms/stock/movements?warehouseId=${w}&actorId=${randomUUID()}`,
+          admin,
+        ),
+      ),
+    ).toHaveLength(0);
     const today = new Date().toISOString().slice(0, 10);
-    const k = data<{ movements: number; inUnits: number; outUnits: number; netUnits: number; inCount: number }>(
-      await call(app, 'GET', `/wms/stock/movements/kpis?warehouseId=${w}&from=${today}&to=${today}`, admin),
+    const k = data<{
+      movements: number;
+      inUnits: number;
+      outUnits: number;
+      netUnits: number;
+      inCount: number;
+    }>(
+      await call(
+        app,
+        'GET',
+        `/wms/stock/movements/kpis?warehouseId=${w}&from=${today}&to=${today}`,
+        admin,
+      ),
     );
     expect(k.movements).toBeGreaterThan(0);
     expect(k.netUnits).toBe(k.inUnits - k.outUnits);
-    expect((await call(app, 'GET', `/wms/stock/movements/kpis?warehouseId=${w}`, admin)).statusCode).toBe(422);
+    expect(
+      (await call(app, 'GET', `/wms/stock/movements/kpis?warehouseId=${w}`, admin)).statusCode,
+    ).toBe(422);
   });
 
   it('D-78: batch list + KPIs, reorder rules list, mismatches, KPI traceability and delta keys', async () => {
@@ -386,23 +422,34 @@ describe.skipIf(DB_URL === undefined)('D-57a stock core against Postgres', () =>
       expect(res.statusCode, `${path} ${res.body}`).toBe(200);
       return data<T>(res);
     };
-    const list = await get<{ batchId: string; onHand: number; product: { variantId: string } }[]>(`/wms/stock/batches?warehouseId=${w}&limit=50`);
+    const list = await get<{ batchId: string; onHand: number; product: { variantId: string } }[]>(
+      `/wms/stock/batches?warehouseId=${w}&limit=50`,
+    );
     expect(list.length).toBeGreaterThan(0);
     expect(list.every((b) => b.onHand > 0)).toBe(true);
-    const k = await get<{ batches: number; units: number }>(`/wms/stock/batches/kpis?warehouseId=${w}&fresh=1`);
+    const k = await get<{ batches: number; units: number }>(
+      `/wms/stock/batches/kpis?warehouseId=${w}&fresh=1`,
+    );
     expect(k.batches).toBe(list.length);
     expect(k.units).toBe(list.reduce((n, b) => n + b.onHand, 0));
-    await get(`/wms/stock/batches?warehouseId=${w}&expiry=30&coaStatus=NONE&manufacturer=Venky&q=LF&zoneId=${randomUUID()}`);
-    const rules = await get<{ variantId: string; state: string; recommendedQty: number }[]>(`/wms/stock/thresholds?warehouseId=${w}`);
+    await get(
+      `/wms/stock/batches?warehouseId=${w}&expiry=30&coaStatus=NONE&manufacturer=Venky&q=LF&zoneId=${randomUUID()}`,
+    );
+    const rules = await get<{ variantId: string; state: string; recommendedQty: number }[]>(
+      `/wms/stock/thresholds?warehouseId=${w}`,
+    );
     expect(rules.every((r) => r.recommendedQty >= 0)).toBe(true);
     await get(`/wms/stock/thresholds?warehouseId=${w}&state=REFILL_NEEDED&q=a`);
-    const m = await get<{ summary: { physical: number; accounting: number; variance: number }; items: { difference: number }[] }>(
-      `/wms/stock/accounting/mismatches?warehouseId=${w}`,
-    );
+    const m = await get<{
+      summary: { physical: number; accounting: number; variance: number };
+      items: { difference: number }[];
+    }>(`/wms/stock/accounting/mismatches?warehouseId=${w}`);
     expect(m.summary.physical - m.summary.accounting).toBe(m.summary.variance);
     expect(m.items.reduce((n, i) => n + i.difference, 0)).toBe(m.summary.variance);
     for (const path of ['overview', 'accounting']) {
-      const kpi = await get<{ traceabilityPct: number | null; delta: Record<string, unknown> }>(`/wms/stock/${path}/kpis?warehouseId=${w}&fresh=1`);
+      const kpi = await get<{ traceabilityPct: number | null; delta: Record<string, unknown> }>(
+        `/wms/stock/${path}/kpis?warehouseId=${w}&fresh=1`,
+      );
       expect(kpi).toHaveProperty('traceabilityPct');
       expect(kpi).toHaveProperty('delta');
     }
@@ -426,10 +473,20 @@ describe.skipIf(DB_URL === undefined)('D-57a stock core against Postgres', () =>
     );
     const s1 = data<{ id: string; status: string; version: number; approvalTier: number }>(small);
     expect(s1).toMatchObject({ status: 'PENDING_APPROVAL', approvalTier: 1 });
-    const okSmall = await call(app, 'POST', `/wms/stock/adjustments/${s1.id}/approve`, admin2, { expectedVersion: s1.version });
+    const okSmall = await call(app, 'POST', `/wms/stock/adjustments/${s1.id}/approve`, admin2, {
+      expectedVersion: s1.version,
+    });
     expect(data<{ status: string }>(okSmall).status).toBe('APPLIED');
-    const preview = await call(app, 'GET', '/wms/stock/adjustments/approval-preview?units=60', admin);
-    expect(data<{ tier: number; permission: string }>(preview)).toMatchObject({ tier: 2, permission: 'inventory.adjust_major' });
+    const preview = await call(
+      app,
+      'GET',
+      '/wms/stock/adjustments/approval-preview?units=60',
+      admin,
+    );
+    expect(data<{ tier: number; permission: string }>(preview)).toMatchObject({
+      tier: 2,
+      permission: 'inventory.adjust_major',
+    });
     const big = data<{ id: string; status: string; version: number }>(
       await call(
         app,
@@ -449,7 +506,9 @@ describe.skipIf(DB_URL === undefined)('D-57a stock core against Postgres', () =>
       expectedVersion: big.version,
     });
     expect(self.statusCode).toBe(403);
-    const lowTier = await call(app, 'POST', `/wms/stock/adjustments/${big.id}/approve`, admin2, { expectedVersion: big.version });
+    const lowTier = await call(app, 'POST', `/wms/stock/adjustments/${big.id}/approve`, admin2, {
+      expectedVersion: big.version,
+    });
     expect(lowTier.statusCode).toBe(403);
     const before = (await summary(A))?.available ?? 0;
     const ok = await call(app, 'POST', `/wms/stock/adjustments/${big.id}/approve`, superAdmin, {
@@ -460,34 +519,130 @@ describe.skipIf(DB_URL === undefined)('D-57a stock core against Postgres', () =>
     expect((await summary(A))?.available).toBe(before + 60);
   });
 
+  it('inventory.adjust_request: a warehouse manager may request at the own warehouse, never decide', async () => {
+    const pos = await app.diContainer.resolve('db').wmsStockPosition.findFirstOrThrow({
+      where: { warehouseId: w, variantId: A, binId: bins[0] ?? null },
+    });
+    // A warehouse in SETUP is hidden from warehouse-scoped staff.
+    const db = app.diContainer.resolve('db');
+    const { status } = await db.wmsWarehouse.findUniqueOrThrow({
+      where: { id: w },
+      select: { status: true },
+    });
+    await db.wmsWarehouse.update({ where: { id: w }, data: { status: 'ACTIVE' } });
+    const keys = ['warehouse.view', 'inventory.view', 'inventory.adjust_request'];
+    const manager = staff([], { [w]: keys });
+    const elsewhere = staff([], {
+      [w]: ['warehouse.view', 'inventory.view'],
+      [randomUUID()]: keys,
+    });
+    const body = {
+      warehouseId: w,
+      reasonCode: 'PHYSICAL_VARIANCE',
+      lines: [{ positionId: pos.id, status: 'AVAILABLE', delta: 1 }],
+    };
+    const ask = (who: string, path = '/wms/stock/adjustments') =>
+      call(app, 'POST', path, who, body, idem());
+
+    expect((await ask(viewer)).statusCode).toBe(403);
+    expect((await ask(elsewhere)).statusCode).toBe(403);
+    // The admin panel route keeps the reserved key.
+    expect((await ask(staff(keys), '/admin/wms/stock/adjustments')).statusCode).toBe(403);
+
+    const before = (await summary(A))?.available ?? 0;
+    const asked = await ask(manager);
+    expect(asked.statusCode).toBe(201);
+    const adj = data<{ id: string; status: string; version: number }>(asked);
+    expect(adj.status).toBe('PENDING_APPROVAL');
+    expect((await summary(A))?.available).toBe(before);
+
+    const other = staff([], { [w]: keys });
+    for (const who of [manager, other])
+      for (const action of ['approve', 'reject'])
+        expect(
+          (
+            await call(app, 'POST', `/wms/stock/adjustments/${adj.id}/${action}`, who, {
+              expectedVersion: adj.version,
+            })
+          ).statusCode,
+        ).toBe(403);
+    const owner = await call(app, 'POST', `/wms/stock/positions/${pos.id}/owner`, manager, {
+      ownerType: 'FARMX',
+      reason: 'not allowed',
+    });
+    expect(owner.statusCode).toBe(403);
+
+    const ok = await call(app, 'POST', `/wms/stock/adjustments/${adj.id}/approve`, superAdmin, {
+      expectedVersion: adj.version,
+    });
+    expect(data<{ status: string }>(ok).status).toBe('APPLIED');
+    expect((await summary(A))?.available).toBe(before + 1);
+    await db.wmsWarehouse.update({ where: { id: w }, data: { status } });
+  });
+
   it('D-78: adjustment reason SPOILAGE with evidence and before → after; batch detail fields; SKU movement trend', async () => {
     const db = app.diContainer.resolve('db');
-    const pos = await db.wmsStockPosition.findFirstOrThrow({ where: { warehouseId: w, variantId: A, available: { gt: 0 } } });
+    const pos = await db.wmsStockPosition.findFirstOrThrow({
+      where: { warehouseId: w, variantId: A, available: { gt: 0 } },
+    });
     const media = randomUUID();
     const made = await call(
       app,
       'POST',
       '/wms/stock/adjustments',
       admin,
-      { warehouseId: w, reasonCode: 'SPOILAGE', reasonCategory: 'Storage', mediaIds: [media], lines: [{ positionId: pos.id, delta: -1 }] },
+      {
+        warehouseId: w,
+        reasonCode: 'SPOILAGE',
+        reasonCategory: 'Storage',
+        mediaIds: [media],
+        lines: [{ positionId: pos.id, delta: -1 }],
+      },
       idem(),
     );
     expect(made.statusCode, made.body).toBeLessThan(300);
-    const adj = data<{ id: string; reasonCategory: string; mediaIds: string[]; requester: { id: string }; lines: { before: number; after: number }[] }>(made);
-    expect(adj).toMatchObject({ reasonCategory: 'Storage', mediaIds: [media], requester: { id: admin } });
+    const adj = data<{
+      id: string;
+      reasonCategory: string;
+      mediaIds: string[];
+      requester: { id: string };
+      lines: { before: number; after: number }[];
+    }>(made);
+    expect(adj).toMatchObject({
+      reasonCategory: 'Storage',
+      mediaIds: [media],
+      requester: { id: admin },
+    });
     expect(adj.lines[0]).toMatchObject({ before: pos.available, after: pos.available - 1 });
-    const listed = data<{ id: string; requester: { id: string } }[]>(await call(app, 'GET', `/wms/stock/adjustments?warehouseId=${w}&limit=50`, admin));
+    const listed = data<{ id: string; requester: { id: string } }[]>(
+      await call(app, 'GET', `/wms/stock/adjustments?warehouseId=${w}&limit=50`, admin),
+    );
     expect(listed.find((x) => x.id === adj.id)?.requester.id).toBe(admin);
 
-    const head = await call(app, 'GET', `/wms/stock/batches/${pos.batchId}?warehouseId=${w}`, admin);
+    const head = await call(
+      app,
+      'GET',
+      `/wms/stock/batches/${pos.batchId}?warehouseId=${w}`,
+      admin,
+    );
     expect(head.statusCode, head.body).toBe(200);
     expect(data<{ documents: unknown[] }>(head)).toHaveProperty('monthsLeft');
     expect(data<{ documents: unknown[] }>(head).documents).toEqual(expect.any(Array));
-    const trace = await call(app, 'GET', `/wms/stock/batches/${pos.batchId}/traceability?warehouseId=${w}`, admin);
+    const trace = await call(
+      app,
+      'GET',
+      `/wms/stock/batches/${pos.batchId}/traceability?warehouseId=${w}`,
+      admin,
+    );
     expect(trace.statusCode, trace.body).toBe(200);
     expect(data<object>(trace)).toHaveProperty('manufacturer');
 
-    const t = await call(app, 'GET', `/wms/dashboard/movement-trend?warehouseId=${w}&variantId=${A}`, admin);
+    const t = await call(
+      app,
+      'GET',
+      `/wms/dashboard/movement-trend?warehouseId=${w}&variantId=${A}`,
+      admin,
+    );
     expect(t.statusCode, t.body).toBe(200);
     const trend = data<{ series: { onHand: number | null }[]; totals: { inbound: number } }>(t);
     expect(trend.series.every((d) => d.onHand === null)).toBe(true);
@@ -500,16 +655,29 @@ describe.skipIf(DB_URL === undefined)('D-57a stock core against Postgres', () =>
       expect(res.statusCode, `${path} ${res.body}`).toBe(200);
       return data<T>(res);
     };
-    const products = await get<{ accounting: number; physical: number; daysOfCover: number | null }[]>(`/wms/stock/products?warehouseId=${w}`);
+    const products = await get<
+      { accounting: number; physical: number; daysOfCover: number | null }[]
+    >(`/wms/stock/products?warehouseId=${w}`);
     expect(products.length).toBeGreaterThan(0);
-    expect(products.every((r) => r.accounting <= r.physical && 'daysOfCover' in r && 'velocityClass' in r)).toBe(true);
+    expect(
+      products.every(
+        (r) => r.accounting <= r.physical && 'daysOfCover' in r && 'velocityClass' in r,
+      ),
+    ).toBe(true);
     await get(`/wms/stock/products?warehouseId=${w}&velocityClass=DEAD&ownerType=SOR`);
-    const zoneId = (await app.diContainer.resolve('db').wmsBin.findUniqueOrThrow({ where: { id: bins[2] } })).zoneId;
-    const records = await get<Record<string, unknown>[]>(`/wms/stock/records?warehouseId=${w}&zoneId=${zoneId}`);
+    const zoneId = (
+      await app.diContainer.resolve('db').wmsBin.findUniqueOrThrow({ where: { id: bins[2] } })
+    ).zoneId;
+    const records = await get<Record<string, unknown>[]>(
+      `/wms/stock/records?warehouseId=${w}&zoneId=${zoneId}`,
+    );
     expect(records.length).toBeGreaterThan(0);
-    for (const k of ['velocityClass', 'lastCountedAt', 'qcStatus', 'grnNo']) expect(records[0]).toHaveProperty(k);
+    for (const k of ['velocityClass', 'lastCountedAt', 'qcStatus', 'grnNo'])
+      expect(records[0]).toHaveProperty(k);
     await get(`/wms/stock/records?warehouseId=${w}&velocityClass=FAST`);
-    const sub = await get<{ segments: { parentCategoryId?: string | null }[] }>(`/wms/stock/landing/by-category?warehouseId=${w}&level=sub&fresh=1`);
+    const sub = await get<{ segments: { parentCategoryId?: string | null }[] }>(
+      `/wms/stock/landing/by-category?warehouseId=${w}&level=sub&fresh=1`,
+    );
     expect(sub.segments.every((x) => 'parentCategoryId' in x)).toBe(true);
   });
 

@@ -163,7 +163,10 @@ export const stockRoutes =
       '/stock/adjustments',
       {
         schema: { ...V.adjustmentSchema, ...routeDocs(D.adjust) },
-        preHandler: w('inventory.adjust'),
+        preHandler:
+          aud === 'admin'
+            ? w('inventory.adjust')
+            : staffWriteAny(['inventory.adjust', 'inventory.adjust_request']),
       },
       async (req, reply) =>
         reply.code(201).send(ok(await svc(req).adjust(callerOf(req), req.body, idem(req)))),

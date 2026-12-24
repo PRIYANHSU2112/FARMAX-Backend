@@ -403,6 +403,12 @@ export const PERMISSION_CATALOG: readonly PermissionModule[] = [
         scopes: GW,
       },
       {
+        key: 'inventory.adjust_request',
+        description:
+          'Request a stock adjustment in the warehouse panel (never approve; Super Admin decides)',
+        scopes: GW,
+      },
+      {
         key: 'inventory.adjust',
         description: 'Adjust stock quantity against an exception',
         sensitive: true,
